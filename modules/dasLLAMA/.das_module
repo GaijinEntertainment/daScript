@@ -16,6 +16,7 @@ def initialize(project_path : string) {
         "dasllama_math_vulkan", "dasllama_math_accelerate", "dasllama_kernel_access", "dasllama_dispatch_scan",
         "dasllama_gpu_math", "dasllama_gpu_knee", "dasllama_gpu_planes", "dasllama_gpu_kernels_common", "dasllama_gpu_kernels_discrete", "dasllama_vulkan_dispatch",
         "dasllama_cpu_deltanet",
+        "dasllama_cpu_mul",
         "dasllama_cuda_common", "dasllama_cuda_dispatch", "dasllama_cuda_classes", "dasllama_cuda_classes_rows", "dasllama_cuda_classes_front", "dasllama_cuda_classes_blocks", "dasllama_cuda_classes_asr", "dasllama_cuda_classes_dflash", "dasllama_cuda_pick", "dasllama_cuda_mul", "dasllama_cuda_weight_image", "dasllama_cuda_rail", "dasllama_cuda_stream", "dasllama_cuda_decode", "dasllama_math_cuda",
         "dasllama_cuda_mtp_gemma", "dasllama_cuda_dflash",
         "dasllama_metal_lens", "dasllama_metal_shapes", "dasllama_metal_common", "dasllama_metal_rail", "dasllama_metal_dispatch", "dasllama_metal_classes_tts", "dasllama_metal_classes_tower", "dasllama_metal_sites", "dasllama_metal_tts",

@@ -4490,11 +4490,13 @@ def add_batch(var d : float?; s : float const?; n : int64) {
 // Threaded per-position rmsnorm: out[p*dim..] = rmsnorm(src[p*dim..]) with the layer weight at fblob+woff.
 // `out` and `src` may be the same array (Gemma post-norms run in place). Fork workers touch raw addresses.
 def rms_batch(var out : array<float>; src : array<float>; t : Model; woff : int64; dim, npos : int64) {
-    let eps = t.config.norm_eps
     unsafe {
-        var op = addr(out[0])
-        let ip = addr < float const? >(src[0])
-        let wp = addr < float const? >(t.fblob[woff])
+        rms_batch(addr(out[0]), addr < float const? >(src[0]), addr < float const? >(t.fblob[woff]), dim, npos, t.config.norm_eps)
+    }
+}
+
+def rms_batch(var op : float?; ip, wp : float const?; dim, npos : int64; eps : float) {
+    unsafe {
         maybe_parallel_for(dim * npos >= g_norm_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
             unsafe {
                 for (p in range(rb, re)) {
