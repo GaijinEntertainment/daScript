@@ -4839,6 +4839,7 @@ namespace das {
         expr->variable = nullptr;
         expr->local = false;
         expr->block = false;
+        expr->thisBlock = false;
         expr->pBlock = nullptr;
         expr->argument = false;
         expr->argumentIndex = -1;
