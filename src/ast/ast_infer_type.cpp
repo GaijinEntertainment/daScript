@@ -4076,6 +4076,7 @@ namespace das {
             if (block->returnType) {
                 blocks.push_back(block);
                 blockFirstLocal.push_back(local.size());
+                blockFirstAssume.push_back(assume.size());
                 TypeDecl::clone(block->type, block->returnType);
             } else {
                 error("malformed AST, closure is missing return type", "", "",
@@ -4227,6 +4228,7 @@ namespace das {
         if (block->isClosure && block->returnType) {
             blocks.pop_back();
             blockFirstLocal.pop_back();
+            blockFirstAssume.pop_back();
             if (block->list.size()) {
                 uint32_t flags = block->getEvalFlags();
                 if (flags & EvalFlags::stopForBreak) {
@@ -4877,14 +4879,16 @@ namespace das {
             return Visitor::visit(expr);
         }
         // assume (that on the stack)
-        if (auto ita = assume.findLast(expr->name)) {
+        const auto scoped = findScopedName(expr->name);
+        if (scoped.assumed) {
             reportAstChanged();
-            auto csub = ita->expr->subexpr->clone();
+            auto csub = scoped.assumed->expr->subexpr->clone();
             forceAt(csub, expr->at);
             return csub;
         }
         // local (that on the stack)
-        if (auto var = local.findLast(expr->name)) {
+        if (scoped.variable && !scoped.block) {
+            auto var = scoped.variable;
             expr->variable = var;
             expr->local = true;
             if (cloneResolvedType(expr, var->type)) {
@@ -4903,27 +4907,19 @@ namespace das {
             return Visitor::visit(expr);
         }
         // block arguments
-        for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
-            ExprBlock *block = *it;
-            int argumentIndex = 0;
-            for (auto &arg : block->arguments) {
-                if (arg->name == expr->name || arg->aka == expr->name) {
-                    expr->variable = arg;
-                    expr->argumentIndex = argumentIndex;
-                    expr->block = true;
-                    if (blocks.rbegin() == it) {
-                        expr->thisBlock = true;
-                    }
-                    if (cloneResolvedType(expr, arg->type)) {
-                        if (!expr->type->isRefType())
-                            expr->type->ref = true;
-                        expr->type->sanitize();
-                    }
-                    expr->pBlock = static_cast<ExprBlock *>(block);
-                    return Visitor::visit(expr);
-                }
-                argumentIndex++;
+        if (scoped.block) {
+            auto arg = scoped.variable;
+            expr->variable = arg;
+            expr->argumentIndex = scoped.argumentIndex;
+            expr->block = true;
+            expr->thisBlock = scoped.block == blocks.back();
+            if (cloneResolvedType(expr, arg->type)) {
+                if (!expr->type->isRefType())
+                    expr->type->ref = true;
+                expr->type->sanitize();
             }
+            expr->pBlock = scoped.block;
+            return Visitor::visit(expr);
         }
         // function argument
         if (func) {
