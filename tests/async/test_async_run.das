@@ -147,3 +147,21 @@ def test_async_race_tie(t : T?) {
         t |> equal(winner, 0)
     }
 }
+
+[async]
+def private delayed_value(value : int) : int {
+    await_next_frame()
+    yield value
+}
+
+[test(description = "async_run_all and async_race take tasks that return a value")]
+def test_run_all_and_race_of_value_tasks(t : T?) {
+    var tasks <- [delayed_value(1), delayed_value(2)]
+    async_run_all(tasks)
+    for (task in tasks) {
+        t |> success(empty(task))
+    }
+    var first <- delayed_value(1)
+    var second <- delayed_value(2)
+    t |> equal(async_race(first, second), 0)
+}
