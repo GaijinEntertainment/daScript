@@ -54,11 +54,13 @@ def trunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildTrunc(g_ir.b, a.v, t,
 def bits_as(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildBitCast(g_ir.b, a.v, t, ""))
 def fptrunc(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPTrunc(g_ir.b, a.v, t, ""))
 def fpext(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPExt(g_ir.b, a.v, t, ""))
+def fadd(a, b : Ir) : Ir => ir(LLVMBuildFAdd(g_ir.b, a.v, b.v, ""))
 def icmp(a, b : Ir; p : LLVMIntPredicate) : Ir => ir(LLVMBuildICmp(g_ir.b, p, a.v, b.v, ""))
 def fcmp(a, b : Ir; p : LLVMRealPredicate) : Ir => ir(LLVMBuildFCmp(g_ir.b, p, a.v, b.v, ""))
 def element(v, i : Ir) : Ir => ir(LLVMBuildExtractElement(g_ir.b, v.v, i.v, ""))
 def with_element(v, e, i : Ir) : Ir => ir(LLVMBuildInsertElement(g_ir.b, v.v, e.v, i.v, ""))
 def const_int(t : LLVMOpaqueType?; v : int) : Ir => ir(LLVMConstInt(t, uint64(v), 1))
+def const_real(t : LLVMOpaqueType?; v : double) : Ir => ir(LLVMConstReal(t, v))
 def shuffle(a, b : Ir; mask : array<int>) : Ir => ir(LLVMBuildShuffleVector(g_ir.b, g_prim_t,
     a.v, b.v, mask, ""))
 //! the float of an unsigned 32-bit value
@@ -128,6 +130,10 @@ def call(f : LLVMOpaqueValue?; args : array<Ir>) : Ir {
 
 def call(name : string; args : array<Ir>) : Ir => call(LLVMGetNamedFunction(g_mod, name), args)
 
+//! calls the intrinsic `name`, declared for the types `overloads`
+def intrinsic(name : string; var overloads : array<LLVMOpaqueType?>; args : array<Ir>) : Ir =>
+    call(LLVMGetIntrinsicDeclaration(g_mod, intrinsic_id(name), overloads), args)
+
 //! calls the intrinsic `name`; `overload` is the type an overloaded
 //! intrinsic is declared for, null for one that is not
 def intrinsic(name : string; var overload : LLVMOpaqueType?; args : array<Ir>) : Ir {
@@ -135,7 +141,7 @@ def intrinsic(name : string; var overload : LLVMOpaqueType?; args : array<Ir>) :
     if (overload != null) {
         types |> push(overload)
     }
-    return call(LLVMGetIntrinsicDeclaration(g_mod, intrinsic_id(name), types), args)
+    return intrinsic(name, types, args)
 }
 
 def call(t : LLVMOpaqueType?; f : Ir; args : array<Ir>) : Ir {

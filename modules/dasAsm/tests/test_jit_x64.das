@@ -6346,7 +6346,7 @@ def distances(a, b : float3; c, d : float4; e, g : float2) : float =>
         + inv_distance(e, g) * 1024. + inv_length(a - b) * 2048. + inv_length(c - d) * 4096.
         + inv_length(e - g) * 8192.)
 
-[test(description = "the sums, least and greatest of a float vector's lanes, the cross product, and the distance and inverse-length family compile in place and give what the runtime gives, to the bit: four lanes whose sum depends on how they are paired come out as the host's build pairs them, and three as it always adds them; under another JIT the four come out as a sum some order of adding them gives")]
+[test(description = "the sums, least and greatest of a float vector's lanes, the cross product, and the distance and inverse-length family compile in place and give what the runtime gives, to the bit: four lanes whose sum depends on how they are paired come out as the host's build pairs them, and three as it always adds them")]
 def test_vector_reductions(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -6357,13 +6357,7 @@ def test_vector_reductions(t : T?) {
     //! 2^24 + 1 - 2^24 + 1: paired x + y and z + w the two ones are lost
     //! to rounding apart and the answer is 1; paired x + z and y + w it
     //! is 2
-    let paired = hadd_of_four(float4(16777216., 1., -16777216., 1.))
-    if (other_jit_host()) {
-        t |> success(paired == 0. || paired == 1. || paired == 2.,
-                     "another JIT adds the four lanes in an order of its own")
-    } else {
-        t |> equal(paired, DAS_VECMATH_SSE >= 4 ? 1. : 2.)
-    }
+    t |> equal(hadd_of_four(float4(16777216., 1., -16777216., 1.)), DAS_VECMATH_SSE >= 4 ? 1. : 2.)
     t |> equal(hadd_of_three(float3(16777216., 1., -16777216.)), 0.)
     t |> equal(crossed(float3(1., 2., 3.), float3(-4., 5., 0.5)), float3(-14., -12.5, 13.))
     //! every distance here is 5, so each term is exact

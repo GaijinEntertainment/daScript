@@ -17,6 +17,7 @@ require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_runtime
 require llvm/daslib/ir_dsl
 require daslib/ast_boost
+require jit
 require strings
 
 struct public JitCtx {
@@ -2418,20 +2419,51 @@ def intrinsic_math_saturate(var ctx : JitCtx; expr : ExprCallFunc?; arguments : 
     }
 }
 
+//! the order the runtime's vecmath adds a float vector's lanes in
+enum private LaneOrder {
+    in_order        //! x + y, then z
+    third_first     //! x + z, then y
+    neighbours      //! x + y and z + w, then the two sums
+    crossed         //! x + z and y + w, then the two sums
+}
+
+//! the order of the sum of `lanes` lanes in the runtime the code for
+//! `target` runs beside: of `products` in a dot product, of the lanes
+//! themselves in `hadd`
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#lane-sum-order")]
-def build_fadd(var ctx : JitCtx; opType : TypeDeclPtr; v2 : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
-    let fadd_name = "llvm.vector.reduce.fadd.v{opType.vectorDim}f32"
-    let neg_0 = LLVMConstReal(ctx.types.t_float, -double(0.))
-    var args_fadd <- [ neg_0, v2]
-    var argTypes_fadd <- [ type_to_llvm_abi_type(opType)]
-    let id = intrinsic_id(fadd_name)
-    var decl_fadd = LLVMGetIntrinsicDeclaration(g_mod, id, argTypes_fadd)
-    if (decl_fadd == null) {
-        failed("missing intrinsic {fadd_name}")
-        return null
+def private lane_order(target : JitTarget; lanes : int; products : bool) : LaneOrder {
+    let x64 = target_x64(target)
+    let sse4 = x64 && DAS_VECMATH_SSE >= 4
+    if (lanes == 4) {
+        let near = sse4 || (products && x64) || target_aarch64(target)
+        return near ? LaneOrder.neighbours : LaneOrder.crossed
     }
-    var typ = LLVMFunctionType(ctx.types.t_float, [ ctx.types.t_float, type_to_llvm_abi_type(opType)])
-    return LLVMBuildCall2(ctx.builder, typ, decl_fadd, args_fadd, name)
+    return sse4 && products && lanes == 3 ? LaneOrder.third_first : LaneOrder.in_order
+}
+
+//! the sum of the lanes of `value`, a float vector of type `opType`
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#lane-sum-order")]
+def build_fadd(var ctx : JitCtx; opType : TypeDeclPtr; value : LLVMOpaqueValue?; products : bool;
+               name : string) : LLVMOpaqueValue? {
+    let order = lane_order(ctx.target, opType.vectorDim, products)
+    let near = order == LaneOrder.neighbours
+    var lanes = type_to_llvm_abi_type(opType)
+    var sum : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let v = ir(value)
+        if (near && target_aarch64(ctx.target)) {
+            sum = intrinsic("llvm.aarch64.neon.faddv", [ctx.types.t_float, lanes], [v]).v
+        } elif (near || order == LaneOrder.crossed) {
+            let two = fadd(v, shuffle(v, v, near ? [1, -1, 3, -1] : [2, 3, -1, -1]))
+            sum = fadd(element(two, ir(0u)), element(two, ir(near ? 2u : 1u))).v
+        } else {
+            let taken = order == LaneOrder.third_first ? shuffle(v, v, [0, 2, 1]) : v
+            sum = intrinsic("llvm.vector.reduce.fadd", lanes,
+                [const_real(ctx.types.t_float, -0.0lf), taken]).v
+        }
+    }
+    LLVMSetValueName(sum, name)
+    return sum
 }
 
 def build_fsqrt(var ctx : JitCtx; v2 : LLVMOpaqueValue?; name : string) : LLVMOpaqueValue? {
@@ -2461,7 +2493,7 @@ def build_dot(var ctx : JitCtx; opType : TypeDeclPtr; a, b : LLVMOpaqueValue?;
         return LLVMBuildFloat2Dot(ctx.builder, ctx.types, a, b, name)
     }
     let products = LLVMBuildFMul(ctx.builder, a, b, "")
-    return build_fadd(ctx, opType, products, name)
+    return build_fadd(ctx, opType, products, true, name)
 }
 
 def build_float_op(var ctx : JitCtx; opType : TypeDeclPtr; op : LLVMOpcode;
@@ -2510,11 +2542,10 @@ def intrinsic_math_hminmax(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
     return LLVMBuildCall2(ctx.builder, typ, decl, args, string(expr.name))
 }
 
-// hadd: horizontal sum via llvm.vector.reduce.fadd (shares build_fadd with dot/length).
 def intrinsic_math_hadd(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    return build_fadd(ctx, opType, arguments[0], "hadd")
+    return build_fadd(ctx, opType, arguments[0], false, "hadd")
 }
 
 def intrinsic_math_fast_normalize(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
