@@ -197,6 +197,11 @@ struct public Image {
         //! ``quality`` only affects JPEG (0 = default 90).
         if (!self |> valid()) return (false, "image is not valid")
         let ext = to_lower(extension(path))
+        let file_bpc = ext == ".hdr" ? 4 : 1
+        if (bpc != file_bpc) {
+            let converted <- self |> to_bpc(file_bpc)
+            return converted |> save(path, quality)
+        }
         var ok = 0
         if (ext == ".png") {
             ok = stbi_write_png(path, width, height, channels, unsafe(addr(bytes[0])), self |> stride())
@@ -223,6 +228,10 @@ struct public Image {
     def static const encode(format : string; var out_data : array<uint8>; quality : int = 0) : tuple<bool; string> {
         //! Encode image to memory in the specified format ("png", "bmp", "tga", "jpg").
         if (!self |> valid()) return (false, "image is not valid")
+        if (bpc != 1) {
+            let converted <- self |> to_bpc(1)
+            return converted |> encode(format, out_data, quality)
+        }
         let fmt = to_lower(format)
         var encoded = false
         if (fmt == "png") {
