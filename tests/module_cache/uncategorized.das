@@ -583,3 +583,43 @@ def test_cached_module_keeps_declaration_order(t : T?) {
     t |> success(report_child(t, "warm", warm_code, warm, CACHED_ENUMS_OUTPUT))
     rmdir_rec(tmp, error)
 }
+
+[test(description = "A damaged cache file still runs the program with the right output", timeout = 1200)]
+def test_changed_byte_falls_back_to_the_source(t : T?) {
+    if (aot_host_skips(t)) return
+    var error : string
+    let tmp = create_temp_directory("das mc byte ", error)
+    if (empty(tmp)) {
+        t |> failure(error)
+        return
+    }
+    let script = path_join(tmp, "main.das")
+    fwrite(script, "options gen2\nstruct S \{\n    a : int = 1234\n    b : float = 2.5\n\}\n"
+        + "def twice(x : int) => x * 2\n[export]\ndef main \{\n    let s = S()\n"
+        + "    print(\"sum \{twice(s.a)\} \{s.b\}\\n\")\n\}\n")
+    let cache = path_join(tmp, "c.bin")
+    let args <- [das_exe(), "-dasroot", get_das_root(), "-module-cache", cache, script]
+    var output : string
+    let cold_code = run_and_capture(args, output)
+    t |> success(report_child(t, "cold", cold_code, output, "sum 2468 2.5"))
+    var original : array<uint8>
+    fopen(cache, "rb") $(f) {
+        fmap(f) $(data) {
+            original := data
+        }
+    }
+    let probes = 128
+    for (probe in range(probes)) {
+        var inscope changed := original
+        let at = length(changed) / 2 + probe * (length(changed) / 2 - 4) / probes
+        for (i in range(at, at + 4)) {
+            changed[i] = uint8(uint(changed[i]) ^ 0x55u)
+        }
+        fopen(cache, "wb") $(f) {
+            fwrite(f, changed)
+        }
+        let code = run_and_capture(args, output)
+        t |> success(report_child(t, "byte {at}", code, output, "sum 2468 2.5"))
+    }
+    rmdir_rec(tmp, error)
+}
