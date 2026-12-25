@@ -339,6 +339,7 @@ int main()
                                       v_make_vec4i(0x01FF03FF, 0x05060708, -1, 1)),
                0xFF00FF00u, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFF00u);
   check_lanesi("cvtu_trunc", v_cvtu_vec4i(v_make_vec4f(1.9f, 0.f, 2.5f, 100.7f)), 1u, 0u, 2u, 100u);
+  check_lanesi("cvtu_ieee_trunc", v_cvtu_vec4i_ieee(v_make_vec4f(1.9f, 0.f, 2.5f, 100.7f)), 1u, 0u, 2u, 100u);
 
   {
     const vec4f zOnlyMask = v_cmp_gt(a, b);
