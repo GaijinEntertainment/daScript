@@ -457,3 +457,12 @@ def test_unread_output_does_not_block_the_child(t : T?) {
         t |> success(timed != popen_timed_out)
     }
 }
+
+[test(description = "a timeout longer than 24 days does not expire at once", timeout = 1200)]
+def test_very_long_timeout(t : T?) {
+    return if (get_platform_name() == "windows")
+    var output : string
+    let code = run_and_capture(["sh", "-c", "sleep 0.3; echo hi"], output, 3000000.0)
+    t |> equal(code, 0)
+    t |> equal(output, "hi\n")
+}

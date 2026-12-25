@@ -1324,6 +1324,10 @@ namespace das {
         return builtin_popen_impl(cmd, false, blk, context, at);
     }
 
+    static uint32_t timeoutMs ( float timeout_sec ) {
+        return uint32_t(fmin(double(timeout_sec) * 1000.0, double(UINT32_MAX - 1)));
+    }
+
 #ifdef _WIN32
     static void waitDrainingOutput ( HANDLE process, HANDLE output ) {
         char discarded[4096];
@@ -1412,7 +1416,7 @@ namespace das {
         FILE * f = _fdopen(fd, "rt");
         // Watchdog thread: wait for timeout, then kill entire process tree via job object
         HANDLE hProcess = pi.hProcess;
-        DWORD timeout_ms = (DWORD)(timeout_sec * 1000.0f);
+        DWORD timeout_ms = timeoutMs(timeout_sec);
         atomic<bool> timedOut{false};
         thread watchdog([hProcess, hJob, timeout_ms, &timedOut]() {
             if ( WaitForSingleObject(hProcess, timeout_ms) == WAIT_TIMEOUT ) {
@@ -1472,7 +1476,7 @@ namespace das {
         atomic<bool> timedOut{false};
         atomic<bool> processDone{false};
         thread watchdog([pid, timeout_sec, &timedOut, &processDone]() {
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(timeout_sec * 1000.0f));
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs(timeout_sec));
             while ( std::chrono::steady_clock::now() < deadline ) {
                 if ( processDone.load() ) return;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1863,7 +1867,7 @@ namespace das {
         atomic<bool> timedOut{false};
         thread watchdog;
         if ( timeout_sec > 0.0f ) {
-            DWORD timeout_ms = (DWORD)(timeout_sec * 1000.0f);
+            DWORD timeout_ms = timeoutMs(timeout_sec);
             watchdog = thread([hProcess, hJob, timeout_ms, &timedOut]() {
                 if ( WaitForSingleObject(hProcess, timeout_ms) == WAIT_TIMEOUT ) {
                     timedOut = true;
@@ -1942,7 +1946,7 @@ namespace das {
         if ( timeout_sec > 0.0f ) {
             setpgid(pid, pid);
             watchdog = thread([pid, timeout_sec, &timedOut, &processDone]() {
-                auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(timeout_sec * 1000.0f));
+                auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs(timeout_sec));
                 while ( std::chrono::steady_clock::now() < deadline ) {
                     if ( processDone.load() ) return;
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -2379,13 +2383,13 @@ namespace das {
         if ( !p ) { context->throw_error_at(at, "process_wait on null process"); return DAS_PROCESS_RUNNING; }
         if ( p->reaped ) return p->exitCode;
 #ifdef _WIN32
-        DWORD ms = timeout_sec <= 0.0f ? INFINITE : (DWORD)(timeout_sec * 1000.0f);
+        DWORD ms = timeout_sec <= 0.0f ? INFINITE : timeoutMs(timeout_sec);
         if ( WaitForSingleObject(p->hProcess, ms) == WAIT_TIMEOUT ) return DAS_PROCESS_RUNNING;
         DWORD code = 0; GetExitCodeProcess(p->hProcess, &code);
         p->reaped = true; p->exitCode = (int)code; return p->exitCode;
 #else
         auto deadline = std::chrono::steady_clock::now()
-            + std::chrono::milliseconds((int)(timeout_sec * 1000.0f));
+            + std::chrono::milliseconds(timeoutMs(timeout_sec));
         for ( ;; ) {
             int status = 0;
             pid_t r = waitpid(p->pid, &status, WNOHANG);
