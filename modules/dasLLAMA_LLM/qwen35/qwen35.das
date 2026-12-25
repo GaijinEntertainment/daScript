@@ -22,7 +22,7 @@ class Qwen35Family : LlmFamily {
             return refuses_qwen35_metal(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
-            return refuses_qwen35_cuda(path) if (how.home == "cuda")
+            return refuses_qwen35_cuda(path, how) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             return refuses_qwen35_vulkan(path, how) if (how.home == "vulkan")
@@ -36,7 +36,7 @@ class Qwen35Family : LlmFamily {
             return qwen35_metal_image(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
-            return qwen35_cuda_image(path) if (how.home == "cuda")
+            return qwen35_cuda_image(path, how) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             return qwen35_vulkan_image(path, how) if (how.home == "vulkan")
@@ -50,7 +50,7 @@ class Qwen35Family : LlmFamily {
             return qwen35_metal_image_ready(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
-            return qwen35_cuda_image_ready(path) if (how.home == "cuda")
+            return qwen35_cuda_image_ready(path, how) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             return qwen35_vulkan_image_ready(path, how) if (how.home == "vulkan")
@@ -66,7 +66,7 @@ class Qwen35Family : LlmFamily {
             return bake_qwen35_metal(path, how) if (how.home == "metal")
         }
         static_if (typeinfo builtin_module_exists(cuda)) {
-            return bake_qwen35_cuda(path) if (how.home == "cuda")
+            return bake_qwen35_cuda(path, how) if (how.home == "cuda")
         }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             return bake_qwen35_vulkan(path, how) if (how.home == "vulkan")
@@ -110,8 +110,7 @@ def private refuse_settings(how : LlmSettings) : string {
     var inscope served <- homes()
     return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
     return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
-    let drafts = how.home == "metal" || how.home == "vulkan"
-    return !drafts && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on metal and vulkan, not on {how.home}" : ""
+    return how.home == "cpu" && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on a GPU, not on {how.home}" : ""
 }
 
 [init]

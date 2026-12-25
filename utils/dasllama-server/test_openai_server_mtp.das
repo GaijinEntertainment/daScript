@@ -215,14 +215,14 @@ def test_mtp_default_on_cpu(t : T?) {
     }
 }
 
-[test(description = "a model family with a drafting head drafts for a lone chat of a four-stream slot on Metal or a Vulkan device with nothing asked, not with mtp off, and a start with mtp on is refused for a file with no head", timeout = 1200)]
+[test(description = "a model family with a drafting head drafts for a lone chat of a four-stream slot on Metal, CUDA or a Vulkan device with nothing asked, not with mtp off, and a start with mtp on is refused for a file with no head", timeout = 1200)]
 def test_mtp_family(t : T?) {
     if (model_missing(t, MTP_PATH) || model_missing(t, HEADLESS_PATH)) {
         return
     }
-    let gpu = metal_device_available() ? "metal" : kernel_backend_available("vulkan") ? "vulkan" : ""
+    let gpu = metal_device_available() ? "metal" : kernel_backend_available("cuda") ? "cuda" : kernel_backend_available("vulkan") ? "vulkan" : ""
     if (empty(gpu)) {
-        t |> skip("no Metal and no Vulkan device on this box")
+        t |> skip("no Metal, CUDA or Vulkan device on this box")
         return
     }
     let entry = "path = \"{MTP_PATH}\"\nfamily = \"qwen35\"\nstreams = 4\nctx = 4096\n"
