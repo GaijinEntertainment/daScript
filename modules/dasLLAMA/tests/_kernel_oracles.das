@@ -14,7 +14,7 @@ require math
 require dasllama/dasllama_math   // rope_scaled_tab, rope_scaled_neox_tab, rope_scaled_neox_tab_part, l2_norm_rows
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_kernels_discrete   // ngram_hash_words: the n-gram cells' hash-constant plane as the engine lays it
-require dasllama/dasllama_arch_qwen35   // dn_delta_head: the sequential delta rule the scan and step oracles walk
+require dasllama/dasllama_cpu_deltanet   // dn_delta_head: the sequential delta rule the scan and step oracles walk
 require daslib/shader_lingua_franca
 require daslib/f16_cvt   // f32_to_f16: the depthwise taps' halfwords
 require dasllama/dasllama_plane   // PlaneF / PlaneU16: the CPU depthwise loops' planes

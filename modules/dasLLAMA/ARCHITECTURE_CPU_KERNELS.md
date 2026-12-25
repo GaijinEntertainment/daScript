@@ -239,9 +239,10 @@ The split-module JIT inlines within one partition only, so a leaf a hot loop cal
 The Gated-DeltaNet recurrence is written once per token, in three pieces: the prelude (the beta and g
 transforms, the causal conv against the session's history, SiLU, the q/k L2-norm and the q
 pre-scale), the per-(token, v-head) delta rule against that session's state, and the z-gated
-out-norm epilogue. One token of a decode step, one position of a prefill and one row of a
-B-session batched step all walk those same three pieces, so no caller can round apart from
-another; what differs is only the lane split over (token, head) and the projections around them.
+out-norm epilogue. One token of a decode step and one row of a B-session batched step walk those
+same three pieces (`dn_step`), so neither can round apart from the other. A prompt's window does
+only under `DnPrefillMode.recurrent`; the default, chunked, takes the state on a chunk of rows at
+a time (`dn_scan_window`) and rounds its own way.
 
 ### A row-major kernel walks a row's blocks one after another {#row-major-walk}
 

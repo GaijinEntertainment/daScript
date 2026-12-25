@@ -7,10 +7,10 @@ module dasllama_arch_qwen35 shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_common
 require dasllama/dasllama_blocks   // the gated-attention path shares the std attention + FFN block helpers
+require dasllama/dasllama_cpu_deltanet   // dn_step, dn_scan_window: the deltanet's kernels
 require dasllama/dasllama_batch   // attention_batch_decode + BatchWorkspace: the hybrid's batched decode layer rides the std batched attention on its attention layers
 require dasllama/dasllama_math
-require dasllama/dasllama_gpu_math
-require dasllama/dasllama_par    // maybe_parallel_for: the prefill kernels thread over rows
+require dasllama/dasllama_par    // maybe_parallel_for: the gated attention threads over heads
 require math
 require dasllama/dasllama_convert   // quantize_q8_0_into: the Q8_0 activation image the deltanet GEMVs consume
 require dasllama/dasllama_kv_codec  // fwht_signs_row/fwht_unsign_row: the gated-attention Hadamard rotation
@@ -61,139 +61,22 @@ def register_arch_qwen35() {
 // Alternates Gated-DeltaNet linear-attention layers (no KV, O(1) f32 state) with full-attention
 // layers whose 2x-wide Q carries a sigmoid output gate.
 
-// Causal depthwise conv1d, one token step: per channel, dot the (taps = d_conv-1)-deep history
-// plus the current input against that channel's taps (oldest tap first), then shift the history.
-// Float accumulation in fixed tap order - the order keeps it bit-exact against the reference.
-def private dn_conv_step(var outp : float?; var st : float?; inp : float const?; w : float const?; channels, taps : int64) {
-    unsafe {
-        for (ch in range64(channels)) {
-            let sb = ch * taps
-            let wb = ch * (taps + 1l)
-            var acc = 0.0
-            for (k in range64(taps)) {
-                acc += st[sb + k] * w[wb + k]
-            }
-            let cur = inp[ch]
-            acc += cur * w[wb + taps]
-            for (k in range64(taps - 1l)) {
-                st[sb + k] = st[sb + k + 1l]
-            }
-            st[sb + taps - 1l] = cur
-            outp[ch] = acc
-        }
-    }
-}
+def private dn_shape(c : Config) : DnShape =>
+    DnShape(key_heads = c.ssm_n_group, heads = c.ssm_dt_rank, ds = c.ssm_d_state, back = c.ssm_d_conv - 1l, eps = c.norm_eps, sigmoid_z = c.dn_z_sigmoid)
 
-// One delta-rule step for one v-head, autoregressive form: S decays by
-// exp(g); sk = kᵀS; d = (v - sk)·β; S += k⊗d; o = qᵀS (q pre-scaled by 1/sqrt(d_state)).
-// Row-by-row accumulation over k - the fixed order keeps it bit-exact against the reference.
-def dn_delta_head(var st : float?; q, k, v : float const?; var o : float?; var skd : float?; g, beta : float; ds : int64) {
-    unsafe {
-        let decay = exp(g)
-        for (j in range64(ds)) {
-            skd[j] = 0.0
-        }
-        for (i in range64(ds)) {
-            var row = st + i * ds
-            let ki = k[i]
-            for (j in range64(ds)) {
-                let sv = row[j] * decay
-                row[j] = sv
-                skd[j] += ki * sv
-            }
-        }
-        for (j in range64(ds)) {
-            skd[j] = (v[j] - skd[j]) * beta
-            o[j] = 0.0
-        }
-        for (i in range64(ds)) {
-            var row = st + i * ds
-            let ki = k[i]
-            let qi = q[i]
-            for (j in range64(ds)) {
-                let sv = row[j] + ki * skd[j]
-                row[j] = sv
-                o[j] += qi * sv
-            }
-        }
-    }
-}
-
-//! β = σ(raw); g = ssm_a ⊙ softplus(raw + dt_bias), where ssm_a on disk is −exp(A_log) precomputed; q leaves pre-scaled by 1/sqrt(ds).
-def private dn_token_prelude(t : Model; var s : Session; l : int64; qkv : float const?; var beta : float?; var g : float?) {
+def private dn_weights(t : Model; l : int64) : DnWeights {
     let c = t.config
-    let cd = dn_conv_dim(c)
-    let kd = dn_key_dim(c)
-    let nvh = c.ssm_dt_rank
-    let nkh = c.ssm_n_group
-    let ds = c.ssm_d_state
-    let taps = c.ssm_d_conv - 1l
     unsafe {
-        for (h in range64(nvh)) {
-            beta[h] = sigmoid_f32(beta[h])
-            g[h] = t.fblob[t.dn_a_off + l * nvh + h] * softplus(g[h] + t.fblob[t.dn_dt_off + l * nvh + h])
-        }
-        var cop = addr(s.dn_conv_out[0])
-        dn_conv_step(cop, addr(s.dn_conv_state[s.dn_conv_prefix[l]]), qkv,
-            addr < float const? >(t.fblob[t.dn_conv_off + l * c.ssm_d_conv * cd]), cd, taps)
-        silu(cop, cd)
-        l2_norm_rows(cop, nkh, ds, c.norm_eps)
-        l2_norm_rows(cop + kd, nkh, ds, c.norm_eps)
-        scale_inplace(cop, 1.0 / sqrt(float(ds)), kd)
+        return DnWeights(conv = addr<float const?>(t.fblob[t.dn_conv_off + l * c.ssm_d_conv * dn_conv_dim(c)]),
+            a = addr<float const?>(t.fblob[t.dn_a_off + l * c.ssm_dt_rank]), dt = addr<float const?>(t.fblob[t.dn_dt_off + l * c.ssm_dt_rank]),
+            norm = addr<float const?>(t.fblob[t.dn_norm_off + l * c.ssm_d_state]))
     }
 }
 
-//! One v-head's delta rule; k-heads repeat cyclically onto v-heads (h % nkh), and heads are independent - callers lane over (token, head).
-def private dn_token_head(c : Config; var s : Session; l, h : int64; var o : float?; g, beta : float) {
-    let kd = dn_key_dim(c)
-    let ds = c.ssm_d_state
-    let kh = h % c.ssm_n_group
+def private dn_row(var s : Session; l : int64) : DnRow {
     unsafe {
-        let cop = addr < float const? >(s.dn_conv_out[0])
-        dn_delta_head(addr(s.dn_state[s.dn_state_prefix[l]]) + h * ds * ds, cop + kh * ds, cop + kd + kh * ds,
-            cop + 2l * kd + h * ds, o + h * ds, addr(s.dn_sk[0]) + h * ds, g, beta, ds)
+        return DnRow(hist = addr(s.dn_conv_state[s.dn_conv_prefix[l]]), state = addr(s.dn_state[s.dn_state_prefix[l]]), conv = addr(s.dn_conv_out[0]), sk = addr(s.dn_sk[0]))
     }
-}
-
-//! the gated out-norm: rmsnorm per v-head, then the z gate - silu(z) (qwen35) or σ(z) (qwen4exp, config.dn_z_sigmoid)
-def private dn_token_epilogue(t : Model; l : int64; var z : float?; var o : float?) {
-    let c = t.config
-    let ds = c.ssm_d_state
-    unsafe {
-        let wnorm = addr < float const? >(t.fblob[t.dn_norm_off + l * ds])
-        for (h in range64(c.ssm_dt_rank)) {
-            rmsnorm(o + h * ds, reinterpret<float const?>(o + h * ds), wnorm, ds, c.norm_eps)
-        }
-        if (c.dn_z_sigmoid) {
-            sigmoid_gate(o, reinterpret<float const?>(z), c.ssm_d_inner)
-        } else {
-            silu(z, c.ssm_d_inner)
-            mul_inplace(o, reinterpret<float const?>(z), c.ssm_d_inner)
-        }
-    }
-}
-
-//! `qkv` is one token's FUSED [q;k;v] row - the conv step runs over all three regions at once.
-[arch(at="../ARCHITECTURE_CPU_KERNELS.md#dn-token-core-shared")]
-def private dn_token_core(t : Model; var s : Session; l : int64; qkv : float const?; var z : float?; var beta : float?; var g : float?; var o : float?) {
-    let c = t.config
-    let nvh = c.ssm_dt_rank
-    let ds = c.ssm_d_state
-    dn_token_prelude(t, s, l, qkv, beta, g)
-    unsafe {
-        let cp = addr(c)
-        var sp = addr(s)
-        let dn_lanes = min(int(nvh), lanes_for_work(2l * nvh * ds * ds, g_gemv_lane_cap))
-        maybe_parallel_for(0, int(nvh), dn_lanes) $(rb, re) {
-            unsafe {
-                for (hh in range(rb, re)) {
-                    let h = int64(hh)
-                    dn_token_head(*cp, *sp, l, h, o, g[h], beta[h])
-                }
-            }
-        }
-    }
-    dn_token_epilogue(t, l, z, o)
 }
 
 //! the recurrent block's beta/alpha projections of `npos` rows: f32 rows on disk run fp32, a quantized
@@ -238,52 +121,18 @@ def private dn_out_proj(t : Model; var s : Session; l, npos : int64; wo_bucket, 
 }
 
 def private deltanet_batch(t : Model; var ws : BatchWorkspace; var sessions : array<Session?>; l, nrows : int64) {
-    let c = t.config
-    let cd = dn_conv_dim(c)
-    let di = c.ssm_d_inner
-    let nvh = c.ssm_dt_rank
-    let ds = c.ssm_d_state
     for (i in range64(nrows)) {
         dn_flush_layer(*sessions[i], l)   // device state may be dirty from earlier GPU steps (route flip)
     }
     dn_in_proj(t, ws.scr, l, nrows, "norm", "mm_qkv")
     let ts_attn = prof_ticks()
+    ws.dn_rows |> resize(nrows)
+    for (i in range64(nrows)) {
+        ws.dn_rows[i] = dn_row(*sessions[i], l)
+    }
     unsafe {
-        let tp = addr(t)
-        let cp = addr(c)
-        var sessp = addr(sessions[0])
-        let qkvp = addr < float const? >(ws.scr.dn_qkv_b[0])
-        var zp = addr(ws.scr.dn_z_b[0])
-        var bp = addr(ws.scr.dn_beta_b[0])
-        var gp = addr(ws.scr.dn_g_b[0])
-        var op = addr(ws.scr.dn_o_b[0])
-        let row_lanes = min(int(nrows), get_dispatch_lanes())
-        maybe_parallel_for(0, int(nrows), row_lanes) $(rb, re) {
-            unsafe {
-                for (ii in range(rb, re)) {
-                    let i = int64(ii)
-                    dn_token_prelude(*tp, *sessp[i], l, qkvp + i * cd, bp + i * nvh, gp + i * nvh)
-                }
-            }
-        }
-        let dn_lanes = min(int(nrows * nvh), lanes_for_work(2l * nrows * nvh * ds * ds, g_gemv_lane_cap))
-        maybe_parallel_for(0, int(nrows * nvh), dn_lanes) $(rb, re) {
-            unsafe {
-                for (idx in range(rb, re)) {
-                    let i = int64(idx) / nvh
-                    let h = int64(idx) % nvh
-                    dn_token_head(*cp, *sessp[i], l, h, op + i * di, gp[i * nvh + h], bp[i * nvh + h])
-                }
-            }
-        }
-        maybe_parallel_for(0, int(nrows), row_lanes) $(rb, re) {
-            unsafe {
-                for (ii in range(rb, re)) {
-                    let i = int64(ii)
-                    dn_token_epilogue(*tp, l, zp + i * di, op + i * di)
-                }
-            }
-        }
+        dn_step(dn_shape(t.config), dn_weights(t, l), addr(ws.dn_rows[0]), nrows, addr<float const?>(ws.scr.dn_qkv_b[0]),
+            addr(ws.scr.dn_z_b[0]), addr(ws.scr.dn_beta_b[0]), addr(ws.scr.dn_g_b[0]), addr(ws.scr.dn_o_b[0]))
     }
     prof_add("attn", ts_attn)
     dn_out_proj(t, ws.scr, l, nrows, "mm_wo", "act_resid")
@@ -339,7 +188,8 @@ def private deltanet_decode(t : Model; var s : Session; l : int64) {
     prof_add("mm_qkv", ts_qkv)
     let ts_attn = prof_ticks()
     unsafe {
-        dn_token_core(t, s, l, addr < float const? >(s.dn_qkv[0]), addr(s.dn_z[0]),
+        var row = dn_row(s, l)
+        dn_step(dn_shape(c), dn_weights(t, l), addr(row), 1l, addr < float const? >(s.dn_qkv[0]), addr(s.dn_z[0]),
             addr(s.dn_beta[0]), addr(s.dn_g[0]), addr(s.dn_o[0]))
     }
     prof_add("attn", ts_attn)
@@ -531,295 +381,34 @@ def attention_qwen35_decode(t : Model; var s : Session; l : int64; pos : int64) 
 
 // ===== qwen35 hybrid blocks: Gated DeltaNet (chunked) + gated attention — PREFILL =====
 def private dn_conv_batch(t : Model; var s : Session; l : int64; npos : int64) {
-    let c = t.config
-    let cd = dn_conv_dim(c)
-    let kd = dn_key_dim(c)
-    let nkh = c.ssm_n_group
-    let ds = c.ssm_d_state
-    let dconv = c.ssm_d_conv
-    let taps = dconv - 1l
-    let qscale = 1.0 / sqrt(float(ds))
-    unsafe {
-        let wsrc = addr < float const? >(t.fblob[t.dn_conv_off + l * dconv * cd])
-        var wtp = addr(s.dn_wtap[0])
-        for (ch in range64(cd)) {
-            for (k in range64(dconv)) {
-                wtp[k * cd + ch] = wsrc[ch * dconv + k]
-            }
-        }
-    }
-    var inp0, wtap0, hist0 : float const?
-    var outp0 : float?
-    unsafe {
-        inp0 = addr < float const? >(s.dn_qkv_b[0])
-        wtap0 = addr < float const? >(s.dn_wtap[0])
-        hist0 = addr < float const? >(s.dn_conv_state[s.dn_conv_prefix[l]])
-        outp0 = addr(s.dn_conv_b[0])
-    }
-    maybe_parallel_for(npos * cd >= g_act_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
-        unsafe {
-            for (pp in range(rb, re)) {
-                let p = int64(pp)
-                var orow = outp0 + p * cd
-                if (p >= taps) {   // all taps in-batch: dconv row fmas over float4 channel blocks
-                    let irow = inp0 + (p - taps) * cd
-                    var ch = 0l
-                    while (ch < cd) {
-                        var acc = float4(0.0, 0.0, 0.0, 0.0)
-                        for (k in range64(dconv)) {
-                            acc += *addr < float4 const? >(irow[k * cd + ch]) * *addr < float4 const? >(wtap0[k * cd + ch])
-                        }
-                        *addr < float4? >(orow[ch]) = acc
-                        ch += 4l
-                    }
-                } else {           // window straddles the batch start: missing taps from history
-                    for (ch in range64(cd)) {
-                        var acc = 0.0
-                        for (k in range64(dconv)) {
-                            let sp = p - taps + k
-                            acc += (sp >= 0l ? inp0[sp * cd + ch] : hist0[ch * taps + p + k]) * wtap0[k * cd + ch]
-                        }
-                        orow[ch] = acc
-                    }
-                }
-                silu(orow, cd)
-                l2_norm_rows(orow, nkh, ds, c.norm_eps)
-                l2_norm_rows(orow + kd, nkh, ds, c.norm_eps)
-                scale_inplace(orow, qscale, kd)
-            }
-        }
-    }
+    let d = dn_shape(t.config)
+    let cd = dn_width(d)
     let start_pos = s.dn_pos - npos
-    for (cap in s.dn_captures) {   //! before the advance overwrites `hist0`
-        dn_conv_hist_at(unsafe(addr(cap.conv[s.dn_conv_prefix[l]])), inp0, hist0, cap.pos - start_pos, cd, taps)
-    }
-    dn_conv_hist_at(unsafe(addr(s.dn_conv_state[s.dn_conv_prefix[l]])), inp0, hist0, npos, cd, taps)
-}
-
-//! the conv history (channel-major) after the window's first `r` input rows into `dst`: the taps rows before row `r`, `hist0`
-//! under the ones before the window; `dst` may be `hist0` itself, since ascending `k` reads a tap at or past the one it writes
-def private dn_conv_hist_at(var dst : float?; inp0, hist0 : float const?; r, cd, taps : int64) {
-    for (k in range64(taps)) {
-        let sp = r - taps + k
-        unsafe {
-            if (sp >= 0l) {
-                for (ch in range64(cd)) {
-                    dst[ch * taps + k] = inp0[sp * cd + ch]
-                }
-            } else {
-                for (ch in range64(cd)) {
-                    dst[ch * taps + k] = hist0[ch * taps + r + k]
-                }
-            }
-        }
-    }
-}
-
-// One v-head's chunked delta rule over the whole prefill window (NOT bit-identical to the
-// recurrent form — chunk FP reassociation).
-// Solves (I + A) d = V_beta - (K_beta ⊙ e^{gcum}) S per chunk; state S advances once per chunk.
-def private dn_chunked_head(conv : float const?; qoff, koff, voff, cd : int64; // nolint:STYLE037,STYLE038 — the chunked DeltaNet head is one barrier-coupled recurrence; splitting it would spill the chunk state
-                            bp, gp : float const?; bg_stride : int64;
-                            zp : float const?; var op : float?; o_stride : int64;
-                            var stp : float?; var ws : float?; wnorm : float const?;
-                            aa, dtb, eps : float; vec, zsig : bool; npos, ds : int64;
-                            cap_rows : array<int64>; cap_state_addr : array<uint64>; hoff : int64) {
-    let CS = DN_CHUNK
     unsafe {
-        var qc = ws                         // CS x ds: q rows, scaled to q ⊙ e^{gcum} after the KQ GEMM
-        var kcT = ws + CS * ds              // ds x cl: raw k, transposed (the B side of A/KQ GEMMs)
-        var kb = ws + 2l * CS * ds          // CS x ds: k ⊙ beta, scaled to -(k_beta ⊙ e^{gcum}) after A
-        var vb = ws + 3l * CS * ds          // CS x ds: v ⊙ beta
-        var w = ws + 4l * CS * ds           // CS x ds: -T @ (k_beta ⊙ e^{gcum})
-        var vnew = ws + 5l * CS * ds        // CS x ds: the in-chunk delta vectors d
-        var och = ws + 6l * CS * ds         // CS x ds: this chunk's outputs
-        var kgT = ws + 7l * CS * ds         // ds x cl: (k ⊙ e^{g_last - gcum})^T for the state update
-        var tm = ws + 8l * CS * ds          // cl x cl: A, solved in place into T (unit diag)
-        var kq = ws + 8l * CS * ds + CS * CS   // cl x cl: Q K^T ⊙ decay (diagonal kept)
-        var gcum = ws + 8l * CS * ds + 2l * CS * CS   // CS: in-chunk cumsum of log-decay
-        var egc = gcum + CS                 // CS: e^{gcum}
-        var kgc = gcum + 2l * CS            // CS: e^{g_last - gcum}
-        var c0 = 0l
-        while (c0 < npos) {
-            var cl = min(CS, npos - c0)
-            for (ci in range64(long_length(cap_rows))) {   // nolint:PERF018 - indexed, never for-in: every worker walks this shared list, and for-in locks it
-                let cr = cap_rows[ci]
-                if (cr > c0 && cr - c0 < cl) {
-                    cl = cr - c0
-                }
-            }
-            // gather + per-token transforms (beta/g raw -> beta = sigmoid, g = a·softplus(raw+dt))
-            var gacc = 0.0
-            for (i in range64(cl)) {
-                let crow = conv + (c0 + i) * cd
-                let bv = sigmoid_f32(bp[(c0 + i) * bg_stride])
-                gacc += aa * softplus(gp[(c0 + i) * bg_stride] + dtb)
-                gcum[i] = gacc
-                egc[i] = exp(gacc)
-                for (j in range64(ds)) {
-                    let kv = crow[koff + j]
-                    qc[i * ds + j] = crow[qoff + j]
-                    kcT[j * cl + i] = kv
-                    kb[i * ds + j] = kv * bv
-                    vb[i * ds + j] = crow[voff + j] * bv
-                }
-            }
-            // A = (k_beta k^T) ⊙ decay, strictly lower, negated for the in-place solve; KQ keeps its diagonal
-            for (i in range64(cl * cl)) {
-                tm[i] = 0.0
-                kq[i] = 0.0
-            }
-            gemm_f32(tm, kb, kcT, cl, ds, cl)
-            gemm_f32(kq, qc, kcT, cl, ds, cl)
-            for (i in range64(cl)) {
-                let gi = gcum[i]
-                var j = 0l
-                if (vec) {   // exp4 over the strictly-lower row (args <= 0; clamp = flash-fold convention)
-                    let gi4 = float4(gi, gi, gi, gi)
-                    while (j + 4l <= i) {
-                        let d = exp4(max(gi4 - float4(gcum[j], gcum[j + 1l], gcum[j + 2l], gcum[j + 3l]), EXP4_LO))
-                        tm[i * cl + j] = -tm[i * cl + j] * d.x
-                        tm[i * cl + j + 1l] = -tm[i * cl + j + 1l] * d.y
-                        tm[i * cl + j + 2l] = -tm[i * cl + j + 2l] * d.z
-                        tm[i * cl + j + 3l] = -tm[i * cl + j + 3l] * d.w
-                        kq[i * cl + j] *= d.x
-                        kq[i * cl + j + 1l] *= d.y
-                        kq[i * cl + j + 2l] *= d.z
-                        kq[i * cl + j + 3l] *= d.w
-                        j += 4l
-                    }
-                }
-                while (j < i) {
-                    let d = exp(gi - gcum[j])
-                    tm[i * cl + j] = -tm[i * cl + j] * d
-                    kq[i * cl + j] *= d
-                    j++
-                }
-                tm[i * cl + i] = 0.0
-                for (ju in range64(i + 1l, cl)) {   // upper: tm zeroed, kq zeroed (diagonal kept)
-                    tm[i * cl + ju] = 0.0
-                    kq[i * cl + ju] = 0.0
-                }
-            }
-            // forward substitution in place: T[i][j] = -A[i][j] - sum_t A[i][t] T[t][j]
-            for (i in range64(cl)) {
-                for (tt in range64(i)) {
-                    let coef = tm[i * cl + tt]
-                    for (j in range64(tt)) {
-                        tm[i * cl + j] += coef * tm[tt * cl + j]
-                    }
-                }
-                tm[i * cl + i] = 1.0
-            }
-            // d = T v_beta - (T (k_beta ⊙ e^{gcum})) S — kb scaled in place, minus folded into w
-            for (i in range64(cl)) {
-                scale_inplace(kb + i * ds, -egc[i], ds)
-            }
-            for (i in range64(cl * ds)) {
-                w[i] = 0.0
-                vnew[i] = 0.0
-            }
-            gemm_f32(w, tm, kb, cl, cl, ds)
-            gemm_f32(vnew, tm, vb, cl, cl, ds)
-            gemm_f32(vnew, w, stp, cl, ds, ds)
-            // o = (q ⊙ e^{gcum}) S + KQ d (qc scaled in place after its raw-q GEMM above)
-            for (i in range64(cl)) {
-                scale_inplace(qc + i * ds, egc[i], ds)
-            }
-            for (i in range64(cl * ds)) {
-                och[i] = 0.0
-            }
-            gemm_f32(och, qc, stp, cl, ds, ds)
-            gemm_f32(och, kq, vnew, cl, cl, ds)
-            // gated out-norm into batched output rows; z-gate exp4 (largest exp population of the whole prefill)
-            for (i in range64(cl)) {
-                rmsnorm(och + i * ds, reinterpret<float const?>(och + i * ds), wnorm, ds, eps)
-                var orow = op + (c0 + i) * o_stride
-                let zrow = zp + (c0 + i) * o_stride
-                if (zsig) {   // qwen4exp: σ(z) gates the normed output
-                    for (j in range64(ds)) {
-                        orow[j] = sig_gate(och[i * ds + j], zrow[j])
-                    }
-                } elif (vec) {
-                    silu_mul4(orow, och + i * ds, zrow, ds)
-                } else {
-                    for (j in range64(ds)) {
-                        orow[j] = och[i * ds + j] * silu_f32(zrow[j])
-                    }
-                }
-            }
-            // state advance, once per chunk: S = e^{g_last} S + (k ⊙ e^{g_last - gcum})^T d
-            let glast = gcum[cl - 1l]
-            scale_inplace(stp, exp(glast), ds * ds)
-            for (i in range64(cl)) {
-                kgc[i] = exp(glast - gcum[i])
-            }
-            for (j in range64(ds)) {
-                var kr = kgT + j * cl
-                let ks = kcT + j * cl
-                for (i in range64(cl)) {
-                    kr[i] = ks[i] * kgc[i]
-                }
-            }
-            gemm_f32(stp, kgT, vnew, ds, cl, ds)
-            c0 += cl
-            for (ci in range64(long_length(cap_rows))) {   // nolint:PERF029 - indexed, never for-in: the workers share both lists, and for-in locks them
-                let cr = cap_rows[ci]
-                if (cr == c0) {
-                    copy_floats(reinterpret<float?>(cap_state_addr[ci]) + hoff, reinterpret<float const?>(stp), ds * ds)
-                }
-            }
+        let inp0 = addr < float const? >(s.dn_qkv_b[0])
+        var hist = addr(s.dn_conv_state[s.dn_conv_prefix[l]])
+        let hist0 = reinterpret<float const?>(hist)
+        dn_conv_window(d, dn_weights(t, l), inp0, hist0, npos, addr(s.dn_wtap[0]), addr(s.dn_conv_b[0]), npos * cd >= g_act_par_threshold)
+        for (cap in s.dn_captures) {   // before the advance overwrites `hist0`
+            dn_conv_hist_at(addr(cap.conv[s.dn_conv_prefix[l]]), inp0, hist0, cap.pos - start_pos, cd, d.back)
         }
+        dn_conv_hist_at(hist, inp0, hist0, npos, cd, d.back)
     }
 }
 
-// The chunked deltanet prefill core: batched conv rows, then the per-v-head chunk pass threaded
-// over heads (each head's state chain is independent; per-head slabs in dn_cws).
 def private deltanet_prefill_chunked(t : Model; var s : Session; l : int64; npos : int64) {
-    let c = t.config
-    let cd = dn_conv_dim(c)
-    let kd = dn_key_dim(c)
-    let di = c.ssm_d_inner
-    let nvh = c.ssm_dt_rank
-    let nkh = c.ssm_n_group
-    let ds = c.ssm_d_state
     let ts_conv = prof_ticks()
     dn_conv_batch(t, s, l, npos)
     prof_add("dn_conv", ts_conv)
-    var conv0, bp0, gp0, zp0 : float const?
-    var op0, st0, ws0 : float?
-    var wnorm0, ab0, dtb0 : float const?
-    unsafe {
-        conv0 = addr < float const? >(s.dn_conv_b[0])
-        bp0 = addr < float const? >(s.dn_beta_b[0])
-        gp0 = addr < float const? >(s.dn_g_b[0])
-        zp0 = addr < float const? >(s.dn_z_b[0])
-        op0 = addr(s.dn_o_b[0])
-        st0 = addr(s.dn_state[s.dn_state_prefix[l]])
-        ws0 = addr(s.dn_cws[0])
-        wnorm0 = addr < float const? >(t.fblob[t.dn_norm_off + l * ds])
-        ab0 = addr < float const? >(t.fblob[t.dn_a_off + l * nvh])
-        dtb0 = addr < float const? >(t.fblob[t.dn_dt_off + l * nvh])
-    }
-    let wssz = dn_cws_head_size(c)
-    let vec = g_act_vec   // read on the caller, captured — fork workers must not read globals
-    let zsig = c.dn_z_sigmoid
     dn_capture_rows(s, l, npos)
-    let cap_rows = unsafe(addr(s.dn_cap_rows))   //! the lambda takes the two lists by pointer: the session itself is not captured
-    let cap_state_addr = unsafe(addr(s.dn_cap_state_addr))
+    let ncap = long_length(s.dn_cap_rows)
     let ts_scan = prof_ticks()
-    maybe_parallel_for(0, int(nvh), min(int(nvh), get_dispatch_lanes())) $(rb, re) {
-        unsafe {
-            for (hh in range(rb, re)) {
-                let h = int64(hh)
-                let kh = h % nkh   // k-heads repeat cyclically onto v-heads (h % nkh)
-                dn_chunked_head(conv0, kh * ds, kd + kh * ds, 2l * kd + h * ds, cd,
-                    bp0 + h, gp0 + h, nvh, zp0 + h * ds, op0 + h * ds, di,
-                    st0 + h * ds * ds, ws0 + h * wssz, wnorm0,
-                    ab0[h], dtb0[h], c.norm_eps, vec, zsig, npos, ds,
-                    *cap_rows, *cap_state_addr, h * ds * ds)
-            }
-        }
+    unsafe {
+        let caps = DnCaptures(n = ncap, rows = ncap > 0l ? addr<int64 const?>(s.dn_cap_rows[0]) : null,
+            states = ncap > 0l ? addr<uint64 const?>(s.dn_cap_state_addr[0]) : null)
+        dn_scan_window(dn_shape(t.config), dn_weights(t, l), addr(s.dn_state[s.dn_state_prefix[l]]), addr<float const?>(s.dn_conv_b[0]),
+            addr<float const?>(s.dn_z_b[0]), addr<float const?>(s.dn_beta_b[0]), addr<float const?>(s.dn_g_b[0]), npos,
+            addr(s.dn_cws[0]), addr(s.dn_o_b[0]), g_act_vec, caps)
     }
     prof_add("dn_scan", ts_scan)
 }
@@ -865,8 +454,11 @@ def private deltanet_prefill(t : Model; var s : Session; l : int64; npos : int64
             var gp = addr(s.dn_g_b[0])
             var op = addr(s.dn_o_b[0])
             let start_pos = s.dn_pos - npos
+            let shape = dn_shape(c)
+            let weights = dn_weights(t, l)
+            var row = dn_row(s, l)
             for (p in range64(npos)) {
-                dn_token_core(t, s, l, qkvp + p * cd, zp + p * di, bp + p * nvh, gp + p * nvh, op + p * di)
+                dn_step(shape, weights, addr(row), 1l, qkvp + p * cd, zp + p * di, bp + p * nvh, gp + p * nvh, op + p * di)
                 let ci = dn_capture_at(s, start_pos + p + 1l)
                 if (ci >= 0l) {
                     dn_capture_token(s, c, l, cd, ci)
