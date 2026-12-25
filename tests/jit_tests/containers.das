@@ -605,3 +605,80 @@ def test_const_data_literal(t : T?) {
         t |> equal(3, mixed[2])
     }
 }
+
+struct Bytes3Row {
+    rows : byte3[3][2]
+    tail : int
+}
+
+[jit, never_inline]
+def packed_nested_sum(var bytes : Bytes3Row) : int {
+    var cells : float3[2][2]
+    for (y in range(2)) {
+        for (x in range(2)) {
+            cells[y][x] = float3(float(y * 2 + x), 1.0, 2.0)
+        }
+    }
+    var rows : array<float3[2]>
+    rows |> resize(3)
+    for (y in range(3)) {
+        for (x in range(2)) {
+            rows[y][x] = float3(float(y * 2 + x), 0.0, 0.0)
+        }
+    }
+    for (y in range(3)) {
+        for (x in range(2)) {
+            bytes.rows[y][x] = byte3(y * 2 + x)
+        }
+    }
+    var total = 0
+    for (y in range(2)) {
+        for (x in range(2)) {
+            total += int(cells[y][x].x + cells[y][x].y + cells[y][x].z)
+        }
+    }
+    for (row in rows) {
+        for (cell in row) {
+            total += int(cell.x)
+        }
+    }
+    return total
+}
+
+[jit, never_inline]
+def packed_table_sum(var by_id : table<int; float3>; var by_name : table<string; float3>) : float {
+    for (i in range(20)) {
+        by_id[i] = float3(float(i), 1.0, 2.0)
+        by_name["{i}"] = float3(1.0, float(i), 2.0)
+    }
+    var total = 0.0
+    for (i in range(20)) {
+        let found = by_id?[i] ?? float3(1000.0)
+        total += found.x + found.y + found.z
+        by_name |> get("{i}") $(value) {
+            total += value.x + value.y + value.z
+        }
+    }
+    return total
+}
+
+[test(description = "JIT-compiled tables and nested fixed arrays of three-lane vectors step by the packed element size, so every element reads back and the field after the array keeps its value")]
+def test_packed_vector_stride(t : T?) {
+    t |> run("nested fixed arrays") @(t : T?) {
+        t |> success(!jit_enabled() || is_jit_function(@@packed_nested_sum))
+        var bytes = Bytes3Row(tail = 305419896)
+        t |> equal(packed_nested_sum(bytes), 33)
+        t |> equal(bytes.tail, 305419896)
+        t |> equal(int(bytes.rows[2][1].z), 5)
+    }
+    t |> run("tables") @(t : T?) {
+        t |> success(!jit_enabled() || is_jit_function(@@packed_table_sum))
+        var by_id : table<int; float3>
+        var by_name : table<string; float3>
+        t |> equal(packed_table_sum(by_id, by_name), 500.0)
+        for (i in range(20)) {
+            t |> equal(by_id?[i] ?? float3(), float3(float(i), 1.0, 2.0))
+            t |> equal(by_name?["{i}"] ?? float3(), float3(1.0, float(i), 2.0))
+        }
+    }
+}
