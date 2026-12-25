@@ -910,3 +910,33 @@ def test_make_image_16(t : T?) {
         tt |> success(img.valid(), "16-bit image valid")
     }
 }
+
+[test(description = "an image is saved with the depth its format holds, a float image as bytes and a byte image as HDR")]
+def test_save_converts_the_depth(t : T?) {
+    var err : string
+    let dir = create_temp_directory("stb_depth", err)
+    t |> equal(err, "")
+    let white_png = path_join(dir, "white.png")
+    let white_hdr = path_join(dir, "white.hdr")
+    var white <- make_image(2, 2, 3, 4)
+    white |> with_pixels_f() $(var pixels) {
+        for (value in pixels) {
+            value = 1.0
+        }
+    }
+    t |> success(white.save(white_png)._0)
+    var bytes <- load_image(white_png)
+    t |> equal(length(bytes.bytes), 12)
+    for (value in bytes.bytes) {
+        t |> equal(int(value), 255)
+    }
+    t |> success(bytes.save(white_hdr)._0)
+    var restored : Image
+    t |> success(restored.load_hdr(white_hdr)._0)
+    restored |> with_pixels_f() $(var pixels) {
+        for (value in pixels) {
+            t |> success(value > 0.98 && value < 1.02)
+        }
+    }
+    rmdir_rec(dir, err)
+}
