@@ -169,3 +169,10 @@ def test_bit_scan_of_zero(t : T?) {
     t |> equal(clz(zero64), 64ul)
     t |> equal(ctz(zero64), 64ul)
 }
+
+[test(description = "inv_length_sq and inv_distance_sq of a float2 read two components only")]
+def test_inverse_square_of_a_float2(t : T?) {
+    var q = float4(3.0, 4.0, 5.0, 6.0) // nolint:LINT003
+    t |> success(abs(inv_length_sq((q * q).xy) * 337.0 - 1.0) < 0.01)
+    t |> success(abs(inv_distance_sq((q + q).xy, (q * q).xy) * 73.0 - 1.0) < 0.01)
+}
