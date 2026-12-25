@@ -4,6 +4,8 @@ require UnitTest
 require dastest/testing_boost public
 require daslib/constant_expression
 require _cmres_block_common
+require _constant_expression_first
+require _constant_expression_second
 require _invoke_cmres_global_helper
 
 struct Foo {
@@ -1552,4 +1554,11 @@ def test_return_loop_variable(t : T?) {
     let third = loop_row_with_id(loop_rows(), 3)
     t |> equal(third.id, 3)
     t |> equal(third.name, "row 3")
+}
+
+[test(description = "constant_expression functions with one name in two modules keep their own bodies when called with the same constant")]
+def test_constant_expression_same_name(t : T?) {
+    let x = 3
+    t |> equal(_constant_expression_first::scale(2, x), 6 + FIRST_OFFSET)
+    t |> equal(_constant_expression_second::scale(2, x), 6 + SECOND_OFFSET)
 }
