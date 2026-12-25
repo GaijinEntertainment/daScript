@@ -3881,7 +3881,7 @@ namespace das {
 #endif
         ser << program->thisNamespace << program->thisModuleName;
 
-        ser << program->totalFunctions      << program->totalVariables << program->newLambdaIndex;
+        ser << program->newLambdaIndex;
         ser << program->globalInitStackSize << program->globalStringHeapSize;
         ser << program->flags;
 
