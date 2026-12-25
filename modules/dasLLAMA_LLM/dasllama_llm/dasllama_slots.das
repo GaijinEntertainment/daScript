@@ -338,6 +338,31 @@ def answer(var st : Slot; var ans : DecodeAnswer) {
     }
 }
 
+//! How far a lone stream's next round drafts: on for as long as its last draft stands often enough, by how the drafts did of late
+struct DraftDepth {
+    worth : float               //! a draft that stands less often than this costs a round more than it gives
+    next : int64                //! the tokens the next round drafts
+    hits : float = 0.6          //! how often a draft stands where all before it did
+}
+
+let private LATEST = 0.125      //! what one draft weighs in that
+
+//! `stood` of a round's `n` drafts did, and the next may draft `most`
+def learn(var d : DraftDepth; n, stood, most : int64) {
+    for (_ in range64(stood)) {
+        d.hits += (1.0 - d.hits) * LATEST
+    }
+    if (stood < n) {
+        d.hits -= d.hits * LATEST
+    }
+    d.next = 1l
+    var odds = d.hits * d.hits
+    while (d.next < most && odds > d.worth) {
+        d.next++
+        odds *= d.hits
+    }
+}
+
 //! kept, the rows wait in the free slot for a prompt that opens with them
 def end_stream(var b : SlotBook; id : int64; how : StreamEnd) {
     var st & = unsafe(b.slots[held(b, id)])

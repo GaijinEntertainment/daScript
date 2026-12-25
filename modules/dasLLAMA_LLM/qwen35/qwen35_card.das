@@ -40,7 +40,7 @@ struct Segment {
 //! the pieces a head's keys are walked in by a step, each by a workgroup of its own
 struct KeyPieces {
     count : int64
-    tile : bool                         //!< by the prompt's kernel, on one row over many keys
+    tile : bool                         //!< by the prompt's kernel: one row over many keys, or a round's rows together
 }
 
 //! what tells one shape of step from another: a step of a shape is recorded once
@@ -103,6 +103,9 @@ def rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow, qrow : int64) : GkQ
     GkQknRopeArgs(qd = uint(2l * q_dim(s)), kvd = uint(kv_dim(s)), hs = uint(HEAD), half = uint(s.rope / 2l), neox = 1u, nh = uint(s.heads), qwoff = q_norm, kwoff = k_norm,
         eps = s.eps, qstride = uint(2l * HEAD), rowwg = uint(s.heads + s.kv_heads), kvrow = uint(kvrow), qrow = uint(qrow), cosrow = uint(s.rope))
 
+//! the layers that keep K/V rows, the drafting head's among them where it drafts
+def attentions_of(f : Qwen35File; drafts : int64) : int64 => layers_of(f, false) + (drafts > 0l ? 1l : 0l)
+
 //! what keeps a card's driver from serving a file it can read
 def refuse_qwen35_card(f : Qwen35File; home : string; unit : int64 = 1l) : string {
     if (!empty(f.why)) return f.why
@@ -119,12 +122,16 @@ def refuse_qwen35_card(f : Qwen35File; home : string; unit : int64 = 1l) : strin
     return refuse_dev_planes(f.weights, home, unit)
 }
 
-//! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers
-def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64) : MemPlan {
+//! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. Where
+//! `drafts` tokens are drafted at once the head has rows as an attention does, a place the model's last row, and the rows of a round
+//! a state each
+def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; drafts : int64 = 0l) : MemPlan {
     let s & = unsafe(f.shape)
-    let place = state_bytes(s, f) + history_bytes(s, f)
+    let stands = state_bytes(s, f) + history_bytes(s, f)
+    let place = stands + (drafts > 0l ? uint64(s.dim) * 4ul : 0ul)
+    let rounds = drafts > 0l ? uint64(drafts + 1l) * stands : 0ul
     var plan = plan_memory(
-        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(layers_of(f, false)) * row_bytes(s), stream = place, checkpoint = place, gpu_fixed = fixed),
+        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, drafts)) * row_bytes(s), stream = place, checkpoint = place, gpu_fixed = fixed + rounds),
         mem_ask(how),
         MemBox(gpu = free, host = free, spared = true))
     // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits

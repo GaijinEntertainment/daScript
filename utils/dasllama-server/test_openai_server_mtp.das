@@ -215,18 +215,19 @@ def test_mtp_default_on_cpu(t : T?) {
     }
 }
 
-[test(description = "a model family with a drafting head drafts for a lone chat of a four-stream slot on Metal with nothing asked, not with mtp off, and a start with mtp on is refused for a file with no head", timeout = 1200)]
+[test(description = "a model family with a drafting head drafts for a lone chat of a four-stream slot on Metal or a Vulkan device with nothing asked, not with mtp off, and a start with mtp on is refused for a file with no head", timeout = 1200)]
 def test_mtp_family(t : T?) {
     if (model_missing(t, MTP_PATH) || model_missing(t, HEADLESS_PATH)) {
         return
     }
-    if (!metal_device_available()) {
-        t |> skip("no Metal device on this box")
+    let gpu = metal_device_available() ? "metal" : kernel_backend_available("vulkan") ? "vulkan" : ""
+    if (empty(gpu)) {
+        t |> skip("no Metal and no Vulkan device on this box")
         return
     }
     let entry = "path = \"{MTP_PATH}\"\nfamily = \"qwen35\"\nstreams = 4\nctx = 4096\n"
     let config = "[[models]]\nname = \"drafting\"\n{entry}\n[[models]]\nname = \"plain\"\n{entry}mtp = false\n"
-    with_spawned_server(t, "two slots of a family, one drafting", TEST_PORT_FAMILY, ["--gpu", "metal"], config) $(base_url) {
+    with_spawned_server(t, "two slots of a family, one drafting", TEST_PORT_FAMILY, ["--gpu", gpu], config) $(base_url) {
         var inscope replies : array<string>
         for (name in ["drafting", "plain"]) {
             let counts = streamed_draft_counts(t, base_url, ",\"model\":\"{name}\"")
@@ -237,7 +238,7 @@ def test_mtp_family(t : T?) {
         t |> success(find(replies[0], "3") >= 0, "it counts: '{replies[0]}'")
     }
     var out = ""
-    let code = spawned_boot_exit(["--model", HEADLESS_PATH, "--gpu", "metal", "--family", "qwen35", "--mtp"], "streams = 1\n", out)
+    let code = spawned_boot_exit(["--model", HEADLESS_PATH, "--gpu", gpu, "--family", "qwen35", "--mtp"], "streams = 1\n", out)
     t |> success(code != 0 && find(out, "no drafting head") >= 0, "exit {code}")
 }
 

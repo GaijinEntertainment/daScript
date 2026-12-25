@@ -13,8 +13,9 @@ below know no family; they stand beside the families, not in the platform, while
   a whole plan or a refusal, from numbers alone. It allocates nothing and knows no device.
 - **`dasllama_llm/dasllama_slots.das`** - which stream sits in which slot, the tokens of the rows a finished one left there,
   what a prompt starts from, which checkpoint makes room, and what a stream's next token is drawn from: its best logit, its
-  largest or every one. It touches no row: a driver asks it and does the copies itself. A prompt that goes on with a slot's own
-  conversation keeps the slot; one that only shares its opening gets a copy.
+  largest or every one; and how many tokens the next round drafts, by how often drafts stood of late. It touches no row: a
+  driver asks it and does the copies itself. A prompt that goes on with a slot's own conversation keeps the slot; one that only
+  shares its opening gets a copy.
 - **`dasllama_llm/dasllama_extra_cache.das`** - the conversations that lost their slot, under the slot book: rows set aside at
   load in pages of 256, places for states, shared first pages, what goes when room is short. A slot is copied there when
   another prompt takes it, not before, and a prompt starts from it only where it has more rows than any slot. Tokens and counts
@@ -50,6 +51,11 @@ below know no family; they stand beside the families, not in the platform, while
   memory a full window's command is one layer, short enough for its watchdog. A decode step is recorded once for each shape
   of step and sent again. A layer's keys, and its values, are a buffer of their own, so a buffer the card's kernels cannot
   reach whole refuses the plan.
+  A stream decoding alone takes rounds as on Metal, a round one command, behind a copy of the state it starts from: the
+  drafts, the pass that scores them, and the head's own rows for them once more, off the model's. Each row of that pass has
+  a state of its own, taken over from the row ahead, so the state after the last draft kept is there to go on from. A round
+  drafts on while its last draft stands at least one time in four; a draft is one of the lowest token ids on an AMD card
+  alone.
 - **`qwen35/qwen35_cpu.das`** - Qwen3.5 on the CPU, all of it in host memory. A prompt's window, of several streams side by
   side, and a decode step are one pass: some rows through every layer. A slot has one state, stepped where it lies, and a
   window leaves up to four of a stream's checkpoints on its way. A last layer that is an attention stores every row's K and

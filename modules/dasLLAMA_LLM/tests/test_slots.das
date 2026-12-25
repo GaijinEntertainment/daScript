@@ -428,3 +428,24 @@ def test_slots_penalty_takes_the_sum(t : T?) {
         }
     }
 }
+
+[test(description = "A round drafts less far as drafts fail, down to one, and further again as they stand, up to the most allowed; the less often a draft has to stand, the further")]
+def test_slots_draft_depth(t : T?) {
+    for (worth, after_one in [0.15, 0.25], [4l, 3l]) {
+        var d = DraftDepth(worth = worth, next = 7l)
+        learn(d, 1l, 1l, 7l)
+        t |> equal(d.next, after_one, "{worth}: one draft stood")
+        for (stands, end in [false, true, false], [1l, 7l, 1l]) {
+            for (_ in range(30)) {
+                let was = d.next
+                learn(d, was, stands ? was : 0l, 7l)
+                t |> success(stands ? d.next >= was : d.next <= was, "{worth}: {was}, then {d.next}")
+            }
+            t |> equal(d.next, end, "{worth}: every draft {stands ? "stood" : "failed"}")
+        }
+        for (_ in range(30)) {
+            learn(d, d.next, d.next, 3l)
+        }
+        t |> equal(d.next, 3l, "{worth}: no more than allowed")
+    }
+}
