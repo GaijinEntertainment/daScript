@@ -501,10 +501,11 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
     if (c0 == '+' || c0 == '-') {
         if (c0 == '-') {
             sign_int = -1l
+            push(buf, data[st.pos])
         }
-        push(buf, data[st.pos])
         advance(data, st)
     }
+    let is_signed = st.pos != start_pos
     if (st.pos >= n) {
         out = TomlTokenAt(value = TomlToken(_error = "stray sign at {start_line}:{start_row}"), line = start_line, row = start_row)
         return true
@@ -518,7 +519,7 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
             rewind_to_bare(data, st, start_pos, start_line, start_row, out)
             return true
         }
-        if (empty(buf)) {
+        if (!is_signed) {
             out = TomlTokenAt(value = TomlToken(_bare = "inf"), line = start_line, row = start_row)
             return true
         }
@@ -534,14 +535,14 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
             rewind_to_bare(data, st, start_pos, start_line, start_row, out)
             return true
         }
-        if (empty(buf)) {
+        if (!is_signed) {
             out = TomlTokenAt(value = TomlToken(_bare = "nan"), line = start_line, row = start_row)
             return true
         }
         out = TomlTokenAt(value = TomlToken(_float = DBL_NAN), line = start_line, row = start_row)
         return true
     }
-    if (empty(buf) && c1 == '0' && st.pos + 1 < n) {
+    if (!is_signed && c1 == '0' && st.pos + 1 < n) {
         let prefix = int(data[st.pos + 1])
         if (prefix == 'x' || prefix == 'o' || prefix == 'b') {
             advance(data, st); advance(data, st)
@@ -677,10 +678,14 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
         return true
     }
     let text = strip_underscores(string(buf))
-    if (is_float) {
-        out = TomlTokenAt(value = TomlToken(_float = double(text)), line = start_line, row = start_row)
-    } else {
-        out = TomlTokenAt(value = TomlToken(_integer = int64(text)), line = start_line, row = start_row)
+    var conversion = ConversionResult.ok
+    var consumed = 0
+    let value = (is_float
+        ? TomlToken(_float = double(text, conversion, consumed))
+        : TomlToken(_integer = int64(text, conversion, consumed)))
+    out = TomlTokenAt(value = value, line = start_line, row = start_row)
+    if (conversion != ConversionResult.ok) {
+        out.value = TomlToken(_error = "number {text} is out of range at {start_line}:{start_row}")
     }
     return true
 }
