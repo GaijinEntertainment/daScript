@@ -26,13 +26,7 @@ require daslib/typemacro_boost
 // ── helpers ────────────────────────────────────────────────────────────
 
 [macro_function]
-def private get_arg_name(funcType : TypeDeclPtr; index : int) : string {
-    if (index < length(funcType.argNames)) {
-        let n = string(funcType.argNames[index])
-        if (!empty(n)) return n
-    }
-    return "_delegate_arg_{index}"
-}
+def private get_arg_name(index : int) : string => "_delegate_arg_{index}"
 
 [macro_function]
 def private build_invoke_call(at : LineInfo; var targetExpr : ExpressionPtr; funcType : TypeDeclPtr) : ExpressionPtr {
@@ -40,7 +34,7 @@ def private build_invoke_call(at : LineInfo; var targetExpr : ExpressionPtr; fun
     var call = new ExprInvoke(at = at, name := "invoke")
     call.arguments |> emplace(targetExpr)
     for (i in range(length(funcType.argTypes))) {
-        call.arguments |> emplace_new <| new ExprVar(at = at, name := get_arg_name(funcType, i))
+        call.arguments |> emplace_new <| new ExprVar(at = at, name := get_arg_name(i))
     }
     return call
 }
@@ -212,7 +206,7 @@ def public delegate(macroArgument, passArgument : TypeDeclPtr; FuncType : TypeDe
     var fwdExprs : array<ExpressionPtr>
     fwdExprs |> reserve(nArgs)
     for (idx in range(nArgs)) {
-        let argName = get_arg_name(FuncType, idx)
+        let argName = get_arg_name(idx)
         invokeArgs |> emplace_new <| new Variable(at = macroArgument.at, name := argName,
             _type = clone_type(FuncType.argTypes[idx]))
         fwdExprs |> push(new ExprVar(at = macroArgument.at, name := argName))
@@ -222,7 +216,7 @@ def public delegate(macroArgument, passArgument : TypeDeclPtr; FuncType : TypeDe
     var lambdaFwd  : array<ExpressionPtr>
     lambdaFwd |> reserve(nArgs)
     for (idx in range(nArgs)) {
-        let argName = get_arg_name(FuncType, idx)
+        let argName = get_arg_name(idx)
         lambdaArgs |> emplace_new <| new Variable(at = macroArgument.at, name := argName,
             _type = clone_type(FuncType.argTypes[idx]))
         lambdaFwd |> push(new ExprVar(at = macroArgument.at, name := argName))
