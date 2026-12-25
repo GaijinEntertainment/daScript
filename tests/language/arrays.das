@@ -1531,3 +1531,28 @@ def test_array_lock_count_overflow(t : T?) {
     t |> equal(count_left, 0u, "the refused lock leaves the count wrapped to zero")
     t |> equal(g_rounds_over_array, 0, "and the loop ran no round")
 }
+
+[test(description = "an emplace or push_clone at a refused position leaves the array as it was")]
+def test_refused_push_at_position_keeps_the_array(t : T?) {
+    var rows <- [[1]]
+    rows |> reserve(4)
+    for (position in [5, -1]) {
+        for (cloned in [false, true]) {
+            var refused = false
+            var row <- [2]
+            try {
+                if (cloned) {
+                    rows |> push_clone(row, position)
+                } else {
+                    rows |> emplace(row, position)
+                }
+            } recover {
+                refused = true
+            }
+            t |> success(refused, "position {position}, cloned {cloned}")
+            t |> equal(length(rows), 1, "position {position}, cloned {cloned}")
+        }
+    }
+    rows |> emplace([3], 1)
+    t |> equal(rows[1][0], 3)
+}
