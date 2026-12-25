@@ -425,6 +425,7 @@ SET(AOT_LANGUAGE_MODULE_FILES
     tests/language/_operators_derived.das
     tests/language/_operators_parent.das
     tests/language/_private_property_helper.das
+    tests/language/_stack_fill_helper.das
     tests/language/_static_member_helper.das
     tests/language/_static_member_other.das
     tests/language/_string_clone_init_helper.das

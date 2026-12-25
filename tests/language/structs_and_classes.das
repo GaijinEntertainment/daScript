@@ -10,6 +10,7 @@ require daslib/strings_boost
 // a verify finding here is a compile error
 require daslib/ast_verify
 require _finalize_collision_helper
+require _stack_fill_helper
 require _static_member_helper
 
 var class2_del_base = 0
@@ -2220,4 +2221,65 @@ def test_default_argument_resolved_late(t : T?) {
     t |> equal(LateDefault().a, 7)
     var derived = new LateDefaultDerived()
     t |> equal(derived->call_kind_of(), "derived")
+}
+
+struct PartRow {
+    x : int
+    items : array<int>
+    tail : int4
+}
+
+struct PartOuter {
+    row : PartRow
+    y : int
+}
+
+[never_inline]
+def new_partial_row() : string {
+    var row = new PartRow(x = 1)
+    row.x ++
+    return "{row.x} {long_length(row.items)} {row.tail == int4(0)}"
+}
+
+[never_inline]
+def new_partial_outer() : string {
+    var outer = new PartOuter(row = PartRow(x = 2))
+    outer.row.x ++
+    return "{outer.row.x} {long_length(outer.row.items)} {outer.row.tail == int4(0)} {outer.y}"
+}
+
+struct PartSpan {
+    first : int64
+    count : int64
+    last : int64
+}
+
+struct PartOwner {
+    span : PartSpan
+    n : int
+}
+
+var private g_first = 2l
+
+[inline]
+def span_of(first : int64) : PartSpan => PartSpan(first = first)
+
+[never_inline]
+def new_partial_owner(first : int64) : string {
+    var owner = new PartOwner(span = span_of(first), n = 1)
+    owner.n ++
+    return "{owner.span.first} {owner.span.count} {owner.span.last} {owner.n}"
+}
+
+[test(description = "a new that does not escape and names some fields reads zero in every field it does not name, in the struct and in a nested struct, written in place or by an inlined call, with the stack filled with ones before")]
+def test_new_partial_zeroes_the_rest(t : T?) {
+    t |> equal(fill_stack_with_ones(), -1)
+    let row = new_partial_row()
+    t |> equal(row, "2 0 true")
+    t |> equal(fill_stack_with_ones(), -1)
+    let outer = new_partial_outer()
+    t |> equal(outer, "3 0 true 0")
+    t |> equal(fill_stack_with_ones(), -1)
+    let owner = new_partial_owner(g_first)
+    t |> equal(owner, "2 0 0 2")
 }
