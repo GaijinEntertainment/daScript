@@ -103,6 +103,7 @@ static bool version2syntax = true;
 static bool gen2MakeSyntax = false;
 static bool exitOnLeaks = true;
 static bool quietModuleCache = false;
+static bool defaultModuleCache = true;
 static bool trackAllocations = false;
 static bool heapReportAtExit = false;
 static bool logModuleCompileTime = false;
@@ -572,7 +573,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     string cacheReadPath = !deserFile.empty() ? deserFile : explicitCache;
     string cacheWritePath = !serFile.empty() ? serFile : explicitCache;
     bool cacheQuiet = quietModuleCache;
-    if ( !moduleCacheExplicit && !noModuleCache && serFile.empty() && deserFile.empty()
+    if ( defaultModuleCache && !moduleCacheExplicit && !noModuleCache && serFile.empty() && deserFile.empty()
         && !compileOnly && !buildingDocumentation && !debuggerRequired ) {
         cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
         cacheQuiet = true;
@@ -946,6 +947,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     aotMacros = options.aotMacros;
     exitOnLeaks = options.exitOnLeaks;
     quietModuleCache = options.quietModuleCache;
+    defaultModuleCache = options.defaultModuleCache;
 #if defined(_WIN32) && defined(_DEBUG)
     // Suppress all CRT assertion/error dialogs — print to stderr instead
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
