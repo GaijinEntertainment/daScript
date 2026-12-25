@@ -48,3 +48,16 @@ def test_inserted_again_starts_from_the_default(t : T?) {
     t |> equal(flat[1], 2)
     t |> equal(cuckoo[1], 2)
 }
+
+[test(description = "a lookup in a table with no slots or with every slot used ends")]
+def test_lookup_in_an_empty_or_full_table(t : T?) {
+    let empty_flat : FlatInts
+    let empty_cuckoo : CuckooInts
+    t |> success(!empty_flat.key_exists(3) && !empty_cuckoo.key_exists(3))
+    let source <- [(k = 1, v = 10)]
+    var flat <- FlatInts(source)
+    unsafe(flat[2]) = 20
+    t |> success(!flat.key_exists(3))
+    t |> equal(flat.length(), 2)
+    t |> success(flat.key_exists(1) && flat.key_exists(2))
+}
