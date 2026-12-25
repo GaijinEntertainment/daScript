@@ -311,7 +311,7 @@ def private check_family_seams(carrier, kind_enum : string; exempt : table<strin
 // ARCHITECTURE_GPU.md#gpu-backends's role table carries — a new role file adds its role to BOTH.
 var private GPU_ROLES_METAL <- {
     "kernels", "common", "decode", "prefill", "gemm", "shapes", "tower", "asr_dec", "nmt", "lens", "mtp_gemma", "dflash",
-    "rail", "dispatch", "classes_tts", "classes_tower", "tts", "sites", "kernel_table", "formats", "pick", "mul", "memory", "weight_image"
+    "rail", "dispatch", "classes_tts", "classes_tower", "classes_dflash", "tts", "sites", "kernel_table", "formats", "pick", "mul", "memory", "weight_image"
 }
 
 var private GPU_ROLES_VULKAN <- {
@@ -954,7 +954,7 @@ def private check_gpu_role_partition {
             }
             if (!known) {
                 gate_finding("modules/dasLLAMA/dasllama/{name}",
-                    "backend file with role '{role}' that the partition does not carry - a role file holds one backend-only capability a row of ARCHITECTURE_GPU.md#gpu-backends's role table names, never a split of a role the table already carries: add that row and the role to this gate's set in the same change, or land the code in the file of the role it splits")
+                    "backend file with role '{role}' that the partition does not carry - a role file holds one backend-only capability a row of ARCHITECTURE_GPU.md#gpu-backends's role table names, never a split of a role the table already carries other than a driver's kernel stamps in a `classes_*` file, apart from the driver so another one can bind them: add that row and the role to this gate's set in the same change, or land the code in the file of the role it splits")
             }
         }
     }

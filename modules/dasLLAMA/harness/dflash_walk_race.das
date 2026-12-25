@@ -31,7 +31,7 @@ require daslib/fio
 require metal/das_metal_boost
 require ?das_metal das_metal
 require dasllama/dasllama_metal_common
-require dasllama/dasllama_metal_dflash
+require dasllama/dasllama_metal_classes_dflash
 require dasllama/dasllama_gpu_kernels_common   // GkDflashWalkArgs
 require dasllama/dasllama_kqformat
 require ../tests/_dflash_oracle.das   // df_codebook, df_hash, df_walk_oracle: the walk cells' codebooks and the CPU walk
