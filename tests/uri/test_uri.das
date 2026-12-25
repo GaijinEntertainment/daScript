@@ -194,3 +194,14 @@ def test_escape_of_line_breaks(t : T?) {
         t |> equal(escape_uri("\n\n\n\n", false, true), "%0D%0A%0D%0A%0D%0A%0D%0A")
     }
 }
+
+[test(description = "a uri without a query has no query pairs")]
+def test_query_pairs_without_a_query(t : T?) {
+    var pairs = 0
+    using("http://a.com/x") $(var address : Uri#) {
+        address |> uri_for_each_query_kv() $(_key, _value) {
+            pairs ++
+        }
+    }
+    t |> equal(pairs, 0)
+}

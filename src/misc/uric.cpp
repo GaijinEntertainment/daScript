@@ -239,8 +239,8 @@ namespace das {
 
     vector<pair<string,string>> Uri::query() const {
         vector<pair<string,string>> res;
-        if ( !isEmpty ) {
-            UriQueryListA * queryList;
+        if ( !isEmpty && uri.query.first ) {
+            UriQueryListA * queryList = nullptr;
             int itemCount;
             lastOp = uriDissectQueryMallocA(&queryList, &itemCount, uri.query.first,uri.query.afterLast);
             if ( lastOp == URI_SUCCESS ) {
