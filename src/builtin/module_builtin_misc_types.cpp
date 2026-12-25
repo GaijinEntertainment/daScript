@@ -116,6 +116,9 @@ namespace das
     IMPLEMENT_OP2_EVAL_BOOL_POLICY(Equ,EnumStub16u);
     IMPLEMENT_OP2_EVAL_BOOL_POLICY(NotEqu,EnumStub16u);
 
+    IMPLEMENT_OP2_EVAL_BOOL_POLICY(Equ,EnumStub32u);
+    IMPLEMENT_OP2_EVAL_BOOL_POLICY(NotEqu,EnumStub32u);
+
     IMPLEMENT_OP2_EVAL_BOOL_POLICY(Equ,EnumStub64u);
     IMPLEMENT_OP2_EVAL_BOOL_POLICY(NotEqu,EnumStub64u);
 
@@ -192,79 +195,42 @@ namespace das
     };
     DAS_SIMNODE_CLASSES_END
 
+    #define ADD_ENUM_CASTS(ENUM) \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src"); \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src"); \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src"); \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src"); \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src"); \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src"); \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src"); \
+        addExternInline<DAS_BIND_FUN(ENUM##_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src")
+
     void Module_BuiltIn::addMiscTypes(ModuleLibrary & lib) {
         // enum
         addFunctionBasic<EnumStub>(*this,lib);
-        addExternInline<DAS_BIND_FUN(enum_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
+        ADD_ENUM_CASTS(enum);
         // enum8
         addFunctionBasic<EnumStub8>(*this,lib);
-        addExternInline<DAS_BIND_FUN(enum8_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
+        ADD_ENUM_CASTS(enum8);
         // enum16
         addFunctionBasic<EnumStub16>(*this,lib);
-        addExternInline<DAS_BIND_FUN(enum16_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
+        ADD_ENUM_CASTS(enum16);
         // enum64
         addFunctionBasic<EnumStub64>(*this,lib);
-        addExternInline<DAS_BIND_FUN(enum64_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
+        ADD_ENUM_CASTS(enum64);
         // enum8u — unsigned-underlying 8-bit enums dispatch here so byte zero-extends instead of sign-extending
         // (addFunctionBasic registers ==/!= via the SimPolicy<EnumStub8u> defined above; needed so
         //  uint-backed enums still have an equality operator after the isSameType tightening).
         addFunctionBasic<EnumStub8u>(*this,lib);
-        addExternInline<DAS_BIND_FUN(enum8u_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8u_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8u_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8u_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8u_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8u_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8u_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum8u_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
+        ADD_ENUM_CASTS(enum8u);
         // enum16u
         addFunctionBasic<EnumStub16u>(*this,lib);
-        addExternInline<DAS_BIND_FUN(enum16u_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16u_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16u_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16u_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16u_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16u_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16u_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum16u_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
+        ADD_ENUM_CASTS(enum16u);
+        addFunctionBasic<EnumStub32u>(*this,lib);
+        ADD_ENUM_CASTS(enum32u);
         // enum64u
         addFunctionBasic<EnumStub64u>(*this,lib);
-        addExternInline<DAS_BIND_FUN(enum64u_to_int)>(*this, lib, "int", SideEffects::none, "int32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64u_to_uint)>(*this, lib, "uint", SideEffects::none, "uint32_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64u_to_int8)>(*this, lib, "int8", SideEffects::none, "int8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64u_to_uint8)>(*this, lib, "uint8", SideEffects::none, "uint8_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64u_to_int16)>(*this, lib, "int16", SideEffects::none, "int16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64u_to_uint16)>(*this, lib, "uint16", SideEffects::none, "uint16_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64u_to_int64)>(*this, lib, "int64", SideEffects::none, "int64_t")->arg("src");
-        addExternInline<DAS_BIND_FUN(enum64u_to_uint64)>(*this, lib, "uint64", SideEffects::none, "uint64_t")->arg("src");
+        ADD_ENUM_CASTS(enum64u);
         // function
         addFunctionBasic<Func>(*this,lib);
         addFunction( (makeBuiltInFn<Sim_EqFunPtr, bool,const Func,const void *>("==",lib,"==",false)) );
