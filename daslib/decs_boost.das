@@ -559,10 +559,11 @@ class FromDecsMacro : AstCallMacro {
             mkTuple.values |> push(new ExprVar(at = arg.at, name := arg.name))
             mkTuple.recordNames[idx] := arg.name
         }
+        let res = make_unique_private_name("__from_decs", expr.at)
         var qblock = clone_expression(mblk)
         var qbb = (qblock as ExprMakeBlock)._block as ExprBlock
         qbb.list |> clear()
-        qbb.list |> push <| qmacro(res |> push($e(mkTuple)))
+        qbb.list |> push <| qmacro($i(res) |> push($e(mkTuple)))
         for (arg in qbb.arguments) {
             arg._type.flags.ref = false
             arg._type.flags.constant = true
@@ -571,9 +572,9 @@ class FromDecsMacro : AstCallMacro {
         (callquery as ExprCallMacro).arguments |> push(qblock)
         return qmacro(
             invoke(${
-                var res : array<$t(tupleType)>
+                var $i(res) : array<$t(tupleType)>
                 $e(callquery)
-                return res.to_sequence()
+                return $i(res).to_sequence()
             })
         )
     }

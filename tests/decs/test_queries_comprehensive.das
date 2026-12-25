@@ -309,3 +309,18 @@ def test_from_decs_keeps_annotations(t : T?) {
     t |> equal(sum, 22)
     restart()
 }
+
+[test(description = "from_decs reads a component named like a local of the generated code")]
+def test_from_decs_component_named_res(t : T?) {
+    restart()
+    create_entity() @(eid, cmp) {
+        cmp |> set("res", 5)
+    }
+    commit()
+    var total = 0
+    for (row in from_decs($(res : int) {})) {
+        total += row.res
+    }
+    t |> equal(total, 5)
+    restart()
+}
