@@ -218,6 +218,7 @@ def private read_layer(var f : Qwen35File; var r : PlaneReader; l : int64) : Qwe
 def private read_head(var f : Qwen35File; var r : PlaneReader) {
     let s = f.shape
     let b = "blk.{s.layers}."
+    f.weights.apart = long_length(f.weights.planes)
     f.drafter.layer = read_layer(f, r, s.layers)
     f.drafter.token_norm = plane(f.weights, r, "{b}nextn.enorm.weight", 1l, s.dim, true)
     f.drafter.row_norm = plane(f.weights, r, "{b}nextn.hnorm.weight", 1l, s.dim, true)
@@ -230,12 +231,12 @@ def private read_head(var f : Qwen35File; var r : PlaneReader) {
 
 //! leaves the drafting head out of a file that was read with it
 def drop_head(var f : Qwen35File) {
-    f.weights.planes |> resize(f.drafter.layer.attn_norm)     // the first the head reads, and it reads last
+    f.weights.planes |> resize(f.weights.apart)
     f.shape.drafts = false
 }
 
-//! `own` = the model's shards: past them lies the drafting head's file
-def private read_planes(var f : Qwen35File; var r : PlaneReader; head : bool; own : int) {
+//! `own` = the model's shards: past them lies the drafting head's file; `split` = its deltanets' two gates apart. The head's planes come last
+def private read_planes(var f : Qwen35File; var r : PlaneReader; head, split : bool; own : int) {
     let s = f.shape
     let words_at = gguf_find_tensor(r.meta, "output.weight")
     let tied = words_at < 0 || r.meta.tensors[words_at].shard >= own     // the table there is the head's file's copy, not this model's
@@ -249,6 +250,9 @@ def private read_planes(var f : Qwen35File; var r : PlaneReader; head : bool; ow
     if (empty(r.why) && layers_of(f, true) == 0l) {
         r.why = "the file has no deltanet layer"
     }
+    if (split && empty(r.why)) {
+        split_gates(f)
+    }
     if (head && s.drafts) {
         read_head(f, r)
     }
@@ -257,8 +261,8 @@ def private read_planes(var f : Qwen35File; var r : PlaneReader; head : bool; ow
 }
 
 //! the file mapped and read; `why` names what keeps it from being served. `words` = its tokenizer too; `drafter` = its drafting head, off
-//! the file `beside` where that names one
-def open_qwen35(path : string; words : bool = true; drafter : bool = false; beside : string = "") : Qwen35File {
+//! the file `beside` where that names one; `split` = its deltanets' two gates apart
+def open_qwen35(path : string; words : bool = true; drafter : bool = false; beside : string = ""; split : bool = false) : Qwen35File {
     var f = Qwen35File(beside = clone_string(beside))
     f.why = read_gguf(f.weights, path, beside) $(var r, head) {
         f.shape = read_shape(r.meta, head, r.why)
@@ -266,7 +270,7 @@ def open_qwen35(path : string; words : bool = true; drafter : bool = false; besi
             refuse(r, gguf_int_or(r.meta, head, "qwen35.nextn_predict_layers", 0l) > 0l ? "the file has a drafting head of its own" : "{base_name(beside)} has no drafting head")
         }
         if (empty(r.why)) {
-            read_planes(f, r, drafter, length(f.weights.shards) - (empty(beside) ? 0 : 1))
+            read_planes(f, r, drafter, split, length(f.weights.shards) - (empty(beside) ? 0 : 1))
         }
         if (empty(r.why)) {
             f.words = ModelText(arch = clone_string("qwen35"), chat_template_str = clone_string(gguf_str_or(r.meta, head, "tokenizer.chat_template", "")))
@@ -279,13 +283,32 @@ def open_qwen35(path : string; words : bool = true; drafter : bool = false; besi
 }
 
 //! the file at `path`, its deltanets' two gates apart
-def open_split(path : string; words : bool) : Qwen35File {
-    var f <- open_qwen35(path, words)
-    if (empty(f.why)) {
-        split_gates(f)
-    }
-    return <- f
+def open_split(path : string; words : bool) : Qwen35File => open_qwen35(path, words, false, "", true)
+
+//! The file with its drafting head, its own or one beside it, for a driver that drafts; `why` = what `refuse` says of it, "" = nothing.
+//! A head the driver cannot run keeps the file from being served only where it is asked for
+def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse : block<(f : Qwen35File) : string>) : Qwen35File {
+    var f <- open_qwen35(path, words, true, head_beside(path, how), split)
+    f.why = empty(f.why) ? invoke(refuse, f) : f.why
+    if (empty(f.why) || how.must_draft || (how.drafts != 0l && !empty(how.drafter))) return <- f
+    var plain <- open_qwen35(path, words, false, "", split)
+    plain.shape.drafts = false
+    plain.why = empty(plain.why) ? invoke(refuse, plain) : plain.why
+    plain.headless = how.drafts == 0l ? "" : clone_string(f.why)
+    unmap(f.weights)
+    return <- plain
 }
+
+//! the drafting head that lies in a file of its own: the settings' drafter, else the one published beside a `path` that has none.
+//! With no drafts wanted too: one image of the model stands for both
+def private head_beside(path : string; how : LlmSettings) : string {
+    return how.drafter if (!empty(how.drafter))
+    return gguf_file_int(path, "qwen35.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
+}
+
+//! "" = the file has a drafting head, or none is demanded
+def refuse_headless(f : Qwen35File; how : LlmSettings) : string =>
+    how.must_draft && !f.shape.drafts ? "the file has no drafting head, and there is none beside it" : ""
 
 //! the places a state stands in: the slots' own, their checkpoints, the extra cache's
 def state_places(p : MemPlan) : int64 => p.streams * (1l + p.checkpoints) + p.extra_checkpoints

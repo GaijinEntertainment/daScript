@@ -3,6 +3,8 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama_gguf
+require dasllama/dasllama_weight_file
+require dasllama_llm/dasllama_llm
 require qwen35/qwen35_file
 require qwen35/qwen35_card
 require ?cuda qwen35/qwen35_cuda
@@ -227,6 +229,35 @@ def test_qwen35_file_heads(t : T?) {
 def private write_bytes(t : T?; path : string; b : array<uint8>) {
     fopen(path, "wb") $(f) {
         t |> equal(long_fwrite(f, b), long_length(b), "wrote {base_name(path)}")
+    }
+}
+
+[test(description = "a driver that drafts finds the head published beside a model, whose planes come after the model's, its gates apart among them; one short of a part is left out of a model nobody asked drafts of and refused where somebody did")]
+def test_qwen35_file_to_draft(t : T?) {
+    in_a_folder(t) $(path) {
+        let beside = path_join(dir_name(path), "mtp-made_qwen35.gguf")
+        var inscope trunk <- made_tensors()
+        write_made(t, path, trunk)
+        var inscope head <- made_head()
+        write_made(t, beside, head, 0l, 1l)
+        var inscope good <- open_to_draft(path, LlmSettings(), false, true) $(_f) => ""
+        t |> equal(good.why, "")
+        t |> success(good.shape.drafts, "a published head is found")
+        let gate = good.layers[0].later
+        t |> success(gate > 0 && int64(gate) < good.weights.apart, "gate {gate}, the head from {good.weights.apart} on")
+        drop_head(good)
+        t |> equal(long_length(good.weights.planes), good.weights.apart)
+        unmap(good.weights)
+        head |> pop()
+        place(head)
+        write_made(t, beside, head, 0l, 1l)
+        for (how, served in [LlmSettings(), LlmSettings(must_draft = true), LlmSettings(drafter = beside), LlmSettings(drafter = beside, drafts = 0l)], [true, false, false, true]) {
+            var inscope f <- open_to_draft(path, how, false, true) $(_f) => ""
+            t |> equal(empty(f.why), served, "'{f.why}', left out for '{f.headless}'")
+            t |> success(!served || !f.shape.drafts)
+            t |> equal(empty(f.headless), !served || how.drafts == 0l)
+            unmap(f.weights)
+        }
     }
 }
 

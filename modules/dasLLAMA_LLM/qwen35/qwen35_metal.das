@@ -8,7 +8,6 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_chat_template
 require dasllama/dasllama_common   // the box profile
 require dasllama/dasllama_gpu_kernels_common   // GkClsSelArgs
-require dasllama/dasllama_gguf   // mtp_head_sidecar
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype
@@ -1752,7 +1751,8 @@ def refuse_qwen35_metal(f : Qwen35File) : string {
 //! what keeps this driver from serving a file on this box
 def private refuse_file(f : Qwen35File; how : LlmSettings) : string {
     if (!empty(f.why)) return f.why
-    if (how.must_draft && !f.shape.drafts) return "the file has no drafting head, and there is none beside it"
+    let headless = refuse_headless(f, how)
+    if (!empty(headless)) return headless
     apply_box_profile_runtime()
     return box_has_matrix_unit() ? "" : "this GPU has no matrix unit"
 }
@@ -1965,26 +1965,8 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     return m
 }
 
-//! The file with its drafting head, its own or one beside it, `why` said for all this driver's kernels lack. A head they cannot run
-//! keeps the file from being served only where it is asked for
-def private open_file(path : string; how : LlmSettings; words : bool) : Qwen35File {
-    var f <- open_qwen35(path, words, true, head_beside(path, how))
-    f.why = empty(f.why) ? refuse_qwen35_metal(f) : f.why
-    if (empty(f.why) || how.must_draft || (how.drafts != 0l && !empty(how.drafter))) return <- f
-    var plain <- open_qwen35(path, words)
-    plain.shape.drafts = false
-    plain.why = empty(plain.why) ? refuse_qwen35_metal(plain) : plain.why
-    plain.headless = how.drafts == 0l ? "" : clone_string(f.why)
-    unmap(f.weights)
-    return <- plain
-}
-
-//! the drafting head that lies in a file of its own: the settings' drafter, else the one published beside a `path` that has none.
-//! With no drafts wanted too: one image of the model stands for both
-def private head_beside(path : string; how : LlmSettings) : string {
-    return how.drafter if (!empty(how.drafter))
-    return gguf_file_int(path, "qwen35.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
-}
+def private open_file(path : string; how : LlmSettings; words : bool) : Qwen35File =>
+    <- open_to_draft(path, how, words, false) $(f) => refuse_qwen35_metal(f)
 
 def private image_of(f : Qwen35File) : ImageKind {
     var kind = IMAGE
