@@ -199,8 +199,8 @@ namespace das {
     __forceinline bool is_white_space ( int32_t ch ) { return  ch==' ' || ch=='\n' || ch=='\r' || ch=='\t' || ch=='\f' || ch=='\v'; }
     __forceinline bool is_number ( int32_t ch ) { return (ch>='0' && ch<='9'); }
     __forceinline bool is_new_line ( int32_t ch ) { return ch=='\n' || ch=='\r'; }
-    __forceinline bool is_hex(int32_t ch) { return isxdigit(ch); }
-    __forceinline bool is_alnum(int32_t ch) { return isalnum(ch); }
+    __forceinline bool is_hex(int32_t ch) { return is_number(ch) || (ch>='a' && ch<='f') || (ch>='A' && ch<='F'); }
+    __forceinline bool is_alnum(int32_t ch) { return is_alpha(ch) || is_number(ch); }
 
     DAS_API int8_t convert_from_string_int8 ( const char * str, ConversionResult & result, int32_t & offset, bool hex );
     DAS_API uint8_t convert_from_string_uint8 ( const char * str, ConversionResult & result, int32_t & offset, bool hex );
