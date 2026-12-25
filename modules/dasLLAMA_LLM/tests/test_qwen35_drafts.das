@@ -9,7 +9,7 @@ require dasllama/dasllama_weight_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_slots   // nolint:STYLE030,LINT019 - held, in the halves of a build with a device
 require qwen35/qwen35
-require ?das_metal dasllama/dasllama_metal_common
+require qwen35/qwen35_file   // set_draft_ids_
 require ?das_metal qwen35/qwen35_metal
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan qwen35/qwen35_vulkan
@@ -300,20 +300,10 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
     t |> success(rounds.accepted > n / 6l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= 4l, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
 }
 
-//! the drafts of a load are picked from the `ids` lowest token ids (0 = from all, under 0 = as the home has it)
-def private pick_drafts_from(ids : int64) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        set_metal_draft_rows_(ids)
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        set_vk_draft_rows_(ids)
-    }
-}
-
 [test(description = "drafts picked from the lowest 256 token ids alone: none past them stands, those among them do, and what is said is the same", timeout = 60)]
 def test_qwen35_drafts_of_low_ids(t : T?) {
     for (ids in [256l, 0l]) {
-        pick_drafts_from(ids)
+        set_draft_ids_(ids)
         with_drafting(t, LlmSettings(ctx = 512l, streams = 1l)) $(var m; words) {
             for (text in [STORY, SURE[0]]) {
                 var inscope prompt <- encode(words, text)
@@ -323,7 +313,7 @@ def test_qwen35_drafts_of_low_ids(t : T?) {
                 t |> success(rounds.accepted > 0l && (text != STORY || (rounds.highest < 256l) == (ids > 0l)), "of {ids}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.highest} the highest")
             }
         }
-        pick_drafts_from(-1l)
+        set_draft_ids_(-1l)
     }
 }
 

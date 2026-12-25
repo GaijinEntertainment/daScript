@@ -415,7 +415,7 @@ class Qwen35Metal : LlmModel {
     out_norm : MetalSpan
     drafts : int64                              //! the most tokens a round drafts for a lone stream; 0 = the drafting head is not run
     depth : DraftDepth = DraftDepth()           //! ... in the next round
-    likely : int64                              //! the lowest token ids a draft is picked from: `metal_draft_rows`
+    likely : int64                              //! the lowest token ids a draft is picked from
     head : int64 = -1l                          //! its layer's place in `layers`, past the trunk's
     join : MetalPlane                           //! ... and its own weights: `Qwen35Head`'s
     token_norm : MetalSpan
@@ -1936,7 +1936,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     var m = new Qwen35Metal(shape = file.shape, box = box_picks())
     m.drafts = file.shape.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, ROWS_A_PASS - 1l) : 0l
     m.depth = DraftDepth(worth = WORTH, next = m.drafts)
-    m.likely = metal_draft_rows(m.shape.vocab)
+    m.likely = draft_ids(m.shape)
     m.file <- file
     if (empty(why) && needs_image(m.file.weights)) {
         why = serve_image(m.file.weights, path, image_of(m.file))
