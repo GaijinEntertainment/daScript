@@ -165,10 +165,10 @@ def test_a_lazy_quantifier_tries_the_rest_before_another_pass(t : T?) {
     t |> equal(regex_test_match("a\{2,3\}?b", "aaaab"), -1, "a lazy character run still stops")
 }
 
-[test(description = "a consuming pass cannot start at the end of input while a zero-width body may")]
-def test_a_pass_cannot_start_at_the_end_of_the_input(t : T?) {
-    t |> equal(regex_test_match("x(a?)\{2\}", "x"), -1)
-    t |> equal(regex_test_match("(a|$)\{2\}", "a"), -1)
+[test(description = "a pass that can match nothing runs at the end of the input")]
+def test_an_empty_pass_at_the_end_of_the_input(t : T?) {
+    t |> equal(regex_test_match("x(a?)\{2\}", "x"), 1)
+    t |> equal(regex_test_match("(a|$)\{2\}", "a"), 1)
     t |> equal(regex_test_match("a\\b\{1\}", "a"), 1, "a zero-width body may run there")
 }
 
