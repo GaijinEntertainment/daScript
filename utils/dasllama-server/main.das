@@ -118,7 +118,7 @@ struct ServerArgs {
     @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process."
     drafter : string
 
-    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama or qwen35 (dense Qwen3.5, text alone), on Metal, from a quantized file of any format (all but Q8_0 is baked into an image beside it on the first start). Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
+    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
     family : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
@@ -170,7 +170,7 @@ struct ServerArgs {
     prefix_state_mb : int
 
     @clarg_name = "extra-cache"
-    @clarg_doc = "Tokens of room a --family model sets aside at its load for conversations that lost their stream's place to another prompt (config key extra_cache; default 0 = none): one goes there when its place is taken, and comes back with its next turn. On the GPU. A size that does not fit beside the model and its streams fails the start with the numbers"
+    @clarg_doc = "Tokens of room a --family model sets aside at its load for conversations that lost their stream's place to another prompt (config key extra_cache; default 0 = none): one goes there when its place is taken, and comes back with its next turn. On the GPU or, served from the CPU, in memory. A size that does not fit beside the model and its streams fails the start with the numbers"
     extra_cache : int
 
     @clarg_name = "extra-checkpoints"
@@ -993,11 +993,17 @@ def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, stre
 def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : LlmSettings; unserved : string) {
     print("loading {ent.path} on the {family->name()} family ...\n")
     var why = !empty(unserved) ? unserved : family->refuses(ent.path, how)
-    if (empty(why) && !family->image_ready(ent.path, how)) {
-        print("baking {family->image_name(ent.path, how)} ...\n")
-        why = family->bake(ent.path, how)
+    var served : LlmModel?
+    apply_box_profile_runtime()     // it sizes the job threads
+    with_dasllama_jobque() {        // the server's own come up after its models
+        if (empty(why) && !family->image_ready(ent.path, how)) {
+            print("baking {family->image_name(ent.path, how)} ...\n")
+            why = family->bake(ent.path, how)
+        }
+        if (empty(why)) {
+            served = family->load(ent.path, how, why)
+        }
     }
-    var served = empty(why) ? family->load(ent.path, how, why) : null
     if (served == null) {
         panic("dasllama-server: {ent.path}: {why}")
     }
