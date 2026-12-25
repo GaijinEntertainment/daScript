@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """Pins the per-PR and nightly job matrices ci_matrix.py emits, and the workflow shapes that
 consume them."""
+import contextlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import box_free  # noqa: E402
 import ci_matrix  # noqa: E402
 
 WORKFLOWS = os.path.join(os.path.dirname(HERE), ".github", "workflows")
@@ -151,9 +156,9 @@ class SelfHostedBuildCells(unittest.TestCase):
                 for c in ci_matrix.build_cells(nightly) if "self_hosted_label" in c]
 
     def test_only_the_linux_and_win64_release_cells_name_a_self_hosted_label(self):
-        win64 = ("windows", 64, "Release", "dasci-win", None)
-        self.assertEqual(self.named(False), [("linux", 64, "Release", "dasci", "ON"), win64])
-        self.assertEqual(self.named(True), [win64])
+        win64 = ("windows", 64, "Release", "dasci-win")
+        self.assertEqual(self.named(False), [("linux", 64, "Release", "dasci", "ON"), (*win64, "ON")])
+        self.assertEqual(self.named(True), [(*win64, None)])
 
     def test_the_vcpkg_entry_of_each_windows_architecture_is_saved_by_a_hosted_cell(self):
         # a cell on the self-hosted runner saves no GitHub entry, and every hosted Windows job restores these
@@ -259,6 +264,159 @@ class ExtendedMatrix(unittest.TestCase):
         self.assertEqual(named, [("linux", "pr", "dasci"), ("linux", "all", "dasci")])
 
 
+
+class BoxClaims(unittest.TestCase):
+    """Which jobs of one push take the box, for every number of free runners."""
+
+    def on_box(self, lane, free, pull_request=True):
+        return [c["self_hosted_label"] for c in ci_matrix.lane_cells(lane, free, pull_request) if "self_hosted_label" in c]
+
+    def per_pr(self, free):
+        # build.yml's runs-on carries the claim of the one job that is no matrix cell
+        with open(os.path.join(WORKFLOWS, "build.yml"), encoding="utf-8") as f:
+            gcc = int(re.search(r"needs\.pre_job\.outputs\.dasci_free >= (\d+)\)", f.read()).group(1))
+        taken = self.on_box("extended", free) + self.on_box("build", free)
+        return taken + ["dasci"] * (free.get("dasci", 0) >= gcc)
+
+    def test_the_jobs_of_one_push_take_exactly_the_free_runners(self):
+        for linux in range(box_free.RUNNERS["dasci"] + 1):
+            for windows in range(box_free.RUNNERS["dasci-win"] + 1):
+                taken = self.per_pr({"dasci": linux, "dasci-win": windows})
+                self.assertEqual((taken.count("dasci"), taken.count("dasci-win")), (linux, min(windows, 1)))
+
+    def test_an_armed_nightly_takes_only_what_the_per_pr_jobs_leave(self):
+        for linux in range(box_free.RUNNERS["dasci"] + 1):
+            for windows in range(box_free.RUNNERS["dasci-win"] + 1):
+                free = {"dasci": linux, "dasci-win": windows}
+                taken = self.per_pr(free) + self.on_box("build_nightly", free) + self.on_box("extended_nightly", free)
+                self.assertEqual((taken.count("dasci"), taken.count("dasci-win")), (linux, windows))
+
+    def test_a_nightly_nobody_armed_needs_one_free_runner_for_each_job(self):
+        for count in (0, 1):
+            free = {"dasci": count, "dasci-win": count}
+            self.assertEqual(self.on_box("build_nightly", free, False), ["dasci-win"] * count)
+            self.assertEqual(self.on_box("extended_nightly", free, False), ["dasci"] * count)
+
+    def test_a_label_nobody_counted_has_no_free_runner(self):
+        self.assertEqual(self.per_pr({}), [])
+
+    def test_a_cell_without_a_runner_keeps_everything_but_its_label(self):
+        for lane, cells in (("build", ci_matrix.build_cells(False)), ("build_nightly", ci_matrix.build_cells(True)),
+                            ("extended_nightly", ci_matrix.extended_cells(True))):
+            stripped = [{k: v for k, v in c.items() if k != "self_hosted_label"} for c in cells]
+            self.assertEqual(ci_matrix.lane_cells(lane, {}, True), stripped, lane)
+
+    def test_the_extended_checks_split_in_two_when_no_runner_is_free(self):
+        self.assertEqual(ci_matrix.lane_cells("extended", {"dasci": 1}, True), ci_matrix.extended_cells(False))
+        self.assertEqual(ci_matrix.lane_cells("extended", {"dasci": 0}, True), ci_matrix.extended_cells(False, hosted=True))
+
+
+REPO = "GaijinEntertainment/daScript"
+
+
+def pr_event(ref="topic", repo=REPO):
+    return {"pull_request": {"head": {"ref": ref, "sha": "aaa", "repo": repo and {"full_name": repo}}}}
+
+
+def a_run(run_id, event="pull_request", branch="other", repo=REPO, sha="bbb", workflow="build.yml"):
+    return {"id": run_id, "event": event, "head_branch": branch, "head_repository": {"full_name": repo},
+            "head_sha": sha, "path": ".github/workflows/%s@refs/heads/x" % workflow}
+
+
+def a_job(status, *labels):
+    return {"status": status, "labels": list(labels)}
+
+
+class BoxFree(unittest.TestCase):
+    def test_a_waiting_job_takes_a_runner_as_a_running_one_does(self):
+        jobs = [a_job("in_progress", "self-hosted", "dasci"), a_job("queued", "self-hosted", "dasci"),
+                a_job("completed", "self-hosted", "dasci"), a_job("in_progress", "ubuntu-latest"),
+                a_job("queued", "self-hosted", "dasci-win")]
+        self.assertEqual(box_free.count_free(jobs), {"dasci": 1, "dasci-win": 1})
+        self.assertEqual(box_free.count_free(jobs * 5), {"dasci": 0, "dasci-win": 0})
+
+    def test_a_fork_and_a_switch_that_is_off_never_use_the_box(self):
+        self.assertTrue(box_free.may_use_box("pull_request", pr_event(), REPO, "on"))
+        self.assertTrue(box_free.may_use_box("schedule", {}, REPO, "on"))
+        self.assertFalse(box_free.may_use_box("pull_request", pr_event(repo="someone/daScript"), REPO, "on"))
+        self.assertFalse(box_free.may_use_box("pull_request", pr_event(repo=None), REPO, "on"))
+        for switch in ("off", "", None):
+            self.assertFalse(box_free.may_use_box("schedule", {}, REPO, switch))
+
+    def counted(self, event_name, event, sha, runs):
+        def api(path):
+            if "/jobs?" in path:
+                return {"jobs": [int(re.search(r"/runs/(\d+)/jobs", path).group(1))]}
+            return {"workflow_runs": runs if "status=queued" in path else runs[:1]}
+        with mock.patch.object(box_free, "api", api):
+            return box_free.other_jobs(event_name, event, REPO, sha)
+
+    def test_a_pull_request_does_not_count_its_own_runs(self):
+        # the runs of this push, and those of the push before it, which this one has just cancelled
+        runs = [a_run(1), a_run(2, branch="topic", sha="aaa"), a_run(3, branch="topic", sha="old"),
+                a_run(4, branch="topic", repo="someone/daScript"), a_run(5, event="push", branch="topic")]
+        self.assertEqual(self.counted("pull_request", pr_event(), "merge", runs), [1, 4, 5])
+
+    def test_a_master_push_does_not_count_its_own_runs_only(self):
+        runs = [a_run(1, event="push", branch="master", sha="old"), a_run(2, event="push", branch="master", sha="aaa"),
+                a_run(3, event="schedule", branch="master", sha="aaa")]
+        self.assertEqual(self.counted("push", {}, "aaa", runs), [1, 3])
+
+    def test_only_a_workflow_with_a_job_on_the_box_is_read(self):
+        self.assertEqual(self.counted("push", {}, "aaa", [a_run(1, workflow="nightly.yml"), a_run(2, workflow="doc.yml")]), [1])
+        # a reusable workflow runs inside its caller's run, so the callers are what the list names
+        named, calls = set(), {}
+        for name in sorted(os.listdir(WORKFLOWS)):
+            if name.endswith(".yml"):
+                with open(os.path.join(WORKFLOWS, name), encoding="utf-8") as f:
+                    text = f.read()
+                calls[name] = set(re.findall(r"uses: \./\.github/workflows/([\w-]+\.yml)", text))
+                if "self-hosted\"," in text:
+                    named.add(name)
+        started = {n for n in calls if n in named or calls[n] & named}
+        self.assertEqual(started - {"build_matrix.yml"}, set(box_free.WORKFLOWS))
+
+    def test_every_label_a_job_can_claim_has_its_runners_counted(self):
+        self.assertEqual(set(box_free.RUNNERS), set(ci_matrix.PR_CLAIMS))
+        for label, jobs in ci_matrix.PR_CLAIMS.items():
+            self.assertLessEqual(len(jobs), box_free.RUNNERS[label], "job %d of %s never finds a runner" % (len(jobs), label))
+
+    def run_main(self, event_name, event, switch, path=None):
+        with tempfile.TemporaryDirectory() as folder:
+            event_path = os.path.join(folder, "event.json")
+            with open(event_path, "w", encoding="utf-8") as f:
+                json.dump(event, f)
+            env = dict(os.environ, GITHUB_EVENT_NAME=event_name, GITHUB_EVENT_PATH=event_path, GITHUB_REPOSITORY=REPO,
+                       GITHUB_SHA="aaa", DASCI_RUNNERS=switch, PATH=folder)
+            return subprocess.run([sys.executable, os.path.join(HERE, "box_free.py")], capture_output=True, text=True, env=env)
+
+    def test_a_load_that_cannot_be_read_sends_every_job_to_a_hosted_runner_and_says_so(self):
+        # the folder on PATH holds no gh
+        out = self.run_main("push", {}, "on")
+        self.assertEqual((out.returncode, out.stdout), (0, "dasci=0\ndasci-win=0\n"), out.stderr)
+        self.assertIn("::warning::the box's load is unknown", out.stderr)
+
+    def test_a_request_that_hangs_or_answers_nonsense_is_a_load_that_cannot_be_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            event_path = os.path.join(folder, "event.json")
+            with open(event_path, "w", encoding="utf-8") as f:
+                f.write("{}")
+            env = dict(GITHUB_EVENT_NAME="push", GITHUB_EVENT_PATH=event_path, GITHUB_REPOSITORY=REPO, GITHUB_SHA="aaa",
+                       DASCI_RUNNERS="on")
+            for error in (subprocess.TimeoutExpired("gh", 60, stderr=b"half\na line"), KeyError("jobs"),
+                          subprocess.CalledProcessError(1, "gh", stderr="rate limit\nexceeded\n")):
+                out, err = io.StringIO(), io.StringIO()
+                with mock.patch.dict(os.environ, env), mock.patch.object(box_free, "api", side_effect=error), \
+                        contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    self.assertEqual(box_free.main(), 0)
+                self.assertEqual(out.getvalue(), "dasci=0\ndasci-win=0\n", error)
+                self.assertRegex(err.getvalue(), r"^::warning::the box's load is unknown[^\n]+\n$", error)
+
+    def test_a_fork_asks_nothing(self):
+        out = self.run_main("pull_request", pr_event(repo="someone/daScript"), "on")
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "dasci=0\ndasci-win=0\n", ""))
+
+
 class WorkflowShapes(unittest.TestCase):
     """The workflows consume the matrices through pre_job; the role split must leave every step
     running in some nightly job of each platform."""
@@ -297,12 +455,15 @@ class WorkflowShapes(unittest.TestCase):
     def test_extended_checks_routes_its_labelled_cells_off_forks_and_behind_the_switch(self):
         self.assert_self_hosted_routing("extended_checks.yml")
 
-    def test_extended_checks_picks_the_one_job_lane_where_runs_on_takes_the_self_hosted_runner(self):
+    def test_every_matrix_is_read_with_the_free_runners_of_the_box(self):
+        for name, lane in (("build_matrix.yml", "'${{ inputs.lane }}'"), ("extended_checks.yml", '"$LANE"')):
+            text = self.read(name)
+            self.assertIn("          GH_TOKEN: ${{ github.token }}\n          DASCI_RUNNERS: ${{ vars.DASCI_RUNNERS }}\n", text, name)
+            self.assertIn("          free=$(python3 ci/box_free.py)\n          echo \"$free\"\n"
+                          "          matrix=$(python3 ci/ci_matrix.py %s $free)\n" % lane, text, name)
         text = self.read("extended_checks.yml")
+        self.assertIn("          LANE: ${{ inputs.lane || 'extended' }}\n", text)
         switch = "vars.DASCI_RUNNERS == 'on' && " + self.SELF_HOSTED_GUARD + ")"
-        self.assertIn("          LANE: ${{ inputs.lane || (" + switch
-                      + " && 'extended' || 'extended_hosted' }}\n", text)
-        self.assertIn('matrix=$(python3 ci/ci_matrix.py "$LANE")\n', text)
         self.assertIn("runs-on: ${{ (matrix.self_hosted_label && " + switch + " && fromJSON(", text)
 
     def nightly_llvm_job(self):
@@ -345,11 +506,18 @@ class WorkflowShapes(unittest.TestCase):
     def test_build_yml_sends_only_this_repos_pull_requests_to_the_self_hosted_runner(self):
         # a master push stays hosted: it is what saves the slots a fork's pull request, a release
         # and every other hosted run restore
-        runs_on = re.findall(r"^    runs-on: (.*)$", self.read("build.yml"), re.M)
+        text = self.read("build.yml")
+        runs_on = re.findall(r"^    runs-on: (.*)$", text, re.M)
+        claim = ci_matrix.claim("dasci", "build_linux_gcc")
         own_pr = ("${{ (github.event_name == 'pull_request' && vars.DASCI_RUNNERS == 'on' && "
-                  "github.event.pull_request.head.repo.full_name == github.repository)"
-                  " && fromJSON('[\"self-hosted\",\"dasci\"]') || '%s' }}")
-        self.assertEqual(runs_on, ["ubuntu-latest", own_pr % "ubuntu-24.04", own_pr % "ubuntu-latest"])
+                  "github.event.pull_request.head.repo.full_name == github.repository"
+                  " && needs.pre_job.outputs.dasci_free >= %d)"
+                  " && fromJSON('[\"self-hosted\",\"dasci\"]') || 'ubuntu-latest' }}" % claim)
+        self.assertEqual(runs_on, ["ubuntu-latest", "ubuntu-24.04", own_pr])
+        self.assertIn("      dasci_free: ${{ steps.box.outputs.dasci }}\n", text)
+        self.assertIn("      - id: box\n        env:\n          GH_TOKEN: ${{ github.token }}\n"
+                      "          DASCI_RUNNERS: ${{ vars.DASCI_RUNNERS }}\n"
+                      "        run: python3 ci/box_free.py | tee -a \"$GITHUB_OUTPUT\"\n", text)
 
     def test_cache_steps_split_on_the_runner_kind(self):
         # a GitHub cache step on a self-hosted runner moves gigabytes the runner's own disk already
@@ -357,17 +525,15 @@ class WorkflowShapes(unittest.TestCase):
         routed = {n: self.read(n) for n in sorted(os.listdir(WORKFLOWS))
                   if n.endswith(".yml") and "matrix.self_hosted_label" in self.read(n)}
         self.assertEqual(sorted(routed), ["build_matrix.yml", "extended_checks.yml"])
-        # bundle_smoke keeps its objects on the runner's disk itself, build_linux_gcc through the action
-        bundle = self.read("build.yml").split("\n  bundle_smoke:\n", 1)[1].split("\n  build_linux_gcc:\n", 1)[0]
+        # build_linux_gcc keeps its objects on the runner's disk through the action
         with open(os.path.join(os.path.dirname(WORKFLOWS), "actions", "sccache-slot", "action.yml"),
                   encoding="utf-8") as f:
             action = f.read()
-        for text in (bundle, action):
-            self.assertIn('echo "SCCACHE_DIR=$DASCI_CACHE/sccache/', text)
-            cache_steps = [s for s in re.split(r"\n(?=    - )", text) if "uses: actions/cache" in s]
-            self.assertEqual(len(cache_steps), 2)
-            for step in cache_steps:
-                self.assertIn("runner.environment != 'self-hosted'", step)
+        self.assertIn('echo "SCCACHE_DIR=$DASCI_CACHE/sccache/', action)
+        cache_steps = [s for s in re.split(r"\n(?=    - )", action) if "uses: actions/cache" in s]
+        self.assertEqual(len(cache_steps), 2)
+        for step in cache_steps:
+            self.assertIn("runner.environment != 'self-hosted'", step)
         for name, text in routed.items():
             for step in re.split(r"\n(?=    - )", text):
                 if "uses: actions/cache" in step:
@@ -616,9 +782,10 @@ class WorkflowShapes(unittest.TestCase):
 
 
 class CommandLine(unittest.TestCase):
-    def run_tool(self, *args):
+    def run_tool(self, *args, event="schedule"):
         tool = os.path.join(HERE, "ci_matrix.py")
-        return subprocess.run([sys.executable, tool, *args], capture_output=True, text=True)
+        return subprocess.run([sys.executable, tool, *args], capture_output=True, text=True,
+                              env=dict(os.environ, GITHUB_EVENT_NAME=event))
 
     def test_emits_one_json_line_the_workflow_can_fromjson(self):
         for kind in ("build", "extended"):
@@ -640,8 +807,14 @@ class CommandLine(unittest.TestCase):
         self.assertTrue(all("role" in c and "sanitizers" not in c for c in extended))
 
     def test_each_extended_lane_emits_its_own_cells(self):
-        for lane, cells in zip(("extended", "extended_hosted", "extended_nightly", "extended_seed"), EXTENDED_LANES):
-            self.assertEqual(json.loads(self.run_tool(lane).stdout)["include"], cells, lane)
+        lanes = (("extended", "dasci=1"), ("extended", "dasci=0"), ("extended_nightly", "dasci=1"), ("extended_seed",))
+        for args, cells in zip(lanes, EXTENDED_LANES):
+            self.assertEqual(json.loads(self.run_tool(*args).stdout)["include"], cells, args)
+
+    def test_a_nightly_reads_from_the_event_whether_a_pull_request_armed_it(self):
+        for event, on_box in (("schedule", True), ("workflow_dispatch", True), ("pull_request", False)):
+            cells = json.loads(self.run_tool("extended_nightly", "dasci=1", "dasci-win=1", event=event).stdout)["include"]
+            self.assertEqual("self_hosted_label" in cells[0], on_box, event)
 
 
 if __name__ == "__main__":

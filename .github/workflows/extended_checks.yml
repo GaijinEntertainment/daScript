@@ -45,13 +45,17 @@ jobs:
         with:
           sparse-checkout: ci
       - id: matrix
-        # one job where runs-on below takes the self-hosted runner, two on hosted runners
+        # one job where the self-hosted runner is free for it, two on hosted runners
         env:
-          LANE: ${{ inputs.lane || (vars.DASCI_RUNNERS == 'on' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && 'extended' || 'extended_hosted' }}
-        # two statements: a substitution inside echo would hide the script's exit code
+          LANE: ${{ inputs.lane || 'extended' }}
+          GH_TOKEN: ${{ github.token }}
+          DASCI_RUNNERS: ${{ vars.DASCI_RUNNERS }}
+        # one statement each: a substitution inside echo would hide the script's exit code
         run: |
           set -eu
-          matrix=$(python3 ci/ci_matrix.py "$LANE")
+          free=$(python3 ci/box_free.py)
+          echo "$free"
+          matrix=$(python3 ci/ci_matrix.py "$LANE" $free)
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   ###########################################################

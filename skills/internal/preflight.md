@@ -68,7 +68,7 @@ working-tree copy.
 | `nightly.yml` | `schedule` cron (daily 02:00 UTC), `workflow_dispatch`, and a `pull_request` whose body says `#nightly`, that carries `run-nightly` / `nightly-failure`, or that changes a file under `include/` or `src/` | `build` matrix (`build_matrix.yml`, lane `build_nightly`: the per-PR Release cells running `run_build_nightly` - the full AOT sweep and the three backend sweeps - plus the sanitizer cells - each three jobs, `tests`, `slow`, `backend`; `tests` and `backend` share one sccache slot, `slow` keeps its own - the fast-math cell, which runs `run_build` alone, and windows 64 Debug, which compiles and runs no test), `build_windows_relwithdebinfo_nightly`, `build_windows_release_llvm_nightly`, `build_windows_mingw`, `build_windows_clangcl`, `build_windows_hv_no_openssl`, `dasllama_seed` (the linux and macOS sccache slots of `dasllama_server_release.yml`; never on a pull request), and calls to `extended_checks.yml` (lane `extended_nightly`, and `extended_seed` when the linux job runs on the self-hosted runner), `nightly_daspkg_index.yml`, `nightly_imgui.yml`, `nightly_playground.yml` and `nightly_vulkan.yml` - the only cron. `nightly_playground.yml` drives the deployed site, which no pull request's tree reaches before a deploy, so a pull request armed only by its `include/` or `src/` paths does not run it; the cron, a manual run and a pull request armed by tag or label do. Breaks surface within ~24 h, not at PR time |
 | `build_matrix.yml` | `workflow_call` from `build.yml` and `nightly.yml`, with the lane | the build matrix job - section below |
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
-| `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci` (`ci/ci_matrix.py extended` - section `Self-hosted runners`), or two, `core` and `modules`, when the run goes to hosted runners (`ci/ci_matrix.py extended_hosted`); plus small ubuntu jobs with no build (`commit_messages` and the others) - sections below |
+| `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci`, or two, `core` and `modules`, on hosted runners (`ci/ci_matrix.py extended` - section `Self-hosted runners`); plus small ubuntu jobs with no build (`commit_messages` and the others) - sections below |
 | `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job on linux (role `all`) and two on windows (`all_core`, `all_modules`), the windows jobs leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify. Lane `extended_seed` is one linux job that only compiles (section `Self-hosted runners`) |
 | `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross`: the four games and storyteller built for wasm64 the deploy's way |
 | `build_eastl.yml` | every PR | EASTL shadow-config build + no-fileio build (linux clang) |
@@ -87,30 +87,40 @@ working-tree copy.
 
 ## Self-hosted runners
 
-A cell whose `ci/ci_matrix.py` entry carries a `self_hosted_label` runs on that label when the
-repository variable `DASCI_RUNNERS` is `on` and the run is not a fork's pull request, and on the
-cell's `runner` otherwise, so setting the variable to anything else moves every cell back to hosted
-runners without a code change. `ci/test_ci_matrix.py` asserts the fork check and the
-`DASCI_RUNNERS` test in each routed workflow's `runs-on`.
+The box has three runners with the label `dasci` (linux) and two with `dasci-win`. A job that can
+run there runs there when a runner is free for it, and on a hosted runner otherwise. It never runs
+there in a fork's pull request, or while the repository variable `DASCI_RUNNERS` is anything but
+`on` - setting the variable moves every job to hosted runners without a code change.
+`ci/test_ci_matrix.py` asserts the fork check and the `DASCI_RUNNERS` test in each routed
+workflow's `runs-on`.
 
-Three jobs of `build.yml` run on `dasci` for this repository's own pull requests only: the linux 64
-Release cell, `bundle_smoke` and `build_linux_gcc`. On a master push they stay hosted, because that run
-saves the GitHub cache entries that forks, releases and the other hosted runs restore. `bundle_smoke`
-there runs on the runner's Ubuntu 26.04, not on the 24.04 image `release.yml` uses; the master push
-covers 24.04.
+GitHub has no "this runner, or else a hosted one", so the first job of each workflow counts the free
+runners before the others start: `ci/box_free.py` reads the jobs of the other active runs, and a job
+that waits for the box counts as one that holds a runner. When it cannot read them it prints a
+warning and every job goes to a hosted runner. A runner the box adds or loses changes `RUNNERS` in
+that script. The choice is made once: a job sent to the box waits there if its runner is gone.
 
-Two nightly jobs run on the box, on the cron, on a manual dispatch, and on a nightly that one of
-this repository's own pull requests armed: extended checks linux `all` on `dasci`, and the windows
-64 Release cell on `dasci-win`. The box has two `dasci-win` runners, one for each Windows job an
-armed pull request sends there (its per-PR cell and this one). Both
+The workflows of one push count at the same moment and see the same free runners. So each per-PR job
+has a claim, a number of its own (`PR_CLAIMS` in `ci/ci_matrix.py`), and job n takes a runner only
+when n are free. On `dasci` they are the extended checks, the linux 64 Release cell and
+`build_linux_gcc`, in this order; on `dasci-win` the windows 64 Release cell. `bundle_smoke` would be
+the fourth linux job for three runners, so it is always hosted.
+
+On a master push the jobs of `build.yml` are hosted, because that run saves the GitHub cache entries
+that forks, releases and the other hosted runs restore.
+
+Two nightly jobs can run on the box: extended checks linux `all` on `dasci`, and the windows 64
+Release cell on `dasci-win`. On the cron and on a manual dispatch each needs one free runner. A
+nightly that a pull request armed first leaves the runners the per-PR jobs claim, so there `all` is
+hosted, and the Windows cell takes the second Windows runner. Both
 `build_windows_release_llvm_nightly` jobs are hosted, and the cron saves the entries they and the
 Windows release cell restore.
 
 A job on the box saves no GitHub cache entry. Forks' pull requests restore the linux entry that the
 `all` job would save, so a nightly that no pull request armed also runs a hosted job that compiles,
 runs no test and saves it: `extended_seed` (`ci/ci_matrix.py extended_seed`, target
-`run_extended_seed`). No job refreshes the windows 64 Release entries, so a hosted run of those
-jobs compiles the tree. The x64 vcpkg entry is saved by the windows 64 Debug cell, which is hosted.
+`run_extended_seed`). A master push saves the windows 64 Release entry, which the per-PR cell and the
+nightly one restore. The x64 vcpkg entry is saved by the windows 64 Debug cell, which is hosted.
 
 On the self-hosted runner every cache a job keeps between runs - its sccache objects, the result
 caches under `.cache/daslang/` - lives in the folder the runner's `DASCI_CACHE` environment
@@ -323,11 +333,10 @@ Builds dasHV with `DAS_HV_OPENSSL_DISABLED=ON` and runs `tests/dasHV` on it: the
 
 ## extended_checks.yml
 
-Per PR the workflow is one linux job on the self-hosted runner, `extended_checks (linux, pr)`. A
-run that goes to hosted runners - a fork's pull request, or any run while `DASCI_RUNNERS` is not
-`on` - splits the same checks into two jobs, `extended_checks (linux, core)` and
-`extended_checks (linux, modules)`, because one job on a hosted runner takes far longer than the
-35-minute budget. `pre_job` picks the lane with the same condition `runs-on` uses. No cell runs on
+Per PR the workflow is one linux job on the self-hosted runner, `extended_checks (linux, pr)`. When
+no such runner is free, or the run may not use one (section `Self-hosted runners`), the same checks
+are two hosted jobs, `extended_checks (linux, core)` and `extended_checks (linux, modules)`, because
+one job on a hosted runner takes far longer than the 35-minute budget. `pre_job` decides. No cell runs on
 macOS, whose hosted runner (3 cores, 7 GB) took about twice linux's time on the same steps. `core` runs the
 tree's own gates - dasgen, utils tests, standalone exes, formatter, lint, line length, ast-verify, the
 python gates, review-md discovery, dastest's own suite, the REVIEW.das gates, ci-das -
