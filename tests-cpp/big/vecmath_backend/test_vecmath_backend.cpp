@@ -566,6 +566,39 @@ int main()
     check_near("cos", cs, wc, wc, wc, wc, 3e-7f);
     if (g_failed != failed) { printf("  at %g\n", x); break; }
   }
+  {
+    const float nan = no_fold(NAN), one = no_fold(1.0f);
+    const vec4f y = v_make_vec4f(one, nan, nan, one), x = v_make_vec4f(nan, one, nan, one);
+    const vec4f r = v_atan2(y, x), re = v_atan2_est(y, x);
+    check_lanes("atan2_nan", v_cmp_neq(r, r), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u);
+    check_lanes("atan2_est_nan", v_cmp_neq(re, re), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0u);
+  }
+  {
+    const auto shifted_hits = [](const float (&t)[3][3], float dx, float dy, float dz) {
+      const vec4f d = v_make_vec4f(no_fold(dx), no_fold(dy), no_fold(dz), 0);
+      vec4f v[3];
+      for (int k = 0; k < 3; k++) v[k] = v_make_vec4f(no_fold(t[k][0]), no_fold(t[k][1]), no_fold(t[k][2]), 0);
+      return v_test_triangle_triangle_intersection(v[0], v[1], v[2], v_add(v[0], d), v_add(v[1], d), v_add(v[2], d)) ? 1 : 0;
+    };
+    const float tie_xy[3][3] = {{0, 0, 0}, {1, -1, 0}, {0, 0, 1}};
+    const float tie_xz[3][3] = {{0, 0, 0}, {1, 0, -1}, {0, 1, 0}};
+    const float tie_yz[3][3] = {{0, 0, 0}, {0, 1, -1}, {1, 0, 0}};
+    check_int("tri_tri_tie_xy_apart", shifted_hits(tie_xy, 0, 0, 2), 0);
+    check_int("tri_tri_tie_xz_apart", shifted_hits(tie_xz, 0, 2, 0), 0);
+    check_int("tri_tri_tie_yz_apart", shifted_hits(tie_yz, 2, 0, 0), 0);
+    check_int("tri_tri_tie_xy_overlap", shifted_hits(tie_xy, 0, 0, 0.25f), 1);
+    check_int("tri_tri_tie_xz_overlap", shifted_hits(tie_xz, 0, 0.25f, 0), 1);
+    check_int("tri_tri_tie_yz_overlap", shifted_hits(tie_yz, 0.25f, 0, 0), 1);
+    const float sizes[] = {0.001f, 0.005f, 0.05f, 1.0f, 100.0f};
+    for (float s : sizes) {
+      const int failed = g_failed;
+      const float t[3][3] = {{0, 0, 0}, {s, 0, 0}, {0, s, 0}};
+      check_int("tri_tri_parallel_apart", shifted_hits(t, 0, 0, s), 0);
+      check_int("tri_tri_coplanar_overlap", shifted_hits(t, s * 0.25f, 0, 0), 1);
+      check_int("tri_tri_within_epsilon", shifted_hits(t, 0, 0, 5e-7f), 1);
+      if (g_failed != failed) { printf("  at size %g\n", s); break; }
+    }
+  }
 #if defined(_TARGET_SIMD_WASM) // NEON narrows a 64-bit convert instead; the wasm arm saturates into 32 bits
   check_lanesi("vd_to_vec4i_sat", vd_cvt_to_vec4i(vd_make_vec4d(no_fold(3e9), no_fold(-3e9), 1.0, -1.0)),
                0x7FFFFFFFu, 0x80000000u, 1u, 0xFFFFFFFFu);

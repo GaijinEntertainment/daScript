@@ -244,8 +244,8 @@ VECTORCALL VECMATH_FINLINE vec4f v_atan2_octant_internal(vec4f atan_t, vec4f red
 VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f y, vec4f x)
 {
   vec4f ax = v_abs(x), ay = v_abs(y);
-  vec4f hi = v_max(ax, ay), lo = v_min(ax, ay);
-  vec4f r = v_div(lo, v_max(hi, v_splats(_ATAN2_MIN_HI)));
+  vec4f hi = v_max(ax, ay), lo = v_min(ay, ax);
+  vec4f r = v_div(lo, v_max(v_splats(_ATAN2_MIN_HI), hi));
   vec4f reduce = v_cmp_gt(r, v_splats(_ATAN_Q1));
   vec4f t = v_sel(r, v_div(v_sub(r, V_C_ONE), v_add(r, V_C_ONE)), reduce);
   vec4f z = v_mul(t, t);
@@ -260,7 +260,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f y, vec4f x)
 VECTORCALL VECMATH_FINLINE vec4f v_atan2_est(vec4f y, vec4f x)
 {
   vec4f ax = v_abs(x), ay = v_abs(y);
-  vec4f hi = v_max(v_max(ax, ay), v_splats(_ATAN2_MIN_HI)), lo = v_min(ax, ay);
+  vec4f hi = v_max(v_splats(_ATAN2_MIN_HI), v_max(ax, ay)), lo = v_min(ay, ax);
   vec4f reduce = v_cmp_gt(lo, v_mul(hi, v_splats(_ATAN_Q1)));
   vec4f t = v_div(v_sub(lo, v_and(hi, reduce)), v_add(hi, v_and(lo, reduce)));
   vec4f z = v_mul(t, t);

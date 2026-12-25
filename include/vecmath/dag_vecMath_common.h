@@ -3820,7 +3820,7 @@ VECTORCALL VECMATH_FINLINE bool v_tri_tri_edge_against_edges(vec4f v0, vec4f v1,
 VECTORCALL VECMATH_FINLINE bool v_tri_tri_coplanar(vec3f normal, vec3f v0, vec3f v1, vec3f v2, vec3f u0, vec3f u1, vec3f u2)
 {
   vec3f a = v_abs(normal);
-  if (v_extract_x(a) > v_extract_y(a) && v_extract_x(a) > v_extract_z(a))
+  if (v_extract_x(a) >= v_extract_y(a) && v_extract_x(a) >= v_extract_z(a))
   {
     /* A[0] is greatest */
     v0 = v_perm_yzxx(v0);
@@ -3830,7 +3830,7 @@ VECTORCALL VECMATH_FINLINE bool v_tri_tri_coplanar(vec3f normal, vec3f v0, vec3f
     u1 = v_perm_yzxx(u1);
     u2 = v_perm_yzxx(u2);
   }
-  else if (v_extract_y(a) > v_extract_x(a) && v_extract_y(a) > v_extract_z(a))
+  else if (v_extract_y(a) >= v_extract_z(a))
   {
     /* A[1] is greatest */
     v0 = v_perm_xzxz(v0);
@@ -3918,7 +3918,7 @@ VECTORCALL VECMATH_INLINE bool v_test_triangle_triangle_intersection(vec3f v0, v
 
   /* coplanarity robustness check */
   // a vertex within the coplanarity epsilon of the plane must read as exactly on it
-  du012 = v_and(du012, v_cmp_ge(v_abs(du012), v_splats(1e-6f)));
+  du012 = v_and(du012, v_cmp_ge(v_abs(du012), v_mul(v_length3(n1), v_splats(1e-6f))));
   vec4f du0du1 = v_mul_x(du012, v_splat_y(du012));
   vec4f du0du2 = v_mul_x(du012, v_splat_z(du012));
   if (v_test_vec_x_gt_0(du0du1) && v_test_vec_x_gt_0(du0du2)) /* same sign on all of them + not equal 0 ? */
@@ -3939,7 +3939,7 @@ VECTORCALL VECMATH_INLINE bool v_test_triangle_triangle_intersection(vec3f v0, v
   dv012 = v_sub(dv012, d2);
 
   // a vertex within the coplanarity epsilon of the plane must read as exactly on it
-  dv012 = v_and(dv012, v_cmp_ge(v_abs(dv012), v_splats(1e-6f)));
+  dv012 = v_and(dv012, v_cmp_ge(v_abs(dv012), v_mul(v_length3(n2), v_splats(1e-6f))));
 
   vec4f dv0dv1 = v_mul_x(dv012, v_splat_y(dv012));
   vec4f dv0dv2 = v_mul_x(dv012, v_splat_z(dv012));
