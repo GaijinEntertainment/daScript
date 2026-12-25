@@ -957,6 +957,7 @@ namespace das {
         ExpressionPtr tryPromoteConstInt(const ExpressionPtr &expr, const TypeDeclPtr &targetType, bool &rangeError, bool requireConstLiteral = false);
         ExpressionPtr promoteOp2Operand(const ExpressionPtr &operand, const TypeDeclPtr &targetType, bool &rangeError, bool foldedToo);
         bool op2LookupMisses(ExprOp2 *expr) const;
+        bool op2HasNoOverload(ExprOp2 *expr) const;
         string moveErrorInfo(ExprMove *expr) const;
         virtual void preVisit(ExprMove *expr) override;
         virtual ExpressionPtr visit(ExprMove *expr) override;

@@ -359,7 +359,10 @@ namespace das {
         const auto &leftType = expr->left->type;
         const auto &rightType = expr->right->type;
         if (!leftType->isNumeric() || !rightType->isNumeric() || leftType->baseType == rightType->baseType) return false;
-        vector<TypeDeclPtr> types = {leftType, rightType};
+        return op2HasNoOverload(expr);
+    }
+    bool InferTypes::op2HasNoOverload(ExprOp2 *expr) const {
+        vector<TypeDeclPtr> types = {expr->left->type, expr->right->type};
         MatchingFunctions functions, generics;
         const auto pendingMark = pendingCandidateCount;
         findMatchingFunctionsAndGenerics(functions, generics, "_::" + expr->op, types, false, true);
@@ -517,7 +520,8 @@ namespace das {
             return Visitor::visit(expr); // failed to infer
         // flippling commutative operations, if the constant is on the left
         if (expr->left->rtti_isConstant() && !expr->right->rtti_isConstant()) {               // if left is const, but right is not
-            if (expr->left->type->isNumericComparable() && isCommutativeOperator(expr->op)) { // if its compareable, and its a logic operator
+            if (expr->left->type->isNumericComparable() && isCommutativeOperator(expr->op) &&
+                (expr->right->type->isNumericComparable() || op2HasNoOverload(expr))) {
                 auto flip = flipCommutativeOperatorSide(expr->op);                            // we swap left and right, and change the op
                 swap(expr->left, expr->right);
                 expr->op = flip;

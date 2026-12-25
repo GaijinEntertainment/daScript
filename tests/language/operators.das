@@ -1179,3 +1179,19 @@ def test_integer_modulo_sweep(t : T?) {
     }
     t |> equal(0, bad)
 }
+
+struct private Money {
+    v : float
+}
+
+def private operator +(k : int; m : Money) : string => "int + Money {k} {m.v}"
+def private operator +(m : Money; k : int) : string => "Money + int {m.v} {k}"
+
+[test(description = "a literal on the left calls the operator that takes it on the left")]
+def test_literal_on_the_left_of_an_operator(t : T?) {
+    let m = Money(v = 3.0)
+    var one = 1 // nolint:LINT003
+    t |> equal(one + m, "int + Money 1 3")
+    t |> equal(1 + m, "int + Money 1 3")
+    t |> equal(m + 1, "Money + int 3 1")
+}
