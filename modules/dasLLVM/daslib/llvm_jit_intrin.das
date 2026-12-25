@@ -1077,11 +1077,11 @@ def lattice_scalar_to_elem(var ctx : JitCtx; val : LLVMOpaqueValue?; srcBt : Typ
     }
     let dstT = base_type_to_llvm_type(dstBt)
     if (srcBt == Type.tFloat || srcBt == Type.tDouble) {
-        let dstSigned = dstBt == Type.tInt16 || dstBt == Type.tInt8
-        if (dstSigned) {
-            return LLVMBuildFPToSI(ctx.builder, val, dstT, "")
+        var lane : LLVMOpaqueValue?
+        ir_at(ctx.builder, null, null) {
+            lane = trunc(to_int(ir(val), ctx.types.t_int32), dstT).v
         }
-        return LLVMBuildFPToUI(ctx.builder, val, dstT, "")
+        return lane
     }
     return LLVMBuildTruncOrBitCast(ctx.builder, val, dstT, "")      // int/uint -> C truncation
 }

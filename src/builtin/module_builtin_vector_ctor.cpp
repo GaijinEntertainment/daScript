@@ -272,13 +272,6 @@ addFunction ( (makeBuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
 #pragma warning(disable:4244)
 #endif
 
-    template <typename ET> struct SVecConv {
-        template <typename AT> static __forceinline ET conv ( AT v ) { return ET(v); }
-    };
-    template <> struct SVecConv<float16_t> {
-        template <typename AT> static __forceinline float16_t conv ( AT v ) { return float16_t(float(v)); }
-    };
-
     template <typename VT, typename ET, typename AT>
     struct SimNode_SVecSplat : SimNode_CallBase {
         SimNode_SVecSplat(const LineInfo & at) : SimNode_CallBase(at,"") {}
@@ -292,7 +285,7 @@ addFunction ( (makeBuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
             DAS_PROFILE_NODE
             vec4f argValue;
             evalArgs(context, &argValue);
-            VT ret ( SVecConv<ET>::conv(cast<AT>::to(argValue)) );
+            VT ret ( svec_lane<ET>(cast<AT>::to(argValue)) );
             return (vec4f) ret;
         }
     };
@@ -316,7 +309,7 @@ addFunction ( (makeBuiltInFn<SimNode_VecCtor<uint32_t,SimPolicy<VTYPE>,4>,const 
             memset(&ret, 0, sizeof(VT));
             ET * el = (ET *) &ret;
             for ( int i=0; i!=vecS; ++i ) {
-                el[i] = SVecConv<ET>::conv(cast<AT>::to(argValues[i]));
+                el[i] = svec_lane<ET>(cast<AT>::to(argValues[i]));
             }
             return (vec4f) ret;
         }
