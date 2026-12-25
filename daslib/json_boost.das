@@ -520,6 +520,7 @@ def from_JV(v : JsonValue const explicit?; anything : auto(TT)) {
         let vv : JsonValue? = (v.value as _object)?["$variant"] ?? default<JsonValue?>
         if (vv == null || !((vv.value is _number) || (vv.value is _longint))) return <- ret
         let index = (vv.value is _number) ? int(vv.value as _number) : int(vv.value as _longint)
+        return <- ret if (uint(index) >= typeinfo rtti_typeinfo(type<TT>).argCount)
         unsafe(set_variant_index(ret, index))
         apply(ret) $(name : string; var field) {
             (v as _object) |> get(name) $(val) {

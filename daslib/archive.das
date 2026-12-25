@@ -24,6 +24,7 @@ class public Serializer {
     def abstract read(bytes : void? implicit; size : int) : bool    //! Read binary data from stream.
     def abstract error(code : string) : void                        //! Report error to the archive
     def abstract OK : bool                                          //! Return status of the archive
+    def remaining : int => 0x7fffffff
 }
 
 class public MemSerializer : Serializer {
@@ -64,9 +65,8 @@ class public MemSerializer : Serializer {
     }
     def override read(bytes : void? implicit; size : int) : bool {
         //! Reads bytes from data, advances the reading position.
-        let newOffset = readOffset + size
         let maxOffset = length(data)
-        if (newOffset > maxOffset) {
+        if (size < 0 || size > maxOffset - readOffset) {
             self->error("reading past the end of stream")   // nolint:STYLE028 — dropping self-> rebinds to the builtin, probe-verified 2026-07-17
             readOffset = maxOffset
             return false
@@ -74,9 +74,10 @@ class public MemSerializer : Serializer {
         unsafe {
             memcpy(bytes, addr(data[readOffset]), size)
         }
-        readOffset = newOffset
+        readOffset += size
         return true
     }
+    def override remaining : int => length(data) - readOffset
     def override error(code : string) : void {
         //! Sets the last error code.
         lastError = code
@@ -112,6 +113,16 @@ def public write_raw(var arch : Archive; var value : auto(TT)&) {
     //! Write raw data (straight up bytes for raw pod)
     assert(!arch.reading)
     arch.stream->write(unsafe(addr(value)), typeinfo sizeof(value))
+}
+
+def private read_length(var arch : Archive; min_item_size : int) : int {
+    var len : int
+    arch |> read_raw(len)
+    if (len < 0 || int64(len) * int64(min_item_size) > int64(arch.stream->remaining())) {
+        arch.stream->error("invalid length {len}")
+        return 0
+    }
+    return len
 }
 
 [expect_any_enum(value) || expect_any_workhorse_raw(value) || expect_value_handle(value)]
@@ -181,6 +192,10 @@ def public serialize(var arch : Archive; var value : auto(TT)&) {
         unsafe { delete value; }
         var index : int
         arch |> read_raw(index)
+        if (uint(index) >= typeinfo rtti_typeinfo(type<TT>).argCount) {
+            arch.stream->error("invalid variant index {index}")
+            return
+        }
         unsafe(value |> set_variant_index(index))
     } else {
         var index = variant_index(value)
@@ -211,18 +226,18 @@ def public serialize(var arch : Archive; var value : auto(TT)[]) {
 def public serialize(var arch : Archive; var value : array<auto(TT)>) {
     //! Serializes array. Bulk memcpy for raw workhorse types, element-wise otherwise.
     if (arch.reading) {
-        var len : int
         unsafe {
             delete value
         }
-        arch |> read_raw(len)
         static_if (typeinfo is_workhorse(type<TT>) && typeinfo is_raw(type<TT>)) {
+            let len = arch |> read_length(typeinfo sizeof(type<TT>))
             value |> reserve(len)
             value |> resize_no_init(len)
             if (len > 0) {
                 arch.stream->read(unsafe(addr(value[0])), len * typeinfo sizeof(type<TT>))
             }
         } else {
+            let len = arch |> read_length(1)
             value |> reserve(len)
             unsafe(value |> resize(len))
             for (element in value) {
@@ -247,8 +262,7 @@ def public serialize(var arch : Archive; var value : array<auto(TT)>) {
 def public serialize(var arch : Archive; var value : table<auto(KT); auto(VT)>) {
     //! Serializes table by serializing its length and each key-value pair.
     if (arch.reading) {
-        var len : int
-        arch |> read_raw(len)
+        let len = arch |> read_length(1)
         unsafe { delete value; }
         for (_ in range(len)) {
             var k : KT -const -& -#
@@ -270,8 +284,7 @@ def public serialize(var arch : Archive; var value : string&) {
     //! Serializes string by serializing its length and characters.
     unsafe {
         if (arch.reading) {
-            var len : int
-            arch |> read_raw(len)
+            let len = arch |> read_length(1)
             if (len > 0) {
                 var tbuf : array<uint8>
                 tbuf |> resize_no_init(len + 1)

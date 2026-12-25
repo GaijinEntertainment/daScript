@@ -1,5 +1,6 @@
 options gen2
 require daslib/archive
+require daslib/rtti
 require dastest/testing_boost public
 
 variant FooBar {
@@ -443,4 +444,44 @@ def test_save_and_load_wide_vectors(t : T?) {
     t |> success(loaded.i16 == holder.i16, "a vint16 field")
     t |> equal(length(loaded.u8s), 2)
     t |> success(loaded.u8s[0] == vuint8(3u) && loaded.u8s[1] == vuint8(9u), "vuint8 elements")
+}
+
+variant private NumberOrText {
+    none
+    number : int
+    text : string
+}
+
+[test(description = "a variant keeps every case in a save and load, a case without a value too")]
+def test_save_and_load_every_variant_case(t : T?) {
+    for (index in range(3)) {
+        var value : NumberOrText
+        unsafe(set_variant_index(value, index))
+        var inscope data <- mem_archive_save(value)
+        var loaded : NumberOrText
+        t |> success(mem_archive_load(data, loaded, true))
+        t |> equal(variant_index(loaded), index)
+    }
+}
+
+[test(description = "a length or a variant index the data can not hold fails the load and allocates nothing")]
+def test_load_of_damaged_data(t : T?) {
+    for (size in [0x08000001u, 0xffffffffu]) {
+        var inscope data <- [for (i in range(4)); uint8((size >> uint(i * 8)) & 0xffu)]
+        data |> reserve(8)
+        for (letter in "abcd") {
+            data |> push(uint8(letter))
+        }
+        var vectors : array<float4>
+        t |> success(!mem_archive_load(data, vectors, true))
+        t |> equal(length(vectors), 0)
+        var words : array<string>
+        t |> success(!mem_archive_load(data, words, true))
+        t |> equal(length(words), 0)
+        var word : string
+        t |> success(!mem_archive_load(data, word, true))
+        var value : NumberOrText
+        t |> success(!mem_archive_load(data, value, true))
+        t |> equal(variant_index(value), 0)
+    }
 }
