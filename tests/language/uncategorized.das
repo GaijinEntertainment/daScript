@@ -345,3 +345,9 @@ def test_nested_typedecl_field_layout(t : T?) {
     t |> equal(obj.a.x, 12)
     t |> equal(obj.b, 34)
 }
+
+[test(description = "a one-line block inside a string interpolation compiles")]
+def test_block_inside_an_interpolation(t : T?) {
+    t |> equal("{invoke($ { return 1 })}", "1")
+    t |> equal("<{invoke($ { let a = 2; return a * 2 }):03d}>", "<004>")
+}
