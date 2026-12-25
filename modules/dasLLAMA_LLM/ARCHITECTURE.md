@@ -35,11 +35,12 @@ below know no family; they stand beside the families, not in the platform, while
   checkpoints: a step reads one state and writes the other, so a step sent ahead and dropped leaves the state it started from.
   A state stands after one row alone, so a prompt starts from a slot's last row or a checkpoint, never between them.
   A stream decoding alone takes rounds where there is a drafting head: the head drafts up to three tokens or as many
-  as the settings say, each off the one before it, one more than the last round kept, and one pass of the model scores them
-  all. A draft stands where the stream's own draw from the row ahead of it is that token, so the reply is the one it gives
-  with no drafts. What the deltanets read
-  in a round waits on a tape, and the rows that were kept are folded into the state ahead of the next pass. Several streams
-  take plain steps, which keep the head's own rows current for the one that is left alone.
+  as the settings say, each off the one before it, and one pass of the model scores them all. A round drafts on for as long
+  as its last draft stands at least one time in seven, by how often they stood of late. A draft is one of the 98,304 lowest
+  token ids: reading the whole output table for each costs more than the rare tokens past them bring. A draft stands where
+  the stream's own draw from the row ahead of it is that token, so the reply is the one it gives with no drafts. What the
+  deltanets read in a round waits on a tape, and the rows that were kept are folded into the state ahead of the next pass.
+  Several streams take plain steps, which keep the head's own rows current for the one that is left alone.
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the

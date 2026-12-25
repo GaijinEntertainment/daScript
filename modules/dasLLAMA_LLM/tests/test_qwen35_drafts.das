@@ -9,6 +9,7 @@ require dasllama/dasllama_weight_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_slots   // nolint:STYLE030,LINT019 - held, in the halves of a build with a device
 require qwen35/qwen35
+require ?das_metal dasllama/dasllama_metal_common
 require ?das_metal qwen35/qwen35_metal
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan qwen35/qwen35_vulkan
@@ -87,6 +88,7 @@ struct private Said {
     most : int64                //! the tokens of the longest answer
     drafted : int64
     accepted : int64
+    highest : int64             //! the highest id of a draft that stood
     rng : int4                  //! where its random numbers stand after the last
 }
 
@@ -115,11 +117,15 @@ def private says(var m : LlmModel?; id, feed, n, a_call : int64) : Said {
         asks[0].max_tokens = min(a_call, n - long_length(said.toks))
         m->decode(asks, answers)
         let got & = unsafe(answers[0])
+        break if (empty(got.toks) && empty(got.why))        // the constraint admits none
         said.toks |> push_from(got.toks)
         said.why = got.why
         said.most = max(said.most, long_length(got.toks))
         said.drafted += got.drafted
         said.accepted += got.accepted
+        for (r in range64(got.accepted)) {
+            said.highest = max(said.highest, got.toks[r])
+        }
         if (!empty(said.toks)) {
             asks[0].feed = said.toks |> back()
         }
@@ -294,6 +300,33 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
     t |> success(rounds.accepted > n / 6l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= 4l, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
 }
 
+//! the drafts of a load are picked from the `ids` lowest token ids (0 = from all, under 0 = as the home has it)
+def private pick_drafts_from(ids : int64) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        set_metal_draft_rows_(ids)
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        set_vk_draft_rows_(ids)
+    }
+}
+
+[test(description = "drafts picked from the lowest 256 token ids alone: none past them stands, those among them do, and what is said is the same", timeout = 60)]
+def test_qwen35_drafts_of_low_ids(t : T?) {
+    for (ids in [256l, 0l]) {
+        pick_drafts_from(ids)
+        with_drafting(t, LlmSettings(ctx = 512l, streams = 1l)) $(var m; words) {
+            for (text in [STORY, SURE[0]]) {
+                var inscope prompt <- encode(words, text)
+                var inscope plain <- alone(m, prompt, 40l, 1l)
+                var inscope rounds <- alone(m, prompt, 40l, 16l)
+                t |> equal(rounds.toks, plain.toks)
+                t |> success(rounds.accepted > 0l && (text != STORY || (rounds.highest < 256l) == (ids > 0l)), "of {ids}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.highest} the highest")
+            }
+        }
+        pick_drafts_from(-1l)
+    }
+}
+
 [test(description = "a stream that goes on in rounds past eight thousand tokens, where another attention reads them, says what it says in steps, and the last token its context has room for is its last", timeout = 60)]
 def test_qwen35_rounds_far(t : T?) {
     with_drafting(t, LlmSettings(ctx = 8600l, streams = 1l)) $(var m; words) {
@@ -421,6 +454,39 @@ def test_qwen35_rounds_one_slot(t : T?) {
         m->end(3l, StreamEnd())
         var inscope want <- alone(m, turn, 40l, 1l)
         t |> equal(on.toks, want.toks)
+    }
+}
+
+//! takes `left` tokens, whichever, and none after them
+class private Few : TokenConstraint {
+    left : int64
+    def override admits(_tok : int64) : bool => left > 0l
+    def override commit(_tok : int64) : void {
+        left--
+    }
+}
+
+[test(description = "a stream under a constraint takes steps however many tokens a call may bring, and where the constraint takes no more each token it said was fed once: the next turn goes on from the last", timeout = 60)]
+def test_qwen35_rounds_and_a_constraint(t : T?) {
+    with_drafting(t, LlmSettings(ctx = 512l, streams = 1l)) $(var m; words) {
+        for (left in [9l, 10l, 11l]) {
+            var inscope turn <- encode(words, DAYS)
+            m->cache_clear()
+            var inscope few = TokenConstraintBox(constraint = new Few(left = left))
+            var ask = StreamAsk(id = 0l, constraint = few.constraint)
+            ask.prompt := turn
+            m->begin(ask)
+            var inscope rows <- [PrefillAsk(id = 0l, rows = long_length(turn))]
+            m->prefill(rows)
+            var inscope said <- says(m, 0l, -1l, 40l, 16l)
+            m->end(0l, StreamEnd(keep = true, head = "few"))
+            t |> equal([long_length(said.toks), said.drafted], [left, 0l], "tokens said and drafted")
+            turn |> push_from(said.toks)
+            let fed = long_length(turn)
+            turn |> push_from(encode(words, " and so on", false))
+            t |> equal(opens(m, 1l, turn), fed, "all that was said, once")
+            m->end(1l, StreamEnd())
+        }
     }
 }
 
