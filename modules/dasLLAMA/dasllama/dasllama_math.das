@@ -1029,11 +1029,13 @@ def get_bf16_batch_gen() : Bf16BatchGenFn => g_bf16_batch_gen
 // base pointer, so a borrowed plane and an owned blob take the identical route.
 def private matmul_batch_at(var y : array<float>; wp : float const?; x : array<float>; n, d, ntok : int64) {
     unsafe {
-        var yp = addr(y[0])
-        let xp = addr<float const?>(x[0])
-        return if (fp_override_serves(yp, wp, xp, n, d, ntok))
-        matmul_batch_core(yp, wp, xp, n, d, ntok)
+        matmul_batch(addr(y[0]), wp, addr<float const?>(x[0]), n, d, ntok)
     }
+}
+
+def matmul_batch(var yp : float?; wp, xp : float const?; n, d, ntok : int64) {
+    return if (fp_override_serves(yp, wp, xp, n, d, ntok))
+    matmul_batch_core(yp, wp, xp, n, d, ntok)
 }
 
 //! Blob+offset form of matmul_batch (see the matmul woff overload).

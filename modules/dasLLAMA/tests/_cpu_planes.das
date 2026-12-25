@@ -5,9 +5,51 @@ module _cpu_planes shared public
 
 require dastest/testing_boost public
 require _compares public   // mismatch_exact, first_mismatch
+require _mul_planes public   // random_blocks
+require dasllama/dasllama_core   // with_dasllama_jobque
+require dasllama/dasllama_common   // the box profile's thresholds
+require dasllama/dasllama_cpu_mul public
 require math
 
 // What the cells of the CPU drivers' platform share. A compare here carries its own control.
+
+struct CpuMade {
+    file : FileBlocks
+    @exact_size quants : array<uint8>
+    @exact_size scales : array<uint8>
+    w : CpuPlane
+}
+
+def cpu_made(box : CpuBox; f : KqFmt; d, n : int64; scale : float = 1.0) : CpuMade {
+    var m = CpuMade(file <- random_blocks(f, d, n, uint(d) + uint(f)))
+    unsafe {
+        bake_cpu_plane(box, f, addr<uint8 const?>(m.file.disk[0]), d, n, m.quants, m.scales)
+        m.w = cpu_plane(box, f, d, n, addr<uint8 const?>(m.quants[0]), addr<uint8 const?>(m.scales[0]), scale)
+    }
+    return <- m
+}
+
+//! `blk` with the job threads up, on the kernels this box picks; the ones that were picked before are back after it
+def with_cpu_box(blk : block<(box : CpuBox) : void>) {
+    let seat = kernel_backend_seat()
+    with_dasllama_jobque() {
+        invoke(blk, cpu_box())
+    }
+    restore_kernel_backend(seat)
+}
+
+//! `blk` with every loop of the CPU drivers' platform on the job threads, or on the caller's alone
+def with_threads(on : bool; blk : block<void>) {
+    let was = (g_attn_par_threshold, g_requant_par_threshold, g_kv_store_par_threshold)
+    let bar = on ? 1l : 1l << 60l
+    set_attn_par_threshold(bar)
+    set_requant_par_threshold(bar)
+    set_kv_store_par_threshold(bar)
+    invoke(blk)
+    set_attn_par_threshold(was._0)
+    set_requant_par_threshold(was._1)
+    set_kv_store_par_threshold(was._2)
+}
 
 //! bit for bit; the control: against the value beside, many are not
 def same(t : T?; got, want : array<auto(TT)>; what : string) {

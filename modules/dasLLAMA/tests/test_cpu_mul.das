@@ -1,0 +1,149 @@
+options gen2
+options persistent_heap
+options stack = 524288
+options _dasllama_internal = true
+
+require dastest/testing_boost public
+require dasllama/dasllama_core   // with_dasllama_jobque
+require dasllama/dasllama_cpu_mul
+require dasllama/dasllama_kqformat
+require _cpu_planes
+require math
+
+// A CPU driver's planes and multiply over random blocks of every format, on the kernels this box picks and on the plain ones. No model.
+
+let private N = 1024l
+let private FAR = 0.03                  //!< a sum's largest error over the size of its terms: what x loses in 8 bits, the 2-bit formats' the most
+
+//! runs `blk` on the kernels this box picks, then on the plain ones; no job threads yet
+def private each_kernels(blk : block<(box : CpuBox; what : string) : void>) {
+    let seat = kernel_backend_seat()
+    invoke(blk, cpu_box(), "this box's kernels")
+    pin_kernel_backend("portable")
+    invoke(blk, cpu_box(), "the plain kernels")
+    restore_kernel_backend(seat)
+}
+
+def private each_box(blk : block<(box : CpuBox; what : string) : void>) {
+    with_dasllama_jobque() {
+        each_kernels(blk)
+    }
+}
+
+def private times(p : CpuPlane; var x : CpuRows; values : array<float>; rows : int64) : array<float> {
+    var y : array<float>
+    y |> resize(rows * p.d)
+    unsafe {
+        feed_rows(x, addr<float const?>(values[0]), rows)
+        cpu_mul(p, x, addr(y[0]))
+    }
+    return <- y
+}
+
+[test(description = "every format's plane times a step's row, a few rows and a window's gives the sums of the file's own weights, and not those of the row beside")]
+def test_cpu_mul_formats(t : T?) {
+    each_box() $(box, what) {
+        for (f in cpu_formats()) {
+            for (d in [64l, 77l]) {
+                let c <- cpu_made(box, f, d, N)
+                var x <- cpu_rows(N, 37l, [c.w])
+                for (rows in [1l, 3l, 37l]) {
+                    var inscope values <- make_rows(rows, N, uint(rows))
+                    var inscope y <- times(c.w, x, values, rows)
+                    let far = worst(c.file.w, d, N, values, rows, d, unsafe(addr<float const?>(y[0])))
+                    t |> success(far < FAR, "{what}: {f}, {d} by {N} times {rows} rows is out by {far}")
+                    let one = rows == 1l        // the next row of weights, or the next row of x
+                    let beside = worst(c.file.w, one ? d - 1l : d, N, values, 1l, d, unsafe(addr<float const?>(y[one ? 1l : d])))
+                    t |> success(beside > 10.0 * FAR && beside < INFINITE_DIFF, "the control: {f}, {rows} rows, against the row beside is out by {beside}")
+                }
+            }
+        }
+    }
+}
+
+[test(description = "a plane baked a run of rows at a time on the job threads holds the bytes of one repacked whole, for every format, its last rows short of a group")]
+def test_cpu_plane_runs(t : T?) {
+    let D = 301l
+    each_kernels() $(box, what) {
+        var whole : array<CpuMade>
+        for (f in cpu_formats()) {
+            var one <- cpu_made(box, f, D, N)
+            whole |> emplace(one)
+        }
+        with_dasllama_jobque() {
+            for (one in whole) {
+                let c <- cpu_made(box, one.w.fmt, D, N)
+                same(t, c.quants, one.quants, "{what}: {one.w.fmt} quants")
+                same(t, c.scales, one.scales, "{what}: {one.w.fmt} scales")
+            }
+        }
+    }
+}
+
+[test(description = "a token's row read back from a plane is the file's, times the tensor's own scale, wherever it lies in a group of rows")]
+def test_cpu_plane_row(t : T?) {
+    let D = 77l
+    each_box() $(box, what) {
+        for (f in cpu_formats()) {
+            let c <- cpu_made(box, f, D, N, 0.5)
+            for (r in [0l, 5l, 63l, 64l, 76l]) {
+                var inscope row : array<float>
+                row |> resize(N)
+                cpu_plane_row(c.w, r, unsafe(addr(row[0])))
+                var off, off_beside = 0
+                for (i in range64(N)) {
+                    off += row[i] == c.file.w[r * N + i] * 0.5 ? 0 : 1
+                    off_beside += row[i] == c.file.w[(r == 76l ? 75l : r + 1l) * N + i] * 0.5 ? 0 : 1
+                }
+                t |> equal(off, 0, "{what}: {f}, row {r}")
+                t |> success(int64(off_beside) > N / 8l, "the control: {f}, {off_beside} of {N} values are not those of the row beside {r}")
+            }
+        }
+    }
+}
+
+def private fed_fine(t : T?; c : CpuMade; var x : CpuRows; values : array<float>; what : string) {
+    for (threads in [false, true]) {
+        with_threads(threads) {
+            var inscope y <- times(c.w, x, values, 40l)
+            let far = worst(c.file.w, c.w.d, N, values, 40l, c.w.d, unsafe(addr<float const?>(y[0])))
+            t |> success(far < FAR, "{what}: {c.w.fmt} is out by {far}")
+            let beside = worst(c.file.w, c.w.d, N, values, 39l, c.w.d, unsafe(addr<float const?>(y[c.w.d])))
+            t |> success(beside > 10.0 * FAR && beside < INFINITE_DIFF, "the control: {c.w.fmt} against the row beside is out by {beside}")
+        }
+    }
+}
+
+[test(description = "rows fed once serve planes of both forms, a tensor's own scale is in its sums, on the job threads and off them, and more rows than there is room for are refused")]
+def test_cpu_rows(t : T?) {
+    each_box() $(box, what) {
+        let small <- cpu_made(box, KqFmt.q8, 32l, N)
+        var wide <- cpu_made(box, KqFmt.k4, 32l, N, 0.25)
+        var x <- cpu_rows(N, 40l, [small.w, wide.w])
+        var inscope values <- make_rows(41l, N, 3u)
+        for (v in wide.file.w) {
+            v *= 0.25
+        }
+        fed_fine(t, small, x, values, what)
+        fed_fine(t, wide, x, values, what)
+        panics(t, "41 rows into room for 40") {
+            feed_rows(x, unsafe(addr<float const?>(values[0])), 41l)
+        }
+        let only <- cpu_rows(N, 1l, [small.w])
+        t |> equal([length(only.q8), length(only.k8)], [int(N), 0], "no room for a form no plane reads")
+    }
+}
+
+[test(description = "the plain kernels say they are slow and lay planes out another way than the generated ones, and formats with no kernel are not in the list")]
+def test_cpu_box(t : T?) {
+    var stamps : array<uint64>
+    each_box() $(box, what) {
+        stamps |> push(layout_stamp(box))
+        t |> equal(empty(box.slow), active_kernel_backend() != "portable", "{what}: '{box.slow}'")
+        t |> equal(layout_stamp(box), layout_stamp(cpu_box()), "the same box again")
+    }
+    t |> equal(stamps[0] != stamps[1], jit_enabled(), "{stamps}")
+    for (f in cpu_formats()) {
+        t |> success(f != KqFmt.mx4 && f != KqFmt.mlx4 && f != KqFmt.mlx8b)
+    }
+}
