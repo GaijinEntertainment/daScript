@@ -170,3 +170,23 @@ def test_scatter_gather(t : T?) {
     test_gather_store_mask(t)
     test_gather_store_stride(t)
 }
+
+[test(description = "a horizontal span refuses a texture coordinate or an offset outside the texture")]
+def test_hspan_outside_the_texture(t : T?) {
+    var span : array<uint8>
+    span |> resize(16)
+    var texels : array<uint8>
+    texels |> resize(16)
+    let starts = fixed_array(-5.0e8, -2.0, 14.0, 0.0, 0.0)
+    let offsets = fixed_array(0, 0, 0, 17, 13)
+    for (start, offset in starts, offsets) {
+        var refused = false
+        try {
+            rast_hspan_u8(span, 0, texels, offset, start, 1.0, 4)
+        } recover {
+            refused = true
+        }
+        t |> success(refused, "start {start}, offset {offset}")
+    }
+    rast_hspan_u8(span, 0, texels, 12, 0.0, 1.0, 4)
+}
