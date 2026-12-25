@@ -854,6 +854,7 @@ namespace das {
         string saved_filename{};
         uint8_t saved_flags = 0;
         uint64_t payload_size = 0;
+        uint64_t payload_hash = 0;
         uint32_t depCount = 0;
         decltype(Program::moduleCacheDependencies) savedDeps;
         uint32_t reqCount = 0;
@@ -897,6 +898,7 @@ namespace das {
                 }
             }
             serializer.serialize(header.payload_size);
+            serializer.serialize(header.payload_hash);
         }) && header.depCount <= SER_MAX_MACRO_DEPS && header.reqCount <= SER_MAX_MACRO_DEPS && header.declCount <= SER_MAX_MACRO_DEPS;
     }
 
@@ -941,7 +943,7 @@ namespace das {
         uint64_t file_hash = 0;
         stampModuleSource(access, fileName, file_size, file_hash);
         ModuleRecordHeader header;
-        auto & [saved_hash, saved_size, saved_filename, saved_flags, payload_size, depCount, savedDeps,
+        auto & [saved_hash, saved_size, saved_filename, saved_flags, payload_size, payload_hash, depCount, savedDeps,
             reqCount, savedReq, declCount, savedDecls] = header;
         if ( !readModuleRecordHeader(*serializer_read, header) ) {
             serializer_read->seenNewModule = true;
@@ -1050,7 +1052,10 @@ namespace das {
 #if DAS_SERIALIZE_PROFILE
         auto profT0 = ref_time_ticks();
 #endif
-        bool read_ok = serializer_read->trySerialize([&](AstSerializer & serializer) {
+        const uint8_t * payload = serializer_read->buffer->buffer.data() + payload_start;
+        const bool intact = payload_hash == 0 || (uint64_t(payload_size) <= serializer_read->buffer->readRemaining()
+            && hash_block64(payload, size_t(payload_size)) == payload_hash);
+        bool read_ok = intact && serializer_read->trySerialize([&](AstSerializer & serializer) {
             serializer.thisModuleGroup = &libGroup;
             serializer.fileAccess = access.get();
             serializer.serializeProgram(program, libGroup);
@@ -1098,6 +1103,7 @@ namespace das {
         // overflow-safe bound: payload_size is stream data - a wrapped sum must not pass
         if ( payload_size != 0 && uint64_t(payload_size) <= uint64_t(serializer_read->buffer->buffer.size() - payload_start) ) {
             serializer_read->resumedCorrupt ++;
+            serializer_read->clearNodeIds();
             serializer_read->buffer->bufferPos = payload_start + size_t(payload_size);
             serializer_read->failed = false;            // per-record failure; the stream is still aligned
             // the throwing failure flavor sets seenNewModule too - clear it, or every later
@@ -2167,7 +2173,9 @@ namespace das {
             // Fixed-width u64 on purpose - an adaptive size could not be patched in place.
             uint64_t payload_size = 0;
             size_t len_at = serializer_write->buffer->writingSize();
+            uint64_t payload_hash = 0;
             serializer_write->serialize(payload_size);
+            serializer_write->serialize(payload_hash);
             size_t payload_start = serializer_write->buffer->writingSize();
 #if DAS_SERIALIZE_PROFILE
             AstSerializer::ProfRecord profRecord;
@@ -2190,6 +2198,10 @@ namespace das {
             }
             payload_size = uint64_t(serializer_write->buffer->writingSize() - payload_start);
             serializer_write->buffer->patch(len_at, &payload_size, sizeof(payload_size));
+            if ( auto written = serializer_write->buffer->asVector() ) {
+                payload_hash = hash_block64(written->buffer.data() + payload_start, size_t(payload_size));
+                written->patch(len_at + sizeof(payload_size), &payload_hash, sizeof(payload_hash));
+            }
 #if DAS_SERIALIZE_PROFILE
             profRecord.usec = get_time_usec(profT0);
             profRecord.payloadBytes = payload_size;

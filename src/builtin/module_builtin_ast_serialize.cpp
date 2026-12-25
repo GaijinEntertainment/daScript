@@ -96,8 +96,7 @@ namespace das {
         va_start(args, fmt);
 
         char err[256];
-        int len = vsnprintf(err, 256, fmt, args);
-        err[len] = '\0';
+        vsnprintf(err, sizeof(err), fmt, args);
 
         va_end(args);
 
@@ -1691,7 +1690,7 @@ namespace das {
     #define DAS_VERIFYF_MULTI(...) do {                     \
         int arr[] = {__VA_ARGS__};                          \
         for(size_t i = 0; i < sizeof(arr)/sizeof(int); ++i) {  \
-            DAS_VERIFYF(arr[i], "not expected to see");     \
+            SERIALIZER_VERIFYF(arr[i], "not expected to see"); \
         }                                                   \
     } while(0)
 
