@@ -197,7 +197,7 @@ namespace das {
     bool Uri::fromUnixFileNameStr ( const char * fileName, int len ) {
         vector<char> result;
         if ( len==-1 ) len = int(strlen(fileName));
-        result.resize(3*len + 1);
+        result.resize(fileNameUriBufferSize(len));
         lastOp = uriUnixFilenameToUriStringA(fileName, result.data());
         if ( lastOp != URI_SUCCESS) return false;
         return parse(result.data());
@@ -206,7 +206,7 @@ namespace das {
     bool Uri::fromWindowsFileNameStr ( const char * fileName, int len ) {
         vector<char> result;
         if ( len==-1 ) len = int(strlen(fileName));
-        result.resize(8 + 3*len + 1);
+        result.resize(fileNameUriBufferSize(len));
         // Normalize '/' -> '\\' so each segment is escaped; daslang passes
         // '/'-paths and uriWindowsFilenameToUriStringA only escapes per '\\'
         // segment (see windowsFileNameSlashesToBackslashes in uric.h).
