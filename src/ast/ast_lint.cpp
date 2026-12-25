@@ -912,7 +912,7 @@ namespace das {
             if ( expr->func ) {
                 size_t argIndex = 0;
                 for ( auto & arg : expr->func->arguments ) {
-                    if ( arg->isAccessDummy() ) {
+                    if ( arg->isAccessDummy() && !expr->func->builtIn ) {
                         auto & earg = expr->arguments[argIndex];
                         if ( earg->rtti_isTypeDecl() ) {
                             usedTypeExprs.erase(earg);

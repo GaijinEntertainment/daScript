@@ -378,7 +378,7 @@ shorthand aliases to the corresponding anonymous forms.
 
 | Form | Meaning |
 |---|---|
-| `type<T>` | a no-storage type tag; may be passed on but not read ("type expression result is used, and not just passed") |
+| `type<T>` | a no-storage type tag; may be passed to a daslang function that does not read it. Reading it, or passing it to a function bound from C++ (`length`, `int`), is an error ("type expression result is used, and not just passed") |
 | `default<T>` | a real value: zeros **plus** field initializers (`default<Foo>.x` is `7` for `struct Foo { x : int = 7 }`); of a tuple/variant it is plain zero, not a deep initialize |
 | `typedecl(expr)` | the type of an expression, usable in type positions: `var t : table<typedecl(key); string>` |
 | `typeinfo <trait>(x)` | compile-time query; the trait name goes *outside* the parens: `typeinfo typename(x)`, `typeinfo sizeof(type<Foo>)`, `typeinfo dim(arr)` |
