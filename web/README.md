@@ -62,25 +62,27 @@ Or serve with any static server (Node `serve`, nginx, etc.).
 | `output/daslang_static.js` + `.wasm` | interpreter (no dynamic modules) |
 | `output/das-fmt.js` + `.wasm` | Source formatter |
 | `output/index.html` | Web IDE entry point |
-| `output/samples/examples/<name>.wasm` | JIT-compiled examples (optional, see below) |
+| `output64/samples/examples/<name>.wasm` | Samples compiled to WebAssembly (optional, see below) |
 
-## JIT-compiled examples (optional)
+## Samples compiled to WebAssembly (optional)
 
-The playground's "JIT (wasm)" radio runs precompiled `.wasm` artifacts cross-
-compiled from each sample `.das` via dasLLVM's `--jit-target=wasm32-unknown-emscripten`.
-Without these, the JIT radio stays disabled and only the interpreter runs.
+`all_wasm` cross-compiles the compute samples of `examples/ui/samples/examples/` to wasm64
+through dasLLVM. The playground does not load these files: its `wasm` engine sends the code in
+the editor to the build service.
 
-Build steps (assumes host daslang already built with dasLLVM):
+From the repo root:
 
 ```bash
-# 1. Build runtime archive (the wasm build documented above):
-emcmake cmake -S web -B web/cmake_temp -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build web/cmake_temp --target libDaScript_runtime
+# 1. The cross-compile host, before emsdk is activated. It overwrites the tree's bin/daslang,
+#    so give it a worktree of its own:
+sh web/build_wasm_host.sh
 
-# 2. Build the example + util .wasm files (from repo root):
-cmake -B build -DDAS_LLVM_DISABLED=OFF -DDAS_BUILD_WASM=ON && cmake --build build --target all_wasm
+# 2. With emsdk activated, the wasm64 runtime, then the samples:
+bin/daslang utils/daspkg/main.das -- build --wasm
+cmake --build web/build64 --target all_wasm
 ```
 
-Outputs land in `web/output/samples/examples/`. CI does not build these; its `wasm_cross` job
+Outputs land in `web/output64/samples/examples/`. CI does not build these; its `wasm_cross` job
 (see `.github/workflows/wasm_build.yml`) builds the site's games and storyteller through
 `daspkg release wasm`.
 

@@ -240,14 +240,11 @@ name. The other pages that start the runtime
 (`files/runner.js`, `examples/_interp.html`) load the script and let it fetch its own wasm in
 one page load, and take no build id.
 
-### JIT (wasm) engine
+### wasm engine
 
-Optional: build precompiled `.wasm` per sample so the playground's "JIT (wasm)"
-radio works. `all_wasm` auto-stages them into `site/playground/samples/examples/`.
-
-```bash
-cmake -B build -DDAS_LLVM_DISABLED=OFF -DDAS_BUILD_WASM=ON && cmake --build build --target all_wasm
-```
+The `wasm` engine stores the editor's code, asks the build service (`/api/build`) to compile it
+and runs what comes back. Under a plain local server the service is absent and the choice stays
+disabled.
 
 Open `http://localhost:8000/playground/`. Forge nav at the top, multi-file
 tab strip + Select example + up share + -> run on the left of a unified
