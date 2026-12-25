@@ -62,6 +62,10 @@ def private call_name(typeText : string) : string =>
     typeText |> ends_with("#") ? "struct<{typeText}>" : typeText
 
 
+def private call_open(msd : ExprMakeStruct?; typeText : string) : string =>
+    "{call_name(typeText)}({msd.makeStructFlags.useInitializer ? "" : "uninitialized "}"
+
+
 def public rule_make_struct(src : Source; lex : Lexical; msd : ExprMakeStruct?; wrapped : bool;
                             var set : EditSet) {
     //! `[[Foo ...]]` in every shape the v1 grammar allows.
@@ -91,7 +95,7 @@ def public rule_make_struct(src : Source; lex : Lexical; msd : ExprMakeStruct?; 
             return
         }
         set |> replace(editFrom, wrapped ? closer : closer + 2,
-            "{parts.lead}{call_name(parts.text)}({parts.trail})", "make-struct-empty")
+            "{parts.lead}{call_open(msd, parts.text)}{parts.trail})", "make-struct-empty")
         return
     }
 
@@ -106,7 +110,7 @@ def public rule_make_struct(src : Source; lex : Lexical; msd : ExprMakeStruct?; 
         set.refused |> push("make-struct at {open}: type spelling not found")
         return
     }
-    let body = "{parts.lead}{call_name(parts.text)}({parts.trail}"
+    let body = "{parts.lead}{call_open(msd, parts.text)}{parts.trail}"
     let head = (nInstances > 1 && !wrapped) ? "fixed_array({body}" : body
     set |> replace(editFrom, firstFrom, head, "make-struct-open")
 
@@ -123,7 +127,7 @@ def public rule_make_struct(src : Source; lex : Lexical; msd : ExprMakeStruct?; 
             set.refused |> push("make-struct at {open}: no ';' between instances")
             return
         }
-        set |> replace(semi, semi + 1, "), {call_name(parts.text)}(", "make-struct-next")
+        set |> replace(semi, semi + 1, "), {call_open(msd, parts.text)}", "make-struct-next")
         prevTo = to
     }
     if (wrapped) {
