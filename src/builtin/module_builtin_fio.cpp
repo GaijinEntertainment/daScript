@@ -1324,6 +1324,32 @@ namespace das {
         return builtin_popen_impl(cmd, false, blk, context, at);
     }
 
+#ifdef _WIN32
+    static void waitDrainingOutput ( HANDLE process, HANDLE output ) {
+        char discarded[4096];
+        DWORD ready = 0;
+        while ( PeekNamedPipe(output, NULL, 0, NULL, &ready, NULL) ) {
+            DWORD got = 0;
+            if ( ready ) ReadFile(output, discarded, sizeof(discarded), &got, NULL);
+            else if ( WaitForSingleObject(process, 10) == WAIT_OBJECT_0 ) return;
+        }
+        WaitForSingleObject(process, INFINITE);
+    }
+#else
+    static int waitDrainingOutput ( pid_t pid, int output ) {
+        char discarded[4096];
+        int status = 0;
+        for ( ;; ) {
+            pollfd ready = { output, POLLIN, 0 };
+            if ( poll(&ready, 1, 10) > 0 && read(output, discarded, sizeof(discarded)) <= 0 ) {
+                waitpid(pid, &status, 0);
+                return status;
+            }
+            if ( waitpid(pid, &status, WNOHANG) != 0 ) return status;
+        }
+    }
+#endif
+
     int builtin_popen_timeout ( const char * cmd, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) {
         if ( !cmd ) {
             context->throw_error_at(at, "popen of null");
@@ -1401,7 +1427,7 @@ namespace das {
         vec4f args[1];
         args[0] = cast<FILE *>::from(f);
         context->invoke(blk, args, nullptr, at);
-        WaitForSingleObject(hProcess, INFINITE);
+        waitDrainingOutput(hProcess, hReadPipe);
         DWORD exitCode = 0;
         GetExitCodeProcess(hProcess, &exitCode);
         fclose(f);
@@ -1459,8 +1485,7 @@ namespace das {
         vec4f args[1];
         args[0] = cast<FILE *>::from(f);
         context->invoke(blk, args, nullptr, at);
-        int status = 0;
-        waitpid(pid, &status, 0);
+        int status = waitDrainingOutput(pid, pipefd[0]);
         processDone = true;
         fclose(f);
         watchdog.join();
@@ -1853,7 +1878,7 @@ namespace das {
         vec4f cargs[1];
         cargs[0] = cast<FILE *>::from(f);
         context->invoke(blk, cargs, nullptr, at);
-        WaitForSingleObject(hProcess, INFINITE);
+        waitDrainingOutput(hProcess, hReadPipe);
         DWORD exitCode = 0;
         GetExitCodeProcess(hProcess, &exitCode);
         fclose(f);
@@ -1931,8 +1956,7 @@ namespace das {
         vec4f cargs[1];
         cargs[0] = cast<FILE *>::from(f);
         context->invoke(blk, cargs, nullptr, at);
-        int status = 0;
-        waitpid(pid, &status, 0);
+        int status = waitDrainingOutput(pid, pipefd[0]);
         processDone = true;
         fclose(f);
         if ( watchdog.joinable() ) watchdog.join();
