@@ -2194,6 +2194,18 @@ namespace das {
             das_hash_map<ExprMakeBlock *, pair<bool,string>> invokeBlockShapeCache;
             das_hash_map<Function *, CrossVerdict> privateUseCache;
             das_hash_map<Function *, bool> cycleCache;
+            das_hash_map<Function *, vector<Function *>> calleesCache;
+
+            const vector<Function *> & calleesOf ( Function * fn ) {
+                auto it = calleesCache.find(fn);
+                if ( it != calleesCache.end() ) return it->second;
+                auto & callees = calleesCache[fn];
+                lookupExpressions(fn->body, [&](const Expression * e) {
+                    Function * callee = callLikeFunc(e);
+                    if ( callee && callee->body ) callees.push_back(callee);
+                });
+                return callees;
+            }
 
             // is `fn` reachable from its own body over the RUNTIME call graph (every call,
             // not just splice-eligible)? capped - beyond it assume acyclic. cached verdicts
@@ -2213,13 +2225,10 @@ namespace das {
                 while ( !work.empty() && !found ) {
                     Function * cur = work.back();
                     work.pop_back();
-                    lookupExpressions(cur->body, [&](const Expression * e) {
-                        if ( found ) return;
-                        Function * callee = callLikeFunc(e);
-                        if ( !callee ) return;
-                        if ( callee==fn ) { found = true; return; }
+                    for ( auto callee : calleesOf(cur) ) {
+                        if ( callee==fn ) { found = true; break; }
                         push(callee);
-                    });
+                    }
                 }
                 cycleCache[fn] = found;
                 return found;
