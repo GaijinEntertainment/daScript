@@ -339,7 +339,7 @@ class InterfaceAsIs : AstVariantMacro {
         let st = vtype.firstType.structType
         for (fld in st.fields) {
             if (fld.name == getter_field) {
-                let func_name = "{st.name}`get`{iname}"
+                let func_name = "{fld._type.argTypes[0].structType.name}`get`{iname}"
                 return <- qmacro($c(func_name)(*$e(expr.value)))
             }
         }
@@ -356,7 +356,7 @@ class InterfaceAsIs : AstVariantMacro {
         let st = vtype.firstType.structType
         for (fld in st.fields) {
             if (fld.name == getter_field) {
-                let func_name = "{st.name}`get`{iname}"
+                let func_name = "{fld._type.argTypes[0].structType.name}`get`{iname}"
                 return <- qmacro($e(expr.value) != null ? $c(func_name)(*$e(expr.value)) : null)
             }
         }
