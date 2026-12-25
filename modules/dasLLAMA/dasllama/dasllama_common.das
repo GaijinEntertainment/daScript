@@ -5393,11 +5393,9 @@ def flash_decode_check_d(qp : float const?; qq : int8 const?; qsp : float const?
 // walks the physical runs covering its positions, handing kv_store_row whole-row spans. Threaded
 // over positions (workers own disjoint cache slices). Self-gates on g_kv_store_par_threshold.
 def kv_store_batch(var kcp : uint8?; var vcp : uint8?;
-                   kdt, vdt : KVDtype; k_b : array<float>; v_b : array<float>;
+                   kdt, vdt : KVDtype; kbp, vbp : float const?;
                    runs : KVRun const?; nrun, start_pos, npos, kv_dim : int64) {
     unsafe {
-        let kbp = addr < float const? >(k_b[0])
-        let vbp = addr < float const? >(v_b[0])
         maybe_parallel_for(kv_dim * npos >= g_kv_store_par_threshold, 0, int(npos), get_dispatch_lanes()) $(rb, re) {
             unsafe {
                 for (r in range64(nrun)) {
