@@ -3651,81 +3651,27 @@ namespace das {
     __forceinline bool das_str_equ ( const string & a, const string & b ) { return a==b; }
     __forceinline bool das_str_nequ ( const string & a, const string & b ) { return a!=b; }
 
-    __forceinline int32_t enum_to_int   ( EnumStub stub )   { return stub.value; }
-    __forceinline int32_t enum8_to_int  ( EnumStub8 stub )  { return stub.value; }
-    __forceinline int32_t enum16_to_int ( EnumStub16 stub ) { return stub.value; }
-    __forceinline int32_t enum64_to_int ( EnumStub64 stub ) { return int32_t(stub.value); }
-
-    __forceinline uint32_t enum_to_uint   ( EnumStub stub )   { return uint32_t(stub.value); }
-    __forceinline uint32_t enum8_to_uint  ( EnumStub8 stub )  { return uint32_t(stub.value); }
-    __forceinline uint32_t enum16_to_uint ( EnumStub16 stub ) { return uint32_t(stub.value); }
-    __forceinline uint32_t enum64_to_uint ( EnumStub64 stub ) { return uint32_t(stub.value); }
-
-    __forceinline int8_t enum_to_int8   ( EnumStub stub )   { return int8_t(stub.value); }
-    __forceinline int8_t enum8_to_int8  ( EnumStub8 stub )  { return int8_t(stub.value); }
-    __forceinline int8_t enum16_to_int8 ( EnumStub16 stub ) { return int8_t(stub.value); }
-    __forceinline int8_t enum64_to_int8 ( EnumStub64 stub ) { return int8_t(stub.value); }
-
-    __forceinline uint8_t enum_to_uint8   ( EnumStub stub )   { return uint8_t(stub.value); }
-    __forceinline uint8_t enum8_to_uint8  ( EnumStub8 stub )  { return uint8_t(stub.value); }
-    __forceinline uint8_t enum16_to_uint8 ( EnumStub16 stub ) { return uint8_t(stub.value); }
-    __forceinline uint8_t enum64_to_uint8 ( EnumStub64 stub ) { return uint8_t(stub.value); }
-
-    __forceinline int16_t enum_to_int16   ( EnumStub stub )   { return int16_t(stub.value); }
-    __forceinline int16_t enum8_to_int16  ( EnumStub8 stub )  { return int16_t(stub.value); }
-    __forceinline int16_t enum16_to_int16 ( EnumStub16 stub ) { return int16_t(stub.value); }
-    __forceinline int16_t enum64_to_int16 ( EnumStub64 stub ) { return int16_t(stub.value); }
-
-    __forceinline uint16_t enum_to_uint16   ( EnumStub stub )   { return uint16_t(stub.value); }
-    __forceinline uint16_t enum8_to_uint16  ( EnumStub8 stub )  { return uint16_t(stub.value); }
-    __forceinline uint16_t enum16_to_uint16 ( EnumStub16 stub ) { return uint16_t(stub.value); }
-    __forceinline uint16_t enum64_to_uint16 ( EnumStub64 stub ) { return uint16_t(stub.value); }
-
-    __forceinline int64_t enum_to_int64   ( EnumStub stub )   { return int64_t(stub.value); }
-    __forceinline int64_t enum8_to_int64  ( EnumStub8 stub )  { return int64_t(stub.value); }
-    __forceinline int64_t enum16_to_int64 ( EnumStub16 stub ) { return int64_t(stub.value); }
-    __forceinline int64_t enum64_to_int64 ( EnumStub64 stub ) { return int64_t(stub.value); }
-
-    __forceinline uint64_t enum_to_uint64   ( EnumStub stub )   { return uint64_t(stub.value); }
-    __forceinline uint64_t enum8_to_uint64  ( EnumStub8 stub )  { return uint64_t(stub.value); }
-    __forceinline uint64_t enum16_to_uint64 ( EnumStub16 stub ) { return uint64_t(stub.value); }
-    __forceinline uint64_t enum64_to_uint64 ( EnumStub64 stub ) { return uint64_t(stub.value); }
+    #define DAS_ENUM_CASTS(ENUM,STUB) \
+        __forceinline int32_t ENUM##_to_int ( STUB stub ) { return int32_t(stub.value); } \
+        __forceinline uint32_t ENUM##_to_uint ( STUB stub ) { return uint32_t(stub.value); } \
+        __forceinline int8_t ENUM##_to_int8 ( STUB stub ) { return int8_t(stub.value); } \
+        __forceinline uint8_t ENUM##_to_uint8 ( STUB stub ) { return uint8_t(stub.value); } \
+        __forceinline int16_t ENUM##_to_int16 ( STUB stub ) { return int16_t(stub.value); } \
+        __forceinline uint16_t ENUM##_to_uint16 ( STUB stub ) { return uint16_t(stub.value); } \
+        __forceinline int64_t ENUM##_to_int64 ( STUB stub ) { return int64_t(stub.value); } \
+        __forceinline uint64_t ENUM##_to_uint64 ( STUB stub ) { return uint64_t(stub.value); }
+    DAS_ENUM_CASTS(enum,EnumStub)
+    DAS_ENUM_CASTS(enum8,EnumStub8)
+    DAS_ENUM_CASTS(enum16,EnumStub16)
+    DAS_ENUM_CASTS(enum64,EnumStub64)
 
     // unsigned-underlying variants — chosen by the overload resolver for `int(uint8Enum)` etc.
     // stub.value is uint*_t, so auto-promotion zero-extends and the high byte/half no longer turns negative.
-
-    __forceinline int32_t enum8u_to_int  ( EnumStub8u stub )  { return int32_t(stub.value); }
-    __forceinline int32_t enum16u_to_int ( EnumStub16u stub ) { return int32_t(stub.value); }
-    __forceinline int32_t enum64u_to_int ( EnumStub64u stub ) { return int32_t(stub.value); }
-
-    __forceinline uint32_t enum8u_to_uint  ( EnumStub8u stub )  { return uint32_t(stub.value); }
-    __forceinline uint32_t enum16u_to_uint ( EnumStub16u stub ) { return uint32_t(stub.value); }
-    __forceinline uint32_t enum64u_to_uint ( EnumStub64u stub ) { return uint32_t(stub.value); }
-
-    __forceinline int8_t enum8u_to_int8  ( EnumStub8u stub )  { return int8_t(stub.value); }
-    __forceinline int8_t enum16u_to_int8 ( EnumStub16u stub ) { return int8_t(stub.value); }
-    __forceinline int8_t enum64u_to_int8 ( EnumStub64u stub ) { return int8_t(stub.value); }
-
-    __forceinline uint8_t enum8u_to_uint8  ( EnumStub8u stub )  { return uint8_t(stub.value); }
-    __forceinline uint8_t enum16u_to_uint8 ( EnumStub16u stub ) { return uint8_t(stub.value); }
-    __forceinline uint8_t enum64u_to_uint8 ( EnumStub64u stub ) { return uint8_t(stub.value); }
-
-    __forceinline int16_t enum8u_to_int16  ( EnumStub8u stub )  { return int16_t(stub.value); }
-    __forceinline int16_t enum16u_to_int16 ( EnumStub16u stub ) { return int16_t(stub.value); }
-    __forceinline int16_t enum64u_to_int16 ( EnumStub64u stub ) { return int16_t(stub.value); }
-
-    __forceinline uint16_t enum8u_to_uint16  ( EnumStub8u stub )  { return uint16_t(stub.value); }
-    __forceinline uint16_t enum16u_to_uint16 ( EnumStub16u stub ) { return uint16_t(stub.value); }
-    __forceinline uint16_t enum64u_to_uint16 ( EnumStub64u stub ) { return uint16_t(stub.value); }
-
-    __forceinline int64_t enum8u_to_int64  ( EnumStub8u stub )  { return int64_t(stub.value); }
-    __forceinline int64_t enum16u_to_int64 ( EnumStub16u stub ) { return int64_t(stub.value); }
-    __forceinline int64_t enum64u_to_int64 ( EnumStub64u stub ) { return int64_t(stub.value); }
-
-    __forceinline uint64_t enum8u_to_uint64  ( EnumStub8u stub )  { return uint64_t(stub.value); }
-    __forceinline uint64_t enum16u_to_uint64 ( EnumStub16u stub ) { return uint64_t(stub.value); }
-    __forceinline uint64_t enum64u_to_uint64 ( EnumStub64u stub ) { return uint64_t(stub.value); }
-
+    DAS_ENUM_CASTS(enum8u,EnumStub8u)
+    DAS_ENUM_CASTS(enum16u,EnumStub16u)
+    DAS_ENUM_CASTS(enum32u,EnumStub32u)
+    DAS_ENUM_CASTS(enum64u,EnumStub64u)
+    #undef DAS_ENUM_CASTS
 
     template <typename CType>
     struct das_using {
