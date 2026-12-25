@@ -165,3 +165,33 @@ def test_run_all_and_race_of_value_tasks(t : T?) {
     var second <- delayed_value(2)
     t |> equal(async_race(first, second), 0)
 }
+
+[async]
+def private sum_of_generated(count : int) : int {
+    var numbers <- generator<int> {
+        for (i in range(count)) {
+            yield i
+        }
+        return false
+    }
+    var sum = 0
+    for (x in numbers) {
+        sum += x
+    }
+    await_next_frame()
+    yield sum
+}
+
+var private g_sum = 0
+
+[async]
+def private store_sum() : void {
+    g_sum = await <| sum_of_generated(4)
+}
+
+[test(description = "yield of a generator inside an async function stays the generator's")]
+def test_generator_inside_async(t : T?) {
+    var task <- store_sum()
+    async_run(task)
+    t |> equal(g_sum, 6)
+}
