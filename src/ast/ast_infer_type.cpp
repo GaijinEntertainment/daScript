@@ -5562,6 +5562,14 @@ namespace das {
             }
         }
         with.pop_back();
+        if (evaluatesOnce(expr->with)) {
+            auto bound = new ExprBlock();
+            bound->at = expr->at;
+            expr->with = bindToLocal(expr->with, bound);
+            bound->list.push_back(expr);
+            reportAstChanged();
+            return bound;
+        }
         if (!generatorRoot && func && func->generator && blocks.empty() && !scopes.empty() && expr->body->rtti_isBlock() &&
             expr->with->type && !expr->with->type->isAutoOrAlias()) {
             auto body = static_cast<ExprBlock *>(expr->body);

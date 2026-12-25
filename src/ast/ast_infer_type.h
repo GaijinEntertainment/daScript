@@ -702,6 +702,7 @@ namespace das {
 
         void bindNames(Expression *expr) const;
         ExpressionPtr cloneWithObject(ExprWith *expr) const;
+        ExpressionPtr bindToLocal(Expression *expr, ExprBlock *block) const;
         ExpressionPtr promoteToProperty(ExprVar *expr, ExpressionPtr right);
         struct PropertyProbe {
             string  fnName;
@@ -958,6 +959,7 @@ namespace das {
         ExpressionPtr promoteOp2Operand(const ExpressionPtr &operand, const TypeDeclPtr &targetType, bool &rangeError, bool foldedToo);
         bool op2LookupMisses(ExprOp2 *expr) const;
         bool op2HasNoOverload(ExprOp2 *expr) const;
+        ExpressionPtr bindCompoundOperands(ExprOp2 *expr, const vector<ExpressionPtr *> &operands);
         string moveErrorInfo(ExprMove *expr) const;
         virtual void preVisit(ExprMove *expr) override;
         virtual ExpressionPtr visit(ExprMove *expr) override;
