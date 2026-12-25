@@ -11,6 +11,9 @@ require dasllama_llm/dasllama_slots   // nolint:STYLE030,LINT019 - held, in the 
 require qwen35/qwen35
 require qwen35/qwen35_file   // set_draft_ids_
 require ?das_metal qwen35/qwen35_metal
+require ?cuda dasllama/dasllama_cuda_common
+require ?cuda dasllama/dasllama_gpu_planes   // dev_image_bytes
+require ?cuda qwen35/qwen35_cuda
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan qwen35/qwen35_vulkan
 require daslib/fio
@@ -37,6 +40,11 @@ def private homes_here : array<string> {
     var all : array<string>
     static_if (typeinfo builtin_module_exists(das_metal)) {
         all |> push("metal")
+    }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            all |> push("cuda")
+        }
     }
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (vk_moe_init()) {
@@ -99,6 +107,12 @@ def private rng_of(m : LlmModel?; id : int64) : int4 {
             return own.book.slots[held(own.book, id)].s.rng
         }
     }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (m->info().home == "cuda") {
+            let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+            return own.book.slots[held(own.book, id)].s.rng
+        }
+    }
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (m->info().home == "vulkan") {
             let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
@@ -108,10 +122,14 @@ def private rng_of(m : LlmModel?; id : int64) : int4 {
     return int4()
 }
 
-//! what stream `id` says next, `n` tokens of it or up to a refusal, `feed` its last token (-1 = its prompt was all) and `a_call` the most asked for at once
-def private says(var m : LlmModel?; id, feed, n, a_call : int64) : Said {
+//! what stream `id` says next, `n` tokens of it or up to a refusal, `feed` its last token (-1 = its prompt was all) and `a_call` the
+//! most asked for at once; stream `twin` (-1 = none) goes along with it
+def private says(var m : LlmModel?; id, feed, n, a_call : int64; twin : int64 = -1l) : Said {
     var said = Said()
     var inscope asks <- [DecodeAsk(id = id, feed = feed)]
+    if (twin >= 0l) {
+        asks |> push(DecodeAsk(id = twin, feed = feed))
+    }
     var inscope answers : array<DecodeAnswer>
     while (empty(said.why) && long_length(said.toks) < n) {
         asks[0].max_tokens = min(a_call, n - long_length(said.toks))
@@ -127,7 +145,9 @@ def private says(var m : LlmModel?; id, feed, n, a_call : int64) : Said {
             said.highest = max(said.highest, got.toks[r])
         }
         if (!empty(said.toks)) {
-            asks[0].feed = said.toks |> back()
+            for (ask in asks) {
+                ask.feed = said.toks |> back()
+            }
         }
     }
     said.rng = rng_of(m, id)
@@ -150,11 +170,20 @@ def private opens(var m : LlmModel?; id : int64; prompt : array<int64>; how : Sa
     return had
 }
 
+//! What a stream says in steps (`a_call` 1) or in rounds. On CUDA one row takes kernels that round otherwise than those of several, a
+//! round's: there the steps are of two streams that say the same
 def private alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; how : SamplingParams = SamplingParams(); mark : int64 = 0l) : Said {
+    let twin = a_call == 1l && m->info().home == "cuda" && m->info().max_streams > 1l ? 1l : -1l
     m->cache_clear()
     opens(m, 0l, prompt, how, mark)
-    var said <- says(m, 0l, -1l, n, a_call)
+    if (twin >= 0l) {
+        opens(m, twin, prompt, how, mark)
+    }
+    var said <- says(m, 0l, -1l, n, a_call, twin)
     m->end(0l, StreamEnd())
+    if (twin >= 0l) {
+        m->end(twin, StreamEnd())
+    }
     return <- said
 }
 
@@ -199,6 +228,11 @@ def private weights_kept(t : T?; path : string; how : LlmSettings) : uint64 {
                 bytes = unsafe(reinterpret<Qwen35Metal?>(m)).weights.bytes
             }
         }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (how.home == "cuda") {
+                bytes = dev_image_bytes(unsafe(reinterpret<Qwen35Cuda?>(m)).file.weights)
+            }
+        }
         static_if (typeinfo builtin_module_exists(vulkan)) {
             if (how.home == "vulkan") {
                 bytes = unsafe(reinterpret<Qwen35Vulkan?>(m)).weights.ends |> back()
@@ -231,7 +265,7 @@ def test_qwen35_head_beside(t : T?) {
     var family = find_llm_family("qwen35")
     for (home in homes) {
         for (path, drafter in [drafting, headless, headless_k], ["", good, good]) {
-            with_model(t, path, LlmSettings(home = home, ctx = 512l, streams = 1l, drafter = drafter)) $(var m; words) {
+            with_model(t, path, LlmSettings(home = home, ctx = 512l, streams = 2l, drafter = drafter)) $(var m; words) {
                 var inscope prompt <- encode(words, STORY)
                 var inscope plain <- alone(m, prompt, 60l, 1l)
                 var inscope rounds <- alone(m, prompt, 60l, 16l)
@@ -304,7 +338,7 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
 def test_qwen35_drafts_of_low_ids(t : T?) {
     for (ids in [256l, 0l]) {
         set_draft_ids_(ids)
-        with_drafting(t, LlmSettings(ctx = 512l, streams = 1l)) $(var m; words) {
+        with_drafting(t, LlmSettings(ctx = 512l, streams = 2l)) $(var m; words) {
             for (text in [STORY, SURE[0]]) {
                 var inscope prompt <- encode(words, text)
                 var inscope plain <- alone(m, prompt, 40l, 1l)
@@ -319,7 +353,7 @@ def test_qwen35_drafts_of_low_ids(t : T?) {
 
 [test(description = "a stream that goes on in rounds past eight thousand tokens, where another attention reads them, says what it says in steps, and the last token its context has room for is its last", timeout = 60)]
 def test_qwen35_rounds_far(t : T?) {
-    with_drafting(t, LlmSettings(ctx = 8600l, streams = 1l)) $(var m; words) {
+    with_drafting(t, LlmSettings(ctx = 8600l, streams = 2l)) $(var m; words) {
         var inscope tale <- encode(words, STORY)
         let ctx = m->info().ctx
         for (n in [600l, 2740l, ctx - 60l]) {
@@ -368,6 +402,58 @@ def test_qwen35_rounds_and_neighbours(t : T?) {
         }
         m->end(1l, StreamEnd())
         t |> equal(said.toks, [for (x, _i in want.toks, range64(long_length(said.toks))); x], "the one that was there")
+    }
+}
+
+//! opens a stream on each of `prompts`, their ids in order, and reads them all in one window
+def private opens_all(var m : LlmModel?; prompts : array<array<int64>>) {
+    m->cache_clear()
+    var inscope asks : array<PrefillAsk>
+    for (prompt, i in prompts, count()) {
+        var ask = StreamAsk(id = int64(i), seed = 7)
+        ask.prompt := prompt
+        m->begin(ask)
+        asks |> emplace(PrefillAsk(id = int64(i), rows = long_length(prompt)))
+    }
+    m->prefill(asks)
+}
+
+def private ends_all(var m : LlmModel?; prompts : array<array<int64>>) {
+    for (i in range64(long_length(prompts))) {
+        m->end(i, StreamEnd())
+    }
+}
+
+[test(description = "streams whose prompts were read in one window, one of a single token among them, begin as each does alone, go on in rounds one after another and say what they do in steps, and as many of their drafts stand", timeout = 60)]
+def test_qwen35_rounds_after_one_window(t : T?) {
+    with_drafting(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
+        var inscope prompts <- [for (text in [STORY, CODE, DAYS, "The"]); encode(words, text)]
+        prompts[3] |> resize(1)
+        var inscope lone <- [for (prompt in prompts); alone(m, prompt, 40l, 16l)]
+        opens_all(m, prompts)
+        var inscope steps : array<array<int64>>
+        steps |> resize(length(prompts))
+        var inscope asks <- [for (i in range64(4l)); DecodeAsk(id = i, feed = -1l)]
+        var inscope answers : array<DecodeAnswer>
+        for (_ in range(40)) {
+            m->decode(asks, answers)
+            for (ask, ans, said in asks, answers, steps) {
+                said |> push_from(ans.toks)
+                ask.feed = ans.toks |> back()
+            }
+        }
+        ends_all(m, prompts)
+        opens_all(m, prompts)
+        var stood, stood_alone = 0l
+        for (want, had, i in steps, lone, count()) {
+            var inscope said <- says(m, int64(i), -1l, 40l, 16l)
+            t |> equal(said.toks, want, "stream {i}")
+            t |> equal(want[0], had.toks[0], "stream {i} begins")
+            stood += said.accepted
+            stood_alone += had.accepted
+        }
+        ends_all(m, prompts)
+        t |> success(stood_alone > 0l && stood * 4l >= stood_alone * 3l, "{stood} drafts stood, {stood_alone} where each was alone")
     }
 }
 
@@ -530,7 +616,7 @@ def test_qwen35_rounds_end(t : T?) {
         t |> success(!m->info().speculates && said.drafted == 0l && said.most == 1l, "no drafts")
     }
     for (drafts, most in [1l, 9l], [2l, 8l]) {
-        with_drafting(t, LlmSettings(ctx = 512l, streams = 1l, drafts = drafts)) $(var m; words) {
+        with_drafting(t, LlmSettings(ctx = 512l, streams = 2l, drafts = drafts)) $(var m; words) {
             var inscope prompt <- encode(words, DAYS)
             var inscope plain <- alone(m, prompt, 80l, 1l)
             var inscope rounds <- alone(m, prompt, 80l, 16l)

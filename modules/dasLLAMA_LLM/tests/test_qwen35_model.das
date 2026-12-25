@@ -631,7 +631,7 @@ def test_qwen35_refusals(t : T?) {
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "abacus")), "abacus") >= 0, "a home")
     for (home in homes) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
-        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "metal" || home == "vulkan" ? "d.gguf" : "not on {home}") >= 0, "{home}: a drafter")
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "cpu" ? "not on cpu" : "d.gguf") >= 0, "{home}: a drafter")
         t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = home)), "no_such.gguf") >= 0, "{home}: a file")
     }
 }
@@ -723,6 +723,7 @@ def test_qwen35_far_rows(t : T?) {
         var m = new Qwen35Cuda()
         m.shape = Qwen35Shape(heads = 32l, kv_heads = 8l, head = HEAD, rope = 64l)
         m.file.layers |> resize(8)
+        m.attentions = long_length(m.file.layers)
         m.plan.ctx = 262144l
         m.plan.streams = 10l
         m.image |> resize(10)
@@ -731,7 +732,7 @@ def test_qwen35_far_rows(t : T?) {
         desk |> resize(STEP_ROWS * (TOK_WORDS + 1l + 64l))
         m.desk_in.host = unsafe(addr<void?>(desk[0]))
         for (slot in [0l, 9l]) {
-            m->row_in(0l, slot, 0l, 7l)
+            m->row_in(0l, slot, 0l, 7l, slot, 0l)
             var row : TokMeta
             unsafe {
                 memcpy(addr(row), addr(desk[0]), typeinfo sizeof(row))

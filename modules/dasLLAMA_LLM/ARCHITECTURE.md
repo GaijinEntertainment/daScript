@@ -44,7 +44,11 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the
-  prompt's attention kernel. The last layer of a window runs on the rows that end a prompt alone.
+  prompt's attention kernel. The last layer of a window runs on the rows that end a prompt alone, or on all of them where
+  there is a drafting head.
+  A stream decoding alone takes rounds as on Vulkan, a round one captured graph between a copy of the stream's state into
+  its first row's and one of the last kept row's back. A step of one row runs kernels that round otherwise than those of
+  several, a round's among them, so a reply with drafts can part from the one without where two tokens all but tie.
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
   stream keeps and where a deltanet's numbers lie, the plan, and what a file must be. No device and no launch.
 - **`qwen35/qwen35_vulkan.das`** - Qwen3.5 on a Vulkan card, laid out as on CUDA. A window is recorded as it comes and sent

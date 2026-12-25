@@ -25,6 +25,8 @@ let SEGMENTS = 8l               //!< the streams of one
 let STEP_ROWS = 16l             //!< ... and of one decode pass
 let HEAD = 256l                 //!< the one width of an attention head this family has
 let STATE = 128l                //!< ... and of a deltanet's
+let private DRAFTS = 3l         //!< the tokens a round drafts, where the settings do not say
+let private DRAFTS_MOST = 7l    //!< ... and at most
 let OPENER = 16l                //!< the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
 //! one stream's rows in a prefill pass
@@ -46,6 +48,12 @@ struct KeyPieces {
 //! what tells one shape of step from another: a step of a shape is recorded once
 def step_key(run : MulRun; draws : Draws; pieces : KeyPieces) : int64 =>
     ((run.rows * 1024l + pieces.count) * 2l + (pieces.tile ? 1l : 0l)) * 8l + int64(uint(draws))
+
+//! ... and one shape of round: its drafts walk their keys as `one` says, the rows that score them as `all` does
+def round_key(run : MulRun; draws : Draws; one, all : KeyPieces) : int64 => step_key(run, draws, all) * 2048l + one.count * 2l + (one.tile ? 1l : 0l)
+
+//! the most tokens drafted at once for a file of this shape, 0 = there is no drafting
+def drafts_of(s : Qwen35Shape; how : LlmSettings) : int64 => s.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, DRAFTS_MOST) : 0l
 
 let TOK_WORDS = TOK_META_BYTES / 4l     //!< the words that place a step's row
 
@@ -103,6 +111,14 @@ def rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow, qrow : int64) : GkQ
     GkQknRopeArgs(qd = uint(2l * q_dim(s)), kvd = uint(kv_dim(s)), hs = uint(HEAD), half = uint(s.rope / 2l), neox = 1u, nh = uint(s.heads), qwoff = q_norm, kwoff = k_norm,
         eps = s.eps, qstride = uint(2l * HEAD), rowwg = uint(s.heads + s.kv_heads), kvrow = uint(kvrow), qrow = uint(qrow), cosrow = uint(s.rope))
 
+//! ... of the keys alone, `kvrow` floats from a row to the next
+def key_rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow : int64) : GkQknRopeArgs {
+    var pc = rope_args(s, q_norm, k_norm, kvrow, kvrow)
+    pc.nh = 0u
+    pc.rowwg = uint(s.kv_heads)
+    return pc
+}
+
 //! the layers that keep K/V rows, the drafting head's among them where it drafts
 def attentions_of(f : Qwen35File; drafts : int64) : int64 => layers_of(f, false) + (drafts > 0l ? 1l : 0l)
 
@@ -134,10 +150,11 @@ def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; drafts : 
         MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, drafts)) * row_bytes(s), stream = place, checkpoint = place, gpu_fixed = fixed + rounds),
         mem_ask(how),
         MemBox(gpu = free, host = free, spared = true))
-    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits
+    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's rows are past every state kept
     let streams = uint64(plan.streams)
-    if (empty(plan.why) && max(streams * state_bytes(s, f) / 2ul, uint64(history_start(s, f)) + streams * history_bytes(s, f) / 4ul) >> 32ul != 0ul) {
-        plan.why = "the states of {plan.streams} streams are more than a step's kernel reaches"
+    let places = drafts > 0l ? uint64(state_places(plan) + drafts + 1l) : streams
+    if (empty(plan.why) && max(streams * state_bytes(s, f) / 2ul, uint64(history_start(s, f)) + places * history_bytes(s, f) / 4ul) >> 32ul != 0ul) {
+        plan.why = "{places} states are more than a step's kernel reaches"
     }
     return plan
 }

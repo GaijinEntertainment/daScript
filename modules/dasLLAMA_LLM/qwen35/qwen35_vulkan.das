@@ -39,8 +39,6 @@ let private LAYERS_MOST = 8l            //! the layers of one command of a windo
 let private FEW_ROWS = 32l              //! a window of no more rows multiplies as a step does: on KHR matrix cores a prompt's kernels cost as much for one row as for sixty-four
 let private FEW_ROWS_NV = 8l            //! ... on the vendor's own they start cheaper
 let private TILE_PIECES_MOST = 64l      //! the pieces the prompt's kernel walks one row's keys in, a head; a round's rows take up to `DA_NSPLIT_MAX`
-let private DRAFTS = 3l                 //! the tokens a round drafts, where the settings do not say
-let private DRAFTS_MOST = 7l            //! ... and at most
 let private WORTH = 0.25                //! a draft that stands less often than this costs a round more than it gives
 
 //! the bits of the buffers beside the scratch
@@ -588,21 +586,13 @@ class Qwen35Vulkan : LlmModel {
         for (g in segs) {
             let skip = first_of(g)
             continue if (g.rows == skip)
-            var pc = kv_rope(y, kvd)
+            var pc = key_rope_args(shape, y.q_norm, y.k_norm, kvd)
             pc.win = 1u
             pc.layerbase = region(g.slot)
             pc.pos0 = uint(g.start + skip - 1l)
             pc.row0 = uint(g.row0 + skip)
             enc_qkn_rope_f16_cls(s.raw, s.h, at, pc, shape.kv_heads * (g.rows - skip))
         }
-    }
-
-    //! a rope of the keys alone, `kvrow` floats from a row to the next
-    def const kv_rope(y : LayerMuls; kvrow : int64) : GkQknRopeArgs {
-        var pc = rope_args(shape, y.q_norm, y.k_norm, kvrow, kvrow)
-        pc.nh = 0u
-        pc.rowwg = uint(shape.kv_heads)
-        return pc
     }
 
     //! what the drafting head's layer starts from, at `p.x`: the rows of the tokens at `ids`, each joined to the model's before it, there now
@@ -888,7 +878,7 @@ class Qwen35Vulkan : LlmModel {
             return r if (tok != int64(guess[r]))
             ended = has_value(st.ask.stop_ids, tok)     // what is said past a stop stays unfed
             feed_token(st, tok)
-            st.s.recent |> push(tok)        // nolint:PERF006 - `DRAFTS_MOST` at most, onto a reply's worth
+            st.s.recent |> push(tok)        // nolint:PERF006 - a round's few, onto a reply's worth
         }
         return n
     }
@@ -897,7 +887,7 @@ class Qwen35Vulkan : LlmModel {
     def round_cmd(n : int64; draws : Draws; keys : int64) : VkCommandBuffer {
         let one = key_pieces(1l, keys)
         let all = round_pieces(n + 1l, keys)
-        let key = step_key(step_rows(n + 1l), draws, all) * 2048l + one.count * 2l + (one.tile ? 1l : 0l)
+        let key = round_key(step_rows(n + 1l), draws, one, all)
         if (!key_exists(rounds, key)) {
             rounds |> insert(key, record() $ {
                 round_launches(n, draws, one, all)
@@ -949,7 +939,7 @@ class Qwen35Vulkan : LlmModel {
         norm_rows(s, d.x, VUL_NONE, y.attn_norm, shape.dim, run, shape.eps, mul_forms(head_kv, run), d.normed)
         run_mul(s, k, head_kv, run, d.normed, [VulY(at = d.rows_in, from = 2l * q_dim(shape), stride = row), VulY(at = d.rows_in, from = 2l * q_dim(shape) + kv_dim(shape), stride = row)], muls)
         var at = seat_qkn_rope_f16_cls(fixed_array(d.rows_in, d.rows_in, keys_of(y.nth), values_of(y.nth), cossin_at, y.head_norms, tok, all_floats(), d.rows_in))
-        var pc = kv_rope(y, row)
+        var pc = key_rope_args(shape, y.q_norm, y.k_norm, row)
         enc_qkn_rope_f16_cls(s.raw, s.h, at, pc, shape.kv_heads * run.rows)
     }
 
@@ -1610,7 +1600,7 @@ def load_qwen35_vulkan(path : string; how : LlmSettings; var why : string&) : Qw
     if (empty(why)) {
         why = serve_dev_image(file.weights, path, image_of(file))
     }
-    let drafts = file.shape.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, DRAFTS_MOST) : 0l
+    let drafts = drafts_of(file.shape, how)
     if (empty(why) && drafts == 0l && file.shape.drafts) {
         drop_head(file)
     }
