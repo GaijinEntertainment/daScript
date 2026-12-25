@@ -69,3 +69,19 @@ def test_from_xml_node_mixed_content(t : T?) {
         t |> equal(ids[1], 2)
     }
 }
+
+variant XmlAmount {
+    count : int
+    weight : float
+}
+
+[test(description = "from_XML keeps a valid variant index and gives the default value for one outside the variant")]
+def test_variant_index_from_xml(t : T?) {
+    for (index in [1, 0, 2, 7, -1]) {
+        parse_xml("<amount _variant=\"{index}\"><weight>2.5</weight></amount>") $(doc, ok) {
+            t |> success(ok)
+            let amount = from_XML(doc.document_element, type<XmlAmount>)
+            t |> equal(variant_index(amount), index == 1 ? 1 : 0, "{index}")
+        }
+    }
+}
