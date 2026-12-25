@@ -38,6 +38,17 @@ enum Context {
     one
 }
 
+enum EOF {
+    NAN
+    last
+}
+
+struct Shape {
+    a : int
+}
+
+def Shape(x : int) : int => x
+
 [export]
 def main() {
     let total = (pair(a = 1).a + builtin_print(a = 2).a + das_local(a = 3).a + DAS_LOCAL(a = 4).a
