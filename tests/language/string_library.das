@@ -530,3 +530,13 @@ def test_an_embedded_nul_ends_a_string(t : T?) {
         t |> equal(int(bytes[0]), 'a')
     }
 }
+
+[test(description = "is_alnum and is_hex answer false for a character above the ASCII range")]
+def test_character_class_of_a_wide_character(t : T?) {
+    for (ch in [-1, 256, 'e' + 256, 128512, 12850000]) {
+        t |> success(!is_alnum(ch), "is_alnum({ch})")
+        t |> success(!is_hex(ch), "is_hex({ch})")
+    }
+    t |> success(is_alnum('Z') && is_alnum('9') && !is_alnum('_'))
+    t |> success(is_hex('f') && is_hex('A') && !is_hex('g'))
+}
