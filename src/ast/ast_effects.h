@@ -10,6 +10,9 @@ namespace das {
     void armFoldingLoopBudget ();
     void spendFoldingLoopBudget ( Context & context );
     bool droppable ( Expression * expr );
+    Expression * peelCasts ( Expression * expr );
+    bool isMovableTemporary ( Expression * init );
+    bool isTemporaryElement ( Expression * init, bool throughCasts = false );
     const Annotation * macroAnnotation ( const Function * fn );
     bool hasMacroOwnedShape ( const Function * fn );
     // a global of a frozen (already compiled) module is read-only: module jobs that require it

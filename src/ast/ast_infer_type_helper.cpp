@@ -3,6 +3,7 @@
 #include "daScript/ast/ast_generate.h"
 #include "ast_generate_typed.h"
 #include "ast_infer_type.h"
+#include "ast_effects.h"
 #include "daScript/ast/ast_visitor.h"
 
 namespace das {
@@ -1583,39 +1584,8 @@ namespace das {
         cloneString->arguments.push_back(var->init);
         return cloneString;
     }
-    bool InferTypes::isMovableTemporary(Expression *init) const {
-        if (!init->type || !init->type->canMove())
-            return false; // only if it can be moved
-        if (init->rtti_isMakeLocal())
-            return true; // a = [[...]] is always ok to transform to a <- [[...]]
-        else if (init->rtti_isMakeBlock())
-            return true; // a = @... is always ok to transform to a <- @
-        else if (init->rtti_isAscend())
-            return true; // a = new [[Foo()]] is always ok to transform to a <- new [[Foo()]]
-        else if (init->rtti_isCallFunc()) {
-            auto call = static_cast<ExprCallFunc *>(init);
-            if (call->func && call->func->result && !call->func->result->ref) {
-                return true; // a = f() is ok to transform to a <- f(), if its not a function which returns reference
-            }
-        } else if (init->rtti_isInvoke()) {
-            auto inv = static_cast<ExprInvoke *>(init);
-            if (inv->isCopyOrMove()) {
-                return true; // a = invoke(f,...) is ok to transform to a <- invoke(f,...), if it does not return reference
-            }
-        }
-        return false;
-    }
     bool InferTypes::canRelaxAssign(Expression *init) const {
         return relaxedAssign && isMovableTemporary(init);
-    }
-    bool InferTypes::isTemporaryElement(Expression *init) const {
-        if (isMovableTemporary(init))
-            return true;
-        if (init->rtti_isOp3()) {
-            auto op3 = static_cast<ExprOp3 *>(init);
-            return isTemporaryElement(op3->left) && isTemporaryElement(op3->right);
-        }
-        return false;
     }
     // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
     bool InferTypes::needsExplicitMove(const TypeDeclPtr &elemType, Expression *init) {

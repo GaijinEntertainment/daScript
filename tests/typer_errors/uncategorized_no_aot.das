@@ -240,6 +240,10 @@ def test_inline_contract_errors(t : T?) {
         t |> expect_issue("_inline_alias_hazard.das",
             "may alias caller storage the callee writes")
     }
+    t |> run("non-copyable argument that may be storage the caller keeps") @(t : T?) {
+        t |> expect_issue("_inline_move_hazard.das",
+            "may be storage the caller keeps, and a temporary would move it out")
+    }
     t |> run("a ternary over two blocks as a block argument") @(t : T?) {
         t |> expect_issue("_inline_block_pick.das", "can't be a local variable")
     }

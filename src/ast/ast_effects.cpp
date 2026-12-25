@@ -77,4 +77,28 @@ namespace das {
         if ( fn->generated && !fn->lambda && !fn->localFunction ) return true;
         return annotationOutside(fn, true)!=nullptr;
     }
+
+    Expression * peelCasts ( Expression * expr ) {
+        while ( expr && expr->rtti_isCast() ) expr = static_cast<ExprCast *>(expr)->subexpr;
+        return expr;
+    }
+
+    bool isMovableTemporary ( Expression * init ) {
+        if ( !init->type || !init->type->canMove() ) return false;
+        if ( init->rtti_isMakeLocal() || init->rtti_isMakeBlock() || init->rtti_isAscend() ) return true;
+        if ( init->rtti_isCallFunc() ) {
+            auto func = static_cast<ExprCallFunc *>(init)->func;
+            return func && func->result && !func->result->ref;
+        }
+        return init->rtti_isInvoke() && static_cast<ExprInvoke *>(init)->isCopyOrMove();
+    }
+
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
+    bool isTemporaryElement ( Expression * init, bool throughCasts ) {
+        if ( throughCasts ) init = peelCasts(init);
+        if ( isMovableTemporary(init) ) return true;
+        if ( !init->rtti_isOp3() ) return false;
+        auto op3 = static_cast<ExprOp3 *>(init);
+        return isTemporaryElement(op3->left, throughCasts) && isTemporaryElement(op3->right, throughCasts);
+    }
 }
