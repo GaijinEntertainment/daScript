@@ -23,6 +23,7 @@ build-linux/
 build-mingw/
 build_eastl/
 build32/
+build-wasm-host/
 # EASTL local-verify checkouts (build_eastl uses these via -isystem)
 eastl/
 eabase/
