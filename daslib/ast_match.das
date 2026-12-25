@@ -881,17 +881,9 @@ def private qm_const_value_guard(at : LineInfo; cast_var : string; actual_var : 
 [macro_function, unused_argument(at)]
 def private generate_synth_component(comp_rtti : string; synth_var : string; cast_var : string; field_name : string; var body : array<Expression?>&; at : LineInfo) {
     //! Synthesize a ``var synth = new ExprConstXxx(value = cast_var.value.field)`` so that the component can be fed through generate_match for tag handling.
-    if (comp_rtti == "ExprConstInt") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstInt(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstUInt") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstUInt(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstFloat") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstFloat(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstInt64") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstInt64(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    } elif (comp_rtti == "ExprConstUInt64") {
-        body |> push <| qmacro_expr(${ var $i(synth_var) = new ExprConstUInt64(value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
-    }
+    var typ = new TypeDecl(baseType = Type.alias, alias := comp_rtti, at = at)
+    body |> push <| qmacro_expr(${ var $i(synth_var) : ExpressionPtr = new <$t(typ)>(
+        value = $i(cast_var).value.$f(field_name), at = $i(cast_var).at); })
 }
 
 def private guarded_block(at : LineInfo; cond_var : string; var stmts : array<Expression?>) : ExpressionPtr {
@@ -2043,6 +2035,13 @@ def peel_lambda_single_return(var lam : Expression?) : Expression?  {
     return ret.subexpr
 }
 
+def private with_lambda_result_type(var call : Expression?; lam : Expression?) : Expression? {
+    if (lam._type != null && lam._type.firstType != null) {
+        call._type = clone_type(lam._type.firstType)
+    }
+    return call
+}
+
 [clone(expr)]
 def peel_lambda_rename_var(expr : Expression?; argName : string) : Expression? {
     //! Peel a single-arg, single-return lambda by renaming its bound variable to ``argName`` in the
@@ -2062,7 +2061,7 @@ def peel_lambda_rename_var(expr : Expression?; argName : string) : Expression? {
             }
         }
     }
-    return qmacro(invoke($e(expr), $i(argName)))
+    return with_lambda_result_type(qmacro(invoke($e(expr), $i(argName))), expr)
 }
 
 [clone(expr, replacement)]
@@ -2082,7 +2081,7 @@ def peel_lambda_replace_var(expr : Expression?; var replacement : Expression?) :
             }
         }
     }
-    return qmacro(invoke($e(expr), $e(replacement)))
+    return with_lambda_result_type(qmacro(invoke($e(expr), $e(replacement))), expr)
 }
 
 [clone(expr)]

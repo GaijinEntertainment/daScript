@@ -660,7 +660,8 @@ namespace das {
             // initializer cloned into a string expression, for example, would make
             // infer-time string folding interpret the integer bits as a pointer.
             const bool matchingInitType = initMatchesDeclaredType(variable);
-            if ( matchingInitType && variable->type->isConst() && variable->type->isFoldable() ) {
+            const bool mayBeUnset = matchingInitType && variable->early_out && variable->used_in_finally;
+            if ( matchingInitType && !mayBeUnset && variable->type->isConst() && variable->type->isFoldable() ) {
                 if ( /*!var->local &&*/ // this is an interesting question. should we allow local const to be folded?
                     !var->argument &&
                     !var->block ) {
@@ -1571,16 +1572,14 @@ namespace das {
             if ( expr->body->rtti_isBlock()) {
                 auto block = static_cast<ExprBlock*>(expr->body);
                 if ( !block->list.size() && !block->finalList.size() ) {
-                    bool noSideEffects = true;
+                    bool allDroppable = true;
                     for ( auto & src : expr->sources ) {
-                        noSideEffects &= src->noSideEffects;
-                        if ( !noSideEffects ) break;
-                        if ( src->type->isIterator() ) {
-                            noSideEffects = false;
+                        if ( !droppable(src) || src->type->isIterator() ) {
+                            allDroppable = false;
                             break;
                         }
                     }
-                    if ( noSideEffects ) {
+                    if ( allDroppable ) {
                         reportFolding();
                         return nullptr;
                     }
@@ -1641,13 +1640,13 @@ namespace das {
                     return arg;
                 }
             }
-            bool allNoSideEffects = true;
+            bool allDroppable = true;
             for ( auto & arg : expr->arguments ) {
                 if ( arg->type->baseType!=Type::fakeContext && arg->type->baseType!=Type::fakeLineInfo ) {
-                    allNoSideEffects &= arg->noSideEffects;
+                    allDroppable &= droppable(arg);
                 }
             }
-            if ( allNoSideEffects ) {
+            if ( allDroppable ) {
                 if ( isNop(expr->func) ) {
                     reportFolding();
                     return nullptr;

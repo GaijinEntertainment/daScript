@@ -4,6 +4,7 @@ module enumerations
 
 require dastest/testing_boost public
 require daslib/enum_trait
+require _private_enum_helper
 
 enum Foo {
     one
@@ -283,6 +284,19 @@ bitfield BazAllFields64 : uint64 { // this is to test all 64 bits (if they compi
     bit56, bit57, bit58, bit59, bit60, bit61, bit62, bit63
 }
 
+[never_inline]
+def named_high_bits(b : BazAllFields64) : int4 =>
+    int4(b.bit31 ? 1 : 0, b.bit32 ? 1 : 0, b.bit40 ? 1 : 0, b.bit63 ? 1 : 0)
+
+[test(description = "a named flag of a uint64 bitfield reads its own bit when that bit is 32 or higher")]
+def test_bitfield_64_named_high_bits(t : T?) {
+    t |> equal(named_high_bits(BazAllFields64.bit31), int4(1, 0, 0, 0))
+    t |> equal(named_high_bits(BazAllFields64.bit32), int4(0, 1, 0, 0))
+    t |> equal(named_high_bits(BazAllFields64.bit40), int4(0, 0, 1, 0))
+    t |> equal(named_high_bits(BazAllFields64.bit63), int4(0, 0, 0, 1))
+    t |> equal(named_high_bits(BazAllFields64.bit0 | BazAllFields64.bit8), int4())
+}
+
 [test(description = "a uint64 bitfield is 8 bytes, supports ==, !=, |, &, ^, ~ and their compound forms, converts to and from uint64, and prints each of its 64 named bits")]
 def test_bitfield_64(t : T?) {
     t |> run("64-bit bitfield") @(t : T?) {
@@ -331,4 +345,47 @@ def test_bitfield_64(t : T?) {
             t |> equal("(bit{i})", s)
         }
     }
+}
+
+enum private HighBit : uint {
+    low = 1u
+    high = 0x80000000u
+}
+
+[test(description = "an enumeration over uint converts to a 64-bit type without a sign extension")]
+def test_uint_enumeration_widens_as_unsigned(t : T?) {
+    var value = HighBit.high // nolint:LINT003
+    t |> equal(int64(value), 2147483648l)
+    t |> equal(uint64(value), 2147483648ul)
+    t |> equal(uint(value), 0x80000000u)
+    t |> success(value == HighBit.high && value != HighBit.low)
+}
+
+[string_to_enum]
+enum private Alias {
+    zero
+    one = 1
+    uno = 1
+    five = 5
+}
+
+[test(description = "a name of an enumeration that repeats a value or skips one converts to its own value")]
+def test_names_of_an_enumeration_with_repeated_values(t : T?) {
+    t |> success(to_enum(type<Alias>, "uno", Alias.zero) == Alias.one)
+    t |> success(to_enum(type<Alias>, "five", Alias.zero) == Alias.five)
+    t |> success(Alias("uno") == Alias.uno)
+    t |> success(Alias("five") == Alias.five)
+    let visited <- [for (value in type<Alias>); int(value)]
+    t |> equal(length(visited), 4)
+    t |> equal(visited[3], 5)
+}
+
+enum private HiddenMode {
+    slow = 7
+}
+
+[test(description = "a private enumeration of a required module does not hide one of the same name")]
+def test_enumeration_named_like_a_private_one(t : T?) {
+    t |> equal(int(HiddenMode.slow), 7)
+    t |> equal(hidden_total(), 5)
 }

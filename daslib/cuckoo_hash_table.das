@@ -95,7 +95,7 @@ struct template TCuckooHashTable {
 
     [class_method]
     def static grow() {
-        let newSize = length(khv) * 2
+        let newSize = empty(khv) ? 64 : length(khv) * 2
         self |> reserve(newSize)
     }
 
@@ -118,6 +118,7 @@ struct template TCuckooHashTable {
 
     [class_method, hint(unsafe_range_check, noalias=self)]
     def static const key_index(key : KeyType) {
+        return -1 if (data_length == 0)
         let firstHash = $c(hashFunction0Name)(key)
         var index = int(firstHash) & mask
         if (khv[index].hash == firstHash && khv[index].key == key) return index
@@ -288,7 +289,7 @@ struct template TCuckooHashTable {
 
     [explicit_const_class_method, hint(unsafe_range_check, noalias=self)]
     def static operator [] (key : KeyType) : ValueType & {
-        if (data_length > ((mask + 1) >> 1)) {
+        if (data_length >= ((mask + 1) >> 1)) {
             self |> grow()
         }
         let firstHash = $c(hashFunction0Name)(key)
@@ -305,20 +306,18 @@ struct template TCuckooHashTable {
                 return khv[secondIndex].value
             }
         }
-        if (khv[firstIndex].hash == 0ul) {
-            khv[firstIndex].hash = firstHash
-            khv[firstIndex].key := key
-            data_length ++
-            unsafe {
-                return khv[firstIndex].value
+        let firstIsFree = khv[firstIndex].hash == 0ul
+        if (firstIsFree || khv[secondIndex].hash == 0ul) {
+            let freeIndex = firstIsFree ? firstIndex : secondIndex
+            khv[freeIndex].hash = firstIsFree ? firstHash : secondHash
+            khv[freeIndex].key := key
+            unsafe {    // nolint:STYLE024,LINT019
+                var fresh : ValueType
+                khv[freeIndex].value <- fresh
             }
-        }
-        if (khv[secondIndex].hash == 0ul) {
-            khv[secondIndex].hash = secondHash
-            khv[secondIndex].key := key
             data_length ++
             unsafe {
-                return khv[secondIndex].value
+                return khv[freeIndex].value
             }
         }
         self |> insert(key, default<ValueType>)

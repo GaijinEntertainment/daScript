@@ -3028,6 +3028,17 @@ class public LlvmJitVisitor : AstVisitor {
         return LLVMBuildSelect(g_builder, killed, LLVMConstInt(types.t_int64, 1099511628211ul, 0), h, "wh.hash")
     }
 
+    def build_workhorse_key_equal(ttype : Type; stored, key : LLVMOpaqueValue?;
+                                  name : string) : LLVMOpaqueValue? {
+        if (ttype != Type.tFloat && ttype != Type.tDouble) {
+            return LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, stored, key, name)
+        }
+        let bits = ttype == Type.tFloat ? types.t_int32 : types.t_int64
+        return LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ,
+            LLVMBuildBitCast(g_builder, stored, bits, ""),
+            LLVMBuildBitCast(g_builder, key, bits, ""), name)
+    }
+
     // Inline open-addressed find for a non-string (workhorse) key. Mirrors TableHash::find's non-string
     // branch (runtime_table.h): idx = hash & mask, probe the 1-byte control array — EMPTY(0) -> miss,
     // OCCUPIED(2) + key match -> hit, TOMBSTONE(1)/mismatch -> advance. Returns the i32 slot index, or -1.
@@ -3070,12 +3081,7 @@ class public LlvmJitVisitor : AstVisitor {
         var isOcc = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, c, LLVMConstInt(types.t_int8, 2ul, 0), "oa.occ")
         var kp = LLVMBuildGEP2(g_builder, keyElemTy, keysPtr, idx, "oa.kp")
         var k = LLVMBuildLoad2(g_builder, keyElemTy, kp, "oa.k")
-        var keyEq : LLVMOpaqueValue?
-        if (ttype == Type.tFloat || ttype == Type.tDouble) {
-            keyEq = LLVMBuildFCmp(g_builder, LLVMRealPredicate.LLVMRealOEQ, k, key, "oa.keq")
-        } else {
-            keyEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, k, key, "oa.keq")
-        }
+        var keyEq = build_workhorse_key_equal(ttype, k, key, "oa.keq")
         var hit = LLVMBuildAnd(g_builder, isOcc, keyEq, "oa.hit")
         LLVMBuildCondBr(g_builder, hit, bb_found, bb_adv)
 
@@ -3179,12 +3185,7 @@ class public LlvmJitVisitor : AstVisitor {
         var isOcc = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, c, LLVMConstInt(types.t_int8, 2ul, 0), "iat.isocc")
         var kp = LLVMBuildGEP2(g_builder, keyElemTy, keysPtr, idx, "iat.kp")
         var k = LLVMBuildLoad2(g_builder, keyElemTy, kp, "iat.k")
-        var keyEq : LLVMOpaqueValue?
-        if (ttype == Type.tFloat || ttype == Type.tDouble) {
-            keyEq = LLVMBuildFCmp(g_builder, LLVMRealPredicate.LLVMRealOEQ, k, key, "iat.keq")
-        } else {
-            keyEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, k, key, "iat.keq")
-        }
+        var keyEq = build_workhorse_key_equal(ttype, k, key, "iat.keq")
         var hit = LLVMBuildAnd(g_builder, isOcc, keyEq, "iat.hit")
         LLVMBuildCondBr(g_builder, hit, bb_dedup, bb_adv)
 
@@ -3230,22 +3231,8 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def build_array_index(var data, tidx : LLVMOpaqueValue?; elemType : TypeDeclPtr; name : string; inbounds : bool = true) {
-        var ptr_idx : LLVMOpaqueValue?
-        if (elemType.isVectorType && elemType.vectorDim == 3) {
-            var data_bytes = LLVMBuildPointerCast(g_builder, data, LLVMPointerType(types.t_int8, 0u), "")
-            // nolint:STYLE014
-            // Stride const must match tidx width — Array.size-derived `tail` is i64,
-            // dim-derived tail is i32; an i32 ConstI32 against i64 tidx is a verifier error.
-            // das packs 3-lane elements (12B float3/int3, 6B half3/short3, 3B byte3) while
-            // LLVM GEP on <3 x T> would advance by the padded alloc size — use the das stride.
-            var stride = LLVMConstInt(LLVMTypeOf(tidx), uint64(elemType.sizeOf), 0)
-            var data_idx = LLVMBuildMul(g_builder, tidx, stride, "")
-            ptr_idx = LLVMBuildGEP2(g_builder, types.t_int8, data_bytes, data_idx, "", inbounds)
-            ptr_idx = LLVMBuildPointerCast(g_builder, ptr_idx, LLVMPointerType(type_to_llvm_type(elemType), 0u), name)
-        } else {
-            ptr_idx = LLVMBuildGEP2(g_builder, type_to_llvm_type(elemType), data, tidx, name, inbounds)
-        }
-        return ptr_idx
+        let element = LLVMArrayType(types.t_int8, uint(elemType.sizeOf))
+        return LLVMBuildGEP2(g_builder, element, data, tidx, name, inbounds)
     }
 
     def build_vector_index(var data, tidx : LLVMOpaqueValue?; elemType : TypeDeclPtr; name : string) {
@@ -3310,7 +3297,7 @@ class public LlvmJitVisitor : AstVisitor {
             var at_tab = build_table_at(keyType, tab_ptr, tidx, subExprT.secondType.sizeOf, expr.at)
             var tab = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr.subexpr._type), tsrc, expr.subexpr._type.alignOf, "tab")
             var data = LLVMBuildExtractValue(g_builder, tab, uint(JIT_TABLE.DATA), "table.data")
-            var ptr_idx = LLVMBuildGEP2(g_builder, type_to_llvm_type(expr._type), data, at_tab, "table_at")
+            var ptr_idx = build_array_index(data, at_tab, subExprT.secondType, "table_at")
             if (expr.atFlags.r2v) {
                 var at_r2v = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(expr._type),
                     ptr_idx, expr._type.alignOf, "array_at_r2v")
@@ -3424,7 +3411,7 @@ class public LlvmJitVisitor : AstVisitor {
                     types.ConstI32(-1), "table_found")
                 var subRes = build_select(if_found, resType) {
                     var data = LLVMBuildExtractValue(g_builder, tab, uint(JIT_TABLE.DATA), "table.data")
-                    return LLVMBuildGEP2(g_builder, type_to_llvm_type(etype.secondType), data, at_tab, "table_at")
+                    return build_array_index(data, at_tab, etype.secondType, "table_at")
                 }
                 lpipe() {
                     return LLVMConstNull(resType)
@@ -6262,7 +6249,7 @@ class public LlvmJitVisitor : AstVisitor {
             var tab_ty = expr.arguments[0]._type.isPointer ? expr.arguments[0]._type.firstType : expr.arguments[0]._type
             var tab = LLVMBuildLoadData2Aligned(g_builder, type_to_llvm_type(tab_ty), tsrc, tab_ty.alignOf, "tab")
             var data = LLVMBuildExtractValue(g_builder, tab, uint(JIT_TABLE.DATA), "table.data")
-            return LLVMBuildGEP2(g_builder, type_to_llvm_type(subExprT.secondType), data, at_tab, "table_at")
+            return build_array_index(data, at_tab, subExprT.secondType, "table_at")
         }
         lpipe() {
             return LLVMConstPointerNull(resType)
@@ -6753,20 +6740,20 @@ class public LlvmJitVisitor : AstVisitor {
         var field_ptr : LLVMOpaqueValue?;
         assume value_t = expr.value._type
         if (value_t.isBitfield) {
-            let mask = 1u << uint(expr.fieldIndex)
+            let mask = 1ul << uint64(expr.fieldIndex)
             var llvm_mask : LLVMOpaqueValue? = null
             var llvm_zero : LLVMOpaqueValue? = null
             if (value_t.baseType == Type.tBitfield) {
-                llvm_mask = types.ConstU32(mask)
+                llvm_mask = types.ConstU32(uint(mask))
                 llvm_zero = types.ConstI32(0)
             } elif (value_t.baseType == Type.tBitfield8) {
-                llvm_mask = types.ConstI8(mask |> int8)
+                llvm_mask = types.ConstI8(int8(uint(mask)))
                 llvm_zero = types.ConstI8(0 |> int8)
             } elif (value_t.baseType == Type.tBitfield16) {
-                llvm_mask = types.ConstI16(mask |> int16)
+                llvm_mask = types.ConstI16(int16(uint(mask)))
                 llvm_zero = types.ConstI16(0 |> int16)
             } elif (value_t.baseType == Type.tBitfield64) {
-                llvm_mask = types.ConstI64(uint64(mask))
+                llvm_mask = types.ConstI64(mask)
                 llvm_zero = types.ConstI64(0ul)
             }
             let mand = LLVMBuildAnd(g_builder, getE(expr.value), llvm_mask, "")

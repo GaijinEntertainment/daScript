@@ -193,7 +193,7 @@ def cycle(var src : iterator<auto(TT)>) {
                 yield x
                 push(arr, x)
             }
-            while (true) {
+            while (!empty(arr)) {
                 for (x in arr) {
                     yield x
                 }
@@ -207,7 +207,7 @@ def cycle(var src : iterator<auto(TT)>) {
                 yield x
                 push_clone(arr, x)
             }
-            while (true) {
+            while (!empty(arr)) {
                 for (x in arr) {
                     yield x
                 }

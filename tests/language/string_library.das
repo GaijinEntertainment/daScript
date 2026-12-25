@@ -530,3 +530,58 @@ def test_an_embedded_nul_ends_a_string(t : T?) {
         t |> equal(int(bytes[0]), 'a')
     }
 }
+
+[test(description = "is_alnum and is_hex answer false for a character above the ASCII range")]
+def test_character_class_of_a_wide_character(t : T?) {
+    for (ch in [-1, 256, 'e' + 256, 128512, 12850000]) {
+        t |> success(!is_alnum(ch), "is_alnum({ch})")
+        t |> success(!is_hex(ch), "is_hex({ch})")
+    }
+    t |> success(is_alnum('Z') && is_alnum('9') && !is_alnum('_'))
+    t |> success(is_hex('f') && is_hex('A') && !is_hex('g'))
+}
+
+[test(description = "resize of a das_string to a negative length panics and keeps the text")]
+def test_das_string_resize_to_a_negative_length(t : T?) {
+    with_das_string() $(var text) {
+        text := "abc"
+        var refused = false
+        try {
+            resize(text, -1)
+        } recover {
+            refused = true
+        }
+        t |> success(refused)
+        t |> equal(string(text), "abc")
+    }
+}
+
+[test(description = "reserve_string_buffer of no characters is an empty string")]
+def test_reserve_string_buffer_of_nothing(t : T?) {
+    t |> equal(reserve_string_buffer("abc", 0), "")
+    t |> equal(reserve_string_buffer("abc", -1), "")
+}
+
+def private format_panics(text : string) : bool {
+    var panicked = false
+    try {
+        feint(format(text, 5))
+    } recover {
+        panicked = true
+    }
+    return panicked
+}
+
+[test(description = "format reads its one number with the width of its type, and panics on a specification that reads anything else")]
+def test_format_refuses_an_unsafe_specification(t : T?) {
+    for (text in ["%s", "%n", "%d %d", "%*d", "%f", "%"]) {
+        t |> success(format_panics(text), text)
+    }
+    t |> equal(format("%03d%%", 5), "005%")
+    t |> equal(format("%08x", 255u), "000000ff")
+    t |> equal(format("%lld", -1), "-1")
+    t |> equal(format("%d", 8589934592l), "8589934592")
+    t |> equal(format("%hhx", 511), "ff")
+    t |> equal(format("%Lf", 1.5lf), "1.500000")
+    t |> equal(format("%.2f", 1.5), "1.50")
+}

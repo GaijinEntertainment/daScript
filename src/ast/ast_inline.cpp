@@ -156,6 +156,15 @@ namespace das {
             Variable *                      readFirst = nullptr;
         };
 
+        bool evaluationMayRaise ( const Expression * root ) {
+            bool raises = false;
+            lookupExpressions(root, [&]( const Expression * expr ) {
+                raises = raises || nodeRaises(const_cast<Expression *>(expr))
+                    || (expr->rtti_isCallFunc() && !callCompletes(static_cast<const ExprCallFunc *>(expr)->func));
+            });
+            return raises;
+        }
+
         class ParamReadScan : public ConstVisitor {
         public:
             ParamReadScan ( const vector<VariablePtr> & paramVars, ParamReadStats & into ) : stats(into) {
@@ -1458,6 +1467,35 @@ namespace das {
             return SitePosition::NotFound;
         }
 
+        bool returnAlwaysReads ( ExprBlock * body, Variable * param ) {
+            auto ret = soleReturn(body);
+            if ( !ret || !ret->subexpr ) return false;
+            Expression * read = nullptr;
+            lookupExpressions(ret->subexpr, [&]( const Expression * expr ) {
+                if ( expr->rtti_isVar() && static_cast<const ExprVar *>(expr)->variable==param ) read = const_cast<Expression *>(expr);
+            });
+            PathScan scan;
+            return read && findPath(ret->subexpr, read, scan)==SitePosition::Eager;
+        }
+
+        bool readsWhatCallWrites ( Expression * e, Expression * call ) {
+            if ( !e->type || e->type->ref || !e->type->isWorkhorseType() ) return false;
+            if ( !argumentHasEffect(call) ) return false;
+            bool reads = false;
+            lookupExpressions(e, [&]( const Expression * expr ) {
+                reads |= expr->type && expr->type->isPointer();
+                if ( !expr->rtti_isVar() ) return;
+                auto var = static_cast<const ExprVar *>(expr);
+                auto type = var->variable->type;
+                if ( type->constant && !type->isRefType() && !type->ref ) return;
+                reads |= var->isGlobalVariable() || type->ref || (type->isRefType() && !var->local);
+                lookupExpressions(call, [&]( const Expression * inCall ) {
+                    reads |= inCall->rtti_isVar() && static_cast<const ExprVar *>(inCall)->variable==var->variable;
+                });
+            });
+            return reads;
+        }
+
         // maximal side-effecting subexpressions evaluated strictly before `call`, in
         // evaluation order - hoisting them whole keeps the spliced temps from jumping
         // ahead of earlier effects (and a global read from crossing a later write)
@@ -1472,7 +1510,7 @@ namespace das {
                     collectSideEffectPrefix(k.first, call, prefix, order);
                     return;
                 }
-                if ( !isReorderSafe(k.first) ) prefix.push_back(k.first);
+                if ( !isReorderSafe(k.first) || readsWhatCallWrites(k.first, call) ) prefix.push_back(k.first);
             }
         }
 
@@ -2333,7 +2371,10 @@ namespace das {
                 vector<ExpressionPtr> & temps, ArgSub & sub );
             void graftExpressionBody ( Function * caller, const PlannedSite & site, const SpliceSubject & subj,
                 const SpliceInputs & in, ArgPlan & plan, CallerSpliceState & state, int anchorIndex );
-            bool tryLowerCallPosition ( const PlannedSite & site, const SpliceSubject & subj,
+            bool refusePrefix ( const PlannedSite & site, const string & subjName, const vector<Expression *> & prefix );
+            bool hoistPrefix ( const PlannedSite & site, const vector<Expression *> & prefix, bool callerCode,
+                int anchorIndex, vector<ExpressionPtr> & into );
+            bool tryLowerCallPosition ( Function * caller, const PlannedSite & site, const SpliceSubject & subj,
                 CallerSpliceState & state, int anchorIndex );
             void spliceStatements ( Function * caller, const PlannedSite & site, const SpliceSubject & subj,
                 const SpliceInputs & in, ArgPlan & plan, CallerSpliceState & state, int anchorIndex, bool exprBody, bool flatBody );
@@ -2781,7 +2822,8 @@ namespace das {
                                 break;
                             }
                         }
-                        if ( !hazard && (av->isGlobalVariable() || av->variable->access_ref) ) {
+                        bool refVariable = av->variable->type && av->variable->type->ref;
+                        if ( !hazard && (av->isGlobalVariable() || av->variable->access_ref || refVariable) ) {
                             hazard = !quietBeforeRead || effectsAfter[ai];
                         }
                     }
@@ -2802,7 +2844,9 @@ namespace das {
                     bool needsStorage = (stats.readAsRefArg.find(param)!=stats.readAsRefArg.end() && !(arg->type && arg->type->ref))
                         || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !takesValue && !(arg->type && arg->type->isRef()));
                     bool movable = stats.readFirst==param || isReorderSafe(arg, quietBeforeRead && !effectsAfter[ai]);
-                    if ( reads<=1 && !underLoop && movable && !canCalleeInvalidate
+                    bool raiseSurvives = stats.readFirst==param || !evaluationMayRaise(arg)
+                        || (writeFree && !effectsAfter[ai] && returnAlwaysReads(in.body, param));
+                    if ( reads<=1 && !underLoop && movable && raiseSurvives && !canCalleeInvalidate
                             && !needScope && !needsStorage ) {
                         sub.substitute = arg;
                     } else {
@@ -2884,12 +2928,67 @@ namespace das {
                 && lt->isSameType(*rt, RefMatters::no, ConstMatters::no, TemporaryMatters::yes);
         }
 
+        bool InlinePatch::refusePrefix ( const PlannedSite & site, const string & subjName, const vector<Expression *> & prefix ) {
+            auto callLike = site.callLike;
+            for ( auto pe : prefix ) {
+                if ( pe->type && pe->type->isVoid() ) {
+                    siteFail(site, "can't inline " + subjName + " here: void expression in the evaluation prefix", callLike->at);
+                    return true;
+                }
+                if ( pe->type && pe->type->baseType==Type::tIterator && !pe->rtti_isVar() ) {
+                    siteFail(site, "can't inline " + subjName + " here: iterator expression in the evaluation prefix", callLike->at);
+                    return true;
+                }
+                if ( pe->type && !pe->type->ref && !pe->type->canCopy() && pe->type->constant && !pe->type->isWorkhorseType() ) {
+                    siteFail(site, "can't inline " + subjName + " here: a constant non-copyable " + pe->type->describe() + " in the evaluation prefix", callLike->at);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool InlinePatch::hoistPrefix ( const PlannedSite & site, const vector<Expression *> & prefix, bool callerCode,
+                int anchorIndex, vector<ExpressionPtr> & into ) {
+            auto callLike = site.callLike;
+            auto inlineId = program->thisModule->inlineTempIndex;
+            SpliceAtStamp stamp(callLike->at);
+            stamp.markGenerated = false;
+            int preIdx = 0;
+            for ( auto pe : prefix ) {
+                string tname = INLINE_TEMP_PREFIX + to_string(inlineId) + "_pre" + to_string(preIdx++);
+                auto peAt = pe->at;
+                ExprLet * tl = nullptr;
+                bool peRef = pe->type && pe->type->ref;
+                if ( peRef ) {
+                    pe->alwaysSafe = true;
+                    tl = makeTemp(tempPolicies, callLike->at, tname, pe, pe->type->constant, true, false);
+                } else {
+                    tl = makeTemp(tempPolicies, callLike->at, tname, pe, false, false, pe->type && !pe->type->canCopy());
+                }
+                if ( !tl ) {
+                    error("internal error: prefix temporary can't be declared", callLike->at);
+                    return false;
+                }
+                if ( !callerCode ) tl->visit(stamp);
+                into.push_back(tl);
+                Expression * peRead = makeLocalRead(peAt, tl->variables[0]);
+                ReplaceNode rn(pe, peRef ? peRead : makeValue(peRead));
+                auto & slot = site.anchor.block->list[anchorIndex];
+                slot = slot->visit(rn);
+                if ( !rn.done ) {
+                    error("internal error: prefix expression not found in its statement", callLike->at);
+                    return false;
+                }
+            }
+            return true;
+        }
+
         // a statement-needing splice in a conditionally- or repeatedly-evaluated position must wait: rewrite
         // the position into a splice-friendly shape and let the next round splice there.
         // true = the site was consumed (lowered, or refused with a report); false = the
         // position is eager - the splice proceeds
         // src/ast/ARCHITECTURE_INLINE.md#inline-conditional-lowering
-        bool InlinePatch::tryLowerCallPosition ( const PlannedSite & site, const SpliceSubject & subj,
+        bool InlinePatch::tryLowerCallPosition ( Function * caller, const PlannedSite & site, const SpliceSubject & subj,
                 CallerSpliceState & state, int anchorIndex ) {
             auto callLike = site.callLike;
             const string & subjName = subj.name;
@@ -3004,15 +3103,25 @@ namespace das {
                     siteFail(site, "can't inline " + subjName + " here: a declaration in a block with labels - hoist the call into its own statement", callLike->at);
                     return true;
                 }
+                vector<Expression *> prefix;
+                assignOrder.enclosing = caller;
+                collectSideEffectPrefix(site.stmt, condOp, prefix, assignOrder);
+                if ( refusePrefix(site, subjName, prefix) ) return true;
+                const int firstIndex = anchorIndex;
                 if ( !rootVar ) {
                     string tname = INLINE_TEMP_PREFIX + to_string(inlineId) + "_low";
-                    inlineId ++;
                     // non-const: a `var p = <temp>` pointer consumer rejects a const reference
                     auto hoist = makeTemp(tempPolicies, callLike->at, tname, condOp, false, false, condOp->type && !condOp->type->canCopy());
                     if ( !hoist ) {
                         siteFail(site, "can't inline " + subjName + ": '" + opName + "' result would need a clone - hoist the call into its own statement", callLike->at);
                         return true;
                     }
+                    vector<ExpressionPtr> hoisted;
+                    if ( !hoistPrefix(site, prefix, true, anchorIndex, hoisted) ) return true;
+                    list.insert(list.begin()+anchorIndex, hoisted.begin(), hoisted.end());
+                    indexShift[site.anchor.block] += int(hoisted.size());
+                    anchorIndex += int(hoisted.size());
+                    inlineId ++;
                     ReplaceNode rn(condOp, makeValue(makeLocalRead(callLike->at, hoist->variables[0])));
                     list[anchorIndex] = list[anchorIndex]->visit(rn);
                     if ( !rn.done ) {
@@ -3086,7 +3195,7 @@ namespace das {
                 list.erase(list.begin()+anchorIndex);
                 list.insert(list.begin()+anchorIndex, replacement.begin(), replacement.end());
                 indexShift[site.anchor.block] += int(replacement.size()) - 1;
-                if ( labeled ) scopeStatements(site.anchor.block, anchorIndex, int(replacement.size()) + 1, indexShift);
+                if ( labeled ) scopeStatements(site.anchor.block, firstIndex, anchorIndex - firstIndex + int(replacement.size()) + 1, indexShift);
                 changed = true;
                 return true;
             }
@@ -3112,27 +3221,11 @@ namespace das {
             vector<Expression *> prefix;
             assignOrder.enclosing = caller;
             collectSideEffectPrefix(site.stmt, callLike, prefix, assignOrder);
-            for ( auto pe : prefix ) {
-                if ( pe->type && pe->type->isVoid() ) {
-                    siteFail(site, "can't inline " + subjName + " here: void expression in the evaluation prefix", callLike->at);
-                    return;
-                }
-                if ( pe->type && pe->type->baseType==Type::tIterator && !pe->rtti_isVar() ) {
-                    // same borrow hazard as iterator arguments
-                    siteFail(site, "can't inline " + subjName + " here: iterator expression in the evaluation prefix", callLike->at);
-                    return;
-                }
-            }
+            if ( refusePrefix(site, subjName, prefix) ) return;
             bool labeled = state.hasLabel(site.anchor.block);
             if ( labeled && site.stmt->rtti_isLet() ) {
                 siteFail(site, "can't inline " + subjName + " here: a declaration in a block with labels - hoist the call into its own statement", callLike->at);
                 return;
-            }
-            for ( auto pe : prefix ) {
-                if ( pe->type && !pe->type->ref && !pe->type->canCopy() && pe->type->constant && !pe->type->isWorkhorseType() ) {
-                    siteFail(site, "can't inline " + subjName + " here: a constant non-copyable " + pe->type->describe() + " in the evaluation prefix", callLike->at);
-                    return;
-                }
             }
             // the shape checks only cover a refType result - a by-value nontrivial ctor reaches here (30316)
             if ( in.result && !in.result->ref && in.result->hasNonTrivialCtor() ) {
@@ -3162,40 +3255,7 @@ namespace das {
             // stamping is gated on calleeFn throughout - an invoke-block literal is
             // caller code with honest lines already
             SpliceAtStamp stamp(callLike->at);
-            int preIdx = 0;
-            for ( auto pe : prefix ) {
-                string tname = INLINE_TEMP_PREFIX + to_string(inlineId) + "_pre" + to_string(preIdx++);
-                auto peAt = pe->at;                 // the host-side read keeps the real position
-                ExprLet * tl = nullptr;
-                // non-const throughout: a const temp read would stop matching var pointer params downstream
-                bool peRef = pe->type && pe->type->ref;
-                if ( peRef ) {
-                    // lvalue: bind a reference - identity survives, writes land in the original place
-                    pe->alwaysSafe = true;          // generated binding to real storage
-                    // callLike->at, not pe->at: the temp must be in scope at the splice's park point
-                    tl = makeTemp(tempPolicies, callLike->at, tname, pe, pe->type->constant, true, false);
-                } else {
-                    tl = makeTemp(tempPolicies, callLike->at, tname, pe, false, false, pe->type && !pe->type->canCopy());
-                }
-                if ( !tl ) {
-                    error("internal error: prefix temporary can't be declared", callLike->at);
-                    return;
-                }
-                if ( calleeFn ) {
-                    stamp.markGenerated = false;    // caller-authored init, only relocated
-                    tl->visit(stamp);
-                    stamp.markGenerated = true;
-                }
-                splice.push_back(tl);
-                Expression * peRead = makeLocalRead(peAt, tl->variables[0]);
-                ReplaceNode rn(pe, peRef ? peRead : makeValue(peRead));
-                auto & slot = site.anchor.block->list[anchorIndex];
-                slot = slot->visit(rn);
-                if ( !rn.done ) {
-                    error("internal error: prefix expression not found in its statement", callLike->at);
-                    return;
-                }
-            }
+            if ( !hoistPrefix(site, prefix, calleeFn==nullptr, anchorIndex, splice) ) return;
             InlineBodyRewriter rewriter(plan.paramSub, rename, callLike->at, calleeFn != nullptr);
             ExpressionPtr callReplacement = nullptr;
             if ( calleeFn ) {
@@ -3355,7 +3415,7 @@ namespace das {
                     " and this call needs a local for an argument", callLike->at);
                 return;
             }
-            if ( tryLowerCallPosition(site, subj, state, anchorIndex) ) return;
+            if ( tryLowerCallPosition(caller, site, subj, state, anchorIndex) ) return;
             bool flatBody = !exprBody && !storesInPlace && !in.needScope
                 && calleeFn && !calleeFn->hasUnsafe && trailingReturn(in.body);
             spliceStatements(caller, site, subj, in, plan, state, anchorIndex, exprBody, flatBody);
@@ -3598,6 +3658,7 @@ namespace das {
             virtual void preVisitLet ( ExprLet * expr, const VariablePtr & var, bool last ) override {
                 Visitor::preVisitLet(expr, var, last);
                 var->single_return_via_move = false;
+                var->used_in_finally = false;
             }
             virtual ExpressionPtr visit ( ExprLet * expr ) override {
                 setLetEarlyOut(expr, scopes.back()->hasEarlyOut);
@@ -3605,7 +3666,7 @@ namespace das {
             }
             virtual ExpressionPtr visit ( ExprVar * expr ) override {
                 if ( expr->local && expr->variable ) {
-                    expr->variable->used_in_finally = inFinally.empty() ? false : inFinally.back();
+                    expr->variable->used_in_finally |= find(inFinally.begin(), inFinally.end(), true) != inFinally.end();
                 } else if ( expr->block ) {
                     expr->thisBlock = !returnTargets.empty() && expr->pBlock==returnTargets.back();
                 }

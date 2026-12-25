@@ -288,6 +288,17 @@ namespace das {
             enableInferTimeFolding = true;
         }
     }
+    static uint64_t largestEnumValue(const TypeDecl *base) {
+        const uint64_t allBits = ~uint64_t(0) >> (64 - base->getSizeOf() * 8);
+        return base->isUnsignedInteger() ? allBits : allBits >> 1;
+    }
+    static bool fitsEnumBase(const TypeDecl *base, const TypeDecl *valueType, int64_t value) {
+        const uint64_t largest = largestEnumValue(base);
+        if (valueType->isUnsignedInteger() && uint64_t(value) <= (base->isUnsignedInteger() ? largest : largest * 2 + 1)) return true;
+        if (valueType->baseType == Type::tUInt) value = int32_t(value);
+        if (value >= 0) return uint64_t(value) <= largest;
+        return !base->isUnsignedInteger() && value >= -int64_t(largest) - 1;
+    }
     ExpressionPtr InferTypes::visitEnumerationValue(Enumeration *enu, const string &name, Expression *value, bool last) {
         // Restore folding state captured by preVisitEnumerationValue — same value
         // we observed there, regardless of policy/option/etc.
@@ -296,8 +307,12 @@ namespace das {
             if (lastEnuValue) {
                 if (lastEnuValue->rtti_isConstant() && lastEnuValue->type && lastEnuValue->type->isInteger()) {
                     reportAstChanged();
-                    int64_t nextInt = getConstExprIntOrUInt(lastEnuValue) + 1;
-                    auto nextValue = makeEnumConstValue(enu, nextInt);
+                    const uint64_t lastInt = uint64_t(getConstExprIntOrUInt(lastEnuValue));
+                    auto nextValue = makeEnumConstValue(enu, int64_t(lastInt + 1));
+                    if (lastInt == largestEnumValue(enu->makeBaseType())) {
+                        program->stickyError("enumeration value '" + name + "' does not fit in " + das_to_string(enu->baseType), "",
+                              "", enu->at, CompilationError::invalid_enumerator);
+                    }
                     lastEnuValue = nextValue;
                     return nextValue;
                 } else {
@@ -329,6 +344,10 @@ namespace das {
             } else if (value->type->baseType != enu->baseType) {
                 reportAstChanged();
                 int64_t thisInt = getConstExprIntOrUInt(value);
+                if (!fitsEnumBase(enu->makeBaseType(), value->type, thisInt)) {
+                    program->stickyError("enumeration value '" + name + "' = " + to_string(thisInt) + " does not fit in " + das_to_string(enu->baseType), "",
+                          "", value->at, CompilationError::invalid_enumerator);
+                }
                 auto thisValue = makeEnumConstValue(enu, thisInt);
                 lastEnuValue = thisValue;
                 return thisValue;
@@ -2238,7 +2257,7 @@ namespace das {
         // promote invoke(string_name,...) into string_name(...)
         if (expr->arguments[0]->rtti_isStringConstant()) {
             auto cname = static_cast<ExprConstString*>(expr->arguments[0])->text;
-            auto call = new ExprCall(expr->at, cname);
+            auto call = new ExprCall(expr->at, cname.find("::") == string::npos ? "_::" + cname : cname);
             for (size_t i = 1, is = expr->arguments.size(); i < is; ++i) {
                 call->arguments.push_back(expr->arguments[i]->clone());
             }
@@ -2274,7 +2293,7 @@ namespace das {
                       expr->at, CompilationError::invalid_invoke_argument_type);
                 return Visitor::visit(expr);
             }
-            verifyVoidPointerArgument(expr->arguments[i + 1], argType, false, safeExpression(expr), expr->at);
+            verifyPointerArgument(expr->arguments[i + 1], argType, false, safeExpression(expr), expr->at);
             // TODO: invoke with TEMP types
             if (!argType->isRef())
                 expr->arguments[i + 1] = Expression::autoDereference(expr->arguments[i + 1]);
@@ -3144,7 +3163,9 @@ namespace das {
                     return new ExprConstBool(expr->at, true);
                 }
             } else {
-                auto mtis = program->findTypeInfoMacro(expr->trait);
+                string scope;
+                auto mtis = program->library.findTypeInfoMacro(expr->trait, getSearchModule(scope));
+                if (mtis.empty()) mtis = program->findTypeInfoMacro(expr->trait);
                 if (mtis.size() > 1) {
                     error("typeinfo(" + expr->trait + " ...) too many macros match the trait", "", "",
                           expr->at, CompilationError::ambiguous_typeinfo_macro);
@@ -4034,6 +4055,7 @@ namespace das {
             if (block->returnType) {
                 blocks.push_back(block);
                 blockFirstLocal.push_back(local.size());
+                blockFirstAssume.push_back(assume.size());
                 TypeDecl::clone(block->type, block->returnType);
             } else {
                 error("malformed AST, closure is missing return type", "", "",
@@ -4185,6 +4207,7 @@ namespace das {
         if (block->isClosure && block->returnType) {
             blocks.pop_back();
             blockFirstLocal.pop_back();
+            blockFirstAssume.pop_back();
             if (block->list.size()) {
                 uint32_t flags = block->getEvalFlags();
                 if (flags & EvalFlags::stopForBreak) {
@@ -4397,18 +4420,15 @@ namespace das {
             auto inWhichModule = getSearchModule(moduleName);
             vector<Enumeration *> possibleEnums;
             vector<TypeDecl *> possibleBitfields;
+            auto nameHash = hash64z(enumName.c_str());
             program->library.foreach ([&](Module *mod) -> bool {
                     if ( inWhichModule->isVisibleDirectly(mod) ) {
-                        if ( auto possibleEnum = mod->findEnum(enumName) ) {
-                            possibleEnums.push_back(possibleEnum);
-                        }
-                        if ( auto possibleBitfield = mod->findAlias(enumName) ) {
-                            if ( possibleBitfield->isBitfield() ) {
-                                possibleBitfields.push_back(possibleBitfield);
-                            }
-                        }
+                        program->library.findEnum(possibleEnums, mod, nameHash, inWhichModule);
+                        program->library.findAlias(possibleBitfields, mod, nameHash, inWhichModule);
                     }
                     return true; }, moduleName);
+            possibleBitfields.erase(remove_if(possibleBitfields.begin(), possibleBitfields.end(),
+                [](TypeDecl *alias) { return !alias->isBitfield(); }), possibleBitfields.end());
             if (possibleBitfields.size() && possibleEnums.size()) {
                 error("ambiguous field lookup, '" + var->name + "' is both an enum and a bitfield", "", "",
                       expr->at, CompilationError::ambiguous_field_lookup);
@@ -4797,6 +4817,7 @@ namespace das {
         expr->variable = nullptr;
         expr->local = false;
         expr->block = false;
+        expr->thisBlock = false;
         expr->pBlock = nullptr;
         expr->argument = false;
         expr->argumentIndex = -1;
@@ -4820,47 +4841,41 @@ namespace das {
             return Visitor::visit(expr);
         }
         // assume (that on the stack)
-        if (auto ita = assume.findLast(expr->name)) {
+        const auto scoped = findScopedName(expr->name);
+        if (scoped.assumed) {
             reportAstChanged();
-            auto csub = ita->expr->subexpr->clone();
+            auto csub = scoped.assumed->expr->subexpr->clone();
             forceAt(csub, expr->at);
             return csub;
         }
         // local (that on the stack)
-        if (auto var = local.findLast(expr->name)) {
+        if (scoped.variable && !scoped.block) {
+            auto var = scoped.variable;
             expr->variable = var;
             expr->local = true;
             if (cloneResolvedType(expr, var->type)) {
                 expr->type->ref = true;
             }
-            var->used_in_finally = inFinally.empty() ? false : inFinally.back();
+            var->used_in_finally |= find(inFinally.begin(), inFinally.end(), true) != inFinally.end();
             if (consumeDepth) {
                 var->consumed = true;
             }
             return Visitor::visit(expr);
         }
         // block arguments
-        for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
-            ExprBlock *block = *it;
-            int argumentIndex = 0;
-            for (auto &arg : block->arguments) {
-                if (arg->name == expr->name || arg->aka == expr->name) {
-                    expr->variable = arg;
-                    expr->argumentIndex = argumentIndex;
-                    expr->block = true;
-                    if (blocks.rbegin() == it) {
-                        expr->thisBlock = true;
-                    }
-                    if (cloneResolvedType(expr, arg->type)) {
-                        if (!expr->type->isRefType())
-                            expr->type->ref = true;
-                        expr->type->sanitize();
-                    }
-                    expr->pBlock = static_cast<ExprBlock *>(block);
-                    return Visitor::visit(expr);
-                }
-                argumentIndex++;
+        if (scoped.block) {
+            auto arg = scoped.variable;
+            expr->variable = arg;
+            expr->argumentIndex = scoped.argumentIndex;
+            expr->block = true;
+            expr->thisBlock = scoped.block == blocks.back();
+            if (cloneResolvedType(expr, arg->type)) {
+                if (!expr->type->isRefType())
+                    expr->type->ref = true;
+                expr->type->sanitize();
             }
+            expr->pBlock = scoped.block;
+            return Visitor::visit(expr);
         }
         // function argument
         if (func) {
@@ -4906,6 +4921,7 @@ namespace das {
         }
         // global
         auto vars = findMatchingVar(expr->name, false);
+        if (vars.size() != 1) expr->type = nullptr;
         if (vars.size() == 1) {
             auto var = vars.back();
             if (var == globalVar) {
@@ -5566,6 +5582,14 @@ namespace das {
             }
         }
         with.pop_back();
+        if (evaluatesOnce(expr->with)) {
+            auto bound = new ExprBlock();
+            bound->at = expr->at;
+            expr->with = bindToLocal(expr->with, bound);
+            bound->list.push_back(expr);
+            reportAstChanged();
+            return bound;
+        }
         if (!generatorRoot && func && func->generator && blocks.empty() && !scopes.empty() && expr->body->rtti_isBlock() &&
             expr->with->type && !expr->with->type->isAutoOrAlias()) {
             auto body = static_cast<ExprBlock *>(expr->body);
@@ -5902,6 +5926,7 @@ namespace das {
         Visitor::preVisitLet(expr, var, last);
         checkEmptyName(var->name, "variable declaration", var->at);
         var->single_return_via_move = false;
+        var->used_in_finally = false;
         var->consumed = false;
         if (!var->type) {
             program->stickyError("malformed AST, variable '" + var->name + "' is missing its type",
@@ -6860,8 +6885,9 @@ namespace das {
         if (expr->func) {
             size_t nArgs = min(expr->arguments.size(), expr->func->arguments.size());
             for (size_t ai = 0; ai != nArgs; ++ai) {
-                verifyVoidPointerArgument(expr->arguments[ai], expr->func->arguments[ai]->type,
-                                          expr->func->builtIn, safeExpression(expr), expr->at);
+                auto &param = expr->func->arguments[ai];
+                verifyPointerArgument(expr->arguments[ai], param->type,
+                                      expr->func->builtIn || param->annotation.getBoolOption("move_out", false), safeExpression(expr), expr->at);
             }
             // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-any
             if (expr->func->builtIn) {

@@ -501,8 +501,8 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
     if (c0 == '+' || c0 == '-') {
         if (c0 == '-') {
             sign_int = -1l
+            push(buf, data[st.pos])
         }
-        push(buf, data[st.pos])
         advance(data, st)
     }
     if (st.pos >= n) {
@@ -677,10 +677,14 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
         return true
     }
     let text = strip_underscores(string(buf))
-    if (is_float) {
-        out = TomlTokenAt(value = TomlToken(_float = double(text)), line = start_line, row = start_row)
-    } else {
-        out = TomlTokenAt(value = TomlToken(_integer = int64(text)), line = start_line, row = start_row)
+    var conversion = ConversionResult.ok
+    var consumed = 0
+    let value = (is_float
+        ? TomlToken(_float = double(text, conversion, consumed))
+        : TomlToken(_integer = int64(text, conversion, consumed)))
+    out = TomlTokenAt(value = value, line = start_line, row = start_row)
+    if (conversion != ConversionResult.ok) {
+        out.value = TomlToken(_error = "number {text} is out of range at {start_line}:{start_row}")
     }
     return true
 }

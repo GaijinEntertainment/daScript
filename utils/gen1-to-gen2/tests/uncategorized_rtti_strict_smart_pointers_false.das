@@ -57,7 +57,8 @@ def test_convert_pipeline(t : T?) {
         t |> success(res.changed, "the file changed")
         t |> success(res.output |> starts_with("options gen2\n"), "the opt-out marker became the header")
         let original = fread(FIXTURE)
-        t |> success(res.output |> find("var s = Foo( /*keep*/ a=1)") >= 0, "make-syntax converted")
+        t |> success(res.output |> find("var s = Foo(uninitialized  /*keep*/ a=1)") >= 0,
+            "make-syntax converted")
         t |> success(res.output |> find("// a header comment") >= 0, "prose comment untouched")
         t |> success(check_comments_preserved(original, res.output).ok, "comments conserved")
     }
@@ -70,7 +71,8 @@ def test_convert_pipeline(t : T?) {
     t |> run("gen1.5 converts make-syntax but leaves the marker alone") @(t : T?) {
         let res <- convert_file(FIXTURE, ConvertOptions(v2 = false))
         t |> success(res.output |> starts_with("options gen2 = false"), "still opted out of gen2")
-        t |> success(res.output |> find("var s = Foo( /*keep*/ a=1)") >= 0, "make-syntax still converted")
+        t |> success(res.output |> find("var s = Foo(uninitialized  /*keep*/ a=1)") >= 0,
+            "make-syntax still converted")
     }
 
     t |> run("gen1.5 output still compiles as v1") @(t : T?) {

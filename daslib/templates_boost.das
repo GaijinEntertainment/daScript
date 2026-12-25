@@ -592,7 +592,18 @@ def make_unique_private_name(prefix : string; vat : LineInfo) {
     return "{prefix}_{vat.line}_{vat.column}"
 }
 
-def apply_template(at : LineInfo; var typ : TypeDecl?&; blk : block<(var rules : Template) : void>) : TypeDeclPtr {
+def make_unique_private_name(prefix : string; expr : ExpressionPtr) {
+    var origin = 0ul
+    compiling_program() |> get_ast_context(expr) $(valid, astc) {
+        if (valid && astc.func != null) {
+            origin = hash(get_mangled_name(astc.func))
+        }
+    }
+    return "{make_unique_private_name(prefix, expr.at)}_{origin}"
+}
+
+def apply_template(at : LineInfo; var typ : TypeDecl?;
+                   blk : block<(var rules : Template) : void>) : TypeDeclPtr {
     //! Applies the template to the given type declaration. If `forceAt` is set, the resulting type declaration will have the same line info as 'at'.
     unsafe {
         var rules : Template
@@ -603,7 +614,8 @@ def apply_template(at : LineInfo; var typ : TypeDecl?&; blk : block<(var rules :
     }
 }
 
-def apply_template(at : LineInfo; var expr : Expression?&; blk : block<(var rules : Template) : void>) : Expression? {
+def apply_template(at : LineInfo; var expr : Expression?;
+                   blk : block<(var rules : Template) : void>) : Expression? {
     //! Applies the template to the given expression. If `forceAt` is set, the resulting expression will have the same line info as 'at'.
     unsafe {
         var rules : Template
@@ -614,7 +626,8 @@ def apply_template(at : LineInfo; var expr : Expression?&; blk : block<(var rule
     }
 }
 
-def apply_template(var expr : Expression?&; blk : block<(var rules : Template) : void>) : Expression? {
+def apply_template(var expr : Expression?;
+                   blk : block<(var rules : Template) : void>) : Expression? {
     //! Applies the template to the given expression.
     unsafe {
         var rules : Template

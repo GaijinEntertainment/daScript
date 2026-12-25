@@ -2417,8 +2417,11 @@ namespace das
         const auto &at = expr->at;
         if ( expr->value->type->isBitfield() ) {
             auto simV = getE(expr->value);
-            uint32_t mask = 1u << expr->fieldIndex;
-            setE(expr, context.code->makeNode<SimNode_GetBitField>(at, simV, mask));
+            if ( expr->value->type->baseType==Type::tBitfield64 ) {
+                setE(expr, context.code->makeNode<SimNode_GetBitField<uint64_t>>(at, simV, uint64_t(1) << expr->fieldIndex));
+            } else {
+                setE(expr, context.code->makeNode<SimNode_GetBitField<uint32_t>>(at, simV, 1u << expr->fieldIndex));
+            }
         } else {
             if ( expr->r2v ) {
                 setE(expr, sv_trySimulate(expr, 0, expr->type));
@@ -3285,7 +3288,7 @@ namespace das
             if ( forBody.total==0 && forBody.totalFinal==0 && forBody.totalLabels==0 ) {
                 bool pureSources = true;
                 for ( auto & src : expr->sources ) {
-                    if ( !src->noSideEffects ) { pureSources = false; break; }
+                    if ( !droppable(src) ) { pureSources = false; break; }
                 }
                 if ( pureSources ) {
                     setE(expr, nullptr);

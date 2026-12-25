@@ -23,7 +23,7 @@ def private trigger_int(early : bool) {
         }
         return
     }
-    var x = 12345 // nolint:LINT003 - must stay a slot-backed local; let would const-fold it
+    var x = 12345
     defer() {
         g_seen_int = x   // on the early path x is never initialized; must read as 0, not garbage
     }
@@ -138,4 +138,92 @@ def test_block_in_finally(t : T?) {
         block_sees_later_mutation()
         t |> equal(g_trace, 10)
     }
+}
+
+var private g_source = 5
+var private g_seen_reference = 0
+
+def private finally_after_return(early : bool) {
+    if (early) return
+    let step = g_source
+    let steps <- [step, step]
+    let source & = g_source
+    let bump = $ {
+        g_trace += 1 + step + length(steps)
+    }
+    let twice = $ {
+        invoke(bump)
+        invoke(bump)
+    }
+    g_source ++
+} finally {
+    invoke(twice)
+    g_seen_reference = source
+}
+
+def private write_in_finally_after_break(stop : int) {
+    for (i in range(3)) {
+        if (i == stop) break
+        var source & = g_source
+        source ++
+    } finally {
+        source += 10
+    }
+}
+
+def private write_in_defer(early : bool) {
+    defer() {
+        source = 100
+    }
+    return if (early)
+    var source & = g_source
+    source ++
+}
+
+def private inner_finally_after_return(early : bool) {
+    if (early) return
+    let source & = g_source
+    if (g_source > 0) {
+        g_source ++
+    } finally {
+        g_seen_reference = source
+    }
+}
+
+[test(description = "a finally section uses a block and a reference that the function declares after a conditional return or break")]
+def test_block_and_reference_in_function_finally(t : T?) {
+    g_trace = 0
+    g_source = 5
+    finally_after_return(false)
+    t |> equal(g_trace, 16)
+    t |> equal(g_seen_reference, 6)
+    write_in_finally_after_break(5)
+    t |> equal(g_source, 39)
+    write_in_defer(false)
+    t |> equal(g_source, 100)
+    inner_finally_after_return(false)
+    t |> equal(g_seen_reference, 101)
+    inner_finally_after_return(true)
+    t |> equal(g_seen_reference, 101)
+}
+
+def private panics(blk : block) : bool {
+    var raised = false
+    try {
+        invoke(blk)
+    } recover {
+        raised = true
+    }
+    return raised
+}
+
+[test(description = "when a return or break skips the declaration, a finally section runs the block with zero in the values it captures, and panics on the reference")]
+def test_skipped_block_and_reference_in_finally(t : T?) {
+    g_trace = 0
+    g_source = 5
+    t |> success(panics() $ { finally_after_return(true); })
+    t |> equal(g_trace, 2)
+    t |> success(panics() $ { write_in_finally_after_break(0); })
+    t |> success(panics() $ { write_in_defer(true); })
+    t |> equal(g_source, 5)
 }

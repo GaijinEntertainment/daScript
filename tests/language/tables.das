@@ -1271,3 +1271,24 @@ def test_temp_string_key_into_a_locked_table(t : T?) {
     t |> success(map_refused && set_refused)
     t |> success(!key_exists(ints, "late") && !key_exists(names, "late"))
 }
+
+[test(description = "a float table keeps 0.0 and -0.0 as two keys and finds a NaN key at every size")]
+def test_float_keys_compare_by_bits(t : T?) {
+    var zero = 0.0 // nolint:LINT003
+    let minus_zero = -zero
+    let nan = zero / zero // nolint:LINT007
+    for (count in [1, 7, 15, 31, 61, 125]) {
+        for (seed in range(200)) {
+            var inscope tab : table<float; int>
+            tab |> insert(zero, 1)
+            tab |> insert(nan, 2)
+            tab |> insert(nan, 3)
+            for (i in range(count)) {
+                tab |> insert(float(seed * 131 + i * 7 + 1), i)
+            }
+            t |> success(!key_exists(tab, minus_zero), "-0.0 is another key")
+            t |> equal(tab?[nan] ?? 0, 3)
+            t |> equal(length(tab), count + 2)
+        }
+    }
+}

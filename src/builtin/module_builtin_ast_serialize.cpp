@@ -96,8 +96,7 @@ namespace das {
         va_start(args, fmt);
 
         char err[256];
-        int len = vsnprintf(err, 256, fmt, args);
-        err[len] = '\0';
+        vsnprintf(err, sizeof(err), fmt, args);
 
         va_end(args);
 
@@ -696,9 +695,15 @@ namespace das {
         DAS_SER_PROFILE(*this, "Safebox");
         if ( writing ) {
             uint64_t size = box.unlocked_size(); *this << size;
+            das_hash_map<VT, uint64_t> places;
+            for ( auto & obj : box.each() ) places.emplace(obj, places.size());
+            vector<tuple<uint64_t, uint64_t, VT>> ordered;
             box.foreach_with_hash ([&](VT obj, uint64_t hash) {
-                *this << hash << obj;
+                auto place = places.find(obj);
+                ordered.emplace_back(place == places.end() ? places.size() : place->second, hash, obj);
             });
+            sort(ordered.begin(), ordered.end());
+            for ( auto & [place, hash, obj] : ordered ) *this << hash << obj;
             return *this;
         }
         uint64_t size = 0; *this << size;
@@ -1685,7 +1690,7 @@ namespace das {
     #define DAS_VERIFYF_MULTI(...) do {                     \
         int arr[] = {__VA_ARGS__};                          \
         for(size_t i = 0; i < sizeof(arr)/sizeof(int); ++i) {  \
-            DAS_VERIFYF(arr[i], "not expected to see");     \
+            SERIALIZER_VERIFYF(arr[i], "not expected to see"); \
         }                                                   \
     } while(0)
 
@@ -2637,6 +2642,9 @@ namespace das {
         ser << expr->iterators << expr->iteratorsAka << expr->iteratorsAt << expr->iteratorsTupleExpansion << expr->iteratorsTags
             << expr->iteratorVariables << expr->sources << expr->body << expr->visibility
             << expr->allowIteratorOptimization << expr->canShadow << expr->annotations;
+        for ( size_t i = 0; i < expr->iteratorVariables.size() && i < expr->sources.size(); ++i ) {
+            expr->iteratorVariables[i]->loop_source = expr->sources[i];
+        }
     }
 
     void SerializeVisitor::preVisit ( ExprUnsafe * expr ) {
@@ -3881,7 +3889,7 @@ namespace das {
 #endif
         ser << program->thisNamespace << program->thisModuleName;
 
-        ser << program->totalFunctions      << program->totalVariables << program->newLambdaIndex;
+        ser << program->newLambdaIndex;
         ser << program->globalInitStackSize << program->globalStringHeapSize;
         ser << program->flags;
 

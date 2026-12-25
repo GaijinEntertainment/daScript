@@ -17,15 +17,20 @@ inline float sqr(float x)
 
 static_assert(sizeof(minfft_real) == sizeof(float), "sizeof(minfft_real) != sizeof(float), define MINFFT_SINGLE");
 
+static inline bool is_pow2(int n)
+{
+  return n > 0 && (n & (n - 1)) == 0;
+}
+
 void fft_real_forward(const TArray<float> & real_signal, TArray<float2> & complex_frequencies, Context * context, LineInfoArg * at)
 {
-  if (real_signal.size == 0 || ((real_signal.size + 1) & real_signal.size) == 0)
+  minfft_aux * aux = is_pow2(real_signal.size) ? minfft_mkaux_realdft_1d(real_signal.size) : nullptr;
+  if (!aux)
   {
     LOG(LogLevel::error) << "fft_real_forward: Length of input array must be power of 2 (length = " << int(real_signal.size) << ")";
     return;
   }
 
-  minfft_aux * aux = minfft_mkaux_realdft_1d(real_signal.size);
   auto complexOutSize = real_signal.size / 2 + 1;
   if (complex_frequencies.size != complexOutSize)
     builtin_array_resize(complex_frequencies, complexOutSize, sizeof(float2), context, at);
@@ -84,15 +89,15 @@ void fft_calculate_log_magnitudes(const TArray<float2> & complex_frequencies, TA
 void fft_real_inverse(const TArray<float2> & complex_frequencies, TArray<float> & real_signal, Context * context, LineInfoArg * at)
 {
   auto p2 = complex_frequencies.size - 1;
-  if (complex_frequencies.size <= 0 || ((p2 + 1) & p2) == 0)
+  minfft_aux * aux = is_pow2(p2) ? minfft_mkaux_realdft_1d(p2 * 2) : nullptr;
+  if (!aux)
   {
     LOG(LogLevel::error) << "fft_real_inverse: Length of input array must be (power of 2)+1, but length = " << int(complex_frequencies.size) << ")";
     return;
   }
 
-  minfft_aux * aux = minfft_mkaux_realdft_1d(p2 * 2);
   auto realOutSize = p2 * 2;
-  if (complex_frequencies.size != realOutSize)
+  if (real_signal.size != realOutSize)
     builtin_array_resize(real_signal, realOutSize, sizeof(float), context, at);
 
   minfft_invrealdft((minfft_cmpl *)complex_frequencies.data, (minfft_real *)real_signal.data, aux);
@@ -101,11 +106,6 @@ void fft_real_inverse(const TArray<float2> & complex_frequencies, TArray<float> 
 
 
 // ===== DCT (DCT-II forward / DCT-III inverse) =====
-
-static inline bool is_pow2(int n)
-{
-  return n > 0 && (n & (n - 1)) == 0;
-}
 
 DctPlan::~DctPlan()
 {

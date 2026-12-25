@@ -992,6 +992,9 @@ extern "C" {
 #pragma warning(pop)
 #endif
 
+    static constexpr FuncInfo jitBlockInfo("jit block", "", nullptr, 0, uint32_t(sizeof(Prologue)),
+        nullptr, nullptr, 0, 0, 0);
+
     DAS_API void jit_make_block ( Block * blk, int32_t argStackTop, uint64_t ad, void * bodyNode, void * jitImpl, void * funcInfo, void * lineInfo, Context * context ) {
         DAS_ASSERTF(lineInfo != nullptr, "Line info should not be null");
 
@@ -1002,7 +1005,7 @@ extern "C" {
         block->aotFunction = nullptr;
         block->jitFunction = jitImpl;
         block->functionArguments = context->abiArguments();
-        block->info = (FuncInfo *) funcInfo;
+        block->info = funcInfo ? (FuncInfo *) funcInfo : const_cast<FuncInfo *>(&jitBlockInfo);
         new (block->node) SimNode_JitBlock(*static_cast<LineInfo*>(lineInfo), (JitBlockFunction) bodyNode, blk, ad);
     }
 

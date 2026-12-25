@@ -258,7 +258,7 @@ def replace_multiple(source : string; replaces : array<tuple<text : string; repl
             while (index < len) {
                 var found = false
                 for (replace in replaces) {
-                    if (starts_with(d, index, replace.text)) {
+                    if (!empty(replace.text) && starts_with(d, index, replace.text)) {
                         writer |> write(replace.replacement)
                         index += replace.text |> length
                         found = true

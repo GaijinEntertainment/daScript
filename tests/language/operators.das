@@ -1179,3 +1179,60 @@ def test_integer_modulo_sweep(t : T?) {
     }
     t |> equal(0, bad)
 }
+
+struct private Money {
+    v : float
+}
+
+def private operator +(k : int; m : Money) : string => "int + Money {k} {m.v}"
+def private operator +(m : Money; k : int) : string => "Money + int {m.v} {k}"
+
+[test(description = "a literal on the left calls the operator that takes it on the left")]
+def test_literal_on_the_left_of_an_operator(t : T?) {
+    let m = Money(v = 3.0)
+    var one = 1 // nolint:LINT003
+    t |> equal(one + m, "int + Money 1 3")
+    t |> equal(1 + m, "int + Money 1 3")
+    t |> equal(m + 1, "Money + int 3 1")
+}
+
+struct private Slot {
+    v : int
+}
+
+def private operator . amount(a : Slot) : int => a.v
+
+def private operator . amount :=(var a : Slot; v : int) {
+    a.v = v
+}
+
+struct private Grid {
+    cells : int[4]
+}
+
+def private operator [] (g : Grid; i : int) : int => g.cells[i]
+
+def private operator [] =(var g : Grid; i : int; v : int) {
+    g.cells[i] = v
+}
+
+var private g_slots : Slot[4]
+var private g_calls = 0
+
+def private next_slot() : int => g_calls ++
+
+[test(description = "a compound assignment to a property or an index operator evaluates its operands once")]
+def test_compound_assignment_evaluates_once(t : T?) {
+    g_calls = 0
+    g_slots[next_slot()].amount += 5
+    t |> equal(g_calls, 1)
+    t |> equal(g_slots[0].v, 5)
+    t |> equal(g_slots[1].v, 0)
+    var grid : Grid
+    grid.cells = fixed_array(1, 2, 3, 4)
+    g_calls = 2
+    grid[next_slot()] += 10
+    t |> equal(g_calls, 3)
+    t |> equal(grid.cells[2], 13)
+    t |> equal(grid.cells[3], 4)
+}

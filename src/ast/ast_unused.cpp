@@ -1107,13 +1107,16 @@ namespace das {
         virtual bool canVisitGlobalVariable ( Variable * /*fun*/ ) override { return false; }
         virtual bool canVisitEnumeration ( Enumeration * /*en*/ ) override { return false; }
 
+        static bool mayBeUnset ( const Variable * var ) {
+            return var->early_out && var->used_in_finally;
+        }
     // ExprLet
         virtual VariablePtr visitLet ( ExprLet * let, const VariablePtr & var, bool last ) override {
             if ( !var->access_get && !var->access_ref && !var->access_init && !var->access_pass ) {
                 reportFolding();
                 return nullptr;
             }
-            if ( !var->access_ref && !var->access_pass && var->init && var->init->constexpression ) {
+            if ( !var->access_ref && !var->access_pass && var->init && var->init->constexpression && !mayBeUnset(var) ) {
                 reportFolding();
                 return nullptr;
             }
@@ -1133,7 +1136,7 @@ namespace das {
             if ( !expr->variable->access_ref && !expr->variable->access_extern ) {
                 if ( expr->r2v ) {
                     if ( expr->variable->init ) {
-                        if ( expr->variable->init->constexpression ) {
+                        if ( expr->variable->init->constexpression && !mayBeUnset(expr->variable) ) {
                             if ( !expr->isGlobalVariable() || expr->variable->type->isConst() ) {
                                 reportFolding();
                                 auto cle = expr->variable->init->clone();

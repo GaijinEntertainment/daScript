@@ -920,6 +920,7 @@ namespace  das {
     template <> struct typeName<EnumStub64>  { constexpr static const char * name() { return "enum64"; } };
     template <> struct typeName<EnumStub8u>  { constexpr static const char * name() { return "enum8u"; } };
     template <> struct typeName<EnumStub16u> { constexpr static const char * name() { return "enum16u"; } };
+    template <> struct typeName<EnumStub32u> { constexpr static const char * name() { return "enum32u"; } };
     template <> struct typeName<EnumStub64u> { constexpr static const char * name() { return "enum64u"; } };
 
     template <> struct SimPolicy<bool> : SimPolicy_Bool {};

@@ -39,16 +39,21 @@ def private body_line(text : string; needle : string) : string {
 def test_make_struct(t : T?) {
     t |> run("every v1 make-struct shape") @(t : T?) {
         let out = converted()
-        t |> equal(body_line(out, "v1 ="), "var v1 = Foo( a=1, b=2.0)", "fields become call arguments")
-        t |> equal(body_line(out, "v2 ="), "var v2 = /*a*/Foo(/*b*/ a=1)", "comments keep their side of the type")
+        t |> equal(body_line(out, "v1 ="), "var v1 = Foo(uninitialized  a=1, b=2.0)",
+            "fields become call arguments")
+        t |> equal(body_line(out, "v2 ="), "var v2 = /*a*/Foo(uninitialized /*b*/ a=1)",
+            "comments keep their side of the type")
         t |> equal(body_line(out, "v3 ="), "var v3 = fixed_array(Foo( a=1), Foo( a=2))",
             "';' between instances becomes a second call")
-        t |> equal(body_line(out, "v4 ="), "var v4 = Foo()", "no fields at all")
-        t |> equal(body_line(out, "v8 ="), "var v8 = Foo( /*c*/ a=1 /*d*/)", "interior comments ride along")
+        t |> equal(body_line(out, "v4 ="), "var v4 = Foo(uninitialized )", "no fields at all")
+        t |> equal(body_line(out, "v8 ="), "var v8 = Foo(uninitialized  /*c*/ a=1 /*d*/)",
+            "interior comments ride along")
     }
 
     t |> run("nested make-structs compose in one pass") @(t : T?) {
-        t |> equal(body_line(converted(), "v7 ="), "var v7 = Bar( a=Foo( b=2.0))", "inner and outer")
+        t |> equal(body_line(converted(), "v7 ="),
+            "var v7 = Bar(uninitialized  a=Foo(uninitialized  b=2.0))",
+            "inner and outer")
     }
 }
 
@@ -60,7 +65,8 @@ def test_make_array(t : T?) {
         t |> equal(body_line(out, "v5 ="), "var v5 = fixed_array( 1, 2, 3)", "';' separators become ','")
         t |> equal(body_line(out, "v6 ="), "var v6 =  (4, 5)", "a single tuple value is just parens")
         t |> equal(body_line(out, "v9 ="), "var v9 = fixed_array( (1, 2), (3, 4))", "an array of tuples")
-        t |> equal(body_line(out, "v10 ="), "var v10 = struct<Foo#>()", "a temporary struct is constructed by name")
+        t |> equal(body_line(out, "v10 ="), "var v10 = struct<Foo#>(uninitialized )",
+            "a temporary struct is constructed by name")
         t |> equal(body_line(out, "v11 ="), "var v11 = fixed_array( 7)", "the dimension goes with the `auto`")
     }
 
@@ -79,7 +85,9 @@ def test_make_wrappers(t : T?) {
     t |> run("the array-of and table-of bracket forms") @(t : T?) {
         let out = converted()
         t |> equal(body_line(out, "w1 ="), "var w1 = \{ 1 => \"a\", 2 => \"b\" \}", "table literal")
-        t |> equal(body_line(out, "w2 ="), "var w2 = [Foo( a = 1), Foo( a = 2)]", "array of structs")
+        t |> equal(body_line(out, "w2 ="),
+            "var w2 = [Foo(uninitialized  a = 1), Foo(uninitialized  a = 2)]",
+            "array of structs")
         t |> equal(body_line(out, "w3 ="), "var w3 = [ 1, 2, 3]", "array of values")
     }
 

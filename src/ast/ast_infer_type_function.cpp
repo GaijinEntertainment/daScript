@@ -564,17 +564,19 @@ namespace das {
                 return true; }, moduleName);
     }
     ExpressionPtr InferTypes::inferInScopeOf(Function *fn, ExpressionPtr value) {
-        auto outer = make_tuple(func, das::move(local), das::move(blocks), das::move(with), das::move(assume), das::move(assumeType));
+        auto outer = make_tuple(func, das::move(local), das::move(blocks), das::move(blockFirstLocal), das::move(blockFirstAssume), das::move(with), das::move(assume), das::move(assumeType));
         func = nullptr;
         local = {};
         blocks.clear();
+        blockFirstLocal.clear();
+        blockFirstAssume.clear();
         with.clear();
         assume = {};
         assumeType.clear();
         moduleScope.push_back(fn->module);
         value = value->visit(*this);
         moduleScope.pop_back();
-        tie(func, local, blocks, with, assume, assumeType) = das::move(outer);
+        tie(func, local, blocks, blockFirstLocal, blockFirstAssume, with, assume, assumeType) = das::move(outer);
         return value;
     }
     ExpressionPtr InferTypes::expandDefaultArgument(Function *fn, size_t index, const LineInfo &at) {
@@ -2343,19 +2345,39 @@ namespace das {
         if (pendingSince(pendingMark)) return nullptr;
         return inferGenericOperatorWithName(byNameOpN, expr_at, arg0, name);
     }
-    Variable *InferTypes::findMatchingBlockOrLambdaVariable(const string &name) {
-        // local (that on the stack)
-        if (auto var = local.findLast(name)) {
-            return var;
-        }
-        // block arguments
-        for (auto it = blocks.rbegin(); it != blocks.rend(); ++it) {
-            ExprBlock *block = *it;
-            for (auto &arg : block->arguments) {
+    ScopedName InferTypes::findScopedName(const string &name) const {
+        auto lastOf = [](const vector<uint32_t> *at) { return at ? int64_t(at->back()) : int64_t(-1); };
+        const int64_t assumeAt = lastOf(assume.positions(name));
+        const int64_t localAt = lastOf(local.positions(name));
+        ScopedName found;
+        for (size_t depth = blocks.size();; --depth) {
+            const int64_t firstAssume = depth ? int64_t(blockFirstAssume[depth - 1]) : 0;
+            const int64_t firstLocal = depth ? int64_t(blockFirstLocal[depth - 1]) : 0;
+            if (assumeAt >= firstAssume) {
+                found.assumed = &assume[assumeAt];
+                return found;
+            }
+            if (localAt >= firstLocal) {
+                found.variable = local[localAt];
+                return found;
+            }
+            if (!depth)
+                return found;
+            auto block = blocks[depth - 1];
+            for (size_t index = 0; index != block->arguments.size(); ++index) {
+                auto &arg = block->arguments[index];
                 if (arg->name == name || arg->aka == name) {
-                    return arg;
+                    found.variable = arg;
+                    found.block = block;
+                    found.argumentIndex = int(index);
+                    return found;
                 }
             }
+        }
+    }
+    Variable *InferTypes::findMatchingBlockOrLambdaVariable(const string &name) {
+        if (auto var = findScopedName(name).variable) {
+            return var;
         }
         // function argument
         if (func) {

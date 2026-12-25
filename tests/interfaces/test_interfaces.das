@@ -177,9 +177,9 @@ def test_lazy_proxy(t : T?) {
 
     t |> run("proxy is null before first get") @(t : T?) {
         var a = new Actor("lazy")
-        t |> equal(a._interface_ITick == null, true)
+        t |> equal(a._interface_ITick.proxy == null, true)
         a->get`ITick()
-        t |> equal(a._interface_ITick != null, true)
+        t |> equal(a._interface_ITick.proxy != null, true)
         unsafe { delete a; }
     }
 
@@ -352,5 +352,73 @@ def test_empty_interface(t : T?) {
         var nothing : Placeholder?
         var proxy = nothing ?as IEmpty
         t |> equal(proxy == null, true)
+    }
+}
+
+[interface]
+class INamed {
+    def abstract number() : int
+}
+
+[implements(INamed)]
+struct Named {
+    x : int
+    def INamed`number() : int {
+        return x
+    }
+}
+
+[test(description = "a copy of a struct answers through an interface of its own")]
+def test_copy_has_its_own_proxy(t : T?) {
+    var first = new Named(x = 1)
+    t |> equal((first as INamed)->number(), 1)
+    var second = new Named()
+    *second = *first
+    second.x = 2
+    t |> equal((second as INamed)->number(), 2)
+    var third = new Named()
+    *third := *first
+    third.x = 3
+    unsafe {
+        delete first
+    }
+    t |> equal((third as INamed)->number(), 3)
+    unsafe {
+        delete second
+        delete third
+    }
+}
+
+[interface]
+class ICounted {
+    def abstract count() : int
+}
+
+[implements(ICounted)]
+class CountedBase {
+    x : int = 3
+    def CountedBase() {
+        pass
+    }
+    def ICounted`count() : int {
+        return x
+    }
+}
+
+class CountedChild : CountedBase {
+    def CountedChild() {
+        super()
+        x = 4
+    }
+}
+
+[test(description = "a class whose parent implements an interface is that interface")]
+def test_interface_of_a_parent_class(t : T?) {
+    var child = new CountedChild()
+    t |> success(child is ICounted)
+    t |> equal((child as ICounted)->count(), 4)
+    t |> equal((child ?as ICounted)->count(), 4)
+    unsafe {
+        delete child
     }
 }

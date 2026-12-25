@@ -24,6 +24,8 @@ namespace das {
     DAS_API vec4f pinvoke_impl2 ( Context & context, SimNode_CallBase * call, vec4f * args );
     DAS_API vec4f pinvoke_impl3 ( Context & context, SimNode_CallBase * call, vec4f * args );
     DAS_API vec4f invokeInDebugAgent ( Context & context, SimNode_CallBase * call, vec4f * args );
+    DAS_API vec4f invokeInDebugAgent2 ( Context & context, SimNode_CallBase * call, vec4f * args );
+    DAS_API bool debuggerStopRequested ( );
 
     DAS_API vec4f get_global_variable ( Context & context, SimNode_CallBase * call, vec4f * args );
     DAS_API vec4f get_global_variable_by_index ( Context & context, SimNode_CallBase * node, vec4f * args );

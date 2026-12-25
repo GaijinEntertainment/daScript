@@ -87,7 +87,7 @@ namespace das {
     DAS_API void builtin_append_char_to_string(string & str, int32_t Ch);
     DAS_API bool builtin_string_ends_with(const string &str, char * substr, Context * context);
     DAS_API bool builtin_string_starts_with(const string &str, const char * cmp, Context * context);
-    DAS_API void builtin_resize_string(string & str, int32_t newLength);
+    DAS_API void builtin_resize_string(string & str, int32_t newLength, Context * context, LineInfoArg * at);
     DAS_API char * string_repeat ( const char * str, int count, Context * context, LineInfoArg * at );
     DAS_API char * to_string_char(int ch, Context * context, LineInfoArg * at);
     DAS_API StringBuilderWriter & write_string_char(StringBuilderWriter & writer, int32_t ch);
@@ -132,17 +132,21 @@ namespace das {
     DAS_API StringBuilderWriter & builtin_view_write_string ( StringBuilderWriter & writer, const TArray<uint8_t> & bytes, Context * context, LineInfoArg * at );
     DAS_API StringBuilderWriter & builtin_view_write_string_range ( StringBuilderWriter & writer, const TArray<uint8_t> & bytes, int start, int end, Context * context, LineInfoArg * at );
 
+    DAS_API string printf_format_of ( const char * fmt, bool isReal, bool isWide, Context * context, LineInfoArg * at );
+
     template <typename TT>
     __forceinline char * format ( const char * fmt, TT value, Context * context, LineInfoArg * at ) {
         char buf[256];
-        snprintf(buf, 256, fmt ? fmt : "", value);
+        const string checked = printf_format_of(fmt, is_floating_point<TT>::value, sizeof(TT)==8, context, at);
+        snprintf(buf, 256, checked.c_str(), value);
         return context->allocateMaybeTempString(buf, uint32_t(strlen(buf)), at);
     }
 
     template <typename TT>
-    StringBuilderWriter & format_and_write ( StringBuilderWriter & writer, const char * fmt, TT value  ) {
+    StringBuilderWriter & format_and_write ( StringBuilderWriter & writer, const char * fmt, TT value, Context * context, LineInfoArg * at ) {
         char buf[256];
-        snprintf(buf, 256, fmt ? fmt : "", value);
+        const string checked = printf_format_of(fmt, is_floating_point<TT>::value, sizeof(TT)==8, context, at);
+        snprintf(buf, 256, checked.c_str(), value);
         writer.writeStr(buf, strlen(buf));
         return writer;
     }
@@ -199,8 +203,8 @@ namespace das {
     __forceinline bool is_white_space ( int32_t ch ) { return  ch==' ' || ch=='\n' || ch=='\r' || ch=='\t' || ch=='\f' || ch=='\v'; }
     __forceinline bool is_number ( int32_t ch ) { return (ch>='0' && ch<='9'); }
     __forceinline bool is_new_line ( int32_t ch ) { return ch=='\n' || ch=='\r'; }
-    __forceinline bool is_hex(int32_t ch) { return isxdigit(ch); }
-    __forceinline bool is_alnum(int32_t ch) { return isalnum(ch); }
+    __forceinline bool is_hex(int32_t ch) { return is_number(ch) || (ch>='a' && ch<='f') || (ch>='A' && ch<='F'); }
+    __forceinline bool is_alnum(int32_t ch) { return is_alpha(ch) || is_number(ch); }
 
     DAS_API int8_t convert_from_string_int8 ( const char * str, ConversionResult & result, int32_t & offset, bool hex );
     DAS_API uint8_t convert_from_string_uint8 ( const char * str, ConversionResult & result, int32_t & offset, bool hex );

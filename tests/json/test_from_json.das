@@ -134,3 +134,18 @@ def test_array_escape_honors_override(t : T?) {
     t |> equal(esc[0].tag, 999)
     t |> equal(esc[1].name, "OVERRIDDEN")
 }
+
+variant private NumberOrText {
+    number : int
+    text : string
+}
+
+[test(description = "a variant index outside the variant gives the default value")]
+def test_variant_index_out_of_range(t : T?) {
+    for (index in [2, 7, -1]) {
+        var err : string
+        let js = read_json("\{\"$variant\":{index},\"text\":\"x\"\}", err)
+        let value = from_JV(js, type<NumberOrText>)
+        t |> equal(variant_index(value), 0, "{index}")
+    }
+}

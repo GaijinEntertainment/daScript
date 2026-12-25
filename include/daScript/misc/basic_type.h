@@ -128,10 +128,9 @@ namespace das {
     typedef EnumStubAny<int8_t>   EnumStub8;
     typedef EnumStubAny<int16_t>  EnumStub16;
     typedef EnumStubAny<int64_t>  EnumStub64;
-    // unsigned-underlying variants — used by the typer to dispatch `int(uint8Enum)` / `uint(uint8Enum)`
-    // (and 16/64-bit) so the byte zero-extends instead of sign-extending via int8_t/int16_t/int64_t.
     typedef EnumStubAny<uint8_t>  EnumStub8u;
     typedef EnumStubAny<uint16_t> EnumStub16u;
+    typedef EnumStubAny<uint32_t> EnumStub32u;
     typedef EnumStubAny<uint64_t> EnumStub64u;
 
     template <typename ST>
@@ -203,6 +202,7 @@ namespace das {
     template<> struct ToBasicType<EnumStub64>   { enum { type = Type::tEnumeration64 }; };
     template<> struct ToBasicType<EnumStub8u>   { enum { type = Type::tEnumeration8 }; };
     template<> struct ToBasicType<EnumStub16u>  { enum { type = Type::tEnumeration16 }; };
+    template<> struct ToBasicType<EnumStub32u>  { enum { type = Type::tEnumeration }; };
     template<> struct ToBasicType<EnumStub64u>  { enum { type = Type::tEnumeration64 }; };
     template<> struct ToBasicType<void *>       { enum { type = Type::tPointer }; };
     template<> struct ToBasicType<char *>       { enum { type = Type::tString }; };

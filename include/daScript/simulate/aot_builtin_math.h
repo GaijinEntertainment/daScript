@@ -36,7 +36,7 @@ namespace das {
     __forceinline float invlength4(vec4f a){return v_extract_x(v_rsqrt_x(v_length4_sq_x(a)));}
 #endif
 
-    __forceinline float invlengthSq2(vec4f a){return v_extract_x(v_rcp_x(v_length3_sq_x(a)));}
+    __forceinline float invlengthSq2(vec4f a){return v_extract_x(v_rcp_x(v_length2_sq_x(a)));}
     __forceinline float invlengthSq3(vec4f a){return v_extract_x(v_rcp_x(v_length3_sq_x(a)));}
     __forceinline float invlengthSq4(vec4f a){return v_extract_x(v_rcp_x(v_length4_sq_x(a)));}
 

@@ -720,7 +720,45 @@ namespace das {
         return scope + "::" + owner->name + "`" + methodName;
     }
     static bool isPendingWith(const ExprWith *expr) {
-        return expr->with && (!expr->with->type || expr->with->type->isAliasOrExpr());
+        return expr->with && (!expr->with->type || expr->with->type->isAliasOrExpr() || evaluatesOnce(expr->with));
+    }
+    bool evaluatesOnce(Expression *expr) {
+        if (expr->rtti_isVar() || !expr->type || expr->type->isAliasOrExpr()) return false;
+        struct FindEffects : Visitor {
+            bool found = false;
+            virtual bool canVisitQuoteSubexpression(ExprQuote *) override { return false; }
+            virtual void preVisitExpression(Expression *expr) override {
+                found |= expr->rtti_isMakeBlock() || expr->rtti_isInvoke() || expr->rtti_isAscend() || expr->rtti_isNewExpr();
+                if (!expr->rtti_isCallFunc()) return;
+                auto callee = static_cast<ExprCallFunc *>(expr)->func;
+                found |= callee && (!callee->builtIn || callee->hasObservableEffects());
+            }
+        } effects;
+        expr->visit(effects);
+        return effects.found;
+    }
+    ExpressionPtr InferTypes::bindToLocal(Expression *expr, ExprBlock *block) const {
+        const bool byAddress = expr->type->ref;
+        auto let = new ExprLet();
+        let->at = expr->at;
+        let->alwaysSafe = true;
+        let->generated = true;
+        auto var = new Variable();
+        var->at = expr->at;
+        var->type = new TypeDecl(Type::autoinfer, var->at);
+        var->name = "_bound_" + to_string(block->list.size()) + "_" + to_string(var->at.line) + "_" + to_string(var->at.column);
+        var->init = expr->clone();
+        if (byAddress) {
+            var->init = new ExprRef2Ptr(var->at, var->init);
+            var->init->alwaysSafe = true;
+        }
+        var->init_via_move = !byAddress && !expr->type->canCopy();
+        var->generated = true;
+        let->variables.push_back(var);
+        block->list.push_back(let);
+        auto read = new ExprVar(expr->at, var->name);
+        if (!byAddress) return read;
+        return new ExprPtr2Ref(expr->at, read);
     }
     bool InferTypes::nameMayBindLater(const string &name) const {
         for (auto eW : with) {
@@ -1057,12 +1095,13 @@ namespace das {
             return true;
         return false;
     }
-    void InferTypes::verifyVoidPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at) {
+    void InferTypes::verifyPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at) {
         if (!arg->type || !paramType || arg->type->baseType != Type::tPointer || paramType->baseType != Type::tPointer) {
             return;
         }
         bool argVoid = arg->type->isVoidPointer();
-        if (argVoid == paramType->isVoidPointer()) {
+        if (argVoid == paramType->isVoidPointer()
+            && paramType->isSameType(*arg->type, RefMatters::no, ConstMatters::no, TemporaryMatters::no, AllowSubstitute::no, true, true)) {
             return;
         }
         if (argVoid) {
@@ -1073,7 +1112,7 @@ namespace das {
             }
         } else if (paramType->ref && !paramType->constant && !builtinCallee && !insideUnsafe) {
             error("passing " + describeType(arg->type) + " to a parameter of type " + describeType(paramType) + " must be inside the 'unsafe' block",
-                  "the callee can store a pointer of any type into it", "",
+                  "the callee can store a pointer of another type into it", "",
                   at, CompilationError::unsafe_function_call);
         }
     }

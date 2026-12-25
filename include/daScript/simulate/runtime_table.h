@@ -29,7 +29,9 @@ namespace das
     struct KeyCompare {
         __forceinline bool operator () ( const KeyType & a, const KeyType & b ) {
             using workhorse = typename WrapType<KeyType>::type;
-            if constexpr ( is_same<KeyType, workhorse>::value ) {
+            if constexpr ( is_floating_point<KeyType>::value ) {
+                return memcmp(&a, &b, sizeof(a)) == 0;
+            } else if constexpr ( is_same<KeyType, workhorse>::value ) {
                 return a == b;
             } else {
                 return KeyCompare<workhorse>()( cast<workhorse>::to(cast<KeyType>::from(a)),

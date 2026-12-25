@@ -210,3 +210,12 @@ def test_compare_ignore_case(t : T?) {
         t |> equal(compare_ignore_case("hello!", "HELLO!"), 0)
     }
 }
+
+[test(description = "replace_multiple skips an empty pattern and applies the others")]
+def test_replace_multiple_with_an_empty_pattern(t : T?) {
+    var rules : array<tuple<text : string; replacement : string>>
+    rules |> push((text = "", replacement = "x"))
+    t |> equal(replace_multiple("abc", rules), "abc")
+    rules |> push((text = "b", replacement = "-"))
+    t |> equal(replace_multiple("abc", rules), "a-c")
+}

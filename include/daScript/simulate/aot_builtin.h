@@ -1,6 +1,7 @@
 #pragma once
 
 #include "daScript/simulate/runtime_iterator.h"
+#include "daScript/misc/safebox.h"
 
 namespace das {
     DAS_API bool das_is_dll_build();
@@ -56,6 +57,10 @@ namespace das {
     DAS_API const FuncInfo * builtin_get_function_info_by_mnh ( Context & context, Func fun );
     DAS_API Func builtin_SimFunction_by_MNH ( Context & context, uint64_t MNH );
     DAS_API vec4f builtin_breakpoint ( Context & context, SimNode_CallBase * call, vec4f * );
+    DAS_API bool is_safe_hash ( );
+    __forceinline bool smart_ptr_is_valid ( const smart_ptr_raw<void> dest ) {
+        return !dest.get() || ((ptr_ref_count *) dest.get())->is_valid();
+    }
     DAS_API void builtin_stackwalk ( bool args, bool vars, Context * context, LineInfoArg * lineInfo );
     DAS_API char * builtin_get_stackwalk ( bool args, bool vars, bool outOfScope, bool topOnly, Context * context, LineInfoArg * lineInfo );
     DAS_API void builtin_terminate ( Context * context, LineInfoArg * lineInfo );
@@ -289,16 +294,16 @@ namespace das {
 
     __forceinline int64_t builtin_array_push ( Array & pArray, int64_t index, int stride, Context * context, LineInfoArg * at ) {
         uint64_t idx = pArray.size;
+        if ( uint64_t(index) > idx ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)(idx+1));
         array_grow(*context, pArray, stride, at);
-        if ( uint64_t(index) >= pArray.size ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)pArray.size);
         memmove ( pArray.data+(index+1)*stride, pArray.data+index*stride, size_t(idx-uint64_t(index))*size_t(stride) );
         return index;
     }
 
     __forceinline int64_t builtin_array_push_zero ( Array & pArray, int64_t index, int stride, Context * context, LineInfoArg * at ) {
         uint64_t idx = pArray.size;
+        if ( uint64_t(index) > idx ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)(idx+1));
         array_grow(*context, pArray, stride, at);
-        if ( uint64_t(index) >= pArray.size ) context->throw_error_at(at, "insert index out of range, %lld of %llu", (long long)index, (unsigned long long)pArray.size);
         memmove ( pArray.data+(index+1)*stride, pArray.data+index*stride, size_t(idx-uint64_t(index))*size_t(stride) );
         memset ( pArray.data + index*stride, 0, stride );
         return index;

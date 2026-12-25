@@ -160,5 +160,43 @@ def test_lerp_mad_clamp(t : T?) {
     fake_numeric3(clamp)
 }
 
+[test(description = "clz and ctz of zero give the width of the type")]
+def test_bit_scan_of_zero(t : T?) {
+    var zero32 = 0u // nolint:LINT003
+    var zero64 = 0ul // nolint:LINT003
+    t |> equal(clz(zero32), 32u)
+    t |> equal(ctz(zero32), 32u)
+    t |> equal(clz(zero64), 64ul)
+    t |> equal(ctz(zero64), 64ul)
+}
 
+[test(description = "inv_length_sq and inv_distance_sq of a float2 read two components only")]
+def test_inverse_square_of_a_float2(t : T?) {
+    var q = float4(3.0, 4.0, 5.0, 6.0) // nolint:LINT003
+    t |> success(abs(inv_length_sq((q * q).xy) * 337.0 - 1.0) < 0.01)
+    t |> success(abs(inv_distance_sq((q + q).xy, (q * q).xy) * 73.0 - 1.0) < 0.01)
+}
 
+[test(description = "a byte vector made of a float outside the byte range keeps the low byte, as a scalar cast does")]
+def test_byte_vector_from_a_float(t : T?) {
+    var big = 300.0 // nolint:LINT003
+    var negative = -1.0 // nolint:LINT003
+    t |> equal(byte3(big, negative, 1.0), byte3(int(big), int(negative), 1))
+    t |> equal(ubyte3(big, negative, 1.0), ubyte3(int(big), int(negative), 1))
+}
+
+[test(description = "floor, ceil, trunc and round of a float too large for an int give the float back")]
+def test_rounding_of_a_large_float(t : T?) {
+    for (x in [8388608.0, 3000000000.0, -3000000000.0, 1.0e20, -1.0e20]) {
+        t |> equal(floor(x), x)
+        t |> equal(ceil(x), x)
+        t |> equal(trunc(x), x)
+        t |> equal(round(x), x)
+        t |> equal(floor(float4(x)), float4(x))
+        t |> equal(ceil(float4(x)), float4(x))
+        t |> equal(trunc(float4(x)), float4(x))
+        t |> equal(round(float4(x)), float4(x))
+    }
+    var small = -1.5 // nolint:LINT003
+    t |> equal(int3(floor(small), ceil(small), trunc(small)), int3(-2, -1, -1))
+}

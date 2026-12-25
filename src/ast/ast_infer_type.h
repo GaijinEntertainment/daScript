@@ -113,6 +113,8 @@ namespace das {
             }
             return nullptr;
         }
+        const VariablePtr & operator [] ( size_t at ) const { return vars[at]; }
+        const vector<uint32_t> * positions ( const string & name ) const { return vars.positions(name); }
         Variable * findLast ( const string & name ) const {
             auto var = vars.findLast(name);
             return var ? *var : nullptr;
@@ -180,6 +182,13 @@ namespace das {
     };
 
     using AssumeScope = NamedStack<AssumeEntry, AssumeKeys>;
+
+    struct ScopedName {
+        const AssumeEntry * assumed = nullptr;
+        Variable * variable = nullptr;
+        ExprBlock * block = nullptr;
+        int argumentIndex = -1;
+    };
 
     struct BlockLets {
         size_t                                      size = 0;
@@ -311,6 +320,7 @@ namespace das {
         Expression *comprehensionFor = nullptr;  // comprehension-embedded ExprFor legally has a null body until lowering
         vector<ExprBlock *> blocks;
         vector<size_t> blockFirstLocal;
+        vector<size_t> blockFirstAssume;
         vector<ExprBlock *> scopes;
         vector<ExprWith *> with;
         vector<Module *> moduleScope;   // `with (module foo)` resolution override; top wins, nullptr = unresolved (poisoned)
@@ -465,7 +475,7 @@ namespace das {
         void malformedTypeError(const TypeDeclPtr &decl) const;
         void templateStructureError(const TypeDeclPtr &decl) const;
         void verifyType(const TypeDeclPtr &decl, bool allowExplicit = false, bool classMethod = false, bool allowTemplate = false) const;
-        void verifyVoidPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at);
+        void verifyPointerArgument(Expression *arg, const TypeDeclPtr &paramType, bool builtinCallee, bool insideUnsafe, const LineInfo &at);
 
         bool jitEnabled() const;
 
@@ -692,6 +702,7 @@ namespace das {
 
         void bindNames(Expression *expr) const;
         ExpressionPtr cloneWithObject(ExprWith *expr) const;
+        ExpressionPtr bindToLocal(Expression *expr, ExprBlock *block) const;
         ExpressionPtr promoteToProperty(ExprVar *expr, ExpressionPtr right);
         struct PropertyProbe {
             string  fnName;
@@ -947,6 +958,8 @@ namespace das {
         ExpressionPtr tryPromoteConstInt(const ExpressionPtr &expr, const TypeDeclPtr &targetType, bool &rangeError, bool requireConstLiteral = false);
         ExpressionPtr promoteOp2Operand(const ExpressionPtr &operand, const TypeDeclPtr &targetType, bool &rangeError, bool foldedToo);
         bool op2LookupMisses(ExprOp2 *expr) const;
+        bool op2HasNoOverload(ExprOp2 *expr) const;
+        ExpressionPtr bindCompoundOperands(ExprOp2 *expr, const vector<ExpressionPtr *> &operands);
         string moveErrorInfo(ExprMove *expr) const;
         virtual void preVisit(ExprMove *expr) override;
         virtual ExpressionPtr visit(ExprMove *expr) override;
@@ -1107,6 +1120,7 @@ namespace das {
         ExpressionPtr inferGenericOperatorWithName(const string &opN, const LineInfo &expr_at, ExpressionPtr arg0, const string &arg1, InferCallError err = InferCallError::tryOperator);
         ExpressionPtr inferNamedThenByNameOperator(const string &namedOpN, const string &byNameOpN, const LineInfo &expr_at, ExpressionPtr arg0, const string &name);
 
+        ScopedName findScopedName(const string &name) const;
         Variable *findMatchingBlockOrLambdaVariable(const string &name);
 
         bool isCloneArrayExpression(ExprCall *expr) const;

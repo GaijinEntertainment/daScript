@@ -275,7 +275,8 @@ def test_closer_and_generators(t : T?) {
         if (convert_shape(t, Shape(name = "index_before_closer", source =
                 "options gen2 = false\n\nstruct Foo\n    a : int\n\n"
                 + "def f(arr : array<int>)\n    var v = [[Foo a=arr[0]]]\n    return v.a\n"), out)) {
-            t |> success(has(out, "Foo( a=arr[0])"), "the whole index survives ({out})")
+            t |> success(has(out, "Foo(uninitialized  a=arr[0])"),
+                "the whole index survives ({out})")
         }
     }
 

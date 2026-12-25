@@ -45,15 +45,11 @@ MAKE_TYPE_FACTORY(clock, das::Time)// use MAKE_TYPE_FACTORY out of namespace. So
     #define MAP_PRIVATE 0x02        /* Changes are private.  */
     void* mmap(void* start, size_t length, int prot, int flags, int fd, off_t offset);
     int munmap(void* start, size_t length);
-    static int getchar_wrapper(void) { return getchar(); } // workaround for non-std callconv (fastcall, vectorcall...)
-
     #ifdef __clang__
         #define fileno _fileno
         #define getcwd _getcwd
         #define chdir _chdir
     #endif
-#else
-#define getchar_wrapper getchar
 #endif
 
 // The direct sequential writer (dwrite_*): strictly-ascending append for bulk producers that
@@ -1324,6 +1320,36 @@ namespace das {
         return builtin_popen_impl(cmd, false, blk, context, at);
     }
 
+    static uint32_t timeoutMs ( float timeout_sec ) {
+        return uint32_t(fmin(double(timeout_sec) * 1000.0, double(UINT32_MAX - 1)));
+    }
+
+#ifdef _WIN32
+    static void waitDrainingOutput ( HANDLE process, HANDLE output ) {
+        char discarded[4096];
+        DWORD ready = 0;
+        while ( PeekNamedPipe(output, NULL, 0, NULL, &ready, NULL) ) {
+            DWORD got = 0;
+            if ( ready ) ReadFile(output, discarded, sizeof(discarded), &got, NULL);
+            else if ( WaitForSingleObject(process, 10) == WAIT_OBJECT_0 ) return;
+        }
+        WaitForSingleObject(process, INFINITE);
+    }
+#else
+    static int waitDrainingOutput ( pid_t pid, int output ) {
+        char discarded[4096];
+        int status = 0;
+        for ( ;; ) {
+            pollfd ready = { output, POLLIN, 0 };
+            if ( poll(&ready, 1, 10) > 0 && read(output, discarded, sizeof(discarded)) <= 0 ) {
+                waitpid(pid, &status, 0);
+                return status;
+            }
+            if ( waitpid(pid, &status, WNOHANG) != 0 ) return status;
+        }
+    }
+#endif
+
     int builtin_popen_timeout ( const char * cmd, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) {
         if ( !cmd ) {
             context->throw_error_at(at, "popen of null");
@@ -1386,7 +1412,7 @@ namespace das {
         FILE * f = _fdopen(fd, "rt");
         // Watchdog thread: wait for timeout, then kill entire process tree via job object
         HANDLE hProcess = pi.hProcess;
-        DWORD timeout_ms = (DWORD)(timeout_sec * 1000.0f);
+        DWORD timeout_ms = timeoutMs(timeout_sec);
         atomic<bool> timedOut{false};
         thread watchdog([hProcess, hJob, timeout_ms, &timedOut]() {
             if ( WaitForSingleObject(hProcess, timeout_ms) == WAIT_TIMEOUT ) {
@@ -1401,7 +1427,7 @@ namespace das {
         vec4f args[1];
         args[0] = cast<FILE *>::from(f);
         context->invoke(blk, args, nullptr, at);
-        WaitForSingleObject(hProcess, INFINITE);
+        waitDrainingOutput(hProcess, hReadPipe);
         DWORD exitCode = 0;
         GetExitCodeProcess(hProcess, &exitCode);
         fclose(f);
@@ -1446,7 +1472,7 @@ namespace das {
         atomic<bool> timedOut{false};
         atomic<bool> processDone{false};
         thread watchdog([pid, timeout_sec, &timedOut, &processDone]() {
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(timeout_sec * 1000.0f));
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs(timeout_sec));
             while ( std::chrono::steady_clock::now() < deadline ) {
                 if ( processDone.load() ) return;
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1459,8 +1485,7 @@ namespace das {
         vec4f args[1];
         args[0] = cast<FILE *>::from(f);
         context->invoke(blk, args, nullptr, at);
-        int status = 0;
-        waitpid(pid, &status, 0);
+        int status = waitDrainingOutput(pid, pipefd[0]);
         processDone = true;
         fclose(f);
         watchdog.join();
@@ -1838,7 +1863,7 @@ namespace das {
         atomic<bool> timedOut{false};
         thread watchdog;
         if ( timeout_sec > 0.0f ) {
-            DWORD timeout_ms = (DWORD)(timeout_sec * 1000.0f);
+            DWORD timeout_ms = timeoutMs(timeout_sec);
             watchdog = thread([hProcess, hJob, timeout_ms, &timedOut]() {
                 if ( WaitForSingleObject(hProcess, timeout_ms) == WAIT_TIMEOUT ) {
                     timedOut = true;
@@ -1853,7 +1878,7 @@ namespace das {
         vec4f cargs[1];
         cargs[0] = cast<FILE *>::from(f);
         context->invoke(blk, cargs, nullptr, at);
-        WaitForSingleObject(hProcess, INFINITE);
+        waitDrainingOutput(hProcess, hReadPipe);
         DWORD exitCode = 0;
         GetExitCodeProcess(hProcess, &exitCode);
         fclose(f);
@@ -1917,7 +1942,7 @@ namespace das {
         if ( timeout_sec > 0.0f ) {
             setpgid(pid, pid);
             watchdog = thread([pid, timeout_sec, &timedOut, &processDone]() {
-                auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds((int)(timeout_sec * 1000.0f));
+                auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs(timeout_sec));
                 while ( std::chrono::steady_clock::now() < deadline ) {
                     if ( processDone.load() ) return;
                     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -1931,8 +1956,7 @@ namespace das {
         vec4f cargs[1];
         cargs[0] = cast<FILE *>::from(f);
         context->invoke(blk, cargs, nullptr, at);
-        int status = 0;
-        waitpid(pid, &status, 0);
+        int status = waitDrainingOutput(pid, pipefd[0]);
         processDone = true;
         fclose(f);
         if ( watchdog.joinable() ) watchdog.join();
@@ -2355,13 +2379,13 @@ namespace das {
         if ( !p ) { context->throw_error_at(at, "process_wait on null process"); return DAS_PROCESS_RUNNING; }
         if ( p->reaped ) return p->exitCode;
 #ifdef _WIN32
-        DWORD ms = timeout_sec <= 0.0f ? INFINITE : (DWORD)(timeout_sec * 1000.0f);
+        DWORD ms = timeout_sec <= 0.0f ? INFINITE : timeoutMs(timeout_sec);
         if ( WaitForSingleObject(p->hProcess, ms) == WAIT_TIMEOUT ) return DAS_PROCESS_RUNNING;
         DWORD code = 0; GetExitCodeProcess(p->hProcess, &code);
         p->reaped = true; p->exitCode = (int)code; return p->exitCode;
 #else
         auto deadline = std::chrono::steady_clock::now()
-            + std::chrono::milliseconds((int)(timeout_sec * 1000.0f));
+            + std::chrono::milliseconds(timeoutMs(timeout_sec));
         for ( ;; ) {
             int status = 0;
             pid_t r = waitpid(p->pid, &status, WNOHANG);
@@ -3411,6 +3435,9 @@ MAKE_TYPE_FACTORY(SubProcess, das::DasSubProcess)
 MAKE_TYPE_FACTORY(DiskSpaceInfo, das::DiskSpaceInfo)
 
 namespace das {
+    int getchar_wrapper ( ) {
+        return getchar();
+    }
 
     struct FStatAnnotation : ManagedStructureAnnotation <FStat,true> {
         FStatAnnotation(ModuleLibrary & ml) : ManagedStructureAnnotation ("FStat", ml) {

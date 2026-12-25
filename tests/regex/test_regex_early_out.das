@@ -116,3 +116,20 @@ def test_early_out_survives_where_it_is_sound(t : T?) {
         t |> success(tail.canEarlyOut, "a*b must early-out")
     }
 }
+
+[test(description = "a pattern that starts with an optional group is found where the group is empty")]
+def test_search_past_an_empty_group(t : T?) {
+    var re <- regex_compile("(?:a?)\{1,2\}c")
+    t |> equal(regex_search(re, "xc"), int2(1, 2))
+    t |> equal(regex_replace(re, "c", "X"), "X")
+}
+
+[test(description = "a repeated group that can match nothing matches at the end of the text")]
+def test_empty_repetition_at_the_end(t : T?) {
+    for (pattern in ["a(?:b?)+", "a(?:b?)*", "a(b*)\{2\}"]) {
+        var re <- regex_compile(pattern)
+        t |> equal(regex_match(re, "a"), 1, pattern)
+        t |> equal(regex_match(re, "ac"), 1, pattern)
+        t |> equal(regex_match(re, "abb"), 3, pattern)
+    }
+}

@@ -184,16 +184,19 @@
 
 #if defined(_MSC_VER)
     __forceinline uint32_t das_clz(uint32_t x) {
+        if ( !x ) return 32;
         unsigned long r = 0;
         _BitScanReverse(&r, x);
         return uint32_t(31 - r);
     }
     __forceinline uint32_t das_ctz(uint32_t x) {
+        if ( !x ) return 32;
         unsigned long r = 0;
         _BitScanForward(&r, x);
         return uint32_t(r);
     }
     __forceinline uint64_t das_clz64(uint64_t x) {
+        if ( !x ) return 64;
         unsigned long r = 0;
     #if defined(__i386__) || defined(_M_IX86)
         if ( x >> 32 ) {
@@ -208,6 +211,7 @@
         return uint64_t(63 - r);
     }
     __forceinline uint64_t das_ctz64(uint64_t x) {
+        if ( !x ) return 64;
         unsigned long r = 0;
     #if defined(__i386__) || defined(_M_IX86)
         if ((uint32_t)x != 0) {
@@ -238,10 +242,10 @@
     #endif
     }
 #else
-    #define das_clz __builtin_clz
-    #define das_ctz __builtin_ctz
-    #define das_clz64 __builtin_clzll
-    #define das_ctz64 __builtin_ctzll
+    __forceinline uint32_t das_clz(uint32_t x) { return x ? uint32_t(__builtin_clz(x)) : 32; }
+    __forceinline uint32_t das_ctz(uint32_t x) { return x ? uint32_t(__builtin_ctz(x)) : 32; }
+    __forceinline uint64_t das_clz64(uint64_t x) { return x ? uint64_t(__builtin_clzll(x)) : 64; }
+    __forceinline uint64_t das_ctz64(uint64_t x) { return x ? uint64_t(__builtin_ctzll(x)) : 64; }
     #define das_popcount __builtin_popcount
     #define das_popcount64 __builtin_popcountll
 #endif

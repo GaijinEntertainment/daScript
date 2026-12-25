@@ -1410,12 +1410,6 @@ namespace das
         table_insert_temp_string_index(tab, key, 0, context, at);
     }
 
-    __forceinline bool smart_ptr_is_valid (const smart_ptr_raw<void> dest ) {
-        if (!dest.get()) return true;
-        ptr_ref_count * t = (ptr_ref_count *) dest.get();
-        return t->is_valid();
-    }
-
     __forceinline void validate_smart_ptr ( void * ptr, Context * context, LineInfoArg * at ) {
         if ( !ptr ) return;
         ptr_ref_count * t = (ptr_ref_count *) ptr;
@@ -2493,7 +2487,7 @@ namespace das
         addExternInline<DAS_BIND_FUN(builtin_terminate)>(*this, lib, "terminate",
             SideEffects::modifyExternal, "terminate")
                 ->args({"context","at"});
-        addInterop<builtin_breakpoint,void>(*this, lib, "breakpoint", SideEffects::modifyExternal, "breakpoint");
+        addInterop<builtin_breakpoint,void>(*this, lib, "breakpoint", SideEffects::modifyExternal, "builtin_breakpoint");
         // stackwalk
         auto fnsw = addExternInline<DAS_BIND_FUN(builtin_stackwalk)>(*this, lib, "stackwalk",
             SideEffects::modifyExternal, "builtin_stackwalk")

@@ -210,7 +210,7 @@ namespace das {
                 auto var = evar->variable;
                 if ( var->inScope ) {               // if its in scope, we cannot return it as CMRES
                     failedToCMRES = true;
-                } else if ( var->type->ref ) {     // we return local ref variable, so ... game over
+                } else if ( var->type->ref || var->loop_source ) {
                     failedToCMRES = true;
                 } else if ( !cmresVAR ) {
                     cmresVAR = var;
@@ -918,6 +918,7 @@ namespace das {
                         << "\tascend stack, line " << expr->at.line << "\n";
                     }
                     applySetRefSp(mkl, false, false, expr->stackTop, 0);
+                    mkl->doesNotNeedInit = false;
                 } else {
                     uint32_t sz = sizeof(void *);
                     expr->stackTop = allocateStack(sz);
@@ -1582,8 +1583,37 @@ namespace das {
         das_hash_map<Variable *, string> variables;
     };
 
+    class ReplaceReferences : public Visitor {
+        using Visitor::visit;
+        virtual ExpressionPtr visit ( ExprVar * expr ) override {
+            auto it = pointers.find(expr->variable);
+            if ( it==pointers.end() ) return Visitor::visit(expr);
+            auto pointer = new ExprVar(expr->at, it->second->name);
+            pointer->variable = it->second;
+            auto deref = new ExprPtr2Ref(expr->at, pointer);
+            deref->alwaysSafe = true;
+            deref->generated = true;
+            return deref;
+        }
+    public:
+        das_hash_map<Variable *, Variable *> pointers;
+    };
+
     class RelocatePotentiallyUninitialized : public Visitor {
     protected:
+        struct Scope {
+            vector<ExpressionPtr>   zeroed;
+            vector<ExpressionPtr>   madeEarly;
+            ReplaceReferences       references;
+        };
+        struct MarkCaptured : Visitor {
+            virtual void preVisit ( ExprVar * expr ) override {
+                if ( expr->local && expr->variable->early_out ) expr->variable->used_in_finally = true;
+            }
+        };
+        static bool isLateBlock ( const Variable * var ) {
+            return var->type->isGoodBlockType() && var->init && var->init->rtti_isMakeBlock();
+        }
         virtual void preVisit ( Function * f ) override {
             Visitor::preVisit(f);
             func = f;
@@ -1594,91 +1624,118 @@ namespace das {
         }
         virtual void preVisit ( ExprBlock * block ) override {
             Visitor::preVisit(block);
-            scopes.push_back(block);
-            onTopOfTheBlock.push_back(vector<ExpressionPtr>());
+            scopes.emplace_back();
+            for ( auto it = block->list.rbegin(); it != block->list.rend(); ++it ) {
+                if ( !(*it)->rtti_isLet() ) continue;
+                auto let = static_cast<ExprLet *>(*it);
+                if ( !let->hasEarlyOut ) continue;
+                for ( auto & var : let->variables ) {
+                    MarkCaptured captured;
+                    if ( var->used_in_finally && isLateBlock(var) ) var->init->visit(captured);
+                }
+            }
         }
         virtual ExpressionPtr visit ( ExprBlock * block ) override {
-            if ( onTopOfTheBlock.back().size() ) {
-                RenameVariables ren;
-                for ( auto & topE : onTopOfTheBlock.back() ) {
-                    auto eLet = static_cast<ExprLet*>(topE);
-                    auto vVar = eLet->variables[0];
-                    ren.variables[vVar] = vVar->name + "`at`" + to_string(vVar->at.line) + "`" + to_string(vVar->at.column);
-                    block->list.insert(block->list.begin(), topE);
-                }
-                block->visit(ren);
+            auto & scope = scopes.back();
+            auto & list = block->list;
+            if ( scope.madeEarly.size() ) {
+                auto place = list.end();
+                while ( place != list.begin() && !(*(place-1))->rtti_isLet() ) --place;
+                list.insert(place, scope.madeEarly.begin(), scope.madeEarly.end());
             }
-            onTopOfTheBlock.pop_back();
+            list.insert(list.begin(), scope.zeroed.begin(), scope.zeroed.end());
+            if ( !scope.references.pointers.empty() ) block->visit(scope.references);
+            RenameVariables ren;
+            for ( auto moved : { &scope.zeroed, &scope.madeEarly } ) {
+                for ( auto & let : *moved ) {
+                    for ( auto & var : static_cast<ExprLet *>(let)->variables ) {
+                        ren.variables[var] = var->name + "`at`" + to_string(var->at.line) + "`" + to_string(var->at.column);
+                    }
+                }
+            }
+            if ( !ren.variables.empty() ) block->visit(ren);
             scopes.pop_back();
             return Visitor::visit(block);
         }
-        virtual ExpressionPtr visit ( ExprLet * expr ) override {
-            if ( expr->hasEarlyOut ) {
-                auto anyNeedRelocate = false;
-                for ( auto & var : expr->variables ) {
-                    if ( var->used_in_finally ) {
-                        anyNeedRelocate = true;
-                        break;
-                    }
-                }
-                if ( anyNeedRelocate ) {
-                    anyWork = true;
-                    if ( func ) func->notInferred();
-                    vector<ExpressionPtr> afterThisExpression;
-                    for ( auto & var : expr->variables ) {
-                        if ( var->init ) {
-                            auto left = new ExprVar(expr->at, var->name);
-                            left->variable = var;
-                            auto right = var->init->clone();
-                            ExpressionPtr assign = nullptr;
-                            if ( var->init_via_move ) {
-                                assign = new ExprMove(expr->at, left, right, true);
-                                ((ExprMove *)assign)->allowConstantLValue = true;
-                            } else {
-                                assign = new ExprCopy(expr->at, left, right, true);
-                                ((ExprCopy *)assign)->allowConstantLValue = true;
-                            }
-                            assign->alwaysSafe = true;
-                            assign->generated = true;
-                            if ( var->type->constant ) {
-                                auto exprOp2 = (ExprOp2 *)(assign);
-                                auto pLeft = exprOp2->left->clone();
-                                auto pLeftType = new TypeDecl(*var->type);
-                                pLeftType->constant = false;
-                                auto pLeftCast = new ExprCast(exprOp2->left->at, pLeft, pLeftType);
-                                pLeftCast->reinterpret = true;
-                                pLeftCast->alwaysSafe = true;
-                                exprOp2->left = pLeftCast;
-                            }
-                            afterThisExpression.push_back(assign);
-                        }
-                    }
-                    auto elet = static_cast<ExprLet*>(expr->clone());
-                    elet->alwaysSafe = true;
-                    elet->variables = das::move(expr->variables);
-                    for ( auto & evar : elet->variables ) {
-                        evar->init = nullptr;
-                    }
-                    onTopOfTheBlock.back().push_back(elet);
-                    // lets see if we have anything to return
-                    if ( afterThisExpression.size()==1 ) {
-                        return afterThisExpression.back();
-                    } else {
-                        auto blk = new ExprBlock();
-                        blk->at = expr->at;
-                        blk->list.reserve(afterThisExpression.size());
-                        for ( auto & ee : afterThisExpression ) {
-                            blk->list.push_back(ee);
-                        }
-                        return blk;
-                    }
-                }
+        static ExprLet * declare ( const ExprLet * from, const VariablePtr & var ) {
+            auto let = new ExprLet();
+            let->at = from->at;
+            let->visibility = from->visibility;
+            let->atInit = from->atInit;
+            let->letFlags = from->letFlags;
+            let->alwaysSafe = true;
+            let->variables.push_back(var);
+            return let;
+        }
+        static Variable * pointerTo ( const Variable * reference ) {
+            auto pointer = new Variable();
+            pointer->at = reference->at;
+            pointer->name = reference->name;
+            pointer->generated = true;
+            pointer->type = new TypeDecl(Type::tPointer, reference->at);
+            pointer->type->firstType = new TypeDecl(*reference->type);
+            pointer->type->firstType->ref = false;
+            pointer->type->temporary = reference->type->temporary;
+            return pointer;
+        }
+        static ExpressionPtr assignLater ( const LineInfo & at, Variable * var, ExpressionPtr value, bool viaMove ) {
+            ExpressionPtr left = new ExprVar(at, var->name);
+            static_cast<ExprVar *>(left)->variable = var;
+            if ( var->type->constant ) {
+                auto writable = new TypeDecl(*var->type);
+                writable->constant = false;
+                auto cast = new ExprCast(at, left, writable);
+                cast->reinterpret = true;
+                cast->alwaysSafe = true;
+                left = cast;
             }
-            return Visitor::visit(expr);
+            ExpressionPtr assign = nullptr;
+            if ( viaMove ) {
+                assign = new ExprMove(at, left, value, true);
+                static_cast<ExprMove *>(assign)->allowConstantLValue = true;
+            } else {
+                assign = new ExprCopy(at, left, value, true);
+                static_cast<ExprCopy *>(assign)->allowConstantLValue = true;
+            }
+            assign->alwaysSafe = true;
+            assign->generated = true;
+            return assign;
+        }
+        ExpressionPtr relocate ( ExprLet * expr, const VariablePtr & var ) {
+            auto & scope = scopes.back();
+            if ( isLateBlock(var) ) {
+                scope.madeEarly.push_back(declare(expr, var));
+                return nullptr;
+            }
+            if ( var->type->ref ) {
+                auto pointer = pointerTo(var);
+                scope.references.pointers[var] = pointer;
+                scope.zeroed.push_back(declare(expr, pointer));
+                auto address = new ExprRef2Ptr(var->at, var->init->clone());
+                address->alwaysSafe = true;
+                address->generated = true;
+                return assignLater(expr->at, pointer, address, false);
+            }
+            scope.zeroed.push_back(declare(expr, var));
+            auto init = var->init;
+            var->init = nullptr;
+            return init ? assignLater(expr->at, var, init, var->init_via_move) : nullptr;
+        }
+        virtual ExpressionPtr visit ( ExprLet * expr ) override {
+            const bool skippable = expr->hasEarlyOut && any_of(expr->variables.begin(), expr->variables.end(),
+                [](const VariablePtr & var) { return var->used_in_finally; });
+            if ( !skippable ) return Visitor::visit(expr);
+            anyWork = true;
+            if ( func ) func->notInferred();
+            auto inPlace = new ExprBlock();
+            inPlace->at = expr->at;
+            for ( auto & var : expr->variables ) {
+                if ( auto assign = relocate(expr, var) ) inPlace->list.push_back(assign);
+            }
+            return inPlace->list.size()==1 ? inPlace->list.back() : inPlace;
         }
     protected:
-        vector<ExprBlock *> scopes;
-        vector<vector<ExpressionPtr>> onTopOfTheBlock;
+        vector<Scope> scopes;
         Function * func = nullptr;
     public:
         bool anyWork = false;

@@ -207,10 +207,19 @@ class CollectAndReplaceIteratorFields : AstVisitor {
     @do_not_delete retType : TypeDecl?
 
     @do_not_delete private blocksStack : array<ExprBlock?>
+    private nestedGenerators : int
 
+    def override preVisitExprMakeGenerator(expr : ExprMakeGenerator?) : void {
+        nestedGenerators ++
+    }
+
+    def override visitExprMakeGenerator(var expr : ExprMakeGenerator?) : ExpressionPtr {
+        nestedGenerators --
+        return <- expr
+    }
 
     def override visitExprYield(var expr : ExprYield?) : ExpressionPtr {
-        if (voidRoutine
+        if (voidRoutine || nestedGenerators != 0
                 || (expr._type != null
                     && expr._type |> is_same_type(retType, RefMatters.no, ConstMatters.no, TemporaryMatters.no))) return <- expr
         if (!retType.argTypes[0].canCopy) {
@@ -332,14 +341,14 @@ def public async_run(var a : iterator<auto>) {
 }
 
 
-def public async_run_all(var a : array<iterator<auto>>) {
+def public async_run_all(var a : array<iterator<auto(TT)>>) {
     //! This function runs all async function until they are finished (in parallel, starting from the last one).
     while (true) {
         var i = length(a)
         if (i == 0) break
         while (i > 0) {
             i --
-            var t : bool
+            var t : TT -const -&
             next(a[i], t)
             if (empty(a[i])) {
                 delete a[i]
@@ -363,10 +372,11 @@ def public async_timeout(var a : iterator<auto>; max_frames : int) : bool {
 }
 
 
-def public async_race(var a : iterator<auto>; var b : iterator<auto>) : int {
+def public async_race(var a : iterator<auto(TA)>; var b : iterator<auto(TB)>) : int {
     //! This function runs two async functions concurrently and returns the
     //! index (0 or 1) of whichever finishes first. The other is abandoned.
-    var ta, tb : bool
+    var ta : TA -const -&
+    var tb : TB -const -&
     while (true) {
         if (!next(a, ta) || empty(a)) return 0
         if (!next(b, tb) || empty(b)) return 1

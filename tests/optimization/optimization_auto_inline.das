@@ -802,3 +802,55 @@ def test_while_condition_splice_keeps_body_scope(t : T?) {
     let scope = indent_of(body, "\} finally \{")
     t |> success(head >= 0 && scope > head, "the finally sits inside the loop body: {body}")
 }
+
+struct RaiseNode {
+    x : int
+}
+
+[never_inline]
+def always_five(_a : int) : int => 5
+
+def second_of(_a, b : int) : int => b
+
+def pick_if(a : int; use : bool) : int => use ? a : 0
+
+def early_out(a : int; stop : bool) : int {
+    if (stop) {
+        return 0
+    }
+    return a
+}
+
+def panics(blk : block) : bool {
+    var raised = false
+    try {
+        invoke(blk)
+    } recover {
+        raised = true
+    }
+    return raised
+}
+
+[test(description = "an out-of-range index or a null dereference still panics when the optimizer finds its value unused: in the argument of a constant function, in an argument the inlined callee ignores or reads on one path, and in the source of an empty loop")]
+def test_unused_value_still_panics(t : T?) {
+    let cells <- [1, 2, 3]
+    var i = 10
+    let node : RaiseNode?
+    var got = 0
+    t |> success(panics() $ { got = always_five(cells[i]); }, "index, constant callee")
+    t |> success(is_aot_function(@@always_five) || panics() $ { got = always_five(node.x); },
+        "null, constant callee")
+    t |> success(panics() $ { got = second_of(cells[i], 1); }, "ignored argument")
+    t |> success(panics() $ { got = pick_if(cells[i], false); }, "argument read in one arm")
+    t |> success(panics() $ { got = early_out(cells[i], true); }, "argument read after a return")
+    t |> success(panics() $ {
+        for (_ in range(cells[i])) {
+            pass
+        }
+    }, "source of an empty loop")
+    i = 1
+    t |> success(!panics() $ {
+        got = second_of(cells[i], 1) + pick_if(cells[i], true)
+    }, "in range")
+    t |> equal(got, 3)
+}

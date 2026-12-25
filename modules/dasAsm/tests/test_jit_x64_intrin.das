@@ -305,7 +305,7 @@ def math_rounding(fs : array<float>; ds : array<double>) : uint64 {
     return fold(h, round(float4(-0.5, 0.5, 1.5, -2.5)))
 }
 
-[test(description = "floor, ceil, round, fract and their integer forms compile in place and give the interpreter's bits: doubles round as C does, floats as the host's build of the runtime - out of the range of int an SSE2 build answers -2^31 - and half way rounds away from zero")]
+[test(description = "floor, ceil, round, fract and their integer forms compile in place and give the interpreter's bits: doubles round as C does, floats as the host's build of the runtime, and half way rounds away from zero")]
 def test_math_rounding(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")

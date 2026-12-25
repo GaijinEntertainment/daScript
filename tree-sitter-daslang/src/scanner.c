@@ -922,7 +922,7 @@ static bool scan_close_brace(Scanner *scanner, TSLexer *lexer) {
     scanner->brace_after_semicolon = false;
     return accept_char(lexer, INTERPOLATION_CLOSE);
   }
-  if (!scanner->brace_after_semicolon && !inside_interpolation(scanner) && !scanner->level.comma_mode &&
+  if (!scanner->brace_after_semicolon && !scanner->level.comma_mode &&
       can_break_line(&scanner->level) && scanner->braces > 0) {
     scanner->brace_after_semicolon = true;
     lexer->mark_end(lexer);

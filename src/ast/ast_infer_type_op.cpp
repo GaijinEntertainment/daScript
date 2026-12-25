@@ -359,7 +359,10 @@ namespace das {
         const auto &leftType = expr->left->type;
         const auto &rightType = expr->right->type;
         if (!leftType->isNumeric() || !rightType->isNumeric() || leftType->baseType == rightType->baseType) return false;
-        vector<TypeDeclPtr> types = {leftType, rightType};
+        return op2HasNoOverload(expr);
+    }
+    bool InferTypes::op2HasNoOverload(ExprOp2 *expr) const {
+        vector<TypeDeclPtr> types = {expr->left->type, expr->right->type};
         MatchingFunctions functions, generics;
         const auto pendingMark = pendingCandidateCount;
         findMatchingFunctionsAndGenerics(functions, generics, "_::" + expr->op, types, false, true);
@@ -435,6 +438,26 @@ namespace das {
             }
         }
     }
+    ExpressionPtr InferTypes::bindCompoundOperands(ExprOp2 *expr, const vector<ExpressionPtr *> &operands) {
+        if (scopes.empty()) return nullptr;
+        auto isStatement = [&](const vector<ExpressionPtr> &list) { return find(list.begin(), list.end(), expr) != list.end(); };
+        if (!isStatement(scopes.back()->list) && !isStatement(scopes.back()->finalList)) return nullptr;
+        ExprBlock *bound = nullptr;
+        for (auto operand : operands) {
+            if (!evaluatesOnce(*operand)) continue;
+            if (!bound) {
+                bound = new ExprBlock();
+                bound->at = expr->at;
+                bound->isCollapseable = true;
+            }
+            *operand = bindToLocal(*operand, bound);
+        }
+        if (!bound) return nullptr;
+        scopes.back()->needCollapse = true;
+        bound->list.push_back(expr->clone());
+        reportAstChanged();
+        return bound;
+    }
     // src/ast/ARCHITECTURE_INFER.md#property-inc-dec
     template <typename TT>
     ExpressionPtr InferTypes::compoundThroughGetter(ExprOp2 *expr, TT *place, ExpressionPtr propGet, const string &opName) {
@@ -467,6 +490,7 @@ namespace das {
                     removeR2v(propSetOp);
                     return propSetOp;                                           // we need only set
                 } else if (auto propGet = promoteToProperty(efield, nullptr)) { // we need both get and set
+                    if (auto bound = bindCompoundOperands(expr, {&efield->value})) return bound;
                     efield->value = efield->value->clone();
                     return compoundThroughGetter(expr, efield, propGet, opName);
                 }
@@ -482,6 +506,7 @@ namespace das {
                     removeR2v(atComplex);
                     return atComplex;                                                                    // we need only set
                 } else if (auto atGet = inferGenericOperator("[]", eat->at, eat->subexpr, eat->index)) { // we need bot get and set
+                    if (auto bound = bindCompoundOperands(expr, {&eat->subexpr, &eat->index})) return bound;
                     atGet->alwaysSafe = eat->alwaysSafe | expr->alwaysSafe;
                     auto opRight = new ExprOp2(expr->at, opName, atGet, expr->right);
                     opRight->type = new TypeDecl(*expr->right->type);
@@ -517,7 +542,8 @@ namespace das {
             return Visitor::visit(expr); // failed to infer
         // flippling commutative operations, if the constant is on the left
         if (expr->left->rtti_isConstant() && !expr->right->rtti_isConstant()) {               // if left is const, but right is not
-            if (expr->left->type->isNumericComparable() && isCommutativeOperator(expr->op)) { // if its compareable, and its a logic operator
+            if (expr->left->type->isNumericComparable() && isCommutativeOperator(expr->op) &&
+                (expr->right->type->isNumericComparable() || op2HasNoOverload(expr))) {
                 auto flip = flipCommutativeOperatorSide(expr->op);                            // we swap left and right, and change the op
                 swap(expr->left, expr->right);
                 expr->op = flip;
@@ -673,8 +699,8 @@ namespace das {
             if (!expr->func->arguments[1]->type->isRef())
                 expr->right = Expression::autoDereference(expr->right);
             if (!expr->func->builtIn) {
-                verifyVoidPointerArgument(expr->left, expr->func->arguments[0]->type, expr->func->builtIn, safeExpression(expr), expr->at);
-                verifyVoidPointerArgument(expr->right, expr->func->arguments[1]->type, expr->func->builtIn, safeExpression(expr), expr->at);
+                verifyPointerArgument(expr->left, expr->func->arguments[0]->type, expr->func->builtIn, safeExpression(expr), expr->at);
+                verifyPointerArgument(expr->right, expr->func->arguments[1]->type, expr->func->builtIn, safeExpression(expr), expr->at);
             }
             // lets try to fold it
             if (expr->func && expr->func->unsafeOperation && !safeExpression(expr)) {
@@ -725,7 +751,9 @@ namespace das {
             }
             bool typeFromRight = voidnessDiffers && expr->left->rtti_isNullPtr();
             TypeDecl::clone(expr->type, typeFromRight ? expr->right->type : expr->left->type);
-            expr->type->constant |= (typeFromRight ? expr->left : expr->right)->type->constant;
+            const auto &otherType = (typeFromRight ? expr->left : expr->right)->type;
+            expr->type->constant |= otherType->constant;
+            expr->type->temporary |= otherType->temporary;
             // lets try to fold it
             if (enableInferTimeFolding) {
                 auto ccc = foldedOperand(expr->subexpr);

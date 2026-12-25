@@ -78,14 +78,16 @@ class ConstantExpressionMacro : AstFunctionAnnotation {
         argi |> reverse
         if (empty(argi)) return null
         var func_copy = clone_function(expr.func)
+        let origin = hash("{expr.func._module.name}::{get_mangled_name(expr.func)}")
         let func_name = build_string() $(var w) {
-            w |> write("{func_copy.name}`constant_expression")
+            w |> write("{func_copy.name}`constant_expression`{origin}")
             for (i in argi) {
                 let fhash = hash(describe(expr.arguments[i]))
                 w |> write("`{fhash}")
             }
         }
         func_copy.name := func_name
+        func_copy.fromGeneric = expr.func.fromGeneric != null ? expr.func.fromGeneric : expr.func
         if (expr.func.fromGeneric != null) {
             func_copy.body := null
             func_copy.result := null

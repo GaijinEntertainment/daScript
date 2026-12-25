@@ -1,6 +1,6 @@
-#line 1 "ds2_lexer.cpp"
+#line 2 "ds2_lexer.cpp"
 
-#line 3 "ds2_lexer.cpp"
+#line 4 "ds2_lexer.cpp"
 
 #define  YY_INT_ALIGNED short int
 
@@ -1345,11 +1345,11 @@ void das_accept_cpp_comment ( vector<CommentReader *> & crdi, yyscan_t scanner, 
 
 #define YY_EXTRA_TYPE das::DasParserState *
 
-#line 1348 "ds2_lexer.cpp"
+#line 1349 "ds2_lexer.cpp"
 #define YY_NO_UNISTD_H 1
 /* %option debug */
 
-#line 1352 "ds2_lexer.cpp"
+#line 1353 "ds2_lexer.cpp"
 
 #define INITIAL 0
 #define normal 1
@@ -1634,7 +1634,7 @@ YY_DECL
 #line 83 "ds2_lexer.lpp"
 
 
-#line 1637 "ds2_lexer.cpp"
+#line 1638 "ds2_lexer.cpp"
 
 	while ( /*CONSTCOND*/1 )		/* loops until end-of-file is reached */
 		{
@@ -3177,14 +3177,10 @@ case 208:
 YY_RULE_SETUP
 #line 712 "ds2_lexer.lpp"
 {
-    if ( yyextra->das_nested_sb ) {
-        yyextra->das_nested_sb --;
-        if ( !yyextra->das_nested_sb ) {
-            BEGIN(strb);
-            return END_STRING_EXPR;
-        } else {
-            return '}';
-        }
+    if ( yyextra->das_nested_sb == 1 ) {
+        yyextra->das_nested_sb = 0;
+        BEGIN(strb);
+        return END_STRING_EXPR;
     } else {
         // Auto-insert a statement terminator before '}', so the last statement in a
         // one-liner block need not end with ';' — e.g. `if (c) { foo() }`. We only fire
@@ -3198,13 +3194,17 @@ YY_RULE_SETUP
              && !yyextra->das_keyword
              && !yyextra->das_nested_parentheses
              && !yyextra->das_nested_square_braces
-             && yyextra->das_nested_curly_braces ) {
+             && (yyextra->das_nested_sb || yyextra->das_nested_curly_braces) ) {
             yyextra->das_emit_semi_before_curly = true;
             unput('}');
             YYCOLUMN(yyextra->das_yycolumn--, "UNPUT } for auto-semicolon");
             return DAS_EMIT_SEMICOLON;
         }
         yyextra->das_emit_semi_before_curly = false;
+        if ( yyextra->das_nested_sb ) {
+            yyextra->das_nested_sb --;
+            return '}';
+        }
         if ( !yyextra->das_nested_curly_braces ) {
             das2_yyfatalerror(yylloc_param,yyscanner,"mismatching curly braces", CompilationError::mismatching_curly_bracers);
             return '}';
@@ -3737,7 +3737,7 @@ YY_RULE_SETUP
 #line 960 "ds2_lexer.lpp"
 ECHO;
 	YY_BREAK
-#line 3740 "ds2_lexer.cpp"
+#line 3741 "ds2_lexer.cpp"
 case YY_STATE_EOF(INITIAL):
 case YY_STATE_EOF(include):
 	yyterminate();

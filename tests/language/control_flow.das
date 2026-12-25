@@ -2229,3 +2229,75 @@ def test_nested_with_binds_innermost(t : T?) {
         }
     }
 }
+
+struct private WithSlot {
+    x : int
+    y : int
+}
+
+var private g_with_slots : WithSlot[4]
+var private g_with_calls = 0
+
+def private next_with_slot() : WithSlot? {
+    g_with_calls ++
+    return unsafe(addr(g_with_slots[g_with_calls]))
+}
+
+def private next_temporary_with_slot() : WithSlot?# {
+    g_with_calls ++
+    unsafe {
+        return addr<WithSlot?#>(g_with_slots[g_with_calls])
+    }
+}
+
+[test(description = "with over a call evaluates the call once, a call with a temporary result too")]
+def test_with_evaluates_its_value_once(t : T?) {
+    with (next_with_slot()) {
+        x = 9
+        y = x + 1
+    }
+    t |> equal(g_with_calls, 1)
+    t |> equal(g_with_slots[1].x, 9)
+    t |> equal(g_with_slots[1].y, 10)
+    with (next_temporary_with_slot()) {
+        x = 5
+        y = x + 1
+    }
+    t |> equal(g_with_calls, 2)
+    t |> equal(g_with_slots[2].x, 5)
+    t |> equal(g_with_slots[2].y, 6)
+}
+
+var private g_finally_runs = 0
+
+def private finally_of_let(early : bool) {
+    if (early) return
+    let locked = true
+    feint("{locked}")
+} finally {
+    if (locked) {
+        g_finally_runs ++
+    }
+}
+
+def private finally_of_var(early : bool) {
+    if (early) return
+    var locked = true
+    defer() {
+        if (locked) {
+            g_finally_runs ++
+        }
+    }
+    feint("{locked}")
+}
+
+[test(description = "a finally section sees zero in a constant local the function left before")]
+def test_finally_reads_an_unreached_constant(t : T?) {
+    g_finally_runs = 0
+    finally_of_let(true)
+    finally_of_var(true)
+    t |> equal(g_finally_runs, 0)
+    finally_of_let(false)
+    finally_of_var(false)
+    t |> equal(g_finally_runs, 2)
+}
