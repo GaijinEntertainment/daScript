@@ -100,7 +100,7 @@ char * uri_to_windows_file_name ( char * uristr, Context * context, LineInfoArg 
 char * unix_file_name_to_uri ( char * uristr, Context * context, LineInfoArg * at ) {
     if ( !uristr ) return nullptr;
     int len = stringLength(*context,uristr);
-    auto buf = new char[3 * len + 1];
+    auto buf = new char[fileNameUriBufferSize(len)];
     char * result = nullptr;
     if ( uriUnixFilenameToUriStringA(uristr, buf) == URI_SUCCESS ) {
         result = context->allocateString(buf, uint32_t(strlen(buf)), at);
@@ -117,7 +117,7 @@ char * windows_file_name_to_uri ( char * uristr, Context * context, LineInfoArg 
     // in uric.h). No allocation when the path has no '/'.
     string slashStorage;
     const char * winName = windowsFileNameSlashesToBackslashes(uristr, slashStorage);
-    auto buf = new char[8 + 3 * len + 1];
+    auto buf = new char[fileNameUriBufferSize(len)];
     char * result = nullptr;
     if ( uriWindowsFilenameToUriStringA(winName, buf) == URI_SUCCESS ) {
         result = context->allocateString(buf, uint32_t(strlen(buf)), at);
@@ -129,7 +129,7 @@ char * windows_file_name_to_uri ( char * uristr, Context * context, LineInfoArg 
 char * escape_uri ( char * uristr, bool spaceToPlus, bool normalizeBreaks, Context * context, LineInfoArg * at ) {
     if ( !uristr ) return nullptr;
     int len = stringLength(*context,uristr);
-    auto buf = new char[len*6];
+    auto buf = new char[len*6 + 1];
     char * result = nullptr;
     if ( uriEscapeA(uristr, buf, spaceToPlus, normalizeBreaks) ) {
         result = context->allocateString(buf, uint32_t(strlen(buf)), at);

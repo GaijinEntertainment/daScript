@@ -179,8 +179,18 @@ def test_uri_query(t : T?) {
     }
 }
 
+[test(description = "a file name of multi-byte characters becomes a uri and comes back")]
+def test_file_name_of_multibyte_characters(t : T?) {
+    let name = "/Документы и фото"
+    for (_ in range(50)) {
+        t |> equal(uri_to_file_name(file_name_to_uri(name)) |> replace("\\", "/"), name)
+        t |> equal(uri_to_unix_file_name(unix_file_name_to_uri(name)), name)
+    }
+}
 
-
-
-
-
+[test(description = "escape_uri of line breaks only fits its buffer")]
+def test_escape_of_line_breaks(t : T?) {
+    for (_ in range(50)) {
+        t |> equal(escape_uri("\n\n\n\n", false, true), "%0D%0A%0D%0A%0D%0A%0D%0A")
+    }
+}
