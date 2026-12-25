@@ -3028,6 +3028,17 @@ class public LlvmJitVisitor : AstVisitor {
         return LLVMBuildSelect(g_builder, killed, LLVMConstInt(types.t_int64, 1099511628211ul, 0), h, "wh.hash")
     }
 
+    def build_workhorse_key_equal(ttype : Type; stored, key : LLVMOpaqueValue?;
+                                  name : string) : LLVMOpaqueValue? {
+        if (ttype != Type.tFloat && ttype != Type.tDouble) {
+            return LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, stored, key, name)
+        }
+        let bits = ttype == Type.tFloat ? types.t_int32 : types.t_int64
+        return LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ,
+            LLVMBuildBitCast(g_builder, stored, bits, ""),
+            LLVMBuildBitCast(g_builder, key, bits, ""), name)
+    }
+
     // Inline open-addressed find for a non-string (workhorse) key. Mirrors TableHash::find's non-string
     // branch (runtime_table.h): idx = hash & mask, probe the 1-byte control array — EMPTY(0) -> miss,
     // OCCUPIED(2) + key match -> hit, TOMBSTONE(1)/mismatch -> advance. Returns the i32 slot index, or -1.
@@ -3070,12 +3081,7 @@ class public LlvmJitVisitor : AstVisitor {
         var isOcc = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, c, LLVMConstInt(types.t_int8, 2ul, 0), "oa.occ")
         var kp = LLVMBuildGEP2(g_builder, keyElemTy, keysPtr, idx, "oa.kp")
         var k = LLVMBuildLoad2(g_builder, keyElemTy, kp, "oa.k")
-        var keyEq : LLVMOpaqueValue?
-        if (ttype == Type.tFloat || ttype == Type.tDouble) {
-            keyEq = LLVMBuildFCmp(g_builder, LLVMRealPredicate.LLVMRealOEQ, k, key, "oa.keq")
-        } else {
-            keyEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, k, key, "oa.keq")
-        }
+        var keyEq = build_workhorse_key_equal(ttype, k, key, "oa.keq")
         var hit = LLVMBuildAnd(g_builder, isOcc, keyEq, "oa.hit")
         LLVMBuildCondBr(g_builder, hit, bb_found, bb_adv)
 
@@ -3179,12 +3185,7 @@ class public LlvmJitVisitor : AstVisitor {
         var isOcc = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, c, LLVMConstInt(types.t_int8, 2ul, 0), "iat.isocc")
         var kp = LLVMBuildGEP2(g_builder, keyElemTy, keysPtr, idx, "iat.kp")
         var k = LLVMBuildLoad2(g_builder, keyElemTy, kp, "iat.k")
-        var keyEq : LLVMOpaqueValue?
-        if (ttype == Type.tFloat || ttype == Type.tDouble) {
-            keyEq = LLVMBuildFCmp(g_builder, LLVMRealPredicate.LLVMRealOEQ, k, key, "iat.keq")
-        } else {
-            keyEq = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, k, key, "iat.keq")
-        }
+        var keyEq = build_workhorse_key_equal(ttype, k, key, "iat.keq")
         var hit = LLVMBuildAnd(g_builder, isOcc, keyEq, "iat.hit")
         LLVMBuildCondBr(g_builder, hit, bb_dedup, bb_adv)
 
