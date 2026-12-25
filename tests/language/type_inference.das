@@ -542,6 +542,115 @@ def test_revisited_caller_calls_template_generic(t : T?) {
     t |> equal(empty_of_later_count(), 3)
 }
 
+struct private TemplateTag {
+    a : int
+}
+
+[template(tag), unused_argument(tag)]
+def private is_positive_with_tag(x : int; tag : auto(TT)) : bool {
+    concept_assert(!typeinfo is_pointer(tag), "the tag is not a pointer")
+    return x > 0
+}
+
+var private g_later_void_calls = 0
+
+def private is_positive_after_later_void(x : int) {
+    later_void()
+    return is_positive_with_tag(x, type<TemplateTag>)
+}
+
+def private later_void() {
+    g_later_void_calls ++
+}
+
+struct private LateTemplateTag {
+    a : int
+}
+
+def private is_later_count_positive_with_tag() {
+    let n = later_count()
+    return is_positive_with_tag(n, type<LateTemplateTag>)
+}
+
+[test(description = "a call to a template generic whose instance is made before its caller is revisited compiles with a typeinfo of the erased argument in the body, and returns the body's result")]
+def test_revisited_caller_calls_template_generic_with_declared_result(t : T?) {
+    g_later_void_calls = 0
+    t |> equal(is_positive_after_later_void(1), true)
+    t |> equal(is_positive_after_later_void(-1), false)
+    t |> equal(g_later_void_calls, 2)
+}
+
+[test(description = "a call to a template generic whose instance is made while its caller is revisited compiles with a typeinfo of the erased argument in the body, and returns the body's result")]
+def test_revisited_caller_makes_template_instance(t : T?) {
+    t |> equal(is_later_count_positive_with_tag(), true)
+}
+
+def private compile_source(name, source : string;
+                           blk : block<(ok : bool; program : ProgramPtr; issues : das_string)>) {
+    let path = path_join(get_das_root(), "tests/language/{name}")
+    var inscope access <- make_file_access("")
+    set_file_source(access, path, source)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            let group = unsafe(addr(mg))
+            compile_file(path, access, group, cop) $(ok; program; issues) {
+                invoke(blk, ok, program, issues)
+            }
+        }
+    }
+}
+
+def private declared_result_caller_source() : string {
+    return [
+        "options gen2",
+        "options auto_inline_functions = false",
+        "options force_inscope_pod = true",
+        "require daslib/templates",
+        "",
+        "[template(tag), unused_argument(tag)]",
+        "def tagged(x : int; tag : auto(TT)) : bool \{",
+        "    return x > 0",
+        "\}",
+        "",
+        "def caller(x : int) : bool \{",
+        "    later()",
+        "    return tagged(x, type<int>)",
+        "\}",
+        "",
+        "def later() \{",
+        "    print(\"later\")",
+        "\}",
+        "",
+        "[export]",
+        "def main(x : int) : bool \{",
+        "    return caller(x)",
+        "\}",
+        ""
+    ] |> join("\n")
+}
+
+[test(description = "under force_inscope_pod a revisited caller with a declared result ends up calling the copy of a template instance without the erased argument, and the instance itself is not left in the program")]
+def test_revisited_caller_with_declared_result_drops_template_instance(t : T?) {
+    let source = declared_result_caller_source()
+    compile_source("_template_revisit_fixture.das", source) $(ok; program; issues) {
+        t |> success(ok, "the fixture compiles: {issues}")
+        return if (!ok)
+        var copies = 0
+        var instances = 0
+        program |> get_this_module |> for_each_function("") $(fn) {
+            let name = string(fn.name)
+            if (name |> starts_with("`template`")) {
+                copies ++
+            } elif (name |> starts_with("`tagged`")) {
+                instances ++
+            }
+        }
+        t |> equal(copies, 1)
+        t |> equal(instances, 0)
+    }
+}
+
 def private addr_cycle_source() : string {
     return [
         "options gen2",
@@ -564,17 +673,9 @@ def private addr_cycle_source() : string {
 
 [test(description = "two functions that take each other's address while the dimension of their argument is still unresolved compile")]
 def test_address_cycle_with_pending_dimension(t : T?) {
-    let path = path_join(get_das_root(), "tests/language/_addr_cycle_fixture.das")
-    var inscope access <- make_file_access("")
-    set_file_source(access, path, addr_cycle_source())
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            cop.threadlock_context = true
-            let group = unsafe(addr(mg))
-            compile_file(path, access, group, cop) $ [unused_argument(_p)] (ok; _p; issues) {
-                t |> success(ok, "the fixture compiles: {issues}")
-            }
-        }
+    let source = addr_cycle_source()
+    compile_source("_addr_cycle_fixture.das", source) $ [unused_argument(_p)] (ok; _p; issues) {
+        t |> success(ok, "the fixture compiles: {issues}")
     }
 }
 
