@@ -90,7 +90,7 @@ struct template TFlatHashTable {
 
     [class_method]
     def static grow() {
-        let newSize = capacity * 2
+        let newSize = capacity != 0 ? capacity * 2 : 8
         self |> reserve(newSize)
     }
 
@@ -130,6 +130,7 @@ struct template TFlatHashTable {
 
     [class_method, hint(unsafe_range_check, noalias=self)]
     def static const key_index(key : KeyType) {
+        return -1 if (data_length == 0)
         let hash = $c(hashFunctionName)(key)
         var index = int(hash) & mask
         while (true) {
@@ -256,9 +257,9 @@ struct template TFlatHashTable {
 
     [explicit_const_class_method, hint(unsafe_range_check, noalias=self)]
     def static operator [] (key : KeyType) : ValueType & {
-        if (data_length > (capacity >> 1)) {
+        if (data_length >= (capacity >> 1)) {
             self |> grow()
-        } elif (((capacity - data_length) >> 1) < tombstones) {
+        } elif (((capacity - data_length) >> 1) <= tombstones) {
             self |> rehash()
         }
         let hash = $c(hashFunctionName)(key)
