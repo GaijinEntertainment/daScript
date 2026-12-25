@@ -288,6 +288,17 @@ namespace das {
             enableInferTimeFolding = true;
         }
     }
+    static uint64_t largestEnumValue(const TypeDecl *base) {
+        const uint64_t allBits = ~uint64_t(0) >> (64 - base->getSizeOf() * 8);
+        return base->isUnsignedInteger() ? allBits : allBits >> 1;
+    }
+    static bool fitsEnumBase(const TypeDecl *base, const TypeDecl *valueType, int64_t value) {
+        const uint64_t largest = largestEnumValue(base);
+        if (valueType->isUnsignedInteger() && uint64_t(value) <= (base->isUnsignedInteger() ? largest : largest * 2 + 1)) return true;
+        if (valueType->baseType == Type::tUInt) value = int32_t(value);
+        if (value >= 0) return uint64_t(value) <= largest;
+        return !base->isUnsignedInteger() && value >= -int64_t(largest) - 1;
+    }
     ExpressionPtr InferTypes::visitEnumerationValue(Enumeration *enu, const string &name, Expression *value, bool last) {
         // Restore folding state captured by preVisitEnumerationValue — same value
         // we observed there, regardless of policy/option/etc.
@@ -296,8 +307,12 @@ namespace das {
             if (lastEnuValue) {
                 if (lastEnuValue->rtti_isConstant() && lastEnuValue->type && lastEnuValue->type->isInteger()) {
                     reportAstChanged();
-                    int64_t nextInt = getConstExprIntOrUInt(lastEnuValue) + 1;
-                    auto nextValue = makeEnumConstValue(enu, nextInt);
+                    const uint64_t lastInt = uint64_t(getConstExprIntOrUInt(lastEnuValue));
+                    auto nextValue = makeEnumConstValue(enu, int64_t(lastInt + 1));
+                    if (lastInt == largestEnumValue(enu->makeBaseType())) {
+                        program->stickyError("enumeration value '" + name + "' does not fit in " + das_to_string(enu->baseType), "",
+                              "", enu->at, CompilationError::invalid_enumerator);
+                    }
                     lastEnuValue = nextValue;
                     return nextValue;
                 } else {
@@ -329,6 +344,10 @@ namespace das {
             } else if (value->type->baseType != enu->baseType) {
                 reportAstChanged();
                 int64_t thisInt = getConstExprIntOrUInt(value);
+                if (!fitsEnumBase(enu->makeBaseType(), value->type, thisInt)) {
+                    program->stickyError("enumeration value '" + name + "' = " + to_string(thisInt) + " does not fit in " + das_to_string(enu->baseType), "",
+                          "", value->at, CompilationError::invalid_enumerator);
+                }
                 auto thisValue = makeEnumConstValue(enu, thisInt);
                 lastEnuValue = thisValue;
                 return thisValue;

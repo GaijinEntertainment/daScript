@@ -530,3 +530,23 @@ def test_enum_compare_every_width(t : T?) {
     t |> success(is_high64(Width64.high) && !is_high64(Width64.low), "int64 against a const")
     t |> success(is_high64u(Width64u.low) && !is_high64u(Width64u.high), "uint64 against a const")
 }
+
+enum private ByteLimits : int8 {
+    low = -128
+    high = 127
+    all_bits = 0xff
+}
+
+enum private IntLimits {
+    top_bit = 0x80000000
+    high = 2147483647
+}
+
+[test(description = "an enumeration holds the limits of its base type, and an unsigned literal gives the bits of a signed one")]
+def test_enum_limits(t : T?) {
+    t |> equal(int(ByteLimits.low), -128)
+    t |> equal(int(ByteLimits.high), 127)
+    t |> equal(int(ByteLimits.all_bits), -1)
+    t |> equal(uint(IntLimits.top_bit), 0x80000000)
+    t |> equal(int(IntLimits.high), 2147483647)
+}
