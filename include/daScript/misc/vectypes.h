@@ -245,6 +245,13 @@ namespace das
     template <> struct svec_print<int8_t>  { typedef int32_t type; };
     template <> struct svec_print<uint8_t> { typedef uint32_t type; };
 
+    template <typename TT, typename QQ>
+    __forceinline TT svec_lane ( QQ value ) {
+        if constexpr ( std::is_same<TT,float16_t>::value ) return TT(float(value));
+        else if constexpr ( std::is_integral<QQ>::value ) return TT(value);
+        else return TT(int32_t(value));
+    }
+
     template <typename TT>
     struct svec2 {
         TT x, y;
@@ -261,9 +268,9 @@ namespace das
         __forceinline svec2(TT X, TT Y) : x(X), y(Y) {}
         __forceinline svec2(TT t) : x(t), y(t) {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec2(QQ X, QQ Y) : x(TT(X)), y(TT(Y)) {}
+        __forceinline svec2(QQ X, QQ Y) : x(svec_lane<TT>(X)), y(svec_lane<TT>(Y)) {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec2(QQ t) : x(TT(t)), y(TT(t)) {}
+        __forceinline svec2(QQ t) : x(svec_lane<TT>(t)), y(svec_lane<TT>(t)) {}
         __forceinline operator vec4f() const { vec4f r = v_zero(); memcpy(&r, this, sizeof(*this)); return r; }
     };
 
@@ -284,9 +291,9 @@ namespace das
         __forceinline svec3(TT X, TT Y, TT Z) : x(X), y(Y), z(Z) {}
         __forceinline svec3(TT t) : x(t), y(t), z(t) {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec3(QQ X, QQ Y, QQ Z) : x(TT(X)), y(TT(Y)), z(TT(Z)) {}
+        __forceinline svec3(QQ X, QQ Y, QQ Z) : x(svec_lane<TT>(X)), y(svec_lane<TT>(Y)), z(svec_lane<TT>(Z)) {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec3(QQ t) : x(TT(t)), y(TT(t)), z(TT(t)) {}
+        __forceinline svec3(QQ t) : x(svec_lane<TT>(t)), y(svec_lane<TT>(t)), z(svec_lane<TT>(t)) {}
         __forceinline operator vec4f() const { vec4f r = v_zero(); memcpy(&r, this, sizeof(*this)); return r; }
     };
 
@@ -307,9 +314,9 @@ namespace das
         __forceinline svec4(TT X, TT Y, TT Z, TT W) : x(X), y(Y), z(Z), w(W) {}
         __forceinline svec4(TT t) : x(t), y(t), z(t), w(t) {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec4(QQ X, QQ Y, QQ Z, QQ W) : x(TT(X)), y(TT(Y)), z(TT(Z)), w(TT(W)) {}
+        __forceinline svec4(QQ X, QQ Y, QQ Z, QQ W) : x(svec_lane<TT>(X)), y(svec_lane<TT>(Y)), z(svec_lane<TT>(Z)), w(svec_lane<TT>(W)) {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec4(QQ t) : x(TT(t)), y(TT(t)), z(TT(t)), w(TT(t)) {}
+        __forceinline svec4(QQ t) : x(svec_lane<TT>(t)), y(svec_lane<TT>(t)), z(svec_lane<TT>(t)), w(svec_lane<TT>(t)) {}
         __forceinline operator vec4f() const { vec4f r = v_zero(); memcpy(&r, this, sizeof(*this)); return r; }
     };
 
@@ -336,9 +343,9 @@ namespace das
         __forceinline svec8(TT t) { for ( int i = 0; i != 8; ++i ) s[i] = t; }
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
         __forceinline svec8(QQ s0, QQ s1, QQ s2, QQ s3, QQ s4, QQ s5, QQ s6, QQ s7)
-            : s{TT(s0), TT(s1), TT(s2), TT(s3), TT(s4), TT(s5), TT(s6), TT(s7)} {}
+            : s{svec_lane<TT>(s0), svec_lane<TT>(s1), svec_lane<TT>(s2), svec_lane<TT>(s3), svec_lane<TT>(s4), svec_lane<TT>(s5), svec_lane<TT>(s6), svec_lane<TT>(s7)} {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec8(QQ t) { for ( int i = 0; i != 8; ++i ) s[i] = TT(t); }
+        __forceinline svec8(QQ t) { for ( int i = 0; i != 8; ++i ) s[i] = svec_lane<TT>(t); }
         __forceinline operator vec4f() const { vec4f r = v_zero(); memcpy(&r, this, sizeof(*this)); return r; }
     };
 
@@ -368,10 +375,10 @@ namespace das
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
         __forceinline svec16(QQ s0, QQ s1, QQ s2, QQ s3, QQ s4, QQ s5, QQ s6, QQ s7,
                              QQ s8, QQ s9, QQ sa, QQ sb, QQ sc, QQ sd, QQ se, QQ sf)
-            : s{TT(s0), TT(s1), TT(s2), TT(s3), TT(s4), TT(s5), TT(s6), TT(s7),
-                TT(s8), TT(s9), TT(sa), TT(sb), TT(sc), TT(sd), TT(se), TT(sf)} {}
+            : s{svec_lane<TT>(s0), svec_lane<TT>(s1), svec_lane<TT>(s2), svec_lane<TT>(s3), svec_lane<TT>(s4), svec_lane<TT>(s5), svec_lane<TT>(s6), svec_lane<TT>(s7),
+                svec_lane<TT>(s8), svec_lane<TT>(s9), svec_lane<TT>(sa), svec_lane<TT>(sb), svec_lane<TT>(sc), svec_lane<TT>(sd), svec_lane<TT>(se), svec_lane<TT>(sf)} {}
         template <typename QQ, typename = typename std::enable_if<std::is_arithmetic<QQ>::value>::type>
-        __forceinline svec16(QQ t) { for ( int i = 0; i != 16; ++i ) s[i] = TT(t); }
+        __forceinline svec16(QQ t) { for ( int i = 0; i != 16; ++i ) s[i] = svec_lane<TT>(t); }
         __forceinline operator vec4f() const { vec4f r = v_zero(); memcpy(&r, this, sizeof(*this)); return r; }
     };
 
