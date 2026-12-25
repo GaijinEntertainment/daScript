@@ -8,9 +8,9 @@ require asm/asm_x64
 require asm/asm_x64_vec
 require asm/jit_x64_frame
 require asm/jit_x64_intrin_common
+require asm/jit_x64_intrin_build
 require daslib/ast_boost
 require daslib/rtti
-require daslib/math_bits
 require daslib/strings_boost
 require strings
 
@@ -36,81 +36,19 @@ def private lane(var f : JitFrame; arg : Expression const?; ints : bool) : Reg {
     return d
 }
 
-//! floats to unsigned lanes, read from the 16 bytes at `at` into
-//! xmm0. The processor converts to signed lanes only and answers
-//! 0x80000000 for a lane out of range, so a lane of 2^31 and up is
-//! converted less 2^31 and gets its top bit from the first answer.
-//! Only the two scratch registers are used: the first answer waits in
-//! the memory the floats came from
-def private floats_to_unsigned(var f : JitFrame; at : Mem) {
-    f->spread(Reg.xmm1, f->every(uint(float_bits_to_int(2147483648.0))))
-    f.prog.a |> sse(Sse.movups, Reg.xmm0, at)
-    f.prog.a |> sse(Sse.subps, Reg.xmm0, Reg.xmm1)
-    f.prog.a |> sse(Sse.cvttps2dq, Reg.xmm0, Reg.xmm0)
-    f.prog.a |> sse(Sse.movups, Reg.xmm1, at)
-    f.prog.a |> sse(Sse.cvttps2dq, Reg.xmm1, Reg.xmm1)
-    f.prog.a |> sse_store(Sse.movups, at, Reg.xmm1)
-    f.prog.a |> pshift(Sse.psrad, Reg.xmm1, 31)
-    f.prog.a |> sse(Sse.pand, Reg.xmm0, Reg.xmm1)
-    f.prog.a |> sse(Sse.movups, Reg.xmm1, at)
-    f.prog.a |> sse(Sse.por, Reg.xmm0, Reg.xmm1)
-}
-
-//! unsigned lanes to floats, read from the 16 bytes at `at` into
-//! xmm0: the high and the low 16 bits of a lane each convert exactly
-//! as a signed lane, and their sum rounds once
-def private unsigned_to_floats(var f : JitFrame; at : Mem) {
-    f.prog.a |> sse(Sse.movups, Reg.xmm0, at)
-    f.prog.a |> pshift(Sse.psrld, Reg.xmm0, 16)
-    f.prog.a |> sse(Sse.cvtdq2ps, Reg.xmm0, Reg.xmm0)
-    f->spread(Reg.xmm1, f->every(uint(float_bits_to_int(65536.0))))
-    f.prog.a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm1)
-    f.prog.a |> sse(Sse.movups, Reg.xmm1, at)
-    f.prog.a |> pshift(Sse.pslld, Reg.xmm1, 16)
-    f.prog.a |> pshift(Sse.psrld, Reg.xmm1, 16)
-    f.prog.a |> sse(Sse.cvtdq2ps, Reg.xmm1, Reg.xmm1)
-    f.prog.a |> sse(Sse.addps, Reg.xmm0, Reg.xmm1)
-}
-
-//! a vector of floats or of integers from that many scalars, from one
-//! scalar for every lane, or from a vector of the other kind with as
-//! many lanes, converted lane by lane. unpcklps interleaves the low
-//! lanes of two registers whatever they hold: x with z, y with w,
-//! then the two pairs give x y z w
-def private make_vector(var f : JitFrame; expr : ExprCall const?) : bool {
+//! a vector of floats or of integers up to 16 bytes from that many
+//! scalars of its own lanes, or from one scalar for every lane.
+//! unpcklps interleaves the low lanes of two registers whatever they
+//! hold: x with z, y with w, then the two pairs give x y z w
+def private make_vector(var f : JitFrame; expr : ExprCall const?; shape : LaneShape) : bool {
     let lanes = lanes_of(expr._type)
     let count = length(expr.arguments)
-    let ints = is_int_vector(expr._type)
-    if (count == 1 && lanes_of(expr.arguments[0]._type) == lanes) {
-        let from_ints = is_int_vector(expr.arguments[0]._type)
-        let to_unsigned = ints && !from_ints && !signed_lanes(expr._type)
-        if (to_unsigned || (!ints && from_ints && !signed_lanes(expr.arguments[0]._type))) {
-            //! the unsigned conversions work in the two scratch registers, from
-            //! the vector's bytes in a slot
-            let v = f->take(expr.arguments[0])
-            f->load(Reg.xmm0, v)
-            f->release(v)
-            let held = f->alloc_slot()
-            f.prog.a |> sse_store(Sse.movups, f->slot_mem(held), Reg.xmm0)
-            if (to_unsigned) {
-                floats_to_unsigned(f, f->slot_mem(held))
-            } else {
-                unsigned_to_floats(f, f->slot_mem(held))
-            }
-            f.slots[held] = false
-            f->result(expr, Reg.xmm0, scalar_bits(expr._type), lanes)
-            return true
-        }
-        let d = f->own_reg(f->take(expr.arguments[0]))
-        if (ints != from_ints) {
-            f.prog.a |> sse(ints ? Sse.cvttps2dq : Sse.cvtdq2ps, d, d)
-        }
-        f->finish(expr, d, scalar_bits(expr._type), lanes)
-        return true
-    }
-    return false if (count != lanes && count != 1)
+    let ints = !shape.to.fp
+    return false if (isWideValue(expr._type) || shape.to.bytes != 4
+                     || (count != lanes && !shape.splat))
     for (arg in expr.arguments) {
-        return false if (!is_integer(arg._type) && (ints || arg._type.baseType != Type.tFloat))
+        let k = lane_kind(arg._type)
+        return false if (!is_lane(k, shape.to) && (!shape.splat || k.fp))
     }
     let regs <- [for (i in range(count)); lane(f, expr.arguments[count - 1 - i], ints)]
     let d = regs[count - 1]
@@ -139,15 +77,6 @@ def private is_integer(t : TypeDeclPtr) : bool {
     return (t.isBitfield || t.isEnum || b == Type.tInt || b == Type.tUInt || b == Type.tInt64
             || b == Type.tUInt64
         || b == Type.tInt8 || b == Type.tUInt8 || b == Type.tInt16 || b == Type.tUInt16)
-}
-
-//! the form a constant of `bits` bits is kept in: a value narrower
-//! than 32 bits zero-extended, a 32-bit one as its bit pattern
-//! sign-extended
-def private constant_form(value : int64; bits : int) : int64 {
-    return value if (bits == 64)
-    return int64(int(value)) if (bits == 32)
-    return value & ((1l << int64(bits)) - 1l)
 }
 
 //! one integer type from another. A value narrower than 32 bits lives
@@ -357,61 +286,6 @@ def private store_every(var f : JitFrame; at : Mem; bytes : int) {
     }
 }
 
-//! a wide vector from no scalars, which is zero, from one scalar for
-//! every lane, or from one a lane. The scalars are of the lane's
-//! type; any other constructor is a function of the runtime
-def private make_wide(var f : JitFrame; expr : ExprCall const?) : bool {
-    let t = expr._type
-    let lanes = t.sizeOf / 4
-    let count = length(expr.arguments)
-    let floats = wide_floats(t)
-    let lane = floats ? Type.tFloat : (wide_signed(t) ? Type.tInt : Type.tUInt)
-    return false if (!isWideValue(t) || (count > 1 && count != lanes))
-    for (arg in expr.arguments) {
-        return false if (arg._type.baseType != lane || arg._type.flags.ref)
-    }
-    if (count <= 1 && f->rides(t) && f->made(expr).kind == LocKind.none) {
-        if (count == 0) {
-            f.prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
-        } else {
-            let l = f->take(expr.arguments[0])
-            f->spread(Reg.xmm0, l)
-            f->release(l)
-            f->both_halves(Reg.xmm0, 32)
-        }
-        f->wide_result(expr, vec_of(Reg.xmm0, 256))
-        return true
-    }
-    let home = f->wide_home(expr)
-    if (count == 0) {
-        f->zero_bytes(home, t.sizeOf)
-    } elif (count == 1) {
-        let l = f->take(expr.arguments[0])
-        f->spread(Reg.xmm0, l)
-        f->release(l)
-        f->address(Reg.rax, home)
-        store_every(f, mem(Reg.rax), t.sizeOf)
-    } else {
-        for (arg, i in expr.arguments, count()) {
-            let l = f->take(arg)
-            if (floats) {
-                f->load(Reg.xmm0, l)
-                f.prog.a |> movd(Reg.eax, Reg.xmm0)
-            } else {
-                f->load(Reg.eax, l)
-            }
-            f->release(l)
-            f->address(Reg.rcx, home)
-            f.prog.a |> mov(dword_ptr(mem(Reg.rcx, 4 * i)), Reg.eax)
-        }
-    }
-    f->set_loc(expr, home)
-    return true
-}
-
-//! how many lanes a value of `t` has, one for a scalar
-def private lane_count(t : TypeDeclPtr; k : LaneKind) : int => t.sizeOf / k.bytes
-
 //! the lane at `m` of kind `k` into rax, an integer widened to 64
 //! bits by its sign, or into xmm0, a float
 def private lane_in(var f : JitFrame; m : Mem; k : LaneKind) {
@@ -467,8 +341,8 @@ def private lane_convert(var f : JitFrame; from, to : LaneKind; sat : bool) {
     } elif (!from.fp) {
         a |> sse(Sse.cvtsi2ss, Reg.xmm0, Reg.rax)
     } elif (!to.fp) {
-        let op = sized_sse(Sse.cvttss2si, 8 * from.bytes)
-        a |> sse(op, to.bytes == 4 && !to.signed ? Reg.rax : Reg.eax, Reg.xmm0)
+        cut_to_lane(f, Loc(kind = LocKind.reg, reg = Reg.xmm0, bits = 8 * from.bytes, fp = true),
+                    from, to)
     } elif (from.bytes == 8) {
         a |> sse(Sse.cvtsd2ss, Reg.xmm0, Reg.xmm0)
     }
@@ -730,77 +604,71 @@ def private same_bits(expr : ExprCall const?; shape : LaneShape) : bool {
         && !k.fp && !k.half)
 }
 
-//! a vector of 16 bytes or more of 8-bit or 16-bit lanes with one
-//! scalar in every lane: the scalar's lane in every lane of xmm0,
-//! then stored whole. A constant is 16 bytes of the blob. A half
-//! float lane is rounded from a float or a double where the code is
-//! built for F16C. False for a shape this does not lay
-def private splat_lanes(var f : JitFrame; expr : ExprCall const?; shape : LaneShape) : bool {
-    let bytes = expr._type.sizeOf
-    let rounds = shape.rounds && f.prog.features.f16c
-    return false if (!shape.splat || shape.rounds != rounds || shape.to.fp || shape.to.bytes > 2
-                     || bytes < 16)
-    let k = lane_kind(expr.arguments[0]._type)
-    return false if (!rounds && (k.fp || (k.half != shape.to.half)))
-    let sat = ends_with(string(expr.func.name), "_sat")
-    let l = f->take(expr.arguments[0])
-    let rides = f->rides(expr._type) && f->made(expr).kind == LocKind.none
-    let at = rides ? VectorHome(laid = -1, base = Reg.none) : vector_home(f, expr)
-    let lane_bits = 8 * shape.to.bytes
-    if (l.kind == LocKind.imm && !sat && !rounds) {
-        let lane = uint(l.imm) & ((1u << uint(lane_bits)) - 1u)
-        f->spread(Reg.xmm0, f->every(shape.to.bytes == 1 ? lane * 0x01010101u : lane * 0x00010001u))
+//! the scalar `arg` as a lane of `shape`, in every lane of xmm0
+def private spread_scalar(var f : JitFrame; arg : Expression const?; shape : LaneShape;
+                          sat : bool) {
+    let l = f->take(arg)
+    let k = lane_kind(arg._type)
+    let to = shape.to
+    let as_is = is_lane(k, to) && !sat && !shape.rounds
+    if (as_is && to.bytes == 4) {
+        f->spread(Reg.xmm0, l)
+    } elif (as_is && l.kind == LocKind.imm) {
+        let lane = uint(l.imm) & ((1u << uint(8 * to.bytes)) - 1u)
+        f->spread(Reg.xmm0, f->every(to.bytes == 1 ? lane * 0x01010101u : lane * 0x00010001u))
     } else {
         scalar_in(f, l, k)
-        if (rounds) {
+        if (shape.rounds) {
             half_lane(f, k)
         } else {
-            lane_convert(f, k, shape.to, sat)
+            lane_convert(f, k, to, sat)
         }
-        f->lane_in_every(Reg.xmm0, shape.to.bytes)
+        if (to.bytes == 4) {
+            f->spread(Reg.xmm0, Loc(kind = LocKind.reg, reg = to.fp ? Reg.xmm0 : Reg.eax,
+                                    bits = 32, fp = to.fp))
+        } else {
+            f->lane_in_every(Reg.xmm0, to.bytes)
+        }
     }
     f->release(l)
-    if (rides) {
-        f->both_halves(Reg.xmm0, 32)
-        f->wide_result(expr, vec_of(Reg.xmm0, 256))
-        return true
+}
+
+//! a vector from no scalars, which is zero, or from one for every
+//! lane, made in xmm0. False for a half float lane the runtime has
+//! to round
+def private spread_vector(var f : JitFrame; expr : ExprCall const?; shape : LaneShape;
+                          sat : bool) : bool {
+    let t = expr._type
+    let zero = empty(expr.arguments)
+    return false if (!zero && (!shape.splat || (shape.rounds && !f.prog.features.f16c)))
+    if (zero) {
+        f.prog.a |> sse(Sse.xorps, Reg.xmm0, Reg.xmm0)
+    } else {
+        spread_scalar(f, expr.arguments[0], shape, sat)
     }
-    store_every(f, at.into, bytes)
-    vector_done(f, expr, at)
+    if (!isWideValue(t)) {
+        f->lanes_out(expr, Reg.xmm0)
+    } elif (f->rides(t) && f->made(expr).kind == LocKind.none) {
+        f->both_halves(Reg.xmm0, 32)
+        f->wide_result(expr, Reg.ymm0)
+    } else {
+        let home = f->wide_home(expr)
+        f->address(Reg.rax, home)
+        store_every(f, mem(Reg.rax), t.sizeOf)
+        f->set_loc(expr, home)
+    }
     return true
 }
 
-//! a vector from scalars and vectors whose lanes add up to its own,
-//! or from one scalar for every lane, each lane converted as C
-//! converts it: the integers of the narrower lanes keep their low
-//! bits, or with `_sat` in the name are clamped to the lane's range,
-//! the floats are cut toward zero. The lanes are laid in memory - a
-//! slot, or a wide vector's home - and the vector is read from there.
-//! A half float lane moves from a half float - a vector of them, or a
-//! wide vector's one scalar - as it is, or is the runtime's rounding
-//! of a scalar, whose operands wait in slots across its calls
-def lane_vector(var f : JitFrame; expr : ExprCall const?) : bool {
-    return true if (half_vectors(f, expr))
-    if (length(expr.arguments) == 1 && expr.arguments[0]._type.baseType == expr._type.baseType) {
-        same_vector(f, expr)
-        return true
-    }
-    let shape = lane_shape(expr, f.prog.features.f16c)
-    return false if (shape.to.bytes == 0)
-    if (same_bits(expr, shape)) {
-        same_vector(f, expr)
-        return true
-    }
-    return true if (splat_lanes(f, expr, shape))
-    if (empty(expr.arguments)) {
-        let at = vector_home(f, expr)
-        if (isWideValue(expr._type)) {
-            f->zero_bytes(at.home, expr._type.sizeOf)
-        }
-        vector_done(f, expr, at)
-        return true
-    }
-    let sat = ends_with(string(expr.func.name), "_sat")
+//! a vector whose lanes no instructions here make in registers, each
+//! lane converted on its own as C converts it. The lanes are laid in
+//! memory - a slot, or a wide vector's home - and the vector is read
+//! from there. A half float lane moves from a half float - a vector
+//! of them, or a wide vector's one scalar - as it is, or is the
+//! runtime's rounding of a scalar, whose operands wait in slots
+//! across its calls
+def private laid_by_lanes(var f : JitFrame; expr : ExprCall const?; shape : LaneShape; sat : bool) {
+    f.prog.by_lanes ++
     let calls = shape.rounds && !f.prog.features.f16c
     var froms <- [for (arg in expr.arguments); lane_count(arg._type, lane_kind(arg._type)) != 1
         ? f->in_memory(f->take_ref(arg)) : (calls ? f->parked(f->take(arg)) : f->take(arg))]
@@ -831,15 +699,27 @@ def lane_vector(var f : JitFrame; expr : ExprCall const?) : bool {
         lane += n
     }
     vector_done(f, expr, at)
-    return true
 }
 
-//! a vector of 32-bit lanes from the shapes `make_vector` lays
-//! itself, or else lane by lane
-def vector_of(var f : JitFrame; expr : ExprCall const?) : bool =>
-    half_vectors(f, expr) || make_vector(f, expr) || lane_vector(f, expr)
-
-//! a wide vector from the shapes `make_wide` lays itself, or else
-//! lane by lane
-def wide_of(var f : JitFrame; expr : ExprCall const?) : bool =>
-    half_vectors(f, expr) || make_wide(f, expr) || lane_vector(f, expr)
+//! a vector from scalars and vectors whose lanes add up to its own,
+//! or from one scalar for every lane, each lane converted as C
+//! converts it: the integers of the narrower lanes keep their low
+//! bits, or with `_sat` in the name are clamped to the lane's range,
+//! the floats are cut toward zero
+[arch(at = "../ARCHITECTURE.md#built-vectors")]
+def vector_of(var f : JitFrame; expr : ExprCall const?) : bool {
+    return true if (half_vectors(f, expr))
+    let shape = lane_shape(expr, f.prog.features.f16c)
+    let same_type = (length(expr.arguments) == 1
+        && expr.arguments[0]._type.baseType == expr._type.baseType)
+    if (same_type || same_bits(expr, shape)) {
+        same_vector(f, expr)
+        return true
+    }
+    return false if (shape.to.bytes == 0)
+    let sat = ends_with(string(expr.func.name), "_sat")
+    return true if (make_vector(f, expr, shape) || built_vector(f, expr)
+                    || spread_vector(f, expr, shape, sat))
+    laid_by_lanes(f, expr, shape, sat)
+    return true
+}

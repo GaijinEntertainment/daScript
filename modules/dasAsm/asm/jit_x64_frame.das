@@ -406,6 +406,7 @@ struct JitProgram {
     replanned : int     //! functions planned a second time
     address_reads : int     //! reads of a variable that holds an address from its register
     forked_returns : int    //! returns of a `?:` whose first arm leaves by the one branch
+    by_lanes : int      //! vectors built, picked or shifted a lane at a time
     //! under Windows, every frame laid down and every stretch of code by
     //! its frame
     unwind_frames : array<UnwindFrame>
@@ -2333,11 +2334,17 @@ class JitFrame : AstConstVisitor {
         release(l)
     }
 
-    //! the bits of `l` at the bottom of the xmm register `x`: a `whole`
-    //! vector or float as it is, anything else by way of eax or rax
+    //! the bits of `l` at the bottom of the xmm register `x`: in one
+    //! instruction from a general register or from 4 bytes of memory and
+    //! more, a `whole` vector or float as it is, anything else by way of
+    //! eax or rax
     def in_xmm(x : Reg; l : Loc; whole : bool) {
-        if (whole) {
-            load(x, l)
+        if (l.kind == LocKind.reg && !is_xmm(l.reg)) {
+            prog.a |> movd(x, gp(wide(l.bits), index_of(l.reg)))
+        } elif (whole || (l.kind == LocKind.mem && l.bits >= 32)) {
+            var bytes = l
+            bytes.fp = true
+            load(x, bytes)
         } else {
             load_integer(l, false)
             prog.a |> movd(x, l.bits == 64 ? Reg.rax : Reg.eax)
@@ -2440,6 +2447,38 @@ class JitFrame : AstConstVisitor {
         }
     }
 
+    //! the 16 bytes from `by` on of the operand `o` in an xmm register:
+    //! the one they are in already, or `x`, which they are loaded into
+    def bytes_at(o : Lanes; by : int; x : Reg) : Reg {
+        if (o.placed) {
+            prog.a |> sse(Sse.movups, x, shifted(o.at, by))
+            return x
+        }
+        if (is_ymm_value(o.l)) {
+            return vec_of(o.l.reg, 128) if (by == 0)
+            prog.a |> vextractf128(x, o.l.reg, 1)
+            return x
+        }
+        let from = o.l.kind == LocKind.reg && is_xmm(o.l.reg) ? o.l.reg : x
+        if (from == x) {
+            in_xmm(x, o.l, o.l.fp)
+        }
+        return from if (by == 0)
+        prog.a |> pshufd(x, from, by == 8 ? 238 : by / 4 * 85)
+        return x
+    }
+
+    //! the lanes in the `n` bytes from `by` on of the operand `o`,
+    //! widened by `row` into `d`: straight from memory that holds as
+    //! many, else through the xmm register `x`
+    def widened_bytes(row : Sse38; d : Reg; o : Lanes; by, n : int; x : Reg) {
+        if (o.placed || (o.l.kind == LocKind.mem && o.l.bits >= 8 * (by + n))) {
+            prog.a |> sse38(row, d, shifted(o.placed ? o.at : o.l.mem, by))
+        } else {
+            prog.a |> sse38(row, d, bytes_at(o, by, x))
+        }
+    }
+
     //! one step of the operand `o`, the `k`th of a wide one, into the
     //! vector register `x`
     def read_lanes(o : Lanes; k : int; x : Reg) {
@@ -2452,10 +2491,11 @@ class JitFrame : AstConstVisitor {
         }
     }
 
-    //! the register step `k` of the operand `o` is read from: the ymm
-    //! register a wide one that rides is in, else `x`, which it is
+    //! the register step `k` of the operand `o` is read from: the one it
+    //! is in, which the caller does not write, else `x`, which it is
     //! loaded into
     def lane_reg(o : Lanes; k : int; x : Reg) : Reg {
+        return bytes_at(o, 16 * k, x) if (lane_step == 16)
         return o.l.reg if (is_ymm_value(o.l))
         read_lanes(o, k, x)
         return stepped(x)
@@ -2607,14 +2647,16 @@ class JitFrame : AstConstVisitor {
     }
 
     //! `body` once for each step of the operands' `bytes`, which it
-    //! reads itself; with a `home`, the register it answers is written
-    //! to the same bytes there. A step is `lane_step` bytes, and the
-    //! caller sets it. A wide value behind a pointer is read
-    //! through a scratch register of its own, rax, rcx, rdx and ADDR in
-    //! turn: at most three operands and the home. The answer is the
-    //! register of the last step
+    //! reads itself; with a `home`, the register it answers is
+    //! written to the same bytes there. A step is `lane_step` bytes,
+    //! and the caller sets it. A wide value behind a pointer is read
+    //! through a scratch register of its own, rax, rcx, rdx and ADDR
+    //! in turn: at most three operands and the home, which with
+    //! `scratch_for_body` takes ADDR and leaves the rest to the body.
+    //! The answer is the register of the last step
     def lane_chunks(var ops : array<Lanes>; home : Loc; bytes : int; site : LineInfo;
-                    body : block<(ops : array<Lanes>; k : int) : Reg>) : Reg {
+                    body : block<(ops : array<Lanes>; k : int) : Reg>;
+                    scratch_for_body : bool = false) : Reg {
         let through = fixed_array(Reg.rax, Reg.rcx, Reg.rdx, ADDR)
         var next = 0
         for (o in ops) {
@@ -2625,7 +2667,7 @@ class JitFrame : AstConstVisitor {
         var home_at = Mem()
         let homed = home.kind != LocKind.none
         if (homed) {
-            wide_at(home_at, home, through[next], site)
+            wide_at(home_at, home, scratch_for_body ? ADDR : through[next], site)
         }
         var x = Reg.none
         for (k in range(bytes / lane_step)) {
@@ -2676,33 +2718,53 @@ class JitFrame : AstConstVisitor {
         let wide = isWideValue(expr._type)
         at_step(wide ? step : 16) {
             ready_lanes(ops, 0, t, splat, wide)
-            //! a result one step makes whole stays in a register, unless its
-            //! consumer named the memory it is built in
-            let rides_out = (wide && lane_step == 32 && expr._type.sizeOf == 32
-                && made(expr).kind == LocKind.none)
-            //! the body makes such a result in `x0`: a register of the pool
-            //! when it has one, so that the answer is where it stays
-            let own = rides_out ? alloc_xmm() : Reg.none
-            if (own != Reg.none) {
-                x0 = vec_of(own, 256)
-            }
-            let home = wide && !rides_out ? wide_home(expr) : Loc()
-            let x = lane_chunks(ops, home, wide ? expr._type.sizeOf : 16, expr.at) $(o, k) {
+            lane_results(expr, ops, false) $(o, k) {
                 return invoke(body, o, k, t == Reg.none ? t : stepped(t))
             }
-            for (o in ops) {
-                release(o.l)
+        }
+    }
+
+    //! the value of `expr` from the steps `body` makes of it, over
+    //! operands that are ready, at the step `at_step` set. With
+    //! `scratch_for_body` the body makes its answer in `x0`, spends `x0`
+    //! and `x1` alone, and may use the general scratch registers no
+    //! operand's address is in
+    def lane_results(expr : Expression const?; var ops : array<Lanes>;
+                     scratch_for_body : bool;
+                     body : block<(ops : array<Lanes>; k : int) : Reg>) {
+        let t = expr._type
+        let wide = isWideValue(t)
+        //! a result one step makes whole stays in a register, unless its
+        //! consumer named the memory it is built in
+        let rides_out = (wide && lane_step == 32 && t.sizeOf == 32
+            && made(expr).kind == LocKind.none)
+        //! the body makes such a result in `x0`: a register of the pool
+        //! when it has one, so that the answer is where it stays
+        let stays = rides_out || (scratch_for_body && !wide && is_fp(t))
+        let own = stays ? alloc_xmm() : Reg.none
+        if (own != Reg.none) {
+            x0 = stepped(own)
+        }
+        let home = wide && !rides_out ? wide_home(expr) : Loc()
+        let x = lane_chunks(ops, home, wide ? t.sizeOf : 16, expr.at, body, scratch_for_body)
+        for (o in ops) {
+            release(o.l)
+        }
+        if (own != Reg.none) {
+            if (x != x0) {
+                prog.a |> sse(Sse.movaps, x0, x)
             }
-            if (own != Reg.none) {
-                load_wide(x0, ymm_value(x))
+            if (wide) {
                 set_loc(expr, ymm_value(x0))
-            } elif (rides_out) {
-                wide_result(expr, x)
-            } elif (wide) {
-                set_loc(expr, home)
             } else {
-                lanes_out(expr, x)
+                finish(expr, own, scalar_bits(t), lanes_of(t))
             }
+        } elif (rides_out) {
+            wide_result(expr, x)
+        } elif (wide) {
+            set_loc(expr, home)
+        } else {
+            lanes_out(expr, x)
         }
     }
 

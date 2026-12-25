@@ -18,7 +18,8 @@ This document follows `ARCHITECTURE_COMMON.md` (repo root). Planned work is in `
 - `asm/jit_x64.das` - the emitter: the AST visitor, the planner's use, install.
 - `asm/jit_x64_plan.das` - which variable lives in which register.
 - `asm/jit_x64_intrin.das` - the table of the builtins the emitter lowers inline; the handlers
-  sit one family a file: `_bits`, `_mem`, `_convert` (constructors and conversions), `_math`
+  sit one family a file: `_bits`, `_mem`, `_convert` (constructors and conversions), `_build`
+  (the constructors made in vector registers), `_math`
   (lane-by-lane float and integer math), `_vmath` (the functions computed by
   polynomial), `_cmp` (lane compares and select), `_idot` (the integer lattice: dots, shuffle,
   interleaves, average), `_x64_avx` (the verbs of `daslib/x64_avx` and the half float
@@ -137,6 +138,35 @@ call that takes no ymm parameter and before a return that hands back no ymm resu
 calls and returns to may be SSE-encoded. A call that takes one or a return that hands one back
 keeps them, and the code on the other side, which works on wide vectors too, clears them before
 it reaches any other.
+
+## How a vector is built {#built-vectors}
+
+A constructor of a vector, a swizzle and a shift by a vector are made in vector registers, 16 or
+32 bytes a step. `vector_of` (`asm/jit_x64_intrin_convert.das`) is the one entry of the
+constructors: it asks each way in turn - halves, a vector of the same bits, scalars of the
+result's own lanes, `built_vector` (`asm/jit_x64_intrin_build.das`), one scalar for every lane -
+and a form none of them takes is laid in memory a lane at a time. That leaves code built without
+an instruction the form needs, F16C for a half float made of a number or AVX2 for unsigned
+numbers made into eight of them, and a pool with no register to give.
+
+A swizzle is made in a register when its lanes sit in one 16 bytes of its source and its result
+is no wide vector; a shift by a vector needs AVX2. `JitProgram.by_lanes` counts the forms made a
+lane at a time.
+
+The answers are the interpreter's bit for bit, except for a float an integer lane does not hold,
+or a NaN. C leaves that undefined, and the C++ compiler that built the interpreter picks its
+answer. Here a float scalar is cut to a whole number of 64 bits for a uint lane and of 32 for any
+other, INT_MIN past the range, and the lane is its low bits. In a vector of floats made a vector
+of uints, one from -2^31 to 0 wraps the same way, and one below that, one of 2^32 and up and a NaN
+are 0x80000000.
+
+The processor converts signed lanes only. A float of 2^31 and up is converted less 2^31 and gets
+its top bit from the conversion of the float itself, which answers 0x80000000; the high and the
+low 16 bits of an unsigned lane each convert exactly, and their sum rounds once.
+
+The pack instructions clamp, so a lane that keeps its low bits is masked before the pack, and an
+unsigned lane that saturates is cut to the most the narrow lane holds. A signed one that saturates
+needs neither.
 
 ## The native entry {#native-entry}
 

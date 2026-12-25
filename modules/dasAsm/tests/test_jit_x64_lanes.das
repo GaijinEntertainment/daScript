@@ -9,6 +9,9 @@ require daslib/rtti
 require jit
 require math
 require _jit_x64_common
+require _vector_forms
+require daslib/debugger
+require daslib/ast_boost
 
 [export, sideeffects, no_jit]
 def halves_of(a, b : float16) : uint => unsafe(reinterpret<uint>(half2(a, b)))
@@ -1046,6 +1049,466 @@ def test_laned_operators_in_place(t : T?) {
             unsafe {
                 remove_jit(@@small_lane_operators)
                 remove_jit(@@wide_lane_operators)
+            }
+        }
+    }
+}
+
+struct BuiltVectors {
+    pad : uint8
+    b : byte64
+    s : short32
+    h : half8
+    q : ubyte16
+    f : vfloat16
+    i : vint8
+    u : vuint16
+    d : short3
+}
+
+[export, sideeffects, no_jit]
+def vectors_of_constants(var r : BuiltVectors; seed : int) : uint64 {
+    r.i = vint8(1, -2, 3, -4, 5, INT_MIN, 7, 8)
+    r.f = vfloat16(0.5, -1.0, 2.0, -0.0, 4.0, 5.0, 6.0, 7.0,
+                   8.0, 9.0, 1e9, 11.0, 12.0, 13.0, 14.0, -15.5)
+    r.q = ubyte16(1u8, 255u8, 3u8, 4u8, 5u8, 6u8, 7u8, 8u8,
+                  9u8, 10u8, 11u8, 12u8, 13u8, 128u8, 15u8, 16u8)
+    let s = short4(1, -2, 300, -30000)
+    let b = ubyte2(200, 100)
+    let m = vuint8(1u, 2u, 3u, uint(seed), 5u, 6u, 7u, 0xffffffffu)
+    let x = vfloat8(1, 2, 3, 4, 5, 6, 7, -8)
+    let res = fold(fold(fold(fold(14695981039346656037ul, s), b), m), x)
+    let cut = fold(fold(res, byte4(1.5, -2.5, 3.5, 100.25)), short4(1.5, -2.5, 3.5, 100.25))
+    return fold(fold(cut, short4(-1, 2, -3, 4)), byte4(-1, -2, 3, 4))
+}
+
+[export, sideeffects, no_jit]
+def vectors_of_scalars(var r : BuiltVectors; seed : int; f : float; d : double; k : int8;
+                       g : float16) : uint64 {
+    let n = seed * 1000003
+    let p = float(seed) * 1.5
+    let q = double(seed) * 31.25lf
+    r.u = vuint16(uint4(n, 1, n, -2), uint4(p, p, 3.5e9, 1.0), uint4(q, 2.0lf, q, q), uint4(7u))
+    r.f = vfloat16(f, 1.0, f, 2.0, -f, f, 3.0, f, f, f, 5.0, f, 6.0, f, f, f * 2.0)
+    r.h = half8(f, 1.5, -f, 2.5, f, f, 65504.0, f)
+    let h = half8(n, 2, 3, -n, 5, 6, 7, 8)
+    let e = half4(d, 1.0lf, -d, d)
+    let u = half8(uint(n), 2u, 3u, 4u, 5u, 6u, 7u, 8u)
+    let v = half4(uint(n), 2u, uint(seed), 4u)
+    let w = half3(g, float16(1.5), g)
+    let b = byte8(k, int8(n), k, int8(3), k, k, int8(-1), k)
+    let c = ubyte4(p, 2.5, p, 200.0)
+    let s = short8(q, 1.5lf, q, q, 2.5lf, q, q, -q)
+    var res = fold(fold(fold(fold(14695981039346656037ul, h), e), u), v)
+    res = fold(fold(fold(fold(res, w), b), c), s)
+    return fold(fold(res, float4(n, 3, n, -n)), float2(uint(n), 7u))
+}
+
+[export, sideeffects, no_jit]
+def vectors_of_vectors(var r : BuiltVectors; b, c : byte16; s : short8; h : half8; x : float2;
+                       y : float3; z : float4; seed : int) : uint64 {
+    let w = byte32(b, c)
+    r.b = byte64(byte32(c, b), w)
+    r.s = short32(short16(s, s), short16(b))
+    r.f = vfloat16(vfloat8(z, z), vfloat8(float4(y, 1.0), float4(2.0, y)))
+    r.i = vint8(int4(1, int3(seed, 7, -9)), int4(int2(seed, 5), 3, seed))
+    r.u = vuint16(vuint8(uint4(z), uint4(seed)), vuint8(3u))
+    let n = float(seed)
+    var res = fold(fold(14695981039346656037ul, half16(h, h)), float4(x, x))
+    res = fold(res, float4(n, x, 3.0))
+    res = fold(fold(res, float4(x, 1.0, n)), int3(seed, int2(x)))
+    res = fold(res, uint4(uint2(x), uint2(7u, 8u)))
+    //! as many vectors in the pool at once as one expression holds
+    return fold(res, w + byte32(c, c) * (byte32(b, b) - byte32(c, b)))
+}
+
+[export, sideeffects, no_jit]
+def vectors_converted(var r : BuiltVectors; f : vfloat16; i : vint16; u : vuint16; z : float4;
+                      seed : int) : uint64 {
+    r.f = vfloat16(i)
+    r.u = vuint16(f)
+    r.i = vint8(f.lo)
+    let c = vfloat8(u.hi) * vfloat8(i.lo)
+    var res = fold(fold(fold(14695981039346656037ul, vfloat16(u)), vint16(f)), c)
+    res = fold(res, vuint8(f.hi))
+    res = fold(fold(fold(res, float4(uint4(z))), int4(z)), uint2(z.zw))
+    return fold(res, float3(uint3(z.xyz)) + float3(int3(z.yzw)) * float(seed))
+}
+
+[export, sideeffects, no_jit]
+def vectors_widened(var r : BuiltVectors; b : byte32; u : ubyte16; s : short16; w : ushort8;
+                    k : byte8; seed : int) : uint64 {
+    r.s = short32(b)
+    r.i = vint8(k)
+    r.u = vuint16(u)
+    r.d = short3(byte3(k[1], k[2], k[3]))
+    var res = fold(fold(fold(14695981039346656037ul, vint16(s)), vuint8(w)), int4(byte4(seed)))
+    res = fold(fold(fold(res, uint4(w.hi)), short8(k)), ushort4(u.lo.lo))
+    return fold(fold(res, int2(s.lo.lo.yx)), ushort16(u))
+}
+
+[export, sideeffects, no_jit]
+def vectors_narrowed(var r : BuiltVectors; i : vint16; u : vuint16; s : short32; w : ushort32;
+                     k : short16; z : int4) : uint64 {
+    r.q = ubyte16(u)
+    r.d = short3(z.xyz)
+    r.b = byte64(byte32(s), byte32_sat(s))
+    var res = fold(fold(fold(14695981039346656037ul, byte16(i)), short16(i)), ushort16(u))
+    res = fold(fold(fold(res, byte16_sat(i)), ubyte16_sat(u)), short16_sat(i))
+    res = fold(fold(fold(res, ushort16_sat(u)), ubyte32(w)), ubyte32_sat(w))
+    res = fold(fold(fold(res, byte8(i.lo)), ubyte8_sat(u.hi)), ushort8_sat(u.lo))
+    res = fold(fold(fold(res, byte8_sat(k.lo)), byte16(k)), short4_sat(z))
+    return fold(fold(fold(res, byte4(z)), byte4_sat(z)), ushort4_sat(uint4(z)))
+}
+
+[export, sideeffects, no_jit]
+def lanes_picked(var r : BuiltVectors; b : byte32; h : half4; f : vfloat16; u : ubyte2;
+                 z : short3; seed : int) : uint64 {
+    r.i = vint8(vint16(f).sba98, vint8(f.lo).wzyx)
+    r.b[3] = b.y
+    r.d = z.zyx
+    var res = fold(fold(14695981039346656037ul, b.wzyx), b.yxwz)
+    res = fold(fold(fold(res, r.q.s76543210), r.q.sfedcba9876543210), h.wzyx)
+    res = fold(fold(fold(res, f.sba98), f.lo.yxwz), u.yx)
+    res = fold(fold(fold(res, z.yx), r.s.xxxx), (b + b).yxwz)
+    return fold(fold(fold(res, (f * f).wzyx), vint8(seed).yx), h.xxxx)
+}
+
+[test(description = "a vector built from constants, from scalars and from vectors, converted, widened, narrowed and picked, kept in a variable, in a field behind a pointer or as an operand of a larger expression, has the interpreter's bits in code built for SSE alone, for AVX alone and for the host")]
+def test_vectors_built_in_registers(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let names = ["vectors_of_constants", "vectors_of_scalars", "vectors_of_vectors",
+        "vectors_converted", "vectors_widened", "vectors_narrowed", "lanes_picked"]
+    var want <- built_answers()
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        jit_these_for(t, names, features)
+        t |> success(has_jit_fastpath(@@vectors_of_constants), "the functions are native")
+        for (got, w, i in built_answers(), want, count()) {
+            t |> equal(got, w, "{names[i % 7]}, seed {i / 7}, {features}")
+        }
+        unsafe {
+            remove_jit(@@vectors_of_constants)
+            remove_jit(@@vectors_of_scalars)
+            remove_jit(@@vectors_of_vectors)
+            remove_jit(@@vectors_converted)
+            remove_jit(@@vectors_widened)
+            remove_jit(@@vectors_narrowed)
+            remove_jit(@@lanes_picked)
+        }
+    }
+}
+
+struct ThreeShorts {
+    d : short3
+}
+
+struct ThreeShortsHolder {
+    p : ThreeShorts?
+}
+
+[export, sideeffects, no_jit]
+def ints_returned(n : int) : vint8 => vint8(n, 1, n, 2, n, 3, n, 4)
+
+[export, sideeffects, no_jit]
+def floats_returned(f : float4) : vfloat16 =>
+    vfloat16(f.x, 1.0, f.y, 2.0, f.z, 3.0, f.w, 4.0, f.x, 5.0, f.y, 6.0, f.z, 7.0, f.w, 8.0)
+
+[export, sideeffects, no_jit]
+def vectors_of_sums(a, b : byte8; s, u : short8; x : float2; h : ThreeShortsHolder) : uint64 {
+    let res = fold(fold(14695981039346656037ul, vint8(a + b)), vint8(s + u))
+    return fold(fold(res, float4(float2(1.5, 2.5), x)), int3(h.p.d))
+}
+
+[test(description = "a wide vector of variables and constants returned by a function, a vector of eight small lanes computed and then widened, a vector whose first half is a constant and three small lanes read through a pointer inside a struct have the interpreter's bits, in code built for SSE alone, for AVX alone and for the host")]
+def test_vectors_of_computed_values(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let f = float4(1.5, -2.25, 8.0, 0.125)
+    var three = ThreeShorts(d = short3(-7, 300, -30000))
+    let h = ThreeShortsHolder(p = unsafe(addr(three)))
+    let a = vector_value(2, 0, byte8(), int8(0))
+    let b = vector_value(2, 9, byte8(), int8(0))
+    let s = vector_value(2, 1, short8(), int16(0))
+    let u = vector_value(2, 11, short8(), int16(0))
+    let basis = 14695981039346656037ul
+    let ints = fold(basis, ints_returned(-77))
+    let floats = fold(basis, floats_returned(f))
+    let sums = vectors_of_sums(a, b, s, u, f.xy, h)
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        jit_these_for(t, ["ints_returned", "floats_returned", "vectors_of_sums"], features)
+        t |> equal(fold(basis, ints_returned(-77)), ints, "{features}")
+        t |> equal(fold(basis, floats_returned(f)), floats, "{features}")
+        t |> equal(vectors_of_sums(a, b, s, u, f.xy, h), sums, "{features}")
+        unsafe {
+            remove_jit(@@ints_returned)
+            remove_jit(@@floats_returned)
+            remove_jit(@@vectors_of_sums)
+        }
+    }
+}
+
+//! what each of the functions above answers and leaves in the struct,
+//! for every seed of `lane_value`
+def private built_answers() : array<uint64> {
+    var res : array<uint64>
+    res |> reserve(SEEDS * 7)
+    for (seed in range(SEEDS)) {
+        let b = vector_value(seed, 0, byte32(), int8(0))
+        let c = vector_value(seed, 2, byte16(), int8(0))
+        let s = vector_value(seed, 3, short32(), int16(0))
+        let k = vector_value(seed, 4, short16(), int16(0))
+        let i = vector_value(seed, 5, vint16(), 0)
+        let u = vector_value(seed, 7, vuint16(), 0u)
+        let f = vector_value(seed, 9, vfloat16(), 0.0)
+        let h = vector_value(seed, 11, half8(), float16(0.0))
+        let x = lane_value(seed, 2, 0.0)
+        let y = lane_value(seed, 4, 0.0lf)
+        let g = lane_value(seed, 5, float16(0.0))
+        res |> push(built(seed) $(var r) => vectors_of_constants(r, seed))
+        res |> push(built(seed) $(var r) => vectors_of_scalars(r, seed, x, y, b[3], g))
+        res |> push(built(seed) $(var r) => vectors_of_vectors(r, c, byte16(k), k.lo, h, f.lo.xy,
+                                                              f.hi.xyz, f.lo.xyzw, seed))
+        res |> push(built(seed) $(var r) => vectors_converted(r, f, i, u, f.hi.xyzw, seed))
+        res |> push(built(seed) $(var r) => vectors_widened(r, b, ubyte16(c), k, ushort8(k.hi),
+                                                           c.hi, seed))
+        res |> push(built(seed) $(var r) => vectors_narrowed(r, i, u, s, ushort32(s), k, i.lo.xyzw))
+        res |> push(built(seed) $(var r) => lanes_picked(r, b, h.hi, f, ubyte2(b.xy), s.xyz, seed))
+    }
+    return <- res
+}
+
+//! what `body` answers, with the fields it leaves in a struct whose
+//! vectors `seed` filled
+def private built(seed : int; body : block<(var r : BuiltVectors) : uint64>) : uint64 {
+    var r = BuiltVectors(pad = 7u8, b = patterned(byte64(), seed),
+                         s = patterned(short32(), seed + 1))
+    let h = invoke(body, r)
+    let res = fold(fold(fold(fold(h, r.b), r.s), r.h), r.q)
+    return fold(fold(fold(fold(fold(res, r.f), r.i), r.u), r.d), r.pad)
+}
+
+//! every constructor and swizzle of a vector and every shift of one
+def private made_forms() : array<VectorForm> {
+    let forms <- builtin_forms()
+    var res <- swizzle_forms(forms)
+    for (form in forms) {
+        if (is_constructor(form) || is_shift(form)) {
+            res |> push_clone(form)
+        }
+    }
+    return <- res
+}
+
+//! the functions `names` of `program` compiled for `features` against
+//! its context, none of them left to the interpreter
+def private forms_compiled(t : T?; program : smart_ptr<Program>; var ctx : Context;
+                           names : array<string>; features : CpuFeatures;
+                           win64 : bool = host_is_win64()) : JitProgram {
+    var prog = JitProgram(features = features, win64 = win64)
+    jit_globals(prog, ctx)
+    for (name in names) {
+        t |> equal(jit_function(prog, function_named(program, name)), "", name)
+    }
+    return <- prog
+}
+
+//! what `answers` of the program of `count` forms writes for the
+//! seeds of `lane_value`, one after another, with the functions
+//! `names` native, built for `features`, and the others interpreted
+def private answers_of(t : T?; program : smart_ptr<Program>; count : int; names : array<string>;
+                       features : CpuFeatures) : array<uint64> {
+    var res : array<uint64>
+    res |> resize(SEEDS * count)
+    simulate(program) $(ok; ctx; errors) {
+        t |> success(ok, "the program of the forms is ready to run: {errors}")
+        var prog <- forms_compiled(t, program, *ctx, names, features)
+        jit_install(prog, *ctx)
+        for (seed in range(SEEDS)) {
+            unsafe {
+                invoke_in_context(ctx, "answers", seed, addr(res[seed * count]))
+            }
+        }
+    }
+    return <- res
+}
+
+[test(description = "every constructor of a vector, every shift of one and a few swizzles of every vector type give the interpreter's bits, by a call and in place, for small numbers, NaNs of half floats and, but where a constructor cuts floats one by one, numbers no lane of the result holds, in code built for SSE alone, for AVX with and without AVX2, and for the host")]
+def test_every_form_as_the_interpreter(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let forms <- made_forms()
+    let count = length(forms)
+    let names <- [for (i in range(2 * count)); i < count ? "f_{i}" : "h_{i - count}"]
+    let base = CpuFeatures.sse4_2
+    with_program(t, forms_program(forms, true)) $(program) {
+        let want <- answers_of(t, program, count, array<string>(), base)
+        for (features in fixed_array(base, base | CpuFeatures.avx,
+                                     base | CpuFeatures.avx | CpuFeatures.f16c,
+                                     base | CpuFeatures.avx | CpuFeatures.avx2, host_features())) {
+            continue if ((features & host_features()) != features)
+            for (g, w, i in answers_of(t, program, count, names, features), want, count()) {
+                t |> equal(g, w, "{forms[i % count].name}, seed {i / count}, {features}")
+            }
+        }
+    }
+}
+
+[export, sideeffects, no_jit]
+def cut_of_floats(xs : array<float>; ds : array<double>; first : int) : uint64 {
+    let a = xs[first]
+    let b = xs[first + 1]
+    let c = xs[first + 2]
+    let d = xs[first + 3]
+    let h = fold(fold(fold(1ul, uint2(a, b)), uint3(b, c, d)), uint4(a, b, c, d))
+    let p = ds[first]
+    let q = ds[first + 1]
+    let r = ds[first + 2]
+    let k = fold(fold(h, uint4(d, 5e9, c, -3e9)), uint4(p, q, r, ds[first + 3]))
+    let narrow = fold(fold(k, byte4(a, b, c, d)), ubyte3(b, 300.0, d))
+    return fold(fold(narrow, short4(d, c, -40000.0, a)), ushort4(p, 70000.0lf, q, r))
+}
+
+//! the whole number of `x`, 0 for one that 64 bits do not hold
+def private whole(x : float) : int64 => abs(x) < 9e18 ? int64(x) : 0l
+
+//! the whole number `n` as an int, INT_MIN for one that no int holds
+def private whole_int(n : int64) : int => n == int64(int(n)) ? int(n) : INT_MIN
+
+//! what `cut_of_floats` answers by the rule: a lane has the low bits
+//! of the whole number, one narrower than 32 bits those of an int
+def private cut_by_rule(xs : array<float>; first : int) : uint64 {
+    let a = whole(xs[first])
+    let b = whole(xs[first + 1])
+    let c = whole(xs[first + 2])
+    let d = whole(xs[first + 3])
+    let four = uint4(uint(a), uint(b), uint(c), uint(d))
+    let h = fold(fold(fold(1ul, uint2(uint(a), uint(b))), uint3(uint(b), uint(c), uint(d))), four)
+    let k = fold(fold(h, uint4(uint(d), uint(5000000000l), uint(c), uint(-3000000000l))), four)
+    let i = whole_int(a)
+    let j = whole_int(b)
+    let m = whole_int(c)
+    let n = whole_int(d)
+    let bytes = byte4(int8(i), int8(j), int8(m), int8(n))
+    let ubytes = ubyte3(uint8(j), 44u8, uint8(n))
+    let shorts = short4(int16(n), int16(m), int16(25536), int16(i))
+    let ushorts = ushort4(uint16(i), uint16(4464), uint16(j), uint16(m))
+    return fold(fold(fold(fold(k, bytes), ubytes), shorts), ushorts)
+}
+
+[test(description = "a vector made of floats or of doubles, variables and constants among them, has in a uint lane the low bits of the whole number, 0 for one past 64 bits, an infinity and a NaN, and in a lane of 8 or 16 bits the low bits of the number as an int, INT_MIN for one no int holds, in code built for SSE alone and for the host")]
+def test_uints_of_any_float(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let nan = unsafe(reinterpret<float>(0x7fc00000))
+    let infinity = unsafe(reinterpret<float>(0x7f800000))
+    let xs <- [-3e9, 5e9, nan, 1e20, -1.0, 3e9, 4294967040.0, 300.0, -2147483648.0, infinity, 0.75,
+        -7.5, 70000.0, 2147483648.0]
+    let ds <- [for (x in xs); double(x)]
+    for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+        jit_these_for(t, ["cut_of_floats"], features)
+        for (i in range(length(xs) - 3)) {
+            t |> equal(cut_of_floats(xs, ds, i), cut_by_rule(xs, i), "from number {i}, {features}")
+        }
+        unsafe(remove_jit(@@cut_of_floats))
+    }
+}
+
+//! true when the byte at `at` of `code` is the opcode of an
+//! instruction on 32-byte registers that AVX and F16C do not have:
+//! the integer ones and `vpermq`. The subtractions, which nothing
+//! here is made with, are left out: their opcodes are what a prefix
+//! of two bytes ends with
+def private needs_avx2(code : array<uint8>; at : int) : bool {
+    let op = uint(code[at])
+    if (vex_map0f_at(code, at, 7u, 5u)) {
+        return (op >= 0x60u && op <= 0x6du) || (op >= 0x70u && op <= 0x76u) || (
+            op >= 0xd1u && op != 0xd6u && op != 0xe6u && op != 0xe7u && (op & 0xfcu) != 0xf8u)
+    }
+    return false if (at < 3 || code[at - 3] != 0xc4u8 || (uint(code[at - 1]) & 7u) != 5u)
+    let map = uint(code[at - 2]) & 0x1fu
+    return map == 2u ? op <= 0x0bu || (op >= 0x1cu && op <= 0x47u) : map == 3u && op <= 2u
+}
+
+[test(description = "code built for AVX and F16C without AVX2 makes no constructor of a vector and no shift of one with an instruction of AVX2 on 32-byte registers, and code built with it does")]
+def test_avx_alone_gets_no_avx2(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let forms <- [for (form in builtin_forms()); clone_to_move(form);
+                  where is_constructor(form) || is_shift(form)]
+    let alone = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.f16c
+    var with_avx2 = 0
+    with_program(t, forms_program(forms, false)) $(program) {
+        simulate(program) $(ok; ctx; errors) {
+            t |> success(ok, "{errors}")
+            for (form, i in forms, count()) {
+                for (features in fixed_array(alone, alone | CpuFeatures.avx2)) {
+                    let prog <- forms_compiled(t, program, *ctx, ["f_{i}"], features, false)
+                    var places = 0
+                    for (at in range(2, length(prog.a.code))) {
+                        places += needs_avx2(prog.a.code, at) ? 1 : 0
+                    }
+                    if (features == alone) {
+                        t |> equal(places, 0, form.name)
+                    } else {
+                        with_avx2 += places
+                    }
+                }
+            }
+        }
+    }
+    t |> success(with_avx2 > 0, "code built for AVX2 uses it")
+}
+
+[test(description = "a vector made a lane at a time is counted in JitProgram.by_lanes: a swizzle that gathers from more than one 16 bytes, of small lanes and of 32-bit ones, and in code built for SSE alone a shift by a vector, wide and not, and a vector of half floats made of floats")]
+def test_forms_made_by_lanes_are_counted(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let by_lanes <- { "short16.sfedcba9876543210", "vint16.s0077", "int4 << int4", "vint8 << vint8",
+        "half4(float, float, float, float)" }
+    let forms <- [for (form in made_forms()); clone_to_move(form);
+                  where key_exists(by_lanes, form.name)]
+    t |> equal(length(forms), length(by_lanes))
+    with_program(t, forms_program(forms, false)) $(program) {
+        simulate(program) $(ok; ctx; errors) {
+            t |> success(ok, "{errors}")
+            for (form, i in forms, count()) {
+                let prog <- forms_compiled(t, program, *ctx, ["f_{i}"], CpuFeatures.sse4_2)
+                t |> equal(prog.by_lanes, 1, form.name)
+            }
+        }
+    }
+}
+
+[test(description = "code built for AVX2 makes no constructor of a vector, no shift of one and none of a few swizzles of every vector type whose lanes sit in one 16 bytes of the source a lane at a time")]
+def test_no_form_is_made_by_lanes(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let forms <- made_forms()
+    let features = CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2 | CpuFeatures.f16c
+    with_program(t, forms_program(forms, false)) $(program) {
+        simulate(program) $(ok; ctx; errors) {
+            t |> success(ok, "{errors}")
+            for (form, i in forms, count()) {
+                for (win64 in fixed_array(false, true)) {
+                    let prog <- forms_compiled(t, program, *ctx, ["f_{i}"], features, win64)
+                    let kept = prog.by_lanes == 0 || form.scattered
+                    t |> success(kept, "{form.name} is made by lanes")
+                }
             }
         }
     }

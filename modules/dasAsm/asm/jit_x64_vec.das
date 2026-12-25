@@ -9,6 +9,7 @@ require asm/jit_x64_frame public
 require asm/jit_x64_ops
 require daslib/ast_boost
 require daslib/rtti
+require math
 
 //! the operators and the constants of vectors: lanes of 32 bits in an
 //! xmm register, wide vectors in memory, vectors of small lanes
@@ -49,10 +50,70 @@ class JitVec : JitFrame {
         return true
     }
 
+    //! lanes of `lane` bytes picked out of the xmm register `x`, those
+    //! `expr` names from lane `first` on, into the bottom of xmm0: one
+    //! instruction of 32-bit lanes, or of 16-bit ones within the low four
+    //! and to no more than four, else a pick of bytes
+    def pick_lanes(expr : ExprSwizzle const?; x : Reg; lane, first : int) {
+        let count = length(expr.fields)
+        var order = 0
+        var low = count <= 4
+        for (i in range(4)) {
+            order |= (int(expr.fields[min(i, count - 1)]) - first) << (2 * i)
+        }
+        for (field in expr.fields) {
+            low &&= int(field) - first < 4
+        }
+        if (lane == 4) {
+            prog.a |> pshufd(Reg.xmm0, x, order)
+        } elif (lane == 2 && low) {
+            prog.a |> pshuflw(Reg.xmm0, x, order)
+        } else {
+            var picks = fixed_array(0x80808080u, 0x80808080u, 0x80808080u, 0x80808080u)
+            for (i in range(count * lane)) {
+                let from = (int(expr.fields[i / lane]) - first) * lane + i % lane
+                picks[i / 4] ^= uint(from ^ 0x80) << uint(8 * (i % 4))
+            }
+            load(Reg.xmm1, blob(picks[0], picks[1], picks[2], picks[3], 4))
+            lane_op38(Sse38.pshufb, Reg.xmm0, x, Reg.xmm1)
+        }
+    }
+
+    //! lanes picked out of the 16 bytes of a vector they are all in, to a
+    //! result of 16 bytes or fewer, in registers. False, with nothing
+    //! taken, for lanes that follow one another, which a place answers
+    //! without a move, and for any other pick
+    def picked_swizzle(expr : ExprSwizzle const?) : bool {
+        let t = expr.value._type
+        let lane = lane_bytes(t)
+        let part = int(expr.fields[0]) * lane / 16
+        return false if (lanes_in_a_row(expr) || isWideValue(expr._type))
+        for (field in expr.fields) {
+            return false if (int(field) * lane / 16 != part)
+        }
+        var o = Lanes(l = take_loc(expr.value))
+        if (is_small3(t)) {
+            o.l = small3_vector(o.l, t.sizeOf)
+        } elif (is_place(o.l)) {
+            let bytes = min(t.sizeOf, 16)
+            o.l = shifted(direct(o.l), 16 * part)
+            o.l.bits = 8 * bytes
+            o.l.fp = bytes >= 4
+            o.l.lanes = bytes == 16 ? 4 : 0
+        }
+        let x = bytes_at(o, is_ymm_value(o.l) ? 16 * part : 0, Reg.xmm0)
+        pick_lanes(expr, x, lane, part * 16 / lane)
+        release(o.l)
+        lanes_out(expr, Reg.xmm0)
+        return true
+    }
+
     //! lanes of a vector of small lanes: the ones that follow one another
-    //! are the same memory read as fewer lanes, any other pick is copied
-    //! lane by lane into a slot, or into memory for a wide result
+    //! are the same memory read as fewer lanes, any other pick is made in
+    //! registers, or copied lane by lane into a slot, or into memory for
+    //! a wide result
     def small_swizzle(expr : ExprSwizzle const?) {
+        return if (picked_swizzle(expr))
         let lane = lane_bytes(expr.value._type)
         let count = length(expr.fields)
         let first = int(expr.fields[0])
@@ -61,6 +122,7 @@ class JitVec : JitFrame {
             set_loc(expr, typed(shifted(l, lane * first), expr._type))
             return
         }
+        prog.by_lanes ++
         if (expr._type.isWideVectorType) {
             let home = wide_home(expr)
             address(Reg.rcx, l)
@@ -231,9 +293,12 @@ class JitVec : JitFrame {
     //! shifted on its own by its count masked to 31, as the runtime's
     //! function does and as a shift by cl masks it - a logical shift
     //! left, and to the right an arithmetic or a logical one by the
-    //! lanes' sign. The vector is copied to a slot of its own and
-    //! shifted there a lane at a time
+    //! lanes' sign: in one instruction of AVX2, and where the code is not
+    //! built for that in a slot of its own a lane at a time
     def shift_lanes(expr : ExprOp2 const?; row : Op2; t : TypeDeclPtr) {
+        return if (prog.features.avx2
+                   && lanes_shift_each(expr, lane_do(string(expr.op), row), lane_kind(t)))
+        prog.by_lanes ++
         let counts = in_memory(take_ref(expr.right))
         let l = take(expr.left)
         load(Reg.xmm0, l)
@@ -459,10 +524,11 @@ class JitVec : JitFrame {
 
     //! lanes picked out of a vector when either side of the pick is wide.
     //! Lanes that follow one another in a vector that has a place are
-    //! that place, read as fewer lanes; any other pick is gathered a lane
-    //! at a time, into a register for four lanes or fewer and into memory
-    //! for a wide result
+    //! that place, read as fewer lanes; any other pick is made in
+    //! registers, or gathered a lane at a time, into a register for four
+    //! lanes or fewer and into memory for a wide result
     def wide_swizzle(expr : ExprSwizzle const?) {
+        return if (picked_swizzle(expr))
         var src = parked(take_ref(expr.value))
         if (!is_place(src)) {
             fail("swizzle of an unsupported shape", expr.at)
@@ -481,6 +547,7 @@ class JitVec : JitFrame {
             set_loc(expr, src)
             return
         }
+        prog.by_lanes ++
         var home = Loc()
         var gathered = -1
         if (small) {
@@ -1092,6 +1159,7 @@ class JitVec : JitFrame {
             fail("operator {expr.op} on a wide vector with no place in memory", expr.at)
             return
         }
+        prog.by_lanes ++
         let op = what == LaneDo.shl ? Shift.shl : (k.signed ? Shift.sar : Shift.shr)
         lanes_in_home(expr, l, r, Reg.rdx) {
             for (i in range(t.sizeOf / 4)) {

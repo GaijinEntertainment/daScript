@@ -47,19 +47,10 @@ def private dot_quads(var f : JitFrame; a, b : Lanes; c : int; t : Reg; zero_a :
     s |> sse38(Sse38.phaddd, t, Reg.xmm0)
 }
 
-//! the low or the `high` 16 bytes of step `c` of the operand `o`,
-//! each byte widened by `op` to a 16-bit lane of the ymm register
-//! `d`: from memory, or from the ymm register the operand is in,
-//! whose high half goes through the low half of `d` itself
-def private widened_half(var f : JitFrame; op : Sse38; d : Reg; o : Lanes; c : int; high : bool) {
-    if (o.placed) {
-        f.prog.a |> sse38(op, d, shifted(o.at, 32 * c + (high ? 16 : 0)))
-    } elif (high) {
-        f.prog.a |> vextractf128(vec_of(d, 128), o.l.reg, 1)
-        f.prog.a |> sse38(op, d, vec_of(d, 128))
-    } else {
-        f.prog.a |> sse38(op, d, vec_of(o.l.reg, 128))
-    }
+//! the 16 bytes from `by` on of the operand `o`, each widened by `op`
+//! to a 16-bit lane of the ymm register `d`
+def private widened_half(var f : JitFrame; op : Sse38; d : Reg; o : Lanes; by : int) {
+    f->widened_bytes(op, d, o, by, 16, vec_of(d, 128))
 }
 
 //! the eight sums of four products of 32 8-bit lanes of `a` and `b`,
@@ -71,11 +62,11 @@ def private widened_half(var f : JitFrame; op : Sse38; d : Reg; o : Lanes; c : i
 def private dot_quads_wide(var f : JitFrame; a, b : Lanes; c : int; t : Reg; zero_a : bool) {
     assume s = f.prog.a
     let widen_a = zero_a ? Sse38.pmovzxbw : Sse38.pmovsxbw
-    widened_half(f, widen_a, t, a, c, false)
-    widened_half(f, Sse38.pmovsxbw, f.x1, b, c, false)
+    widened_half(f, widen_a, t, a, 32 * c)
+    widened_half(f, Sse38.pmovsxbw, f.x1, b, 32 * c)
     s |> sse(Sse.pmaddwd, t, f.x1)
-    widened_half(f, widen_a, f.x0, a, c, true)
-    widened_half(f, Sse38.pmovsxbw, f.x1, b, c, true)
+    widened_half(f, widen_a, f.x0, a, 32 * c + 16)
+    widened_half(f, Sse38.pmovsxbw, f.x1, b, 32 * c + 16)
     s |> sse(Sse.pmaddwd, f.x0, f.x1)
     s |> sse38(Sse38.phaddd, t, f.x0)
     s |> vpermq(t, t, 216)
