@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """The job matrices of build.yml, nightly.yml and extended_checks.yml, one place, as JSON.
 
-    ci_matrix.py build|build_nightly|extended|extended_hosted|extended_nightly|extended_seed
+    ci_matrix.py build|build_nightly|extended|extended_nightly|extended_seed [<label>=<free> ...]
                                                           -> {"include": [cell, ...]}
 
 A per-PR job fits a 35-minute wall or its cells run on the nightly cron (and on a manual
 dispatch) instead. The workflow's pre_job step evaluates this script and the fan-out job reads
 `fromJSON(needs.pre_job.outputs.<matrix>)`, so the cells are data here rather than an include
 list the runner merges by its own rules. `ci/test_ci_matrix.py` pins every set.
+
+`<label>=<free>` is what `ci/box_free.py` prints, the free runners of the self-hosted box: a cell
+keeps its `self_hosted_label` when that many are left for its claim, and runs on its hosted `runner`
+otherwise. A label nobody counted has none free.
 """
 import json
+import os
 import sys
 
 CLANG = "-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++"
@@ -27,10 +32,19 @@ SLOW_SWEEP_BUDGETS = " -DDAS_TEST_TIMEOUT=3600 -DDAS_TEST_TIMEOUT_ISOLATED=7200 
 HOST_VEC_SEPARATOR = """ '-DDAS_PRINT_VEC_SEPARATOR=", "'"""
 
 
+# the per-PR jobs of one push look at the box at the same moment, so each has a number of its own:
+# job n takes a runner when n are free, and no two of them take the same one. A nightly that a pull
+# request armed leaves them that many runners
+PR_CLAIMS = {"dasci": ("extended_checks", "build", "build_linux_gcc"), "dasci-win": ("build",)}
+
 SANITIZERS = ("asan", "tsan", "ubsan")
 # one nightly sanitizer job per step: the per-PR sweeps, the full AOT suite, the backend sweeps -
 # in one job they ran 2.5 to 4 hours back to back, and the tsan backend sweep never fit its cap
 SANITIZER_PHASES = ("tests", "slow", "backend")
+
+
+def claim(label, job):
+    return PR_CLAIMS[label].index(job) + 1
 
 
 def _cells(target, architecture, presets, **props):
@@ -56,7 +70,7 @@ def build_cells(nightly):
     if not nightly:
         for cell in cells:
             if cell["cmake_preset"] == "Release":
-                cell.update(self_hosted_label="dasci", self_hosted_pr_only="ON")
+                cell.update(self_hosted_label="dasci", self_hosted_pr_only="ON", self_hosted_claim=claim("dasci", "build"))
     cells += _cells("linux_arm", 64, ["Debug", "Release"], release_target="linux", release_arch="arm64",
                     runner="ubuntu-24.04-arm", archive_ext="tar.gz", cmake_extra=LINUX_ARM_EXTRA, **cmake)
     cells += _cells("darwin15", "arm64", ["Debug", "Release"], release_target="darwin15", release_arch="arm64",
@@ -74,7 +88,10 @@ def build_cells(nightly):
     cells += _cells("windows", 64, ["Release"], release_target="windows", release_arch="x86_64",
                     runner="windows-latest", architecture_string="x64", archive_ext="zip",
                     llvm_disabled="ON", jit_disabled="ON", cmake_extra=WINDOWS_EXTRA,
-                    self_hosted_label="dasci-win", **cmake)
+                    self_hosted_label="dasci-win", self_hosted_claim=1, **cmake)
+    if not nightly:
+        # a master push compiles hosted and saves the slot this cell restores when the box is busy
+        cells[-1].update(self_hosted_pr_only="ON", self_hosted_claim=claim("dasci-win", "build"))
     if nightly:
         cells += _cells("windows", 64, ["Debug"], release_target="windows", release_arch="x86_64",
                         runner="windows-latest", architecture_string="x64", archive_ext="zip",
@@ -98,7 +115,7 @@ def build_cells(nightly):
 
 def extended_cells(nightly, hosted=False):
     """extended_checks.yml: per PR one linux job on the self-hosted runner (role pr), or, where the
-    run may not use that runner (`hosted`), two jobs split by role (core: the tree's own gates and
+    run gets no such runner (`hosted`), two jobs split by role (core: the tree's own gates and
     utils; modules: the module and service suites), because one job on a hosted runner takes far
     longer than the 35-minute wall; the nightly runs every step on linux in one
     job (role all) and on windows in two (all_core, all_modules): the windows build step alone
@@ -108,14 +125,14 @@ def extended_cells(nightly, hosted=False):
     linux = dict(target="linux", architecture=64, runner="ubuntu-latest", **cmake)
     if nightly:
         return [
-            dict(role="all", self_hosted_label="dasci", **linux),
+            dict(role="all", self_hosted_label="dasci", self_hosted_claim=1, **linux),
         ] + [
             dict(target="windows", architecture=64, role=role, runner="windows-latest", architecture_string="x64", **cmake)
             for role in ("all_core", "all_modules")
         ]
     if hosted:
         return [dict(role=role, **linux) for role in ("core", "modules")]
-    return [dict(role="pr", self_hosted_label="dasci", **linux)]
+    return [dict(role="pr", self_hosted_label="dasci", self_hosted_claim=claim("dasci", "extended_checks"), **linux)]
 
 
 def extended_seed_cells():
@@ -125,19 +142,33 @@ def extended_seed_cells():
                  cmake_generator="Ninja")]
 
 
+def on_free_runners(cells, free):
+    """The cells with a `self_hosted_label` left only where the box has a runner for the claim."""
+    return [{k: v for k, v in c.items() if k != "self_hosted_label" or free.get(v, 0) >= c["self_hosted_claim"]}
+            for c in cells]
+
+
+def lane_cells(lane, free, pull_request):
+    nightly = lane.endswith("_nightly")
+    if nightly and pull_request:
+        free = {label: count - len(PR_CLAIMS[label]) for label, count in free.items()}
+    if lane in ("build", "build_nightly"):
+        return on_free_runners(build_cells(nightly), free)
+    if lane == "extended_seed":
+        return extended_seed_cells()
+    cells = on_free_runners(extended_cells(nightly), free)
+    if nightly or "self_hosted_label" in cells[0]:
+        return cells
+    return extended_cells(False, hosted=True)
+
+
 def main(argv):
-    lanes = {
-        "build": lambda: build_cells(False),
-        "build_nightly": lambda: build_cells(True),
-        "extended": lambda: extended_cells(False),
-        "extended_hosted": lambda: extended_cells(False, hosted=True),
-        "extended_nightly": lambda: extended_cells(True),
-        "extended_seed": extended_seed_cells,
-    }
-    if len(argv) != 2 or argv[1] not in lanes:
+    if len(argv) < 2 or argv[1] not in ("build", "build_nightly", "extended", "extended_nightly", "extended_seed"):
         sys.stderr.write(__doc__)
         return 2
-    print(json.dumps({"include": lanes[argv[1]]()}, separators=(",", ":")))
+    free = {label: int(count) for label, count in (a.split("=") for a in argv[2:])}
+    cells = lane_cells(argv[1], free, os.environ.get("GITHUB_EVENT_NAME") == "pull_request")
+    print(json.dumps({"include": cells}, separators=(",", ":")))
     return 0
 
 
