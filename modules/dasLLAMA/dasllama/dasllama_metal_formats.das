@@ -71,7 +71,7 @@ def missing_words(m : MulHas) : array<string> {
         out |> push("no kernel unpacks its weights to halves for a long prefill: the plain tiles multiply it")
     }
     if (m.matrix8) {
-        out |> push("no matrix-unit kernel for three to eight streams: walks of the weights and eight-row tiles multiply it")
+        out |> push("no matrix-unit kernel for a step of three to eight rows: walks of the weights and eight-row tiles multiply it")
     }
     return <- out
 }

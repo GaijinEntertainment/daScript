@@ -398,6 +398,9 @@ def test_llama_refusals(t : T?) {
     }
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "cpu")), "cpu") >= 0, "a home")
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", mode = "hybrid")), "hybrid") >= 0, "a mode")
-    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", drafter = "d.gguf")), "drafter") >= 0, "a drafter")
+    for (how in [LlmSettings(home = "metal", drafter = "d.gguf"), LlmSettings(home = "metal", must_draft = true)]) {
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), how), "drafts nothing") >= 0, "a drafter '{how.drafter}', must draft {how.must_draft}")
+    }
+    t |> equal(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", drafts = 2l)), "drafts nothing"), -1, "two at the most is no more than there is")
     t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = "metal")), "no_such.gguf") >= 0, "a file")
 }

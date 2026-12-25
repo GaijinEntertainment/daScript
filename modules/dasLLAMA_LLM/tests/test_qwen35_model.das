@@ -631,7 +631,7 @@ def test_qwen35_refusals(t : T?) {
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "abacus")), "abacus") >= 0, "a home")
     for (home in homes) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
-        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), "drafter") >= 0, "{home}: a drafter")
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "metal" ? "d.gguf" : "metal alone") >= 0, "{home}: a drafter")
         t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = home)), "no_such.gguf") >= 0, "{home}: a file")
     }
 }

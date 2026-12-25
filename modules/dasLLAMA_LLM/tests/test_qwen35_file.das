@@ -79,14 +79,23 @@ def private place(var all : array<MadeTensor>) : int64 {
 //! the file these tensors make, `cut` bytes short, opened
 def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l; rope : int64 = 8l; key : string = ""; said : int64 = 0l;
                    scaling : string = "none") : Qwen35File {
+    write_made(t, path, all, cut, drafts, rope, key, said, scaling)
+    return <- open_qwen35(path, false)
+}
+
+def private write_made(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l; rope : int64 = 8l; key : string = ""; said : int64 = 0l;
+                       scaling : string = "none") {
     var inscope b : array<uint8>
-    gguf_header(b, uint64(long_length(all)), 16ul)
+    let headed = drafts > 0l || key == "nextn_predict_layers"       // a file with no head does not name the key
+    gguf_header(b, uint64(long_length(all)), headed ? 16ul : 15ul)
     gguf_kv_str(b, "general.architecture", "qwen35")
     gguf_kv_str(b, "qwen35.rope.scaling.type", scaling)
     for (name, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
             "context_length", "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size",
             "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, rope, TAPS, MADE_STATE, HEADS, HEADS, HEADS * MADE_STATE, drafts]) {
-        gguf_kv_u32(b, "qwen35.{name}", uint64(name == key ? said : v))
+        if (headed || name != "nextn_predict_layers") {
+            gguf_kv_u32(b, "qwen35.{name}", uint64(name == key ? said : v))
+        }
     }
     var end = 0l
     for (x in all) {
@@ -107,7 +116,6 @@ def private opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 =
     fopen(path, "wb") $(f) {
         t |> equal(long_fwrite(f, b), long_length(b), "wrote the file")
     }
-    return <- open_qwen35(path, false)
 }
 
 def private in_a_folder(t : T?; body : block<(path : string) : void>) {
@@ -143,6 +151,111 @@ def test_qwen35_file_reads(t : T?) {
         var inscope plain <- opened(t, path, more)
         t |> success(find(plain.why, "does not run: blk.2.nextn") >= 0, "the same tensor in a file that says nothing of drafting")
     }
+}
+
+//! a drafting head behind two layers: a layer like the file's `like`, and what joins a token to the row before it
+def private made_head(like : string = "blk.1.") : array<MadeTensor> {
+    var head <- [for (x in made_tensors()); clone_to_move(x); where x.name |> starts_with(like)]
+    for (x in head) {
+        x.name = "blk.2.{x.name |> slice(6)}"
+    }
+    head |> reserve(length(head) + 4)
+    for (name in ["enorm", "hnorm", "shared_head_norm"]) {
+        head |> emplace(MadeTensor(name = "blk.2.nextn.{name}.weight", dims <- [DIM], kind = GGML_TYPE_F32))
+    }
+    head |> emplace(MadeTensor(name = "blk.2.nextn.eh_proj.weight", dims <- [2l * DIM, DIM], kind = GGML_TYPE_Q8_0))
+    place(head)
+    return <- head
+}
+
+[test(description = "a drafting head reads the same from the model's own file and from one beside it, and is refused where a part of it is missing, where its layer is a deltanet and where the file beside has none")]
+def test_qwen35_file_heads(t : T?) {
+    in_a_folder(t) $(path) {
+        let beside = path_join(dir_name(path), "mtp-made_qwen35.gguf")
+        var inscope head <- made_head()
+        var inscope whole <- made_tensors()
+        whole |> push_clone_from(head)
+        place(whole)
+        var inscope trunk <- made_tensors()
+        for (own in [true, false]) {
+            write_made(t, path, own ? whole : trunk, 0l, own ? 1l : 0l)
+            write_made(t, beside, head, 0l, 1l)
+            var inscope f <- open_qwen35(path, false, true, own ? "" : beside)
+            t |> equal(f.why, "")
+            t |> equal([f.shape.layers, long_length(f.layers)], [2l, 2l], "the head is none of the layers")
+            t |> success(f.shape.drafts && !f.drafter.layer.deltanet)
+            t |> equal(f.drafter.layer.nth, 1l, "its keys lie behind the one attention's")
+            t |> equal([f.weights.planes[f.drafter.join].values, f.weights.planes[f.drafter.out_norm].values], [2l * DIM * DIM, DIM])
+            t |> equal(f.weights.planes[f.drafter.join].shard, own ? 0 : 1)
+            unmap(f.weights)
+        }
+        head |> emplace(MadeTensor(name = "output.weight", dims <- [DIM, DIM], kind = GGML_TYPE_Q8_0))
+        place(head)
+        write_made(t, beside, head, 0l, 1l)
+        write_made(t, path, trunk, 0l, 0l, 8l, "nextn_predict_layers", 0l)
+        var inscope counted <- open_qwen35(path, false, true, beside)
+        t |> equal(counted.why, "", "a file that counts no heads of its own")
+        t |> success(counted.shape.drafts)
+        unmap(counted.weights)
+        var inscope tied <- open_after(t, path, trunk, 0l, beside)
+        t |> equal(tied.why, "")
+        t |> equal(tied.head, tied.embed, "the table in the head's file is not this model's")
+        unmap(tied.weights)
+        var inscope twice <- open_after(t, path, whole, 1l, beside)
+        t |> equal(twice.why, "the file has a drafting head of its own")
+        unmap(twice.weights)
+        write_made(t, beside, trunk)
+        var inscope none <- open_after(t, path, trunk, 0l, beside)
+        t |> equal(none.why, "mtp-made_qwen35.gguf has no drafting head")
+        unmap(none.weights)
+        var inscope gone <- open_after(t, path, trunk, 0l, path_join(dir_name(path), "nowhere.gguf"))
+        t |> success(find(gone.why, "nowhere.gguf") >= 0, "'{gone.why}'")
+        unmap(gone.weights)
+        whole |> pop()
+        var inscope part <- open_after(t, path, whole, 1l, "")
+        t |> equal(part.why, "the file has no blk.2.nextn.eh_proj.weight")
+        unmap(part.weights)
+        var inscope recurrent <- made_tensors()
+        recurrent |> push_clone_from(made_head("blk.0."))
+        place(recurrent)
+        var inscope wrong <- open_after(t, path, recurrent, 1l, "")
+        t |> equal(wrong.why, "the drafting head's layer is a deltanet")
+        unmap(wrong.weights)
+    }
+}
+
+def private write_bytes(t : T?; path : string; b : array<uint8>) {
+    fopen(path, "wb") $(f) {
+        t |> equal(long_fwrite(f, b), long_length(b), "wrote {base_name(path)}")
+    }
+}
+
+[test(description = "a file whose keys end mid-way or hold another type is refused by name, the model's own and a drafting head's beside it alike")]
+def test_qwen35_file_does_not_read(t : T?) {
+    in_a_folder(t) $(path) {
+        let beside = path_join(dir_name(path), "mtp-made_qwen35.gguf")
+        var inscope trunk <- made_tensors()
+        var inscope odd : array<uint8>
+        gguf_header(odd, 0ul, 2ul)
+        gguf_kv_str(odd, "general.architecture", "qwen35")
+        gguf_kv_str(odd, "qwen35.nextn_predict_layers", "one")
+        gguf_pad_data(odd)
+        for (keep, want in [long_length(odd), 70l], ["is not an integer", "damaged: "]) {
+            odd |> resize(keep)
+            write_bytes(t, beside, odd)
+            var inscope f <- open_after(t, path, trunk, 0l, beside)
+            t |> success(f.why |> starts_with("made_qwen35.gguf with mtp-made_qwen35.gguf cannot be read, ") && find(f.why, want) >= 0, "'{f.why}'")
+            unmap(f.weights)
+            var inscope own <- open_qwen35(beside, false)
+            t |> success(!empty(own.why), "nor served as a model")
+            unmap(own.weights)
+        }
+    }
+}
+
+def private open_after(t : T?; path : string; all : array<MadeTensor>; drafts : int64; beside : string) : Qwen35File {
+    write_made(t, path, all, 0l, drafts)
+    return <- open_qwen35(path, false, true, beside)
 }
 
 [test(description = "a Qwen3.5 file this family cannot run is refused by the name of the tensor or the key: cut short, gates apart, a number of the layers' own not in F32, a tensor missing, a rope, a scaling, sizes or layers that do not fit")]

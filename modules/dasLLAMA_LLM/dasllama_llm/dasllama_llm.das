@@ -176,7 +176,9 @@ struct LlmSettings {
     checkpoints : int64 = -1l       //! a stream's; -1 = the plan's pick
     extra_tokens : int64            //! room for conversations that lost their slot; 0 = none
     extra_checkpoints : int64 = -1l //! the states there; -1 = the plan's pick
-    drafter : string            //! a drafter file ("" = none)
+    drafter : string            //! a drafter file ("" = the one the model's file has, or that is published beside it)
+    drafts : int64 = -1l        //! the most tokens drafted ahead of a step for a lone stream; 0 = none; -1 = the family's pick
+    must_draft : bool           //! a model with nothing to draft with is refused, not served plain
 }
 
 //! A family, before any weights are loaded. One instance a family, registered at init.
