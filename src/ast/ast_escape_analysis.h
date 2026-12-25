@@ -37,8 +37,7 @@ namespace das {
     bool escapeAnalysis ( Program * program, TextWriter & logs );
 
     // RUN - consume the analysis result and mutate the AST: emit scope-exit frees + stack relocation, and
-    // (when force_partial_escape_free is set) the flow-sensitive partial frees. Returns true if anything
-    // changed (the caller must re-infer).
-    bool scopeFreeOptimization ( Program * program, const struct ProgramCfg * pcfg, TextWriter & logs );
+    // (when force_partial_escape_free is set) the flow-sensitive partial frees. The inserted calls are typed.
+    void scopeFreeOptimization ( Program * program, const struct ProgramCfg * pcfg, TextWriter & logs );
 
 }

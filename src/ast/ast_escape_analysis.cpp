@@ -5,6 +5,7 @@
 #include "daScript/ast/ast_generate.h"
 #include "daScript/ast/ast_cfg.h"
 #include "ast_escape_analysis.h"
+#include "ast_generate_typed.h"
 #include "daScript/misc/string_writer.h"
 #include <cstdint>
 
@@ -24,7 +25,7 @@ namespace das {
     //
     //   OPTIMIZATION (scopeFreeOptimization, ScopeFreeVisitor) - consumes Variable::does_not_escape and
     //     emits a deterministic free at the end of the declaring block (scope exit), instead of leaving
-    //     the object to the heap GC. Its "did the AST change" result drives a re-infer.
+    //     the object to the heap GC.
     //
     // The analysis is conservative: a use is "safe" only when recognized (field-base read, escape-
     // neutral argument, copy alias, forwarded ownership). Any unrecognized use leaks the pointer, so
@@ -488,26 +489,33 @@ namespace das {
         return false;
     }
 
-    // GC-style raw free (no finalizer), matching what the heap GC would do for this garbage.
-    static ExprCall * makeScopeFreeCall ( Variable * var ) {
-        auto call = new ExprCall(var->at, "_::builtin_scope_free");
-        call->arguments.push_back(new ExprVar(var->at, var->name));
-        call->arguments.push_back(new ExprConstUInt(var->at, var->type->firstType->getSizeOf()));
+    // src/ast/ARCHITECTURE.md#lint-before-rewrites
+    static ExprCall * makeSizedFree ( const char * builtinName, Variable * var, Expression * what ) {
+        auto builtins = Module::require("$")->functionsByName.find(hash64z(builtinName));
+        DAS_VERIFYF(builtins && builtins->second.size()==1, "expecting exactly one %s", builtinName);
+        auto size = new ExprConstUInt(var->at, var->type->firstType->getSizeOf());
+        size->type = new TypeDecl(Type::tUInt, var->at);
+        size->type->constant = true;
+        auto call = makeTypedCall(var->at, builtins->second.front(), {what, size});
         call->alwaysSafe = true;
         return call;
     }
 
+    // GC-style raw free (no finalizer), matching what the heap GC would do for this garbage.
+    static ExprCall * makeScopeFreeCall ( Variable * var ) {
+        return makeSizedFree("builtin_scope_free", var, makeValue(makeLocalRead(var->at, var)));
+    }
+
     static ExprCall * makeCollectLocalCall ( Variable * var ) {
-        auto call = new ExprCall(var->at, "_::builtin_collect_local");
-        call->arguments.push_back(new ExprPtr2Ref(var->at, new ExprVar(var->at, var->name)));
-        call->arguments.push_back(new ExprConstUInt(var->at, var->type->firstType->getSizeOf()));
-        call->alwaysSafe = true;
-        return call;
+        auto pointee = new ExprPtr2Ref(var->at, makeValue(makeLocalRead(var->at, var)));
+        TypeDecl::clone(pointee->type, var->type->firstType);
+        pointee->type->ref = true;
+        pointee->type->constant |= var->type->constant;
+        return makeSizedFree("builtin_collect_local", var, pointee);
     }
 
     class ScopeFreeVisitor : public Visitor {
     public:
-        bool anyWork = false;
         ScopeFreeVisitor ( TextWriter * logs_, bool forceStack_ ) : logs(logs_), forceStack(forceStack_) {}
     protected:
         virtual bool canVisitFunction ( Function * fun ) override {
@@ -537,12 +545,8 @@ namespace das {
         }
         virtual VariablePtr visitLet ( ExprLet * expr, const VariablePtr & var, bool last ) override {
             if ( var->does_not_escape && !blocks.empty() ) {
-                // put the pointee in the stack frame instead of the heap; idempotent so the
-                // notInferred re-infer loop terminates once the flag is already set
-                if ( forceStack && !var->escape_no_stack && setAllocateOnStack(var->init) ) {
-                    anyWork = true;
-                    func->notInferred();
-                }
+                // put the pointee in the stack frame instead of the heap
+                if ( forceStack && !var->escape_no_stack ) setAllocateOnStack(var->init);
                 // emit the scope-free only when it frees something real: a heap shell (not stack-
                 // allocated) or owned heap members (arrays/tables) inside the pointee. a stack-
                 // allocated POD frees nothing, so skip it - else every scope pays an interop call.
@@ -558,8 +562,6 @@ namespace das {
         }
         void emitScopeFree ( ExprBlock * block, Variable * var ) {
             if ( var->type->firstType->getSizeOf64() > 0x7fffffffull ) return;  // skip pointees over the 2^31 (32-bit) size limit - oversized/invalid types that error out anyway
-            anyWork = true;
-            func->notInferred();
             block->finalList.insert(block->finalList.begin(), isStackedPointee(var) ? makeCollectLocalCall(var) : makeScopeFreeCall(var));
             if ( logs ) {
                 if ( !var->at.empty() && var->at.fileInfo ) {
@@ -834,6 +836,7 @@ namespace das {
                         auto call = static_cast<ExprCall *>(s);
                         if ( call->name.find("builtin_scope_free")==string::npos || call->arguments.empty() ) continue;
                         auto a0 = call->arguments[0];
+                        if ( a0->rtti_isR2V() ) a0 = static_cast<ExprRef2Value *>(a0)->subexpr;
                         if ( a0->rtti_isVar() ) freed.insert(static_cast<ExprVar *>(a0)->variable);
                     }
                 }
@@ -863,18 +866,17 @@ namespace das {
         return s.found;
     }
 
-    static bool partialEscapeFree ( Function * fn, const Cfg * cfgIn, TextWriter * logs ) {
-        if ( !fn || !fn->body || !fn->body->rtti_isBlock() ) return false;
-        if ( fn->generated || fn->generator || fn->lambda || fn->hasUnsafe ) return false;
-        if ( cfgMayBeIncomplete(fn) ) return false;   // finally / try-recover -> CFG can't be trusted
-        if ( !cfgIn ) return false;
+    static void partialEscapeFree ( Function * fn, const Cfg * cfgIn, TextWriter * logs ) {
+        if ( !fn || !fn->body || !fn->body->rtti_isBlock() ) return;
+        if ( fn->generated || fn->generator || fn->lambda || fn->hasUnsafe ) return;
+        if ( cfgMayBeIncomplete(fn) ) return;   // finally / try-recover -> CFG can't be trusted
+        if ( !cfgIn ) return;
         const Cfg & cfg = *cfgIn;
         auto fs = FunctionScanner::scanFunction(fn);              // tracked fresh-alloc pointer locals
-        if ( fs.objects.empty() ) return false;
+        if ( fs.objects.empty() ) return;
         auto facts = analyzeFlow(cfg, fs.tracked, fs.objects);
         auto sites = partialFreeSites(cfg, facts);
         auto freedIn = collectFreedVars(sites);
-        bool any = false;
         for ( const auto & [o, v] : sites ) {
             if ( o->does_not_escape ) continue;            // freed at scope exit already -> no double free
             if ( !isEscapeFreePtr(o->type) ) continue;     // not a deletable plain pointer-to-struct
@@ -904,8 +906,6 @@ namespace das {
                 }
                 list.insert(list.begin() + at, makeScopeFreeCall(o));
                 freed.insert(o);
-                fn->notInferred();
-                any = true;
                 if ( logs ) {
                     if ( !o->at.empty() && o->at.fileInfo )
                         *logs << o->at.fileInfo->name << ":" << o->at.line << ":" << o->at.column << " ";
@@ -918,29 +918,25 @@ namespace das {
                 }
             }
         }
-        return any;
     }
 
-    // OPTIMIZATION: consume the analysis result, emitting scope-exit frees / stack relocation. Returns
-    // whether the AST changed, so the caller re-infers the inserted scope_free calls.
-    bool scopeFreeOptimization(Program * program, const ProgramCfg * pcfg, TextWriter & logs) {
+    // OPTIMIZATION: consume the analysis result, emitting scope-exit frees / stack relocation.
+    void scopeFreeOptimization(Program * program, const ProgramCfg * pcfg, TextWriter & logs) {
         auto & options = program->options;
         auto & policies = program->policies;
         auto forceStack = options.getBoolOption("force_allocate_on_stack", policies.force_allocate_on_stack);
-        if ( !options.getBoolOption("force_escape_free", policies.force_escape_free) && !forceStack ) return false;
+        if ( !options.getBoolOption("force_escape_free", policies.force_escape_free) && !forceStack ) return;
         auto logEscape = options.getBoolOption("log_escape_analysis", policies.log_escape_analysis);
         ScopeFreeVisitor sfv(logEscape ? &logs : nullptr, forceStack);
         program->visit(sfv);
-        bool anyWork = sfv.anyWork;
         // flow-sensitive pass (opt-in via force_partial_escape_free): free objects on the paths where they
         // don't escape (the ones the scope-exit pass left to GC because they escape on SOME other path).
         // reads the shared CFG built by the caller; without it (analysis disabled) only the simple EA runs.
         if ( pcfg && options.getBoolOption("force_partial_escape_free", policies.force_partial_escape_free) ) {
             program->thisModule->functions.foreach([&](auto & fn){
-                if ( partialEscapeFree(fn, pcfg->forFunction(fn), logEscape ? &logs : nullptr) ) anyWork = true;
+                partialEscapeFree(fn, pcfg->forFunction(fn), logEscape ? &logs : nullptr);
             });
         }
-        return anyWork;
     }
 
 }

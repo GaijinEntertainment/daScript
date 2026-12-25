@@ -252,15 +252,16 @@ callee's body over a call, drop a read, merge statements - so a rule checked aft
 judge the rewrite rather than the source: a spliced `delete super.self` no longer reads as a
 call to the parent finalizer, and a spliced read leaves its holder looking unused.
 
-Escape analysis runs after `buildAccessFlags`, so callee side-effect flags are final, and before
-`foldUnsafe`, so the dirty re-infer of the `scope_free` calls it inserts does not re-trip unsafe
-checks that are already folded. The inserted call is a generated terminal call that creates no
-new candidate and changes no side-effect flags, so one dirty re-infer is the fixpoint.
+No inference visits a function after its splices: it would look the names of the spliced bodies
+up again, at the call site, where another function, global or local of the same name can answer.
+So escape analysis, which runs after `buildAccessFlags` because it reads final side-effect flags,
+builds the `scope_free` calls it inserts with their types and their function.
 
 `fixupAnnotations` runs after infer converges, when types are final, and before `foldUnsafe`
 and `optimizeProgram`, so what a `fixup()` generates - the shader-blob globals dasGlsl, dasSpirv
 and dasMetal fill - is folded and optimized like ordinary code. A call-shaped initializer a
-fixup sets is uninferred; the gated dirty re-infer resolves it before `foldUnsafe`.
+fixup sets is uninferred; the gated dirty re-infer resolves it before `foldUnsafe`, and visits
+only the functions a fixup left uninferred.
 
 ## What the lint switch turns off (`Program::lint`, `ast_lint.cpp`) {#lint-switch}
 

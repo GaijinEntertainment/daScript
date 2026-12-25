@@ -62,6 +62,22 @@ def annotated_stub {
     pass
 }
 
+var g_fixup_base = 1000
+
+[inline]
+def over_fixup_base(v : int) : int => v + g_fixup_base
+
+[export]
+def spliced_beside_fixup(v : int) : int {
+    let g_fixup_base = 3
+    return over_fixup_base(v) + g_fixup_base
+}
+
+[test(description = "in a module with an init installed in fixup, a spliced body still reads the global it was written with, not the caller's local of that name")]
+def test_fixup_keeps_spliced_names(t : T?) {
+    t |> equal(spliced_beside_fixup(4), 1000 + 4 + 3)
+}
+
 [test(description = "a call-shaped global init that an annotation installs in fixup, after infer, still resolves and evaluates")]
 def test_fixup_global_init(t : T?) {
     t |> run("call-shaped global init set in annotation fixup resolves + evaluates") <| @(t : T?) {
