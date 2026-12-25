@@ -2238,7 +2238,7 @@ namespace das {
         // promote invoke(string_name,...) into string_name(...)
         if (expr->arguments[0]->rtti_isStringConstant()) {
             auto cname = static_cast<ExprConstString*>(expr->arguments[0])->text;
-            auto call = new ExprCall(expr->at, cname);
+            auto call = new ExprCall(expr->at, cname.find("::") == string::npos ? "_::" + cname : cname);
             for (size_t i = 1, is = expr->arguments.size(); i < is; ++i) {
                 call->arguments.push_back(expr->arguments[i]->clone());
             }
