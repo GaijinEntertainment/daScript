@@ -6,6 +6,7 @@ options _dasllama_internal = true
 require dastest/testing_boost public
 require dasllama/dasllama_core   // with_dasllama_jobque
 require dasllama/dasllama_common   // FfnAct, gate_rows
+require dasllama/dasllama_cpu_attn
 require dasllama/dasllama_cpu_deltanet
 require dasllama/dasllama_cpu_ffn
 require dasllama/dasllama_kqformat
@@ -278,5 +279,131 @@ def test_cpu_deltanet_streams(t : T?) {
             same(t, b.state, a.state, "a stream's state")
             same(t, b.hist, a.hist, "a stream's last rows")
         }
+    }
+}
+
+def private plain_attention(a : CpuAttn; q, k, v : array<float>; rows : int64) : array<float> {
+    var out : array<float>
+    out |> resize(rows * a.heads * a.width)
+    for (r in range64(rows)) {
+        for (h in range64(a.heads)) {
+            let kv = h * a.kv_heads / a.heads
+            var inscope weights <- [for (_ in range64(r + 1l)); 0.0]
+            var total = 0.0
+            for (p in range64(r + 1l)) {
+                for (i in range64(a.width)) {
+                    weights[p] += q[(r * a.heads + h) * a.width + i] * k[(p * a.kv_heads + kv) * a.width + i]
+                }
+                weights[p] = exp(weights[p] * a.scale)
+                total += weights[p]
+            }
+            for (p in range64(r + 1l)) {
+                for (i in range64(a.width)) {
+                    out[(r * a.heads + h) * a.width + i] += weights[p] / total * v[(p * a.kv_heads + kv) * a.width + i]
+                }
+            }
+        }
+    }
+    return <- out
+}
+
+let private ROWS = 200l
+let private CTX = 256l
+let private CUT = 180l                  //!< the first window's rows
+
+struct private Kept {
+    k : array<uint8>
+    v : array<uint8>
+}
+
+def private kept(a : CpuAttn) : Kept {
+    var s : Kept
+    s.k |> resize(cpu_kv_bytes(a, a.keys, CTX))
+    s.v |> resize(cpu_kv_bytes(a, a.values, CTX))
+    return <- s
+}
+
+def private put(a : CpuAttn; var s : Kept; from, rows : int64; keys, values : array<float>) {
+    let wide = a.kv_heads * a.width
+    put_kv(a, unsafe(addr(s.k[0])), unsafe(addr(s.v[0])), from, rows, at(keys, from * wide), at(values, from * wide))
+}
+
+def private rows_at(a : array<float>; wide : int64; rows : array<int64>) : array<float> => <- [for (i in range64(wide * long_length(rows))); a[rows[i / wide] * wide + i % wide]]
+
+def private attention_of(t : T?; a : CpuAttn; bar : float; threads : bool) {
+    let wide = a.heads * a.width
+    let what = "{a.keys} keys, {a.values} values, on threads: {threads}"
+    var inscope q <- noise(ROWS * wide, 21u)
+    var inscope keys <- noise(ROWS * a.kv_heads * a.width, 22u)
+    var inscope values <- noise(ROWS * a.kv_heads * a.width, 23u)
+    var inscope want <- plain_attention(a, q, keys, values, ROWS)
+    var room <- cpu_attn_room(a, 2l, CTX)
+    var first <- kept(a)
+    var second <- kept(a)
+    var inscope got : array<float>
+    got |> resize(ROWS * wide)
+    with_threads(threads) {
+        put(a, first, 0l, CUT, keys, values)
+        attend_window(a, at_bytes(first.k), at_bytes(first.v), 0l, CUT, at(q), room, to(got))
+        put(a, first, CUT, ROWS - CUT, keys, values)
+        attend_window(a, at_bytes(first.k), at_bytes(first.v), CUT, ROWS - CUT, at(q, CUT * wide), room, to(got, CUT * wide))
+        put(a, second, 0l, 71l, keys, values)       // the second stream has the first rows alone
+    }
+    near(t, got, want, wide, bar, "{what}: two windows")
+    unsafe {
+        let streams = fixed_array(CpuAttnRow(k = addr(first.k[0]), v = addr(first.v[0]), at = ROWS - 1l), CpuAttnRow(k = addr(second.k[0]), v = addr(second.v[0]), at = 70l))
+        var inscope two <- rows_at(q, wide, [ROWS - 1l, 70l])
+        var inscope both <- rows_at(want, wide, [ROWS - 1l, 70l])
+        var inscope y : array<float>
+        y |> resize(2l * wide)
+        attend_step(a, addr(streams[0]), 2l, at(two), room, to(y))
+        near(t, y, both, wide, bar, "{what}: a step")
+        panics(t, "three rows into room for two") {
+            attend_step(a, addr(streams[0]), 3l, at(two), room, to(y))
+        }
+        panics(t, "a window past the context") {
+            attend_window(a, at_bytes(first.k), at_bytes(first.v), CUT, CTX, at(q), room, to(got))
+        }
+    }
+}
+
+def private at_bytes(a : array<uint8>) : uint8 const? => unsafe(addr<uint8 const?>(a[0]))
+
+[test(description = "a prompt's rows and a step's attend to the keys up to their own place as a plain loop does, whatever the keys and the values are kept in, on the job threads and off them, more heads than key heads")]
+def test_cpu_attention(t : T?) {
+    with_dasllama_jobque() {
+        for (kdt, vdt, bar in [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.q8_0], [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.f16], [1.0e-4, 1.0e-3, 3.0e-2, 3.0e-2]) {
+            let a = CpuAttn(heads = 4l, kv_heads = 2l, width = 64l, scale = 0.125, keys = kdt, values = vdt)
+            t |> success(cpu_attn_serves(a), "{kdt}, {vdt}")
+            attention_of(t, a, bar, true)
+            attention_of(t, a, bar, false)
+        }
+    }
+}
+
+[test(description = "keys and values no kernel keeps are not served, nor heads that 8 bits do not fit by whole blocks, and room made before the job threads are up is refused once they are")]
+def test_cpu_attention_refuses(t : T?) {
+    var a = CpuAttn(heads = 4l, kv_heads = 2l, width = 48l, scale = 0.125, keys = KVDtype.f16, values = KVDtype.f16)
+    t |> success(cpu_attn_serves(a), "half floats, whatever the width")
+    var early <- cpu_attn_room(a, 1l, CTX)
+    with_dasllama_jobque() {
+        if (get_dispatch_slot_bound() > 1) {
+            var s <- kept(a)
+            var inscope q <- noise(a.heads * a.width, 1u)
+            var inscope y := q
+            panics(t, "room for one lane") {
+                attend_window(a, at_bytes(s.k), at_bytes(s.v), 0l, 1l, at(q), early, to(y))
+            }
+        }
+    }
+    a.values = KVDtype.q8_0
+    t |> success(!cpu_attn_serves(a), "8 bits go by blocks of 32")
+    a.width = 64l
+    t |> success(cpu_attn_serves(a))
+    a.keys = KVDtype.tq4
+    t |> success(!cpu_attn_serves(a))
+    panics(t, "room for such keys") {
+        var room <- cpu_attn_room(a, 1l, CTX)
+        delete room
     }
 }

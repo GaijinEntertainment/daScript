@@ -751,7 +751,7 @@ def attention_std_prefill(t : Model; var s : Session; l : int64; npos : int64; s
     if (!kv_shared) {
         let ts_kv = prof_ticks()
         let store_nrun = kv_runs(s, start_pos, start_pos + npos, s.kv_runs)   // where the new rows land
-        kv_store_batch(kcl, vcl, s.kv_dtype_k, s.kv_dtype_v, s.k_b, s.v_b,
+        kv_store_batch(kcl, vcl, s.kv_dtype_k, s.kv_dtype_v, unsafe(addr<float const?>(s.k_b[0])), unsafe(addr<float const?>(s.v_b[0])),
             unsafe(addr < KVRun const? >(s.kv_runs[0])), store_nrun, start_pos, npos, kv_dim)
         prof_add("kv_store", ts_kv)
     }

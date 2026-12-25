@@ -190,11 +190,11 @@ def private attn_head_classic(var attp_h : float?; var xbp : float?; qp : float 
 }
 
 //! Prefill is compute-bound, so the workers dequant in the dot - no query quantize.
-def private attn_head_flash_d(qp : float const?; kcl, vcl : uint8 const?; kdt, vdt : KVDtype; var xbp : float?;
-                              var qpk, kpk, vpk, kqp, vkqp, tmpp : float?; runs : KVRun const?;
-                              nrun, npos, start_pos, uniform_lo, uniform_end, head_size, qd, kv_dim, kvhoff, qoff : int64;
-                              scale : float; is_sliding : bool; sliding_window : int64; attn_softcap : float;
-                              has_sink : bool; sink : float) {
+def attn_head_flash_d(qp : float const?; kcl, vcl : uint8 const?; kdt, vdt : KVDtype; var xbp : float?;
+                      var qpk, kpk, vpk, kqp, vkqp, tmpp : float?; runs : KVRun const?;
+                      nrun, npos, start_pos, uniform_lo, uniform_end, head_size, qd, kv_dim, kvhoff, qoff : int64;
+                      scale : float; is_sliding : bool; sliding_window : int64; attn_softcap : float;
+                      has_sink : bool; sink : float) {
     let kdim = kv_side_off(kdt, kv_dim)
     let khoff = kv_side_off(kdt, kvhoff)
     let vdim = kv_side_off(vdt, kv_dim)
