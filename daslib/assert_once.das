@@ -25,7 +25,7 @@ def public assert_once(expr : bool; message : string = "") {
 class AssertOnceMacro : AstFunctionAnnotation {
     //! This macro converts ``assert_once(expr, message)`` to equivalent inline code.
     def override transform(var call : ExprCallFunc?; var errors : das_string) : ExpressionPtr {
-        let once_name = make_unique_private_name("__assert_once", call.at)
+        let once_name = make_unique_private_name("__assert_once", call)
         if (!compiling_module() |> add_global_private_var(once_name, call.at) <| quote(true)) {
             errors := "can't add global variable {once_name}"
             return null
