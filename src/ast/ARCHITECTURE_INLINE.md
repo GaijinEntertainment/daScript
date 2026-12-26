@@ -170,7 +170,8 @@ first in every form, and are listed that way.
 ## A function over the heuristic budget {#over-budget-log}
 
 The heuristic tier takes a plain call or an operator site when the callee is a candidate
-(`autoCandidateFn`: same module, not generic, not generated, not `[never_inline]`) and its body
+(`autoCandidateFn`: same module, not generated, not `[never_inline]`; the instance of a generic
+belongs to the module that called it) and its body
 fits the budget (`overBudgetReason` is empty): no loop, at most `auto_inline_cost`
 nodes, at most 512 bytes of locals. Two calls skip the budget: one to a private function
 referenced once, whose body moves, and one that passes a block literal, which the block tier
@@ -184,7 +185,8 @@ call a body that was refused small. The line is per function, not per call: the 
 fact of the body, and a small helper has many callers. `AutoInlineCfg::overBudgetLogged` holds the functions
 already written for one round of the pass; a later round writes them again, as it does the
 decline lines. The `INLINE:` summary does not count these functions: its `declined` number is
-sites that were planned and then failed a safety check.
+sites that were planned and then failed a safety check. One check is for a `static_assert` or a
+`concept_assert` that has not passed yet: a copy of the body would report its failure twice.
 
 ## Unrolling a loop of known passes {#loop-unroll}
 

@@ -15,6 +15,8 @@ namespace das {
     bool isTemporaryElement ( Expression * init, bool throughCasts = false );
     const Annotation * macroAnnotation ( const Function * fn );
     bool hasMacroOwnedShape ( const Function * fn );
+    bool hasHint ( const Function * fn, const string & name );
+    string hintMissingFrom ( const Function * target, const Function * hinted );
     // a global of a frozen (already compiled) module is read-only: module jobs that require it
     // must not stamp its flags. src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-workers
     inline bool isFrozenGlobal ( const Variable * var ) {

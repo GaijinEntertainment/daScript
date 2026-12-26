@@ -714,8 +714,9 @@ namespace das {
             bool        slotsHeld = false;
         };
 
-        // annotations other than inert markers may carry call-site semantics (verifyCall,
-        // transform, per-call codegen) that splicing the call away would bypass
+        // annotations other than inert markers and [hint] may carry
+        // call-site semantics (verifyCall, transform, per-call codegen)
+        // that splicing the call away would bypass
         bool isAnnotated ( Function * fn, string & why ) {
             auto annotation = macroAnnotation(fn);
             if ( annotation ) why = "annotated function [" + annotation->name + "]";
@@ -823,7 +824,7 @@ namespace das {
             if ( !fn->body || fn->isTemplate ) return false;
             if ( fn->neverInline ) return false;
             if ( fn->generated ) return false;
-            if ( !cfg.functions || fn->fromGeneric ) return false;
+            if ( !cfg.functions ) return false;
             if ( fn->module != cfg.thisModule ) return false;   // cross-module is [inline]'s contract, not a heuristic's call
             return true;
         }
@@ -842,11 +843,28 @@ namespace das {
             return ok;
         }
 
+        // src/ast/ARCHITECTURE_LITERAL_MOVE.md#heap-literal-argument
+        bool passesHeapLiteral ( const ExprCall * call ) {
+            for ( auto & a : call->arguments ) {
+                if ( !a->rtti_isMakeArray() || a->rtti_isMakeTuple() ) continue;
+                if ( static_cast<const ExprMakeArray *>(a)->makeArrayOnHeap ) return true;
+            }
+            return false;
+        }
+
         ExprCall * stackArrayHeader ( Expression * init ) {
             if ( !init->rtti_isCall() ) return nullptr;
             auto call = static_cast<ExprCall *>(init);
             return call->func && call->func->isBuiltinGenericInstance("to_array_temp")
                 && call->arguments[0]->rtti_isMakeArray() ? call : nullptr;
+        }
+
+        bool passesBlockLiteral ( const Expression * callLike ) {
+            if ( !callLike->rtti_isCall() ) return false;
+            for ( auto & a : static_cast<const ExprCall *>(callLike)->arguments ) {
+                if ( a->rtti_isMakeBlock() ) return true;
+            }
+            return false;
         }
 
         // the func behind a call-like splice edge: a direct call or an ExprOp1/2/3 site.
@@ -875,10 +893,9 @@ namespace das {
             if ( !call->func || call->func->mustInline || call->func->builtIn ) return false;
             if ( !call->func->body || call->func->isTemplate ) return false;
             if ( call->func->neverInline ) return false;    // explicit opt-out, both tiers
-            if ( cfg.blockLiterals ) {
-                for ( auto & a : call->arguments ) {
-                    if ( a->rtti_isMakeBlock() ) return fitsBlockLiteralBudget(call->func, cfg);   // we look for block variables in BlockBindingScan
-                }
+            if ( passesHeapLiteral(call) ) return false;
+            if ( cfg.blockLiterals && passesBlockLiteral(call) ) {
+                return fitsBlockLiteralBudget(call->func, cfg);
             }
             if ( cfg.collectingCaller && !argumentMayCollect(call) ) return false;
             return autoEligibleFn(call->func, cfg);
@@ -1440,12 +1457,16 @@ namespace das {
             }
         }
 
-        static bool isPassedStaticAssert ( Expression * expr ) {
-            if ( strcmp(expr->__rtti, "ExprStaticAssert")!=0 ) return false;
-            auto & args = static_cast<ExprLooksLikeCall *>(expr)->arguments;
+        static bool isStaticAssert ( const Expression * expr ) {
+            return strcmp(expr->__rtti, "ExprStaticAssert")==0;
+        }
+
+        static bool isPassedStaticAssert ( const Expression * expr ) {
+            if ( !isStaticAssert(expr) ) return false;
+            auto & args = static_cast<const ExprLooksLikeCall *>(expr)->arguments;
             return !args.empty() && args[0]->rtti_isConstant()
                 && args[0]->type && args[0]->type->baseType==Type::tBool
-                && static_cast<ExprConstBool *>(args[0])->getValue();
+                && static_cast<const ExprConstBool *>(args[0])->getValue();
         }
 
         // src/ast/ARCHITECTURE_INLINE.md#inline-unsafe-expression-graft
@@ -2249,9 +2270,12 @@ namespace das {
                 bool ok = true;
                 if ( !canFunctionInline(fn, why) ) {
                     ok = false;
-                } else if ( fn->unsafeOperation || fn->unsafeDeref ) {  // changes call-site semantics; plain hasUnsafe is fine (generated wrapper)
+                } else if ( fn->unsafeOperation ) {
                     ok = false;
                     why = "unsafe operation";
+                } else if ( hasHint(fn, "noinline") ) {
+                    ok = false;
+                    why = "hint(noinline)";
                 } else if ( hasTempArgumentMismatch(fn->body) ) {
                     ok = false;
                     why = "body carries a temporary-flavored call";
@@ -2262,7 +2286,9 @@ namespace das {
                     ok = false;
                 } else {
                     string genericAlias;    // type<TT> naming the generic's own alias
+                    bool pendingAssert = false;
                     lookupExpressions(fn->body, [&](const Expression * expr) {
+                        pendingAssert |= isStaticAssert(expr) && !isPassedStaticAssert(expr);
                         if ( !genericAlias.empty() || !expr->rtti_isTypeDecl() ) return;
                         auto td = static_cast<const ExprTypeDecl *>(expr);
                         if ( td->typeexpr && td->typeexpr->isAutoOrAlias() ) genericAlias = td->typeexpr->describe();
@@ -2270,6 +2296,9 @@ namespace das {
                     if ( !genericAlias.empty() ) {
                         ok = false;
                         why = "body carries a generic alias type<" + genericAlias + ">";
+                    } else if ( pendingAssert ) {
+                        ok = false;
+                        why = "body carries a static assert that has not passed yet";
                     } else if ( isRecursiveThroughInlineGraph(fn, moduleAutoCfg, inlineCycleMembers) ) {
                         ok = false;
                         why = "recursive through the inline graph";
@@ -2382,7 +2411,7 @@ namespace das {
             bool callerTooHeavy ( Function * caller );
             bool resolveSubject ( const PlannedSite & site, CallerSpliceState & state, SpliceSubject & subj );
             int liveAnchorIndex ( const PlannedSite & site, const string & subjName, CallerSpliceState & state );
-            bool canInlineSubjectAtSite ( const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in );
+            bool canInlineSubjectAtSite ( const Function * caller, const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in );
             // how every argument reaches the spliced body
 
             struct ArgPlan {
@@ -2419,9 +2448,7 @@ namespace das {
             if ( hasMacroOwnedShape(caller) || foreignInstance ) callerCfg.unrollBudget = 0;
             // src/ast/ARCHITECTURE_EFFECTS.md#collecting-caller
             callerCfg.collectingCaller = caller->needCallerStackFrame;
-            if ( isAnnotated(caller, why) || foreignInstance ) {    // like [template] or [some_fancy_macro]
-                callerCfg.functions = false;
-            }
+            if ( isAnnotated(caller, why) ) callerCfg.functions = false;
             return callerCfg;
         }
 
@@ -2608,7 +2635,7 @@ namespace das {
         }
 
         // false = this site does not splice: declined, failed (reported), or a defensive skip
-        bool InlinePatch::canInlineSubjectAtSite ( const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in ) {
+        bool InlinePatch::canInlineSubjectAtSite ( const Function * caller, const PlannedSite & site, const SpliceSubject & subj, SpliceInputs & in ) {
             auto callLike = site.callLike;
             if ( site.kind==SiteKind::InvokeBlock ) {
                 string why;
@@ -2630,6 +2657,17 @@ namespace das {
                 } else {
                     string why;
                     if ( !autoCalleeOk(calleeFn, why) ) { decline(site, subj.name + ": " + why, callLike->at); return false; }
+                    auto hint = hintMissingFrom(caller, calleeFn);
+                    const char * hintedSide = "callee";
+                    if ( hint.empty() ) {
+                        if ( !passesBlockLiteral(callLike) ) hint = hintMissingFrom(calleeFn, caller);
+                        else if ( hasHint(caller, "unsafe_range_check") && !hasHint(calleeFn, "unsafe_range_check") ) hint = "unsafe_range_check";
+                        hintedSide = "caller";
+                    }
+                    if ( !hint.empty() ) {
+                        decline(site, subj.name + ": hint(" + hint + ") is on the " + hintedSide + " only", callLike->at);
+                        return false;
+                    }
                 }
                 if ( callLike->rtti_isCall() ) {
                     auto call = static_cast<ExprCall *>(callLike);
@@ -3432,7 +3470,7 @@ namespace das {
             int anchorIndex = liveAnchorIndex(site, subj.name, state);
             if ( anchorIndex < 0 ) return;
             SpliceInputs in;
-            if ( !canInlineSubjectAtSite(site, subj, in) ) return;
+            if ( !canInlineSubjectAtSite(caller, site, subj, in) ) return;
             // a cross-module callee body carries _inl locals minted by its own module's
             // counter - start above them, or the rename map captures this site's names
             if ( calleeFn && calleeFn->module && calleeFn->module->inlineTempIndex > inlineId ) {
@@ -3764,7 +3802,7 @@ namespace das {
             das_hash_map<Function *, int> callSites;    // plain-call sites in function bodies
             auto exemptCandidate = [&](Function * f) -> bool {
                 // instances are STAMPED private by instantiation - exempting them would
-                // sweep library generics in (the heuristic tier keeps instances out anyway)
+                // splice library generics of any size
                 return f && f->privateFunction && !f->fromGeneric && f->module==thisModule.get()
                     && f->body && !f->builtIn && !f->isTemplate
                     && !f->addr && !f->addressTaken && !f->mustInline && !f->neverInline

@@ -4,9 +4,9 @@ options log_optimization = true
 
 require math
 
-//! callees for test_auto_inline_log: over the heuristic budget, by
+//! functions for test_auto_inline_log: over the heuristic budget, by
 //! each limit and at each kind of site; and fitting ones, plain and
-//! under [deprecated], [unused_argument] and [sideeffects]
+//! under [hint], [deprecated], [unused_argument] and [sideeffects]
 
 def over_nodes(a, b : int) : int {
     if ((abs(a) >> 14) >= abs(b)) {
@@ -72,6 +72,12 @@ def operator +(a, b : Tally) : Tally {
 
 def fits(a, b : int) : int => a * b
 
+[hint(hot)]
+def hinted_callee(a, b : int) : int => a * b + 3
+
+[hint(hot)]
+def hinted_caller(a : int) : int => fits(a, 2)
+
 [deprecated]
 def old_fits(a, b : int) : int => a * b + 1
 
@@ -89,6 +95,7 @@ def main() : int {
     s += over_loop_of_known_passes()
     s += over_locals(2)
     s += fits(2, 3)
+    s += hinted_callee(2, 3) + hinted_caller(4)
     s += old_fits(2, 3)
     s += spare_fits(2, 3)
     s += kept_call(2, 3)

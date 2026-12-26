@@ -4,6 +4,7 @@
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_cfg.h"
 #include "ast_bound_check_elision.h"
+#include "ast_effects.h"
 
 #include <set>
 #include <algorithm>
@@ -377,18 +378,12 @@ namespace das {
         };
     }
 
-    static bool hasUnsafeRangeCheckHint ( const FunctionPtr & fn ) {
-        for ( auto & ann : fn->annotations )
-            if ( ann->annotation->name=="hint" && ann->arguments.getBoolOption("unsafe_range_check", false) ) return true;
-        return false;
-    }
-
     void markUncheckedAccess ( Program * program, const ProgramCfg * pcfg, TextWriter & logs ) {
         if ( !program || !program->thisModule ) return;
         const bool doElide = program->options.getBoolOption("bound_check_elision", false);
         const bool doLog = program->options.getBoolOption("log_bound_check_elision", false);
         program->thisModule->functions.foreach([&](auto & fn){
-            const bool hinted = hasUnsafeRangeCheckHint(fn);
+            const bool hinted = hasHint(fn, "unsafe_range_check");
             if ( hinted || fn->unsafeDeref ) MarkAllScan::mark(fn, hinted, doLog ? &logs : nullptr);
             if ( hinted ) return;
             // proven elision over the CFG (opt-in via bound_check_elision)

@@ -1,4 +1,6 @@
 options gen2
+// `lib_inner` must reach the partition planner as a function
+options auto_inline_functions = false
 
 module _exe_partition_local_lib public
 

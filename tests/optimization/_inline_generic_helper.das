@@ -4,14 +4,6 @@ module _inline_generic_helper public
 
 require _inline_scope_helper
 
-// fixture for the cross-origin generic-instance fence (optimization_auto_inline_functions):
-// a generic defined HERE and instantiated from the test module produces an instance whose
-// fromGeneric->module differs from the compiling module. heuristic sites inside such an
-// instance must stay calls: a splice re-infers the WHOLE instance under the instantiating
-// module's visibility, where the private tiny_scale_helper does not resolve - so without
-// the fence, splicing small_boost below breaks compilation of the test module outright
-// (the sqlite_boost _sql_create_table_sql failure, in miniature)
-
 [never_inline]
 def private tiny_scale_helper(x : int) : int => x + 3
 
@@ -19,6 +11,24 @@ def small_boost(x : int) : int => x + 1
 
 def public gscale(a : auto(TT); k : TT) : TT =>
     tiny_scale_helper(small_boost(a)) * k
+
+def private gstep(a : auto(TT)) : TT => a + TT(2)
+
+def public gbiased_steps(a : auto(TT)) : TT {
+    var total = TT(0)
+    for (i in range(2)) {
+        total += _::biased_step(a) + TT(i)
+    }
+    return total
+}
+
+def public gscale_steps(a : auto(TT); k : TT) : TT {
+    var res = k
+    for (i in range(int(k))) {
+        res += gstep(a) * TT(i)
+    }
+    return res
+}
 
 def with_auto_inline_visibility_mid(blk : block<(root : string) : void>) {
     with_auto_inline_visibility_root() $(root) {

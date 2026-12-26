@@ -523,7 +523,8 @@ def test_jit_run_partition_local(t : T?) {
     }
 }
 
-let private SLOT_ROOT = ("options gen2\n[no_jit]\ndef interpreted(x : int) : int => x * 17 + 6\n"
+let private SLOT_ROOT = ("options gen2\noptions auto_inline_functions = false\n"
+    + "[no_jit]\ndef interpreted(x : int) : int => x * 17 + 6\n"
     + "[hint(alwaysinline)]\ndef through_slot(x : int) : int => interpreted(x) + 1\n"
     + "def outer(x : int) : int => through_slot(x) + through_slot(x + 1)\n"
     + "var base = 2\n[export]\ndef main \{\n    print(\"SLOT \{outer(base)\}\\n\")\n\}\n")

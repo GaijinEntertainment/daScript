@@ -87,3 +87,14 @@ left as written:
 
 A call argument is not a move: `f(<- x)` passes `x` through `consume_argument` as a reference,
 and `x` is emptied only if `f` consumes it.
+
+## A call that takes a heap literal (`ast_inline.cpp`) {#heap-literal-argument}
+
+`[a, b]` that becomes an `array<T>` is the call `to_array_move`, and a table literal is the call
+`to_table_move`, over an `ExprMakeArray` with `makeArrayOnHeap`. Such a literal gets a stack slot
+for the array's header, and its elements go into the heap buffer the header points to. That holds
+for a literal in an argument. As the initializer of a local, which is what a splice would make
+of the argument, a literal writes its elements into the local itself, over the header. So the
+inliner leaves a call that takes one alone (`passesHeapLiteral`). Other passes know the literal by
+the name of its call: `stackLoopLiteral` (`ARCHITECTURE_LOOP_SOURCE.md#stack-loop-literal`) looks
+for an instance of `to_array_move`.
