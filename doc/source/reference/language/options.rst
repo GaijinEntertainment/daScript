@@ -215,9 +215,11 @@ Optimization
      - 8
      - Budget for unrolling a ``for`` loop whose passes are known at compile time (a constant
        range, an array literal of constants, a fixed array): the loop unrolls when passes times
-       body statements fits the budget. 0 turns it off. ``for [unroll]`` lifts the limit for one
-       loop and ``for [unroll_disable]`` keeps one loop. It runs where automatic inlining runs:
-       an optimized build with no debugger and ``disable_auto_inline`` off.
+       body statements fits the budget. A range also counts when it becomes constant only after
+       the function is inlined into a caller that passes a constant. 0 turns it off.
+       ``for [unroll]`` lifts the limit for one loop and ``for [unroll_disable]`` keeps one
+       loop. It runs where automatic inlining runs: an optimized build with no debugger and
+       ``disable_auto_inline`` off.
    * - ``max_fast_call_depth``
      - int
      - 0

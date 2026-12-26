@@ -94,3 +94,15 @@ set again (`InferFlagRefresh`, `refreshAccessFlags`), because the next visit ask
 written. The count of places that refer to a private function (`budgetExempt`) is taken once a
 round, at its start. A copied body copies the calls in it, so only the first visit to a function
 trusts that count; the next round counts again.
+
+## Folding after a splice {#fold-after-splice}
+
+A splice puts the caller's constants where the callee had parameters: `range(n)` becomes
+`range(4)`, and the condition of `let rows = wide ? 4 : 2` becomes a constant. `foldAfterSplice`
+(`ast_const_folding.cpp`) folds the function between two visits, so the next visit knows
+how often the loop runs and can unroll it (`#loop-unroll`), and an `if` on a constant is a single
+arm before the budget counts it.
+
+It is the optimizer's constant folding (`ConstFolding`) on one function. That folding puts the value
+in place of a read of a constant global or local (`foldConstRead`); in `optimize` the removal of
+unused locals gets to such a local first. The folding runs where the best-effort inline tier runs.

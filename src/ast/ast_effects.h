@@ -23,6 +23,7 @@ namespace das {
     HintState hintState ( const Function * fn, const string & name );
     string hintMissingFrom ( const Function * target, const Function * hinted );
     void refreshAccessFlags ( Program * prog, Function * fn );
+    void foldAfterSplice ( Program * prog, Function * fn );
     // a global of a frozen (already compiled) module is read-only: module jobs that require it
     // must not stamp its flags. src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-workers
     inline bool isFrozenGlobal ( const Variable * var ) {

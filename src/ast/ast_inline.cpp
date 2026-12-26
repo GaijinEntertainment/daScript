@@ -3909,6 +3909,7 @@ namespace das {
         });
         for ( auto fn : order ) {
             for ( bool again = false; patch.processFunction(fn, again); again = true ) {
+                if ( autoEnabled && !failed() ) foldAfterSplice(this, fn);
                 InferFlagRefresh(fn, forceInscopePod).run();
                 budgetCache.erase(fn);
                 blockBudgetCache.erase(fn);
