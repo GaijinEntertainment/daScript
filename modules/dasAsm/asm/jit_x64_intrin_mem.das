@@ -13,12 +13,16 @@ require daslib/rtti
 //! the length and emptiness of strings and containers, and a
 //! variant's case
 
-//! `value * stride` into rcx, as the runtime's function computes it:
-//! a product in the width of `value`, then widened by the sign of its
-//! type
-def private pointer_bytes(var f : JitFrame; value, stride : Expression const?) {
-    let v = f->take(value)
+//! `value * stride` as the runtime has it, in `value`'s width and
+//! widened by the sign of its type: in rcx, or in the register
+//! `value` lives in when that is the product already
+def private pointer_bytes(var f : JitFrame; value, stride : Expression const?) : Reg {
+    let v = f->take_operand(value)
     let s = f->take(stride)
+    if (v.homed && v.bits == 64 && s.kind == LocKind.imm && s.imm == 1l) {
+        f->release(s)
+        return v.reg
+    }
     let count = gp(v.bits, 1)
     f->load(count, v)
     if (v.bits == 64 && s.kind != LocKind.imm) {
@@ -33,6 +37,7 @@ def private pointer_bytes(var f : JitFrame; value, stride : Expression const?) {
     }
     f->release(v)
     f->release(s)
+    return Reg.rcx
 }
 
 //! the place of the pointer a builtin changes: the register it lives
@@ -55,52 +60,64 @@ def pointer_step(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 3 || !is_whole(expr.arguments[1]._type)
                      || scalar_bits(expr.arguments[2]._type) != 32)
     let d = f->own_reg(f->take(expr.arguments[0]))
-    pointer_bytes(f, expr.arguments[1], expr.arguments[2])
-    f.prog.a |> alu(expr.func.name == "i_das_ptr_sub" ? Alu.sub : Alu.add, d, Reg.rcx)
+    let by = pointer_bytes(f, expr.arguments[1], expr.arguments[2])
+    f.prog.a |> alu(expr.func.name == "i_das_ptr_sub" ? Alu.sub : Alu.add, d, by)
     f->finish(expr, d, 64)
     return true
 }
 
-//! `p += n` and `p -= n`: the pointer in memory moves by `n`
-//! elements. The bytes are computed first: reaching the pointer may
-//! go through ADDR, which the next value read would take
+//! `p += n` and `p -= n`: the pointer moves by `n` elements. Bytes
+//! not constant are computed first: reaching the pointer may go
+//! through ADDR, which the next value read would take
 def pointer_move(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 3 || !is_whole(expr.arguments[1]._type)
                      || scalar_bits(expr.arguments[2]._type) != 32)
-    pointer_bytes(f, expr.arguments[1], expr.arguments[2])
+    let v = f->peek(expr.arguments[1])
+    let s = f->peek(expr.arguments[2])
+    let bytes = v.imm * s.imm
+    let fixed = (v.kind == LocKind.imm && s.kind == LocKind.imm && fits32(v.imm) && fits32(bytes)
+                 && (v.imm >= 0l || is_signed(expr.arguments[1]._type)))
+    var by = Loc(kind = LocKind.reg, reg = Reg.rcx, bits = 64)
+    if (fixed) {
+        f->release(f->take(expr.arguments[1]))
+        f->release(f->take(expr.arguments[2]))
+        by = Loc(kind = LocKind.imm, imm = bytes, bits = 64)
+    } else {
+        by.reg = pointer_bytes(f, expr.arguments[1], expr.arguments[2])
+    }
     let target = pointer_target(f, expr)
     return true if (target.kind == LocKind.none)
-    move_pointer(f, target, expr.func.name == "i_das_ptr_set_sub" ? Alu.sub : Alu.add,
-                 Loc(kind = LocKind.reg, reg = Reg.rcx, bits = 64))
+    move_pointer(f, target, expr.func.name == "i_das_ptr_set_sub" ? Alu.sub : Alu.add, by)
     f->done(expr)
     return true
 }
 
 //! the pointer at `target` moves by `by`: a constant number of bytes,
-//! or the bytes in rcx
+//! or the bytes in a register
 def private move_pointer(var f : JitFrame; target : Loc; op : Alu; by : Loc) {
     let fixed = by.kind == LocKind.imm
     if (target.homed && fixed) {
         f.prog.a |> alu(op, target.reg, int(by.imm))
     } elif (target.homed) {
-        f.prog.a |> alu(op, target.reg, Reg.rcx)
+        f.prog.a |> alu(op, target.reg, by.reg)
     } elif (fixed) {
         f.prog.a |> alu(op, sized(target.mem, 64), int(by.imm))
     } else {
-        f.prog.a |> alu(op, target.mem, Reg.rcx)
+        f.prog.a |> alu(op, target.mem, by.reg)
     }
     f->release(target)
 }
 
-//! `p++` and `p--`: the pointer in memory moves by `stride` bytes
+//! `p++` and `p--`: the pointer moves by `stride` bytes
 def pointer_bump(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 2 || scalar_bits(expr.arguments[1]._type) != 32)
-    let s = f->take(expr.arguments[1])
+    var s = f->take(expr.arguments[1])
+    f->release(s)
     if (s.kind != LocKind.imm) {
         f->load(Reg.ecx, s)
         f.prog.a |> movsxd(Reg.rcx, Reg.ecx)
+        s = Loc(kind = LocKind.reg, reg = Reg.rcx, bits = 64)
     }
-    f->release(s)
     let target = pointer_target(f, expr)
     return true if (target.kind == LocKind.none)
     move_pointer(f, target, expr.func.name == "i_das_ptr_dec" ? Alu.sub : Alu.add, s)

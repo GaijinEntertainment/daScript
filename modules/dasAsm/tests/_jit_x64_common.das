@@ -88,6 +88,32 @@ def places_in(t : T?; name : string; features : CpuFeatures; debug : bool;
     return places
 }
 
+//! how many instructions `opcode` with the bits `rex_has` in their
+//! rex byte go from a register of `from` to one of `to`
+def private register_pairs(t : T?; name : string; opcode : uint8; rex_has : uint;
+                           from, to : array<int>) : int {
+    return places_in(t, name, host_features(), false) $(code : array<uint8>; at : int) {
+        let rex = uint(code[at - 1])
+        let modrm = uint(code[at + 1])
+        return false if (code[at] != opcode || modrm < 0xc0u
+                         || (rex & (0xf0u | rex_has)) != rex_has)
+        let source = int(((rex & 4u) << 1u) | ((modrm >> 3u) & 7u))
+        let target = int(((rex & 1u) << 3u) | (modrm & 7u))
+        return from |> has_value(source) && to |> has_value(target)
+    }
+}
+
+//! how many moves of 32 or 64 bits from a register of `from` into one
+//! of `to` the code `name` compiles to holds; a register is its
+//! number, r8 is 8
+def moves_between(t : T?; name : string; from, to : array<int>) : int =>
+    register_pairs(t, name, 0x89u8, 0x40u, from, to)
+
+//! how many adds of one 64-bit register of `from` to one of `to` the
+//! code `name` compiles to holds
+def adds_between(t : T?; name : string; from, to : array<int>) : int =>
+    register_pairs(t, name, 0x01u8, 0x48u, from, to)
+
 //! true when the byte at `at` of `code` follows a VEX prefix of map
 //! 0F whose last byte - the first source, the vector length and the
 //! legacy prefix - has `tail` in its bits `low7`: c5 and that byte,

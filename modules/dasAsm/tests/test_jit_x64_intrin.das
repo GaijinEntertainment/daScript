@@ -1169,6 +1169,190 @@ def test_null_pointer_at_a_constant(t : T?) {
     unsafe(remove_jit(@@fourth_of))
 }
 
+//! `at` is in the middle of what it reads
+[export, sideeffects, no_jit, unsafe_deref]
+def constant_pointer_moves(at : int const?; n : int64) : int64 {
+    var res = 0l
+    unsafe {
+        var p = at
+        res = res * 31l + int64(p[3]) + int64(p[-2l])
+        p += 5
+        res = res * 31l + int64(*p) + int64(p[1u])
+        p -= 7l
+        res = res * 31l + int64(p[0]) + int64(p[2ul])
+        p += -3
+        res = res * 31l + int64(*p)
+        p += 4u
+        res = res * 31l + int64(p[-1])
+        p += n
+        res = res * 31l + int64(p[n])
+        p -= 2ul
+        res = res * 31l + int64(p[0l])
+    }
+    return res
+}
+
+[test(description = "a pointer moved by a constant count - signed or unsigned, of 32 or 64 bits, added or taken away - and a pointer read at a constant index, a negative one included, compile in place and reach the elements the interpreter reaches")]
+def test_constant_pointer_moves(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let cells <- [for (i in range(64)); i * i * 7 + 1]
+    let middle = unsafe(addr(cells[32]))
+    let want = constant_pointer_moves(middle, 3l)
+    jit_in_place(t, ["constant_pointer_moves"], ["i_das_ptr_set_add", "i_das_ptr_set_sub"])
+    t |> equal(constant_pointer_moves(middle, 3l), want)
+    unsafe(remove_jit(@@constant_pointer_moves))
+}
+
+[export, sideeffects, no_jit, unsafe_deref]
+def bytes_stepped(at : int8 const?; n, step : int64) : int {
+    var res = 0
+    var p = at
+    for (_ in range64(n)) {
+        unsafe {
+            res = res * 3 + int(p[0])
+            p += step
+        }
+    }
+    return res
+}
+
+[test(description = "a pointer to bytes that moves by a number living in a register is one add of a register that is not rcx, and nothing is copied into rcx; it moves forward and back as in the interpreter")]
+def test_pointer_moves_by_a_register(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let any_register <- [for (r in range(16)); r]
+    let not_rcx <- [for (r in any_register); r; where r != 1]
+    t |> equal(moves_between(t, "bytes_stepped", any_register, [1]), 0, "copies into rcx")
+    t |> equal(adds_between(t, "bytes_stepped", not_rcx, any_register), 1, "adds to the pointer")
+    let cells <- [for (i in range(64)); int8(i * 5 % 100 - 50)]
+    let first = unsafe(addr(cells[0]))
+    let last = unsafe(addr(cells[63]))
+    let wants = fixed_array(bytes_stepped(first, 9l, 7l), bytes_stepped(last, 9l, -7l))
+    jit_in_place(t, ["bytes_stepped"], ["i_das_ptr_set_add"])
+    t |> equal(bytes_stepped(first, 9l, 7l), wants[0])
+    t |> equal(bytes_stepped(last, 9l, -7l), wants[1])
+    unsafe(remove_jit(@@bytes_stepped))
+}
+
+//! no value of these is read: the pointers leave the array
+[export, sideeffects, no_jit, unsafe_deref]
+def far_pointers(p : int const?; b : int8 const?) : int64 {
+    unsafe {
+        var q = p
+        q += 600000000l
+        let res = int64(intptr(q) - intptr(p))
+        var c = b
+        c += 4294967295u
+        return res * 3l + int64(intptr(c) - intptr(b))
+    }
+}
+
+struct TwoPointers {
+    p : int const?
+    b : int8 const?
+}
+
+[export, sideeffects, no_jit, unsafe_deref]
+def pointers_in_memory(p : int const?; b : int8 const?; n : int64) : int {
+    var h = TwoPointers(p = p, b = b)
+    var res = 0
+    unsafe {
+        h.p += 3
+        res = res * 5 + *h.p
+        h.p ++
+        res = res * 5 + *h.p
+        h.b += n
+        res = res * 5 + int(*h.b)
+        res = res * 5 + int(*(b + n)) - int(*(b - n))
+    }
+    return res
+}
+
+[export, sideeffects, no_jit, unsafe_deref]
+def products_added(b : int8 const?; n, k : int64) : int {
+    unsafe {
+        return (int(*(b + n * k)) + int(*(b + k * 2l)) * 2 + int(*(b + n * 3l)) * 3
+            + int(*(b - n * k)) * 4 + int(*(b + n * 5l)) * 5 + int(*(b - k * 3l)) * 6
+            + int(*(b + k * 7l)) * 7 + int(*(b - n * 2l)) * 8 + int(*(b + k * k)) * 9
+            + int(*(b - n * n)) * 10 + int(*(b + n * 4l)) * 11 + int(*(b - k * 5l)) * 12)
+    }
+}
+
+[test(description = "a constant count whose bytes do not fit 32 bits, an unsigned count above the range of int, a pointer that is a field in memory moved by a constant, by one and by a number in a register, a sum and a difference of a pointer to bytes and a number in a register, and a dozen sums with products in one expression all compile in place and give the interpreter's answers")]
+def test_pointer_arithmetic_at_the_edges(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let ints <- [for (i in range(16)); i * i * 7 + 1]
+    let bytes <- [for (i in range(256)); int8(i * 5 % 100 - 50)]
+    let p = unsafe(addr(ints[0]))
+    let b = unsafe(addr(bytes[128]))
+    let far = far_pointers(p, b)
+    let held = pointers_in_memory(p, b, 9l)
+    let moved = products_added(b, 5l, 3l)
+    jit_in_place(t, ["far_pointers", "pointers_in_memory", "products_added"],
+                 ["i_das_ptr_set_add", "i_das_ptr_set_sub", "i_das_ptr_inc", "i_das_ptr_add",
+                  "i_das_ptr_sub"])
+    t |> equal(far_pointers(p, b), far)
+    t |> equal(pointers_in_memory(p, b, 9l), held)
+    t |> equal(products_added(b, 5l, 3l), moved)
+    unsafe {
+        remove_jit(@@far_pointers)
+        remove_jit(@@pointers_in_memory)
+        remove_jit(@@products_added)
+    }
+}
+
+[export, sideeffects, no_jit, unsafe_deref]
+def followed_in_place(at : int const?) : int {
+    unsafe {
+        var p = at
+        var res = p[3]
+        p += 5
+        res += p[-1]
+        p -= 2l
+        return res + p[0]
+    }
+}
+
+//! `followed_in_place` with two reads less
+[export, sideeffects, no_jit, unsafe_deref]
+def followed_once(at : int const?) : int {
+    unsafe {
+        var p = at
+        let res = p[3]
+        p += 5
+        p -= 2l
+        return res
+    }
+}
+
+[test(description = "a pointer that lives in a register is read at a constant index from that register and moves by a constant count with no register added to it: a function with two more reads of the pointer copies registers as often as the one without them")]
+def test_pointer_followed_in_place(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let any_register <- [for (r in range(16)); r]
+    let copies = moves_between(t, "followed_in_place", any_register, any_register)
+    let copies_once = moves_between(t, "followed_once", any_register, any_register)
+    t |> equal(copies, copies_once, "a read copies no register")
+    t |> equal(adds_between(t, "followed_in_place", any_register, any_register), 0,
+               "a move adds no register")
+    let cells <- [for (i in range(16)); i * i * 7 + 1]
+    let p = unsafe(addr(cells[4]))
+    let want = followed_in_place(p)
+    jit_in_place(t, ["followed_in_place"], ["i_das_ptr_set_add", "i_das_ptr_set_sub"])
+    t |> equal(followed_in_place(p), want)
+    unsafe(remove_jit(@@followed_in_place))
+}
+
 struct WideMask {
     m : vint8
 }
