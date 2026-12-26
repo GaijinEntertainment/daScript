@@ -660,7 +660,7 @@ def test_qwen35_rounds_end(t : T?) {
 
 let private OVER_AND_OVER = "ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha"
 
-//! `blk` with a made block drafter beside `name`: of shape `s`, `s.dim` and `s.vocab` the model's own, over the model's layer 6 and the one `back` ahead of its last
+//! `blk` with a made block drafter beside `name`: of shape `s`, `s.dim` and `s.vocab` the model's own, going by the model's layer `back` ahead of its last; the other layer it reads is to be ignored: layer 6, or the last where `back` > 0
 def private with_made_drafter(t : T?; name : string; s : DflashShape; back : int64; hashed : bool; asked : LlmSettings; blk : block<(var m : LlmModel?; words : ModelText; trunk, drafter : string) : void>) {
     let trunk = path_join(MODELS, name)
     let homes <- block_homes()
@@ -685,7 +685,9 @@ def private with_made_drafter(t : T?; name : string; s : DflashShape; back : int
     if (hashed) {
         norm |> clear()
     }
-    write_dflash(t, path, shape, [6l, f.shape.layers - 1l - back], norm)
+    let last = f.shape.layers - 1l
+    let by_last = back == 0l
+    write_dflash(t, path, shape, by_last ? [6l, last] : [last - back, last], norm, MadeWrong(), by_last ? 1l : 0l)
     for (home in homes) {
         var how := asked
         how.home = home
@@ -738,7 +740,7 @@ def test_qwen35_blocks_say_the_same(t : T?) {
 [test(description = "streams read in one window go on through a block drafter one after another and in steps together, each as it does alone", timeout = 60)]
 def test_qwen35_blocks_and_neighbours(t : T?) {
     with_block_drafter(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
-        var inscope prompts <- [for (text in [OVER_AND_OVER, STORY, DAYS, "SELECT"]); encode(words, text)]      // the last goes on with no two tokens near a tie
+        var inscope prompts <- [for (text in [STORY, OVER_AND_OVER, DAYS, "SELECT"]); encode(words, text)]      // the last goes on with no two tokens near a tie
         prompts[3] |> resize(1)
         var inscope want <- [for (prompt in prompts); alone(m, prompt, 60l, 1l)]
         opens_all(m, prompts)
@@ -749,7 +751,7 @@ def test_qwen35_blocks_and_neighbours(t : T?) {
             for (own, i in said, count()) {
                 var inscope on <- says(m, int64(i), turn == 0 ? -1l : own |> back(), 12l, 16l)
                 own |> push_from(on.toks)
-                stood += i == 0 ? on.accepted : 0l
+                stood += i == 1 ? on.accepted : 0l
             }
             var inscope asks <- [for (own, i in said, count()); DecodeAsk(id = int64(i), feed = own |> back())]
             var inscope answers : array<DecodeAnswer>
@@ -765,7 +767,7 @@ def test_qwen35_blocks_and_neighbours(t : T?) {
         for (own, alone_, i in said, want, count()) {
             t |> equal(own, [for (x, _i in alone_.toks, range64(long_length(own))); x], "stream {i}")
         }
-        t |> success(stood >= 24l, "{stood} drafts of the first stood")
+        t |> success(stood >= 24l, "{stood} drafts of the second stood")
     }
 }
 
@@ -839,8 +841,8 @@ def test_qwen35_blocks_and_the_cache(t : T?) {
         var inscope on <- says(m, 3l, -1l, 40l, 16l)
         t |> success(on.accepted >= 30l, "the next turn: {on.accepted} of {on.drafted} accepted")
         m->end(3l, StreamEnd(keep = true, head = "turn"))
-        for (id in [4l, 5l]) {
-            opens(m, id, [for (i in range64(600l)); 1000l + id * 100l + i % 50l])
+        for (id in [4l, 5l]) {      // longer than the conversation: a row left over from one of these would lie at a position the conversation has too
+            opens(m, id, [for (i in range64(long_length(turn) + 60l)); 1000l + id * 100l + i % 50l])
         }
         for (id in [4l, 5l]) {
             m->end(id, StreamEnd())
@@ -849,6 +851,7 @@ def test_qwen35_blocks_and_the_cache(t : T?) {
         let far = m->cached_len(turn)
         t |> equal(far, long_length(turn) - 1l, "out there with all that was fed")
         t |> equal(opens(m, 6l, turn), far)
+        t |> equal(rows_seen(m, 6l), 1l, "the drafter has the row read since")
         var inscope back_again <- says(m, 6l, -1l, 40l, 16l)
         m->end(6l, StreamEnd())
         var inscope want_back <- alone(m, turn, 40l, 1l)
@@ -1063,6 +1066,9 @@ def test_qwen35_blocks_images_named(t : T?) {
         t |> success(fwrite(its, "no image"), "{home}: ... and lets go of the drafter's, which Windows does not rewrite while it is mapped")
         remove(its)
         t |> equal(family->image_name(trunk, how), its)
+        why = ""
+        let undrafted = family->load(trunk, how, why)
+        t |> success(undrafted == null && !empty(why), "{home}: a load without the drafter's image fails: {why}")
         let whole = path_join(MODELS, HEADLESS)
         if (home == "metal" && stat(whole).is_valid) {
             t |> equal(family->image_name(whole, how), its, "a model read where it is mapped")
@@ -1073,12 +1079,22 @@ def test_qwen35_blocks_images_named(t : T?) {
 
 [test(description = "a block drafter drafts as many as the settings say and is not loaded where they say none; one of another model's size is refused, and so is one on a home that runs none", timeout = 60)]
 def test_qwen35_blocks_asked_for(t : T?) {
-    for (drafts, most in [0l, 2l, 20l], [1l, 3l, 8l]) {      // a block of eight has seven to give
+    var inscope plain, ringed : array<int64>
+    for (drafts, most in [0l, 2l, 20l, -1l], [1l, 3l, 8l, 8l]) {      // a block of eight has seven to give
         with_block_drafter(t, LlmSettings(ctx = 512l, streams = 1l, drafts = drafts)) $(var m; words) {
+            if (drafts == 0l) {
+                plain |> push(m->stats().kv_bytes)
+            } elif (drafts < 0l) {
+                ringed |> push(m->stats().kv_bytes)
+            }
             var inscope rounds <- alone(m, encode(words, OVER_AND_OVER), 40l, 16l)
             t |> equal(rounds.most, most, "up to {drafts} drafts")
-            t |> equal(m->info().speculates, drafts > 0l)
+            t |> equal(m->info().speculates, drafts != 0l)
         }
+    }
+    let ring = int64(dflash_ring_bytes(made_shape(1024l, 0l)))
+    for (without, bytes in plain, ringed) {
+        t |> success(bytes - without >= ring && bytes - without < 2l * ring, "a stream's plan is {without} bytes, {bytes} with a ring of {ring}")
     }
     let trunk = path_join(MODELS, HEADLESS)
     return if (!stat(trunk).is_valid)

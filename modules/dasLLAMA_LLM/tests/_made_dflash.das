@@ -52,11 +52,11 @@ def private layer_planes(s : DflashShape; l : int64) : array<MadePlane> {
         MadePlane(name = "{b}attn_conv_base", n = d, rows = 4l, floats = true, value = 1.0), MadePlane(name = "{b}ffn_conv_base", n = d, rows = 4l, floats = true, value = 1.0)]
 }
 
-//! a layer's weights hand a row's values on as they are, and every key weighs the same; `hashed` = every weight is a number of its own, two planes' in Q4_0 and, where
+//! a layer's weights hand a row's values on as they are, and every key weighs the same; its join copies layer number `copied` of the `reads` it reads and drops the rest; `hashed` = every weight is a number of its own, two planes' in Q4_0 and, where
 //! the rank is 256, both tables' in Q4_K
-def private made_planes(s : DflashShape; reads : int64; hashed : bool) : array<MadePlane> {
+def private made_planes(s : DflashShape; reads, copied : int64; hashed : bool) : array<MadePlane> {
     let d = s.dim
-    var all <- [MadePlane(name = "fc.weight", n = reads * d, rows = d, ones_at = (reads - 1l) * d),
+    var all <- [MadePlane(name = "fc.weight", n = reads * d, rows = d, ones_at = copied * d),
         MadePlane(name = "enc.output_norm.weight", n = d, rows = 1l, floats = true, value = 64.0),
         MadePlane(name = "output_norm.weight", n = d, rows = 1l, floats = true, value = 1.0),
         MadePlane(name = "selector_hidden.weight", n = d, rows = s.rank),
@@ -142,9 +142,9 @@ def made_shape(dim, vocab : int64; window : int64 = 256l) : DflashShape =>
     DflashShape(layers = 1l, dim = dim, ffn = 256l, heads = dim / 128l, kv_heads = dim / 128l, head = 128l, vocab = vocab, eps = 1.0e-6, theta = 10000.0, rows = 8l,
         mask = 3l, window = window, group = 64l, rank = 64l, top = 4l)
 
-//! ... written to `path`, over the trunk's layers `reads`, whose own last norm is `norm`; with none given every weight is hashed
-def write_dflash(t : T?; path : string; s : DflashShape; reads : array<int64>; norm : array<float>; wrong : MadeWrong = MadeWrong()) {
-    var inscope planes <- made_planes(s, long_length(reads), empty(norm))
+//! ... written to `path`, over the trunk's layers `reads`, whose own last norm is `norm`; with none given every weight is hashed. `copied` = the index in `reads` of the layer the drafter goes by, -1 = the last
+def write_dflash(t : T?; path : string; s : DflashShape; reads : array<int64>; norm : array<float>; wrong : MadeWrong = MadeWrong(); copied : int64 = -1l) {
+    var inscope planes <- made_planes(s, long_length(reads), copied < 0l ? long_length(reads) - 1l : copied, empty(norm))
     if (!empty(wrong.without)) {
         planes |> erase_if($(p) => p.name == wrong.without)
     }
