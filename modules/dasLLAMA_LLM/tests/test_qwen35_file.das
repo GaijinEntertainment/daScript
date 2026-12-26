@@ -471,7 +471,7 @@ def test_qwen35_card_refuses(t : T?) {
     refused_by(t, false, @(f : Qwen35File) => refuse_qwen35_card(f, "home"))
 }
 
-[test(description = "a file with rows no CUDA kernel multiplies is refused before its image is baked, and Vulkan's kernels take the same rows")]
+[test(description = "a file with rows no CUDA kernel multiplies is refused before its image is baked, as one with more deltanets than its rounds have scratch for is, and Vulkan's kernels take the same rows")]
 def test_qwen35_card_rows(t : T?) {
     in_a_folder(t) $(path) {
         var inscope f <- opened(t, path, made_tensors())
@@ -480,6 +480,13 @@ def test_qwen35_card_rows(t : T?) {
         t |> equal(refuse_qwen35_card(f, "Vulkan"), "")
         static_if (typeinfo builtin_module_exists(cuda)) {
             t |> equal(refuse_qwen35_cuda(f), "no CUDA kernel multiplies rows of 32 values by q8 weights: they go by whole 256s")
+            while (layers_of(f, true) < 128l) {
+                f.layers |> push_clone(f.layers[0])
+            }
+            t |> equal(find(refuse_qwen35_cuda(f, 7l), "deltanets"), -1)
+            f.layers |> push_clone(f.layers[0])
+            t |> equal(refuse_qwen35_cuda(f, 7l), "129 deltanets: with 7 drafts a round up to 128 are served")
+            t |> equal(find(refuse_qwen35_cuda(f), "deltanets"), -1, "without drafts there is no round")
         }
         unmap(f.weights)
     }
@@ -527,14 +534,16 @@ def test_qwen35_ring_planned(t : T?) {
         t |> equal(f.why, "")
         let how = LlmSettings(ctx = 64l, streams = 3l, checkpoints = 0l)
         let plain = plan_card(f, how, 1ul << 30ul, 0ul)
-        let ringed = plan_card(f, how, 1ul << 30ul, 0ul, 7l, 4096ul)
-        let headed = plan_card(f, how, 1ul << 30ul, 0ul, 7l)
+        let ringed = plan_card(f, how, 1ul << 30ul, 0ul, false, 4096ul, 8l)
+        let headed = plan_card(f, how, 1ul << 30ul, 0ul, true, 0ul, 8l)
         t |> equal([plain.why, ringed.why, headed.why], ["", "", ""])
         t |> equal(ringed.streams_bytes, plain.streams_bytes + 3ul * 4096ul)
-        t |> success(headed.streams_bytes > plain.streams_bytes, "a head has rows of its own")
+        t |> equal(headed.streams_bytes, plain.streams_bytes + 3ul * (64ul * 2ul * row_bytes(f.shape) + uint64(f.shape.dim) * 4ul), "a head has rows of its own and the model's last one")
         t |> equal(ringed.gpu_bytes - ringed.streams_bytes, headed.gpu_bytes - headed.streams_bytes, "the rows of a round have a state each, whatever drafts them")
-        t |> equal(plan_card(f, how, ringed.gpu_bytes, 0ul, 7l, 4096ul).why, "", "room for no more")
-        t |> success(!empty(plan_card(f, how, ringed.gpu_bytes - 1ul, 0ul, 7l, 4096ul).why), "a byte short")
+        t |> equal(ringed.gpu_bytes - ringed.streams_bytes, plain.gpu_bytes - plain.streams_bytes + 8ul * (state_bytes(f.shape, f) + history_bytes(f.shape, f)), "... on a card that asks for them")
+        t |> equal(plan_card(f, how, ringed.gpu_bytes, 0ul, false, 4096ul, 8l).why, "", "room for no more")
+        t |> success(!empty(plan_card(f, how, ringed.gpu_bytes - 1ul, 0ul, false, 4096ul, 8l).why), "a byte short")
+        t |> success(find(plan_card(f, how, 1ul << 60ul, 0ul, false, 0ul, 1l << 30l).why, "states are more than a step's kernel reaches") >= 0, "a round's rows among them")
         unmap(f.weights)
     }
 }

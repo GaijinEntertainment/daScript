@@ -1634,6 +1634,9 @@ def private rehearse(var m : Qwen35Vulkan) : string {
     return empty(m.s.gone) ? "" : "the card takes no kernel for {m->gone_kernels()}"
 }
 
+//! the states a round's rows have, one each
+def private round_states(m : Qwen35Vulkan) : int64 => m.drafts > 0l ? m.drafts + 1l : 0l
+
 //! the buffers a stream's rows, states and histories lie in; "" = the card gave them
 def private take_streams(var m : Qwen35Vulkan) : string {
     let s & = unsafe(m.shape)
@@ -1641,7 +1644,7 @@ def private take_streams(var m : Qwen35Vulkan) : string {
     let places = state_places(p)
     let rows = p.streams * p.ctx * int64(row_bytes(s))
     let state = int64(state_bytes(s, m.file))
-    let rounds = m.drafts > 0l ? m.drafts + 1l : 0l
+    let rounds = round_states(m)
     m.floats_bytes = history_start(s, m.file) * 4l + (places + rounds) * int64(history_bytes(s, m.file))
     for (what, bytes in ["a layer's keys", "the streams' states", "the convolutions' rows"], [rows, max(p.streams, rounds) * state, m.floats_bytes]) {
         if (!vk_range_ok(bytes)) return "{what} are {bytes >> 20l} MB and the card's kernels reach {vk_max_storage_range() >> 20l}: a shorter context or fewer streams fit"
@@ -1690,8 +1693,8 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     if (!empty(why)) return why
     var counted = VulBump()
     lay_scratch(m, counted)
-    m.plan = plan_card(m.file, how, free, image + uint64(counted.bytes) + uint64(history_start(m.shape, m.file)) * 4ul, m.drafts,
-        m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape))
+    m.plan = plan_card(m.file, how, free, image + uint64(counted.bytes) + uint64(history_start(m.shape, m.file)) * 4ul, m.head,
+        m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape), round_states(m))
     if (!empty(m.plan.why)) return m.plan.why
     why = take_streams(m)
     if (!empty(why)) return why

@@ -62,9 +62,10 @@ below know no family; they stand beside the families, not in the platform, while
   prompt's attention kernel. The last layer of a window runs on the rows that end a prompt alone, or on all of them where
   the drafting head or the block drafter reads it.
   A stream decoding alone takes rounds as on Vulkan, off the file's head or a block drafter. A round is one captured graph
-  between a copy of the stream's state into its first row's and one of the last kept row's back. A step of one row runs
-  kernels that round otherwise than those of several, a round's among them, so a reply with drafts can part from the one
-  without where two tokens all but tie.
+  that leaves the stream's states as they were: a deltanet scans the round's rows together, as it does a prompt's, and
+  they wait in the window's scratch until the ones kept are scanned into the state. The kernels of a one-row step, of one
+  of several rows and of a round each round otherwise, so a reply with drafts can part from the one without where two
+  tokens all but tie.
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
   stream keeps and where a deltanet's numbers lie, the plan, which of a prompt's rows a block drafter keeps, how many of its
   drafts a round scores, and what a file must be. No device and no launch.

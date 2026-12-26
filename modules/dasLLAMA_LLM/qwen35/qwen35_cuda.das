@@ -27,7 +27,7 @@ require math
 //! streams side by side; a decode call steps up to `STEP_ROWS` streams through the layers together, as one captured graph. A state is
 //! stepped where it lies, so a stream has one, and starts only where a state was left: after its last row, or at a checkpoint. A
 //! stream alone takes rounds where the file has a drafting head, or a DFlash file drafts in its place: tokens are drafted, then scored
-//! in one step whose every row has a state of its own, so the one after the last draft that stood is there to go on from.
+//! in one step that leaves the states as they were, and the rows up to the last draft that stood are then scanned again into them.
 
 let private IMAGE = ImageKind(family = "qwen35", home = "cuda", version = 1ul)  //!< the version goes up with the order the planes are taken in
 let private WHOLE_KEYS = 512l           //! a step over fewer keys than these walks them in one piece a head
@@ -60,7 +60,7 @@ struct private PassSpans {
     normed : CudX = CudX()
     rows_in : uint64                    //! an attention's q, k and v; a deltanet's convolution's rows and its output gate
     keys : uint64                       //! a window's alone: its k rows, then its v rows
-    conv : uint64                       //! ... a deltanet's rows past their convolution
+    conv : uint64                       //! ... a deltanet's rows past their convolution; a round has every deltanet's at once, here and in `rows_in`
     chunks : uint64                     //! ... and what its scan knows of sixteen rows at once
     att : CudX = CudX()                 //! what the output weights read
     gate : uint64
@@ -108,9 +108,9 @@ class Qwen35Cuda : LlmModel {
     head_norm : uint64
     weights : uint64
     rows_at : uint64                    //! the K/V rows: a slot's K planes, its V planes, slot after slot, then the extra cache's
-    states : uint64                     //! a place a state, in halves: the slots' own, their checkpoints, the extra cache's, a round's rows'
+    states : uint64                     //! a place a state, in halves: the slots' own, their checkpoints, the extra cache's, the one a round reads
     lasts : uint64                      //! the model's last row, normed, a place each: what the next draft is made from
-    floats : uint64                     //! the deltanets' own numbers, a pass's two gates, then two images a place of the rows a convolution reaches back to
+    floats : uint64                     //! the deltanets' own numbers, a pass's two gates (in a round every deltanet's), then two images a place of the rows a convolution reaches back to
     scratch : uint64
     history_at : int64                  //! floats into `floats`
     image : array<int64>                //! which of its two images stands, a place each: a step reads one and writes the other
@@ -201,19 +201,26 @@ class Qwen35Cuda : LlmModel {
         sent(cuda_memcpy_dtod(history(to), history(from), history_bytes(shape, file), s))
         image[to] = image[from]
         if (head) {
-            copy_last(from, to)
+            copy_last(last_at(from), last_at(to))
         }
     }
 
-    //! the place of row `r` of a round
-    def const round_place(r : int64) : int64 => state_places(plan) + r
+    //! the state of `slot` to where a round reads it: a graph is captured with its addresses, and a round's are the same for every slot
+    def lend_state(slot : int64) {
+        let place = state_places(plan)
+        sent(cuda_memcpy_dtod(state_at(place, 0l), state_at(slot, 0l), state_bytes(shape, file), s))
+        // two images a deltanet, side by side: copied from the first one's standing image on, every deltanet's lands on image 0 there,
+        // the one a round reads
+        let was = history_float(shape, file, slot, 0l, image[slot])
+        sent(cuda_memcpy_dtod(history(place), floats + uint64(was) * 4ul, history_bytes(shape, file) - uint64(image[slot] * history_floats(shape)) * 4ul, s))
+    }
 
-    //! the model's last row of a place; a row of a step has its own in the step's scratch
-    def const last_at(place : int64) : uint64 =>
-        (place >= round_place(0l) ? e.lasts + uint64(place - round_place(0l)) * uint64(shape.dim) * 4ul : lasts + uint64(place) * uint64(shape.dim) * 4ul)
+    //! the model's last row of a place; `step_last` = the one row `r` of a step or a round reads, then leaves
+    def const last_at(place : int64) : uint64 => lasts + uint64(place * shape.dim) * 4ul
+    def const step_last(r : int64) : uint64 => e.lasts + uint64(r * shape.dim) * 4ul
 
-    def copy_last(from, to : int64) {
-        sent(cuda_memcpy_dtod(last_at(to), last_at(from), uint64(shape.dim) * 4ul, s))
+    def copy_last(from, to : uint64) {
+        sent(cuda_memcpy_dtod(to, from, uint64(shape.dim) * 4ul, s))
     }
 
     //! `rows` rows of every attention layer from one slot to another; slot -1 is the extra cache, laid out as a slot of its own context
@@ -265,15 +272,17 @@ class Qwen35Cuda : LlmModel {
         run_mul_onto(s, k, y.down, run, p.hidden, p.y, p.x, norm, shape.eps, forms, p.normed, muls)
     }
 
-    //! a deltanet's decay and write gates off its normed rows, into `floats`
-    def gates(l : int64; p : PassSpans; run : MulRun) {
+    //! a deltanet's decay and write gates off its normed rows, into `floats`, `past` floats into each one's plane
+    def gates(l : int64; p : PassSpans; run : MulRun; past : int64 = 0l) {
         let y & = unsafe(layers[l])
         let nvh = uint(shape.value_heads)
-        let first = y.decay_first ? DECAY_AT : WRITE_AT
-        let second = y.decay_first ? WRITE_AT : DECAY_AT
+        let decay = int64(DECAY_AT) + past
+        let write = int64(WRITE_AT) + past
+        let first = uint(y.decay_first ? decay : write)
+        let second = uint(y.decay_first ? write : decay)
         if (y.f32_gates == 0ul) {
-            run_mul(s, k, y.gates, run, p.normed, [CudY(at = floats + uint64(DECAY_AT) * 4ul, stride = shape.value_heads),
-                CudY(at = floats + uint64(WRITE_AT) * 4ul, stride = shape.value_heads)], muls)
+            run_mul(s, k, y.gates, run, p.normed, [CudY(at = floats + uint64(decay) * 4ul, stride = shape.value_heads),
+                CudY(at = floats + uint64(write) * 4ul, stride = shape.value_heads)], muls)
         } elif (run.step) {
             cud_router_enc_cols(false, s, fixed_array(y.f32_gates, p.normed.floats, floats, floats),
                 GkRouterArgs(ne = 2u * nvh, dim = uint(shape.dim), obase = first, ne_split = nvh, obase_split = second, ncols = uint(run.rows)), 2l * shape.value_heads)
@@ -506,31 +515,55 @@ class Qwen35Cuda : LlmModel {
     def window_deltanet(l : int64; run : MulRun) {
         let y & = unsafe(layers[l])
         let cd = conv_dim(shape)
-        let di = value_dim(shape)
-        let taps = shape.taps - 1l
-        let kd = uint(shape.key_heads * STATE)
         let z = w.rows_in + uint64(padded_rows(WINDOW) * cd) * 4ul
-        run_mul(s, k, y.ins, run, w.normed, [CudY(at = w.rows_in, stride = cd), CudY(at = z, stride = di)], muls)
+        run_mul(s, k, y.ins, run, w.normed, [CudY(at = w.rows_in, stride = cd), CudY(at = z, stride = value_dim(shape))], muls)
         gates(l, w, run)
         for (g in segs) {
-            let from = history_float(shape, file, g.slot, y.nth, image[g.slot])
-            enc_dn_conv_cls(s, fixed_array(w.rows_in, w.conv, floats),
-                GkDnConvArgs(npos = uint(g.rows), cd = uint(cd), kd = kd, ds = uint(STATE), dconv = uint(shape.taps), hist_mode = 1u, taps_off = y.own.taps, hist_off = from,
-                eps = shape.eps, qscale = 1.0 / sqrt(float(STATE)), row0 = uint(g.row0)), dn_conv_wgs(cd, g.rows))
-            enc_dn_tail_cls(s, fixed_array(w.rows_in, floats),
-                DnTailArgs(cd = uint(cd), taps = uint(taps), row0 = uint(g.row0 + max(g.rows - taps, 0l)), hist_off = history_float(shape, file, g.slot, y.nth, 1l - image[g.slot]),
-                old_rows = uint(max(taps - g.rows, 0l)), old_off = from), (cd * taps + 255l) / 256l)
+            convolve(l, g.slot, image[g.slot], g.rows, g.row0)
+            keep_ahead(l, g.slot, image[g.slot], g.rows, g.row0)
         }
         for (g in segs) {
-            let pc = DnScanArgs(npos = uint(g.rows), cd = uint(cd), kd = kd, nvh = uint(shape.value_heads), nkh = uint(shape.key_heads), ds = uint(STATE), beta_off = WRITE_AT,
-                g_off = DECAY_AT, a_off = y.own.decay, dt_off = y.own.bias, di = uint(di), row0 = uint(g.row0))
+            let pc = scan_args(l, g.rows, g.row0)
             let planes = fixed_array(w.conv, state_at(g.slot, y.nth), floats, w.att.floats, w.conv, w.conv, w.chunks)
             enc_dn_chunk_intra_cls(s, planes, pc, (g.rows + int64(DN_CHUNK_C) - 1l) / int64(DN_CHUNK_C) * shape.value_heads)
             enc_dn_scan_chunk_pre_st16_cls(s, planes, pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
         }
-        enc_dn_scan_p3_cls(s, fixed_array(z, w.att.floats, floats),
+        output_gate(l, w, z, run)
+    }
+
+    //! deltanet `l`'s convolution of `rows` rows of the window's scratch from row `row0` on, image `was` of `slot` the rows ahead of them
+    def convolve(l, slot, was, rows, row0 : int64) {
+        let own & = unsafe(layers[l].own)
+        let cd = conv_dim(shape)
+        enc_dn_conv_cls(s, fixed_array(w.rows_in, w.conv, floats),
+            GkDnConvArgs(npos = uint(rows), cd = uint(cd), kd = uint(shape.key_heads * STATE), ds = uint(STATE), dconv = uint(shape.taps), hist_mode = 1u, taps_off = own.taps,
+            hist_off = history_float(shape, file, slot, layers[l].nth, was), eps = shape.eps, qscale = 1.0 / sqrt(float(STATE)), row0 = uint(row0)), dn_conv_wgs(cd, rows))
+    }
+
+    //! ... and the other image, for the next convolution: the last of the rows and, where they are few, the end of image `was`
+    def keep_ahead(l, slot, was, rows, row0 : int64) {
+        let nth = layers[l].nth
+        let cd = conv_dim(shape)
+        let taps = shape.taps - 1l
+        enc_dn_tail_cls(s, fixed_array(w.rows_in, floats),
+            DnTailArgs(cd = uint(cd), taps = uint(taps), row0 = uint(row0 + max(rows - taps, 0l)), hist_off = history_float(shape, file, slot, nth, 1l - was),
+            old_rows = uint(max(taps - rows, 0l)), old_off = history_float(shape, file, slot, nth, was)), (cd * taps + 255l) / 256l)
+    }
+
+    //! deltanet `l`'s scan of `rows` rows from row `row0` on, their gates `past` floats into the two planes
+    def const scan_args(l, rows, row0 : int64; past : int64 = 0l) : DnScanArgs {
+        let own & = unsafe(layers[l].own)
+        return DnScanArgs(npos = uint(rows), cd = uint(conv_dim(shape)), kd = uint(shape.key_heads * STATE), nvh = uint(shape.value_heads), nkh = uint(shape.key_heads), ds = uint(STATE),
+            beta_off = uint(int64(WRITE_AT) + past), g_off = uint(int64(DECAY_AT) + past), a_off = own.decay, dt_off = own.bias, di = uint(value_dim(shape)), row0 = uint(row0))
+    }
+
+    //! the scanned rows of `p.att` normed and through deltanet `l`'s output gate, in the forms its output weights read
+    def output_gate(l : int64; p : PassSpans; out_gate : uint64; run : MulRun) {
+        let y & = unsafe(layers[l])
+        let di = value_dim(shape)
+        enc_dn_scan_p3_cls(s, fixed_array(out_gate, p.att.floats, floats),
             GkDnGateArgs(nvh = uint(shape.value_heads), di = uint(di), ds = uint(STATE), wnorm_off = y.own.out_norm, eps = shape.eps), run.rows)
-        convert_rows(s, w.att, mul_forms(k, y.out, run), di, run)
+        convert_rows(s, p.att, mul_forms(k, y.out, run), di, run)
     }
 
     def const state_at(place, nth : int64) : uint64 => states + uint64(place) * state_bytes(shape, file) + uint64(nth) * layer_state_bytes(shape)
@@ -599,10 +632,10 @@ class Qwen35Cuda : LlmModel {
             let slot = held(book, asks[i].id)
             var st & = unsafe(book.slots[slot])
             let at = long_length(st.rows)
-            row_in(int64(r), slot, at, asks[i].feed, slot, image[slot])
+            row_in(int64(r), slot, at, asks[i].feed)
             if (head) {
                 head_row_in(int64(r), slot, max(at - 1l, 0l))
-                copy_last(slot, round_place(int64(r)))
+                copy_last(last_at(slot), step_last(int64(r)))
             }
             keys = max(keys, at + 1l)
             let from = draws_from(st, true)
@@ -630,7 +663,7 @@ class Qwen35Cuda : LlmModel {
             image[slot] ^= 1l
             feed_token(st, asks[i].feed)
             if (head) {
-                copy_last(round_place(int64(r)), slot)
+                copy_last(step_last(int64(r)), last_at(slot))
             }
             row_says(st, draws_from(st, true), int64(r), int64(unsafe(picks[r])), top, draws.row, out[i])
         }
@@ -671,24 +704,28 @@ class Qwen35Cuda : LlmModel {
         if (from.top && !penalties_off(st.ask.sampler)) {   // what a draft's own row is penalized for is not known yet
             from = Draws.row
         }
-        copy_state(slot, round_place(0l))
-        let was = image[slot]
+        if (head) {
+            copy_last(last_at(slot), step_last(0l))
+        }
         for (r in range64(n + 1l)) {
-            row_in(r, slot, at + r, ask.feed, r, was ^ (r & 1l))        // the drafts' own tokens come from what drafted them, on the card
+            row_in(r, slot, at + r, ask.feed)        // the drafts' own tokens come from what drafted them, on the card
             if (head) {
                 head_row_in(r, slot, at + r - 1l)
             }
-            image[round_place(r)] = was ^ (r & 1l) ^ 1l
             if (from.top) {
                 ask_top(st, top_asks(), r)
             }
         }
+        lend_state(slot)
         launch_round(n, from, at + n + 1l)
         await_card()
         feed_token(st, ask.feed)
         ans.drafted = n
         ans.accepted = take_round(st, n, from, ans)
-        copy_state(round_place(ans.accepted), slot)
+        keep_round(slot, ans.accepted + 1l)
+        if (head) {
+            copy_last(step_last(ans.accepted), last_at(slot))
+        }
         if (block_drafter == null) {
             learn(depth, n, ans.accepted, drafts)
         } else {
@@ -843,12 +880,12 @@ class Qwen35Cuda : LlmModel {
         return KeyPieces(count = fa_dec_pieces(2l * int64(g_cud.sm_count), fa_dec_groups(shape.kv_heads, rows, shape.heads / shape.kv_heads), most), tile = true)
     }
 
-    //! row `r` of the step feeds `tok` to slot `slot` at position `at`; its state is the `state`th of those the step is given, and image `was` stands
-    def row_in(r, slot, at, tok, state, was : int64) {
+    //! row `r` of the step feeds `tok` to slot `slot` at position `at`
+    def row_in(r, slot, at, tok : int64) {
         let region = uint64(slot) * slot_bytes() / 2ul
         unsafe {
             var row = reinterpret<TokMeta?>(desk_in.host) + r
-            *row = TokMeta(pos = uint(at), cnt = uint(at + 1l), parity = uint(was), mirbase = tok_mir_lo(region), mirhi = tok_mir_hi(region), dnslot = uint(state * layers_of(file, true)))
+            *row = TokMeta(pos = uint(at), cnt = uint(at + 1l), parity = uint(image[slot]), mirbase = tok_mir_lo(region), mirhi = tok_mir_hi(region), dnslot = uint(slot * layers_of(file, true)))
             var words = reinterpret<uint?>(desk_in.host)
             words[STEP_ROWS * TOK_WORDS + r] = uint(tok)
             memcpy(addr(words[STEP_ROWS * (TOK_WORDS + 1l) + r * shape.rope]), addr(cossin[at * shape.rope]), shape.rope * 4l)
@@ -901,8 +938,10 @@ class Qwen35Cuda : LlmModel {
         norm_rows(s, d.x, 0ul, layers[0].attn_norm, shape.dim, run, shape.eps, forms_in(0l, run), d.normed)
         let last = shape.layers - 1l
         for (l in range64(shape.layers)) {
-            if (layers[l].deltanet) {
-                step_deltanet(l, run, of_round)
+            if (layers[l].deltanet && of_round) {
+                round_deltanet(l, run)
+            } elif (layers[l].deltanet) {
+                step_deltanet(l, run)
             } else {
                 step_attention(l, run, pieces, e.tok, d.cossin)
             }
@@ -923,42 +962,59 @@ class Qwen35Cuda : LlmModel {
         }
     }
 
-    //! The rows through deltanet `l`, the gated ones into `d.att`: a row of each stream, its state stepped where it lies, or a round's,
-    //! each on a state of its own that it takes over from the row ahead
-    def step_deltanet(l : int64; run : MulRun; of_round : bool) {
+    //! the rows through deltanet `l`, a stream's each, its state stepped where it lies, the gated ones into `d.att`
+    def step_deltanet(l : int64; run : MulRun) {
         let y & = unsafe(layers[l])
         let cd = conv_dim(shape)
         let di = value_dim(shape)
-        let place = of_round ? round_place(0l) : 0l
         run_mul(s, k, y.ins, run, d.normed, [CudY(at = d.rows_in, stride = cd + di), CudY(at = d.rows_in + uint64(cd) * 4ul, stride = cd + di)], muls)
         gates(l, d, run)
         let forms = mul_forms(k, y.out, run)
         let whole = forms == CudForms.q8           // the step writes these rows itself
-        let planes = fixed_array(d.rows_in, state_at(place, y.nth), floats, whole ? d.att.q8_scales : d.att.floats, whole ? d.att.q8 : d.att.floats, e.tok, d.att.floats)
-        var pc = DnStepArgs(cd = uint(cd), kd = uint(shape.key_heads * STATE), nkh = uint(shape.key_heads), ds = uint(STATE), dconv = uint(shape.taps), beta_off = WRITE_AT, g_off = DECAY_AT,
-            taps_off = y.own.taps, wnorm_off = y.own.out_norm, a_off = y.own.decay, dt_off = y.own.bias, hist_off = history_float(shape, file, place, y.nth, 0l), eps = shape.eps,
-            qscale = 1.0 / sqrt(float(STATE)), out_f32 = whole ? 0u : 1u, beta_row_stride = uint(shape.value_heads))
-        if (of_round) {
-            for (r in range64(run.rows)) {
-                if (r > 0l) {
-                    hand_over(y.nth, r)
-                }
-                pc.row0 = uint(r)
-                enc_dn_step_st16_cls(s, planes, pc, shape.value_heads)
-            }
-        } else {
-            enc_dn_step_st16_cls(s, planes, pc, shape.value_heads * run.rows)
-        }
+        enc_dn_step_st16_cls(s, fixed_array(d.rows_in, state_at(0l, y.nth), floats, whole ? d.att.q8_scales : d.att.floats, whole ? d.att.q8 : d.att.floats, e.tok, d.att.floats),
+            DnStepArgs(cd = uint(cd), kd = uint(shape.key_heads * STATE), nkh = uint(shape.key_heads), ds = uint(STATE), dconv = uint(shape.taps), beta_off = WRITE_AT, g_off = DECAY_AT,
+            taps_off = y.own.taps, wnorm_off = y.own.out_norm, a_off = y.own.decay, dt_off = y.own.bias, hist_off = history_float(shape, file, 0l, y.nth, 0l), eps = shape.eps,
+            qscale = 1.0 / sqrt(float(STATE)), out_f32 = whole ? 0u : 1u, beta_row_stride = uint(shape.value_heads)), shape.value_heads * run.rows)
         if (!whole) {
             convert_rows(s, d.att, forms, di, run)
         }
     }
 
-    //! deltanet `nth`'s state and history from the row ahead of row `r` of a round to that row's place
-    def hand_over(nth, r : int64) {
-        cud_words(s, state_at(round_place(r - 1l), nth), state_at(round_place(r), nth), int64(layer_state_bytes(shape) / 4ul))
-        let ahead = floats + uint64(history_float(shape, file, round_place(r - 1l), nth, 0l)) * 4ul
-        cud_words(s, ahead, ahead + history_bytes(shape, file), 2l * history_floats(shape))
+    //! ... and a round's, scanned together: the state stays as it was, and the rows stay in the window's scratch for `keep_round`
+    def round_deltanet(l : int64; run : MulRun) {
+        let y & = unsafe(layers[l])
+        let cd = conv_dim(shape)
+        let row0 = round_row0(y.nth)
+        run_mul(s, k, y.ins, run, d.normed, [CudY(at = w.rows_in + uint64(row0 * cd) * 4ul, stride = cd), CudY(at = d.rows_in, stride = value_dim(shape))], muls)
+        gates(l, d, run, row0 * shape.value_heads)
+        convolve(l, state_places(plan), 0l, run.rows, row0)
+        scan_round(l, run.rows, state_places(plan), false)
+        output_gate(l, d, d.rows_in, run)
+    }
+
+    //! the row of the window's scratch deltanet `nth`'s rows of a round start at
+    def const round_row0(nth : int64) : int64 => nth * (drafts + 1l)
+
+    //! `rows` rows of a round through deltanet `l` from its state at `place`, which goes on only where `keep`
+    def scan_round(l, rows, place : int64; keep : bool) {
+        let nth = layers[l].nth
+        let row0 = round_row0(nth)
+        var pc = scan_args(l, rows, 0l, row0 * shape.value_heads)
+        pc.no_state = keep ? 0u : 1u
+        let conv = w.conv + uint64(row0 * conv_dim(shape)) * 4ul
+        enc_dn_scan_chunk_st16_cls(s, fixed_array(conv, state_at(place, nth), floats, d.att.floats, conv, conv), pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
+    }
+
+    //! the first `rows` rows of the last round into the state of `slot`; no graph, as each slot, image and number of rows would need its own
+    def keep_round(slot, rows : int64) {
+        let was = image[slot]
+        for (l in range64(shape.layers)) {
+            let y & = unsafe(layers[l])
+            continue if (!y.deltanet)
+            scan_round(l, rows, slot, true)
+            keep_ahead(l, slot, was, rows, round_row0(y.nth))
+        }
+        image[slot] ^= 1l
     }
 
     //! the floats of a step's row of an attention's gated queries, keys and values
@@ -1083,9 +1139,17 @@ def private attention_pieces(s : Qwen35Shape) : int64 {
 }
 
 //! what keeps this driver from serving a file it can read; no card is asked
-def refuse_qwen35_cuda(f : Qwen35File) : string {
-    let why = refuse_qwen35_card(f, "CUDA", CUD_ROW_UNIT)
+def refuse_qwen35_cuda(f : Qwen35File; drafts : int64 = 0l) : string {
+    var why = refuse_round(f, drafts)
+    why = empty(why) ? refuse_qwen35_card(f, "CUDA", CUD_ROW_UNIT) : why
     return empty(why) ? refuse_norm(f.shape.dim) : why
+}
+
+//! ... and from rounds of `drafts` drafts: a round's rows of every deltanet lie in a window's scratch
+def private refuse_round(f : Qwen35File; drafts : int64) : string {
+    let deltanets = layers_of(f, true)
+    let rows = drafts + 1l
+    return drafts > 0l && deltanets * rows > WINDOW ? "{deltanets} deltanets: with {drafts} drafts a round up to {WINDOW / rows} are served" : ""
 }
 
 //! `rows` rows' scratch of a pass, a step's or a window's
@@ -1282,15 +1346,15 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (!empty(why)) return why
     var counted = CudBump()
     lay_scratch(m, counted)
-    m.plan = plan_card(m.file, how, free, weight_bytes + counted.bytes + uint64(m.history_at) * 4ul, m.drafts, m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape))
+    let lent = m.drafts > 0l ? 1l : 0l          // the state a round reads
+    m.plan = plan_card(m.file, how, free, weight_bytes + counted.bytes + uint64(m.history_at) * 4ul, m.head, m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape), lent)
     if (!empty(m.plan.why)) return m.plan.why
     let places = state_places(m.plan)
-    let rounds = m.drafts > 0l ? m.drafts + 1l : 0l
-    m.image |> resize(places + rounds)
+    m.image |> resize(places)
     m.scratch = cuda_mem_alloc(counted.bytes)
     m.rows_at = cuda_mem_alloc(uint64(m.plan.streams * m.plan.ctx + m.plan.extra_tokens) * 2ul * uint64(m.attentions) * row_bytes(s))
-    m.states = cuda_mem_alloc(uint64(places + rounds) * state_bytes(s, m.file))
-    m.floats = cuda_mem_alloc(uint64(m.history_at) * 4ul + uint64(places + rounds) * history_bytes(s, m.file))
+    m.states = cuda_mem_alloc(uint64(places + lent) * state_bytes(s, m.file))
+    m.floats = cuda_mem_alloc(uint64(m.history_at) * 4ul + uint64(places + lent) * history_bytes(s, m.file))
     if (m.head) {
         m.lasts = cuda_mem_alloc(uint64(places * s.dim) * 4ul)
     }
@@ -1334,11 +1398,19 @@ def private slow_paths(m : Qwen35Cuda) : array<string> {
 // ===== the family's calls =====
 
 //! the file as this driver serves it, its drafting head with it
-def private open_file(path : string; how : LlmSettings; words : bool) : Qwen35File =>
-    <- open_to_draft(path, without_dflash(how), words, true) $(f) => refuse_qwen35_cuda(f)
+def private open_file(path : string; how : LlmSettings; words : bool) : Qwen35File {
+    let own = without_dflash(how)
+    return <- open_to_draft(path, own, words, true) $(f) => refuse_qwen35_cuda(f, drafts_of(f.shape, own))
+}
 
 //! ... and the block drafter the settings name
-def private open_drafter(how : LlmSettings; trunk : Qwen35Shape) : DflashFile => <- open_dflash_card(how, trunk, "CUDA", CUD_ROW_UNIT)
+def private open_drafter(how : LlmSettings; trunk : Qwen35File) : DflashFile {
+    var f <- open_dflash_card(how, trunk.shape, "CUDA", CUD_ROW_UNIT)
+    if (empty(f.why) && !empty(f.path)) {
+        f.why = refuse_round(trunk, drafts_of(f.shape, how))
+    }
+    return <- f
+}
 
 def private image_of(f : Qwen35File) : ImageKind {
     var kind = IMAGE
@@ -1350,7 +1422,7 @@ def refuses_qwen35_cuda(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
     let why = refuse_opened(file, how)
     return why if (!empty(why))
-    var inscope drafter <- open_drafter(how, file.shape)
+    var inscope drafter <- open_drafter(how, file)
     return drafter.why
 }
 
@@ -1359,7 +1431,7 @@ def qwen35_cuda_image(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
     return "" if (!empty(file.why))
     let own = image_path(path, image_of(file))
-    var inscope drafter <- open_drafter(how, file.shape)
+    var inscope drafter <- open_drafter(how, file)
     return own if (!empty(drafter.why) || dflash_image_ready(drafter))
     return dev_image_stands(file.weights, path, image_of(file)) ? dflash_image(drafter) : "{own}, {dflash_image(drafter)}"
 }
@@ -1367,7 +1439,7 @@ def qwen35_cuda_image(path : string; how : LlmSettings) : string {
 def qwen35_cuda_image_ready(path : string; how : LlmSettings) : bool {
     var inscope file <- open_file(path, how, false)
     return false if (!empty(file.why) || !dev_image_stands(file.weights, path, image_of(file)))
-    var inscope drafter <- open_drafter(how, file.shape)
+    var inscope drafter <- open_drafter(how, file)
     return empty(drafter.why) && dflash_image_ready(drafter)
 }
 
@@ -1375,7 +1447,7 @@ def bake_qwen35_cuda(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
     let why = refuse_opened(file, how)
     return why if (!empty(why))
-    var inscope drafter <- open_drafter(how, file.shape)
+    var inscope drafter <- open_drafter(how, file)
     return drafter.why if (!empty(drafter.why))
     if (!dev_image_stands(file.weights, path, image_of(file))) {
         let failed = bake_dev_image(file.weights, path, image_of(file))
@@ -1386,7 +1458,7 @@ def bake_qwen35_cuda(path : string; how : LlmSettings) : string {
 
 //! the DFlash file the settings name, in place of the model's own drafting head; "" with none too
 def private open_block_drafter(var m : Qwen35Cuda; how : LlmSettings) : string {
-    var inscope f <- open_drafter(how, m.shape)
+    var inscope f <- open_drafter(how, m.file)
     return f.why if (!empty(f.why) || empty(f.path))
     let why = serve_dflash(f)
     return why if (!empty(why))
