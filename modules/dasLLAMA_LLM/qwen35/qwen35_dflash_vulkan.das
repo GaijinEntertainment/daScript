@@ -14,11 +14,9 @@ require dasllama/dasllama_vulkan_classes_dflash
 require dasllama/dasllama_vulkan_common
 require dasllama/dasllama_vulkan_mul
 require dasllama/dasllama_vulkan_weight_image
-require dasllama_llm/dasllama_llm
 require qwen35/qwen35_card
 require qwen35/qwen35_dflash public
 require qwen35/qwen35_file
-require daslib/fio
 require math
 require vulkan
 
@@ -27,7 +25,6 @@ require vulkan
 //! tokens where the trunk's round reads them, with how sure it is of each. Nothing here waits for the card
 
 let private IMAGE = ImageKind(family = "qwen35-dflash", home = "vulkan", version = 1ul, slab = VUL_SLAB)    //!< the version goes up with the order the file's planes are taken in
-let private TAKE = 1.0 / 16.0           //! a window's rows are kept as halves: this much smaller they fit, and the norm past the join undoes it
 let private RINGS_BIT = 1u << 27u
 
 struct private DflashSeats {            //! a `DflashLayer`'s norms, and its multiplies: planes that go through one are named together
@@ -131,7 +128,7 @@ class Qwen35DflashVulkan {
             vhz_dep(s.raw, s.h, x.bit, into.bit, true)
             cmd_copy_rows(s.raw, x.dev, x.off + from * row, row, into.dev, into.off + to * wide * 4l + part * row, wide * 4l, row, rows)
         } else {
-            var pc = gk_f16_rows_args(uint(rows * shape.dim), TAKE, uint(to * window.wide.half_stride + part * shape.dim))
+            var pc = gk_f16_rows_args(uint(rows * shape.dim), DFLASH_HALF_SCALE, uint(to * window.wide.half_stride + part * shape.dim))
             pc.xoff = uint(from * shape.dim)
             pc.rown = uint(shape.dim)
             pc.hxs = uint(window.wide.half_stride)
@@ -155,17 +152,14 @@ class Qwen35DflashVulkan {
             convert_rows(s, at.wide, mul_forms(join, run), wide_dim(file), run)
         }
         run_mul(s, k, join, run, at.wide, [VulY(at = at.joined, stride = shape.dim)], muls)
-        norm_rows(s, at.joined, VUL_NONE, join_norm, shape.dim, run, shape.eps, kept_forms(run), at.normed)
+        norm_rows(s, at.joined, VUL_NONE, join_norm, shape.dim, run, shape.eps, kv_forms(run), at.normed)
         for (y, l in layers, count()) {
             run_mul(s, k, y.kv, run, at.normed, [VulY(at = at.k, stride = kvd), VulY(at = at.v, stride = kvd)], muls)
             for (r in runs) {
                 store(s, at, y, int64(l), r)
             }
         }
-        for (r in runs) {
-            go_on(seen[r.slot], r.pos, shape.window)
-            seen[r.slot].to = r.pos + r.rows
-        }
+        mark_kept(seen, runs, shape.window)
     }
 
     //! a run's keys, normed and roped, and its values into layer `l` of its ring, in two pieces where it runs past the ring's end
@@ -283,7 +277,7 @@ class Qwen35DflashVulkan {
     def const book_format(plane : int) : KqFmt => file.weights.planes[plane].fmt
 
     //! the forms the layers' keys and values read their normed rows in
-    def const kept_forms(run : MulRun) : VulForms {
+    def const kv_forms(run : MulRun) : VulForms {
         var forms : VulForms
         for (y in layers) {
             forms |= mul_forms(y.kv, run)
@@ -345,7 +339,7 @@ class Qwen35DflashVulkan {
             s.wide = take_x(m, n, wide, mul_forms(join, most) | VulForms.floats)
         }
         s.joined = take_floats(m, n, shape.dim)
-        s.normed = take_x(m, n, shape.dim, kept_forms(most))
+        s.normed = take_x(m, n, shape.dim, kv_forms(most))
         s.k = take_floats(m, n, kv_dim(shape))
         s.k_roped = take_floats(m, n, kv_dim(shape))
         s.v = take_floats(m, n, kv_dim(shape))
@@ -410,29 +404,14 @@ class Qwen35DflashVulkan {
     def land {
         land_vul_image(file.weights, weights)
         let half = shape.head / 2l
-        var inscope turns <- [for (i in range64(half)); pow(shape.theta, -float(i) / float(half))]
+        var inscope turns <- dflash_turns(shape)
         put_bytes(RailBuf(dev = freqs.dev, bytes = half * 4l, off = freqs.off), unsafe(addr<uint8 const?>(turns[0])))
     }
 }
 
-//! the bytes of a stream's ring, its keys and its values
-def dflash_ring_bytes(s : DflashShape) : uint64 => uint64(s.layers * s.window * kv_dim(s)) * 4ul
-
 //! every kernel the drafter launches itself is on the card
 def dflash_kernels_there : bool => (ensure_dflash_conv_cls() && ensure_dflash_qkn_cls() && ensure_dflash_attn_tile_cls() && ensure_dflash_attn_merge_cls()
     && ensure_dflash_topk_slices_cls() && ensure_dflash_topk_merge_cls() && ensure_dflash_walk_cls() && ensure_tower_clamp_cvt_cls() && ensure_tower_clamp_cvt_s_cls())
-
-//! the DFlash file the settings name, for `trunk`; `why` = what keeps it from drafting there. With none named, or no drafts wanted, `path` is empty
-def open_dflash_vulkan(how : LlmSettings; trunk : Qwen35Shape) : DflashFile {
-    var f : DflashFile
-    return <- f if (how.drafts == 0l || !is_dflash(how.drafter))
-    f <- open_dflash(how.drafter, trunk)
-    if (empty(f.why)) {
-        let why = refuse_dflash_card(f, "Vulkan")
-        f.why = empty(why) ? "" : "{base_name(how.drafter)}: {why}"
-    }
-    return <- f
-}
 
 def dflash_image(f : DflashFile) : string => image_path(f.path, IMAGE)
 def dflash_image_ready(f : DflashFile) : bool => empty(f.path) || dev_image_stands(f.weights, f.path, IMAGE)

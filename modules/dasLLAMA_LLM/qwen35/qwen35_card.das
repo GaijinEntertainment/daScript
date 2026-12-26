@@ -14,6 +14,7 @@ require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots   // Draws
 require qwen35/qwen35_dflash
 require qwen35/qwen35_file
+require daslib/fio
 require daslib/linq
 require daslib/math_boost   // round_up
 require math
@@ -152,6 +153,39 @@ def refuse_dflash_card(f : DflashFile; home : string; unit : int64 = 1l) : strin
         if (s.rank % blocks != 0l) return "a selector's table in rows of {s.rank} values: whole blocks of {blocks} are served"
     }
     return refuse_dev_planes(f.weights, home, unit)
+}
+
+//! the DFlash file the settings name, for `trunk`; `why` = what keeps it from drafting there. With none named, or no drafts wanted, `path` is empty
+def open_dflash_card(how : LlmSettings; trunk : Qwen35Shape; home : string; unit : int64 = 1l) : DflashFile {
+    var f : DflashFile
+    return <- f if (how.drafts == 0l || !is_dflash(how.drafter))
+    f <- open_dflash(how.drafter, trunk)
+    if (empty(f.why)) {
+        let why = refuse_dflash_card(f, home, unit)
+        f.why = empty(why) ? "" : "{base_name(how.drafter)}: {why}"
+    }
+    return <- f
+}
+
+//! why a file of `open_to_draft` cannot be served as the settings ask; "" = it can
+def refuse_opened(f : Qwen35File; how : LlmSettings) : string => empty(f.why) ? refuse_headless(f, without_dflash(how)) : f.why
+
+//! The rows of a prefill pass a block drafter keeps: one run a segment at the most, packed one after another on their way into the rings.
+//! Each stream's `seen` goes on to its segment
+def runs_to_keep(segs : array<Segment>; book : SlotBook; var seen : array<DflashSeen>; s : DflashShape) : array<DflashRows> {
+    var runs : array<DflashRows>
+    runs |> reserve(length(segs))
+    var row = 0l
+    for (g in segs) {
+        go_on(seen[g.slot], g.start, s.window)      // even where no row is kept: the ring's rows of an earlier conversation count no more
+        let rows = rows_in_reach(s, long_length(book.slots[g.slot].ask.prompt), g.start, g.rows)
+        if (rows > 0l) {
+            let skip = g.rows - rows
+            runs |> push(DflashRows(slot = g.slot, row0 = row, rows = rows, pos = g.start + skip, from = g.row0 + skip))
+            row += rows
+        }
+    }
+    return <- runs
 }
 
 //! How many of a block drafter's `n` drafts a round scores: always the first, then each next one while the product of `sure`, the

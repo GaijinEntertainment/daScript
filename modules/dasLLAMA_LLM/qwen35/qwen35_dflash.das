@@ -224,6 +224,20 @@ def first_seen(seen : DflashSeen; s : DflashShape; pos : int64) : int64 {
 //! ... and how many of a prefill pass's rows, its last ones, a ring is to have: the drafter reaches back a window from the prompt's end
 def rows_in_reach(s : DflashShape; prompt, pos, rows : int64) : int64 => clamp(pos + rows - (prompt - s.window), 0l, rows)
 
+//! the bytes of a stream's ring on a card, its keys and its values as halves
+def dflash_ring_bytes(s : DflashShape) : uint64 => uint64(s.layers * s.window * kv_dim(s)) * 4ul
+
+let DFLASH_HALF_SCALE = 1.0 / 16.0      //! what a window's rows are multiplied by to fit in halves; the norm past the join undoes it
+
+//! how fast each pair of a head turns
+def dflash_turns(s : DflashShape) : array<float> {
+    let half = s.head / 2l
+    return <- [for (i in range64(half)); pow(s.theta, -float(i) / float(half))]
+}
+
+//! the tokens a round drafts: as many as the settings say, or as the block has rows behind the token fed
+def drafts_of(s : DflashShape; how : LlmSettings) : int64 => min(how.drafts < 0l ? s.rows : how.drafts, s.rows - 1l)
+
 //! rows of a pass that follow each other in one stream
 struct DflashRows {
     slot : int64
@@ -239,4 +253,12 @@ def rows_of(runs : array<DflashRows>) : int64 {
         rows += r.rows
     }
     return rows
+}
+
+//! each stream's `seen` goes on past its run, which stands in its ring now
+def mark_kept(var seen : array<DflashSeen>; runs : array<DflashRows>; window : int64) {
+    for (r in runs) {
+        go_on(seen[r.slot], r.pos, window)
+        seen[r.slot].to = r.pos + r.rows
+    }
 }
