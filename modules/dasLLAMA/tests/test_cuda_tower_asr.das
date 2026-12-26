@@ -9,7 +9,7 @@ options _dasllama_internal = true
 // store, chunked attention and fused Q8_0 row passes with the clamped Q8_0 feed beside them, the transducer's gates,
 // projection, joint and pick, the CTC head's pick and the silero VAD's encoder and recurrence; and the DFlash2 block drafter's
 // pass stamps (`dasllama_cuda_classes_dflash.das`: the conv, the head norm and rope, the block attention, the two-stage top-k
-// and the selector walk) on the case bodies the Vulkan drafter cells run. Model-free; every cell but the
+// and the selector walk) on the case bodies the Vulkan drafter cells run, and its takes on one of their own. Model-free; every cell but the
 // closing leak gate skips without a CUDA device and NVRTC, and a stamp NVRTC refuses on a box with a device reds its cell. The
 // leak gate never skips.
 
@@ -20,7 +20,9 @@ require dasllama/dasllama_cuda_classes_asr
 require dasllama/dasllama_cuda_classes_dflash
 require dasllama/dasllama_cuda_dflash   // df_walk_why: the attach's walk refusal
 require dasllama/dasllama_dflash   // DflashDrafter, DflashW: the refusal cell's synthetic selector
+require dasllama/dasllama_convert   // cvt_f32_to_f16_sat_array: the takes' halves
 require strings   // find: the refusal cell's words
+require _compares   // check_exact
 require _cuda_cell
 require _discrete_cells
 
@@ -75,6 +77,45 @@ def test_cud_dflash_pass_kernels(t0 : T?) {
             df_conv_case(t, cp)
             df_qkn_case(t, cp)
             df_attn_case(t, cp)
+        }
+    }
+}
+
+//! five rows of 196 values (off the 64 grid) as part `part` of rows three parts wide, as they are and as halves of a sixteenth
+def private df_take_case(t : T?; part : int) {
+    let rows = 5
+    let dim = 196
+    let wide = 3 * dim
+    let room = (rows + 1) * wide    // a row past the last: a lane that missed the count check writes there
+    let wgs = rq_wgs(false, int64(rows * dim))
+    var inscope x <- [for (i in range(rows * dim)); float((i * 37 + 11) % 4096) * 0.125 - 256.0]
+    var inscope sixteenth <- [for (v in x); v * 0.0625]
+    var inscope packed <- cvt_f32_to_f16_sat_array(sixteenth)
+    var inscope want <- [for (i in range(room)); i < rows * wide && i % wide / dim == part ? x[i / wide * dim + i % dim] : -77.0]
+    var inscope want_half <- [for (i in range(room)); i < rows * wide && i % wide / dim == part ? packed[i / wide * dim + i % dim] : uint16(0x7E00)]
+    var pc = GkClampArgs(nelem = uint(rows * dim), lo = -FLT_MAX, hi = FLT_MAX, scale = 1.0, hoff = uint(part * dim), rown = uint(dim), hxs = uint(wide))
+    with_cu_planes() $(var cp) {
+        let xp = cp |> in_(x)
+        let fp = cp |> out_words(int64(room) * 4l, 0xC29A0000u)     // -77.0
+        let hp = cp |> out_words(int64(room) * 2l, 0x7E007E00u)
+        cp |> cell_launch(t, "dflash_take") $(var rl) {
+            enc_dflash_take_cls(rl, seats(fixed_array(xp, fp)), pc, wgs)
+            pc.scale = 0.0625
+            enc_dflash_take_half_cls(rl, seats(fixed_array(xp, hp)), pc, wgs)
+        }
+        var inscope floats <- cp |> plane_as(fp, type<float>, room)
+        var inscope halves <- cp |> plane_as(hp, type<uint16>, room)
+        check_exact(t, "dflash_take: part {part} of three, the rest at its sentinel", floats, want)
+        check_exact(t, "dflash_take_half: ... as halves of a sixteenth", halves, want_half)
+    }
+}
+
+[test(description = "The two stamps that take a trunk layer's rows into one part of the block drafter's wide rows land every row at the part's place a wide row apart, bit for bit as they are and as halves of a sixteenth, and leave the other parts and what is past the last row alone")]
+def test_cud_dflash_take(t0 : T?) {
+    t0 |> run("the block drafter's takes on the CUDA home: a layer's rows into their part of the wide rows, as floats and as halves") <| @(t : T?) {
+        return if (!cuda_up(t) || !stamps_built(t, ensure_dflash_take_cls() && ensure_dflash_take_half_cls(), "the block drafter's takes"))
+        for (part in range(3)) {
+            df_take_case(t, part)
         }
     }
 }

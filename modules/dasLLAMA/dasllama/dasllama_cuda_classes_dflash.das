@@ -95,3 +95,28 @@ class CuDflashTopkMerge : GkDflashTopk {
         topk_merge_body()
     }
 }
+
+//! A trunk layer's rows into their part of the wide rows the drafter's context is joined from (`GkClampRows`): `rown` values a row, landed
+//! every `hxs`, as they are
+[cuda_dispatch(name = "dflash_take_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDflashTake : GkClampRows {
+    override COPY = true
+    override STRIDED = true
+
+    [cuda_kernel(local_size_x = 256, name = "dflash_take_cls_cuda")]
+    def run {
+        clamp_rows_body()
+    }
+}
+
+//! ... as halves (`GkClampRows`), the form a window's wide rows are multiplied in
+[cuda_dispatch(name = "dflash_take_half_cls", kernel = "run", grid = "wgs", params = "wgs : int64")]
+class CuDflashTakeHalf : GkClampRows {
+    override OUT16 = true
+    override STRIDED = true
+
+    [cuda_kernel(local_size_x = 256, name = "dflash_take_half_cls_cuda")]
+    def run {
+        clamp_rows_body()
+    }
+}
