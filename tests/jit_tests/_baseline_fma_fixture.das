@@ -5,9 +5,9 @@ require math
 
 //! Prints `fused` when float4 sin reduces its argument with one
 //! multiply-add - the JIT's code for a target with FMA - `unfused`
-//! otherwise: 4e-3 off libm against 1e-6 at this magnitude.
+//! otherwise: 0.03 off libm against 2.5e-8 at this magnitude.
 
-var g_x = 99557.055   //! mutable, so the call is not folded at compile time
+var g_x = 1000000.0   //! mutable, so the call is not folded at compile time
 
 [export, never_inline]
 def wave(x : float4) : float4 => sin(x)

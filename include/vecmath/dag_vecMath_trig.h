@@ -5,10 +5,11 @@
 #pragma once
 
 #include <vecmath/dag_vecMath.h>
+#include <vecmath/dag_vecMath_ieee.h>
 
-#define _MINUS_DP1         -0.78515625f
-#define _MINUS_DP2         -2.4187564849853515625e-4f
-#define _MINUS_DP3         -3.77489497744594108e-8f
+#define _TAN_DP1           0.78515625f
+#define _TAN_DP2           2.4187564849853515625e-4f
+#define _TAN_DP3           3.77489497744594108e-8f
 
 #define _SINCOS_CC0        -0.0013602249f
 #define _SINCOS_CC1         0.0416566950f
@@ -18,6 +19,8 @@
 #define _SINCOS_SC2        -0.1666665247f
 #define _SINCOS_KC1         1.57079625129f
 #define _SINCOS_KC2         7.54978995489e-8f
+#define _SINCOS_DP1         1.5703125f
+#define _SINCOS_DP2         (_SINCOS_KC1 - _SINCOS_DP1)
 
 #define _TAN_B0             1.0e-4f
 #define _TAN_B1             1.0e-35f
@@ -41,15 +44,9 @@
 #define _ATAN_P2            1.99777106478e-1f
 #define _ATAN_P3           -3.33329491539e-1f
 
-#define _ATAN_EST_T0       -0.91646118527267623468e-1f
-#define _ATAN_EST_T1       -0.13956945682312098640e1f
-#define _ATAN_EST_T2       -0.94393926122725531747e2f
-#define _ATAN_EST_T3        0.12888383034157279340e2f
-
-#define _ATAN_EST_S0        0.12797564625607904396e1f
-#define _ATAN_EST_S1        0.21972168858277355914e1f
-#define _ATAN_EST_S2        0.68193064729268275701e1f
-#define _ATAN_EST_S3        0.28205206687035841409e2f
+#define _ATAN2_EST_P0       1.68566316e-1f
+#define _ATAN2_EST_P1      -3.31568241e-1f
+#define _ATAN2_MIN_HI       1.17549435e-38f
 
 VECTORCALL VECMATH_FINLINE vec4f v_deg_to_rad(vec4f deg)
 {
@@ -92,45 +89,29 @@ VECTORCALL VECMATH_FINLINE vec4f v_cos_from_sin_x(vec4f s) { return v_sin_from_c
 // calculates 4 in ~2.14x speed of win libc implementation for 1, with same precision
 VECTORCALL VECMATH_FINLINE void v_sincos(vec4f x, vec4f& s, vec4f& c)
 {
-  vec4f xl, xl2, xl3;
-  vec4i q;
-  vec4i offsetSin, offsetCos;
-  vec4f vzero = v_zero();
-
-  xl = v_mul(x, V_C_2_DIV_PI);
-  xl = v_add(xl, v_btsel(V_C_HALF, x, v_msbit()));
-
-  q = v_cvt_vec4i(xl);
-
-  offsetSin = v_andi(q, V_CI_3);
-  offsetCos = v_addi(V_CI_1, offsetSin);
-
+  vec4f xl = v_add(v_mul(x, V_C_2_DIV_PI), v_btsel(V_C_HALF, x, v_msbit()));
+  vec4i q = v_cvt_vec4i(xl);
+#if _TARGET_SIMD_SSE && !defined(__AVX__)
+  vec4f qf = v_cvt_vec4f(q); // legacy-encoded roundps is slow here on Intel E-cores
+#else
   vec4f qf = v_trunc(xl);
-  vec4f p1 = v_nmsub(qf, v_splats(_SINCOS_KC1), x);
-  xl = v_nmsub(qf, v_splats(_SINCOS_KC2), p1);
+#endif
+#if VECMATH_IEEE_FUSED_MADD
+  xl = v_nmsub(qf, v_splats(_SINCOS_KC2), v_nmsub(qf, v_splats(_SINCOS_KC1), x));
+#else
+  namespace op = vecmath_ieee;
+  xl = op::nmsub(qf, v_splats(_SINCOS_KC2), op::nmsub(qf, v_splats(_SINCOS_DP2), op::nmsub(qf, v_splats(_SINCOS_DP1), x)));
+#endif
 
-  xl2 = v_mul(xl, xl);
-  xl3 = v_mul(xl2, xl);
+  vec4f xl2 = v_mul(xl, xl), xl3 = v_mul(xl2, xl);
+  vec4f cx = v_madd(v_madd(v_madd(v_splats(_SINCOS_CC0), xl2, v_splats(_SINCOS_CC1)), xl2, v_splats(_SINCOS_CC2)), xl2, V_C_ONE);
+  vec4f sx = v_madd(v_madd(v_madd(v_splats(_SINCOS_SC0), xl2, v_splats(_SINCOS_SC1)), xl2, v_splats(_SINCOS_SC2)), xl3, xl);
 
-  vec4f ct1 = v_madd(v_splats(_SINCOS_CC0), xl2, v_splats(_SINCOS_CC1));
-  vec4f st1 = v_madd(v_splats(_SINCOS_SC0), xl2, v_splats(_SINCOS_SC1));
-
-  vec4f ct2 = v_madd(ct1, xl2, v_splats(_SINCOS_CC2));
-  vec4f st2 = v_madd(st1, xl2, v_splats(_SINCOS_SC2));
-
-  vec4f cx = v_madd(ct2, xl2, V_C_ONE);
-  vec4f sx = v_madd(st2, xl3, xl);
-
-  vec4f sinMask = v_cmp_eqi(v_cast_vec4f(v_andi(offsetSin, V_CI_1)), vzero);
-  vec4f cosMask = v_cmp_eqi(v_cast_vec4f(v_andi(offsetCos, V_CI_1)), vzero);
-  s = v_sel(cx, sx, sinMask);
-  c = v_sel(cx, sx, cosMask);
-
-  sinMask = v_cmp_eqi(v_cast_vec4f(v_andi(offsetSin, V_CI_2)), vzero);
-  cosMask = v_cmp_eqi(v_cast_vec4f(v_andi(offsetCos, V_CI_2)), vzero);
-
-  s = v_sel(v_neg(s), s, sinMask);
-  c = v_sel(v_neg(c), c, cosMask);
+  // bit 0 of q swaps; sin sign is bit 1, cos sign bit 1 xor bit 0
+  vec4f swap = v_cast_vec4f(v_slli(q, 31));
+  vec4f sinSign = v_and(v_cast_vec4f(v_slli(q, 30)), V_CI_SIGN_MASK);
+  s = v_xor(v_sel(sx, cx, swap), sinSign);
+  c = v_xor(v_sel(cx, sx, swap), v_xor(sinSign, swap));
 }
 
 // calculates 4 in 2x speed of win libc implementation for 1, with same precision
@@ -162,9 +143,9 @@ VECTORCALL VECMATH_FINLINE vec4f v_tan(vec4f ang)
   q = v_andi(q, v_splatsi(~1));
   xl = v_cvt_vec4f(q);
 
-  x = v_madd(xl, v_splats(_MINUS_DP1), x);
-  x = v_madd(xl, v_splats(_MINUS_DP2), x);
-  x = v_madd(xl, v_splats(_MINUS_DP3), x);
+  x = vecmath_ieee::nmsub(xl, v_splats(_TAN_DP1), x);
+  x = vecmath_ieee::nmsub(xl, v_splats(_TAN_DP2), x);
+  x = vecmath_ieee::nmsub(xl, v_splats(_TAN_DP3), x);
 
   vec4f x2 = v_mul(x, x);
 
@@ -187,167 +168,104 @@ VECTORCALL VECMATH_FINLINE vec4f v_tan(vec4f ang)
   return v_xor(y, signBit);
 }
 
-// calculates 4 in ~1.84x speed of win libc implementation for 1, with same precision
-VECTORCALL VECMATH_FINLINE vec4f v_asin(vec4f ang)
+// ax >= 0: asin(ax) below 0.5, else asin(sqrt((1 - ax) / 2))
+VECTORCALL VECMATH_FINLINE vec4f v_asin_est_arg_internal(vec4f ax, vec4f &outer)
 {
-  vec4f x = v_abs(ang);
+  outer = v_cmp_ge(ax, V_C_HALF);
+  vec4f zOuter = v_nmsub(ax, V_C_HALF, V_C_HALF);
+  vec4f z = v_sel(v_mul(ax, ax), zOuter, outer);
+  vec4f s = v_sel(ax, v_sqrt(zOuter), outer);
+  vec4f y = v_madd(z, v_splats(_ASIN_P0), v_splats(_ASIN_P1));
+  y = v_madd(y, z, v_splats(_ASIN_P2));
+  y = v_madd(y, z, v_splats(_ASIN_P3));
+  y = v_madd(y, z, v_splats(_ASIN_P4));
+  return v_madd(v_mul(y, z), s, s);
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_asin_est(vec4f ang)
+{
+  vec4f absVal = v_abs(ang), outer;
+  vec4f p = v_asin_est_arg_internal(absVal, outer);
+  vec4f res = v_sel(p, v_sub(V_C_HALFPI, v_add(p, p)), outer);
+  return v_or(v_xor(res, v_and(ang, V_CI_SIGN_MASK)), v_cmp_gt(absVal, V_C_ONE));
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_acos_est(vec4f ang)
+{
+  vec4f absVal = v_abs(ang), outer;
+  vec4f p = v_asin_est_arg_internal(absVal, outer);
   vec4f signBit = v_and(ang, V_CI_SIGN_MASK);
-  vec4f invalidMask = v_cmp_gt(x, V_C_ONE);
-  vec4f cmp = v_cmp_ge(x, V_C_HALF);
-
-  vec4f z1 = v_mul(V_C_HALF, v_sub(V_C_ONE, x));
-  vec4f x1 = v_sqrt(z1);
-  vec4f z2 = v_mul(x, x);
-
-  vec4f z = v_sel(z2, z1, cmp);
-  x = v_sel(x, x1, cmp);
-
-  vec4f y = v_madd(z, v_splats(_ASIN_P0), v_splats(_ASIN_P1));
-  y = v_madd(y, z, v_splats(_ASIN_P2));
-  y = v_madd(y, z, v_splats(_ASIN_P3));
-  y = v_madd(y, z, v_splats(_ASIN_P4));
-  y = v_mul(y, z);
-  y = v_madd(y, x, x);
-
-  vec4f y2 = v_sub(V_C_HALFPI, v_add(y, y));
-  y2 = v_and(cmp, y2);
-  y = v_sel(y, y2, cmp);
-
-  y = v_xor(y, signBit);
-  return v_or(y, invalidMask);
+  vec4f outerRes = v_add(v_and(v_is_neg(ang), V_C_PI), v_xor(v_add(p, p), signBit));
+  vec4f res = v_sel(v_sub(V_C_HALFPI, v_xor(p, signBit)), outerRes, outer);
+  return v_or(res, v_cmp_gt(absVal, V_C_ONE));
 }
 
-// calculates 4 in ~1.08x speed of win libc implementation for 1, with same precision
-VECTORCALL VECMATH_FINLINE vec4f v_acos(vec4f ang)
+#include "dag_vecMath_acos.h"
+
+// ax >= 0: t is ax reduced to |t| <= tan(pi/8), atan(ax) = offs + atan(t)
+VECTORCALL VECMATH_FINLINE vec4f v_atan_reduce_internal(vec4f ax, vec4f &offs)
 {
-  vec4f polyMask1 = v_cmp_ge(v_neg(V_C_HALF), ang);
-  vec4f polyMask2 = v_cmp_ge(ang, V_C_HALF);
-
-  vec4f x1 = v_add(V_C_ONE, ang);
-  vec4f x2 = v_sub(V_C_ONE, ang);
-
-  x1 = v_and(polyMask1, x1);
-  x2 = v_and(polyMask2, x2);
-  vec4f x = v_or(x1, x2);
-  x = v_sqrt(v_mul(V_C_HALF, x));
-
-  vec4f polyMask3 = v_or(polyMask1, polyMask2);
-  vec4f x3 = v_andnot(polyMask3, ang);
-  x = v_or(x, x3);
-
-  vec4f signBit = v_and(x, V_CI_SIGN_MASK);
-  x = v_abs(x);
-
-  vec4f z = v_mul(x, x);
-  vec4f y = v_madd(z, v_splats(_ASIN_P0), v_splats(_ASIN_P1));
-  y = v_madd(y, z, v_splats(_ASIN_P2));
-  y = v_madd(y, z, v_splats(_ASIN_P3));
-  y = v_madd(y, z, v_splats(_ASIN_P4));
-  y = v_mul(y, z);
-  y = v_madd(y, x, x);
-
-  x = v_xor(y, signBit);
-
-  vec4f fact1 = v_and(polyMask1, v_neg(V_C_TWO));
-  vec4f fact2 = v_and(polyMask2, V_C_TWO);
-  vec4f fact = v_or(fact1, fact2);
-  vec4f fact3 = v_andnot(polyMask3, v_neg(V_C_ONE));
-  fact = v_add(fact, fact3);
-  x = v_mul(x, fact);
-  vec4f offs1 = v_and(polyMask1, V_C_PI);
-  vec4f offs3 = v_andnot(polyMask3, V_C_HALFPI);
-  offs1 = v_or(offs1, offs3);
-  x = v_add(x, offs1);
-
-  vec4f absVal = v_abs(ang);
-  vec4f invalidMask = v_cmp_gt(absVal, V_C_ONE);
-  return v_or(x, invalidMask);
+  vec4f big = v_cmp_ge(ax, v_splats(_ATAN_Q0));
+  vec4f mid = v_cmp_ge(ax, v_splats(_ATAN_Q1));
+  offs = v_add(v_and(mid, V_C_PI_DIV_4), v_and(big, V_C_PI_DIV_4));
+  return v_div(v_sub(v_andnot(big, ax), v_and(mid, V_C_ONE)), v_add(v_and(mid, ax), v_andnot(big, V_C_ONE)));
 }
 
-// calculates 4 in ~1.72x speed of win libc implementation for 1, with same precision
 VECTORCALL VECMATH_FINLINE vec4f v_atan(vec4f x)
 {
-  vec4f signBit = v_and(x, V_CI_SIGN_MASK);
-  x = v_abs(x);
-
-  vec4f mask1 = v_cmp_ge(x, v_splats(_ATAN_Q0));
-  vec4f mask2 = v_andnot(mask1, v_cmp_ge(x, v_splats(_ATAN_Q1)));
-  vec4f mask3 = v_or(mask1, mask2);
-
-  vec4f y = v_and(mask1, V_C_HALFPI);
-  y = v_or(y, v_and(mask2, V_C_PI_DIV_4));
-  vec4f x1 = v_div(v_neg(V_C_ONE), x);
-  vec4f x2 = v_div(v_sub(x, V_C_ONE), v_add(x, V_C_ONE));
-  x = v_andnot(mask3, x);
-  x = v_or(x, v_and(mask1, x1));
-  x = v_or(x, v_and(mask2, x2));
-
-  vec4f z = v_mul(x, x);
-  vec4f tmp = v_madd(z, v_splats(_ATAN_P0), v_splats(_ATAN_P1));
-  tmp = v_madd(tmp, z, v_splats(_ATAN_P2));
-  tmp = v_madd(tmp, z, v_splats(_ATAN_P3));
-  tmp = v_mul(tmp, z);
-  tmp = v_madd(tmp, x, x);
-  tmp = v_add(tmp, y);
-
-  return v_xor(tmp, signBit);
+  vec4f offs, t = v_atan_reduce_internal(v_abs(x), offs);
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd(z, v_splats(_ATAN_P0), v_splats(_ATAN_P1));
+  p = v_madd(p, z, v_splats(_ATAN_P2));
+  p = v_madd(p, z, v_splats(_ATAN_P3));
+  return v_xor(v_add(v_madd(v_mul(p, z), t, t), offs), v_and(x, V_CI_SIGN_MASK));
 }
 
-// approximate atan_est |error| is < 0.00045
-// calculates 4 in ~2.81x speed of win libc implementation for 1, with same precision
-VECTORCALL VECMATH_INLINE  vec4f v_atan_est(vec4f x)  // any x
+VECTORCALL VECMATH_FINLINE vec4f v_atan_est(vec4f x)
 {
-  vec4f xRcp = v_rcp_est(x);
-
-  vec4f isOut1m1 = v_or(v_cmp_gt(x, V_C_ONE), v_cmp_ge(v_neg(V_C_ONE), x));
-  vec4f xUsed = v_sel(x, xRcp, isOut1m1);
-
-  vec4f xUsedSq = v_mul(xUsed, xUsed);
-  vec4f atanPoly;
-  atanPoly = v_add(xUsedSq, v_splats(_ATAN_EST_S0));
-  atanPoly = v_mul(v_rcp_est(atanPoly), v_splats(_ATAN_EST_T0));
-
-  atanPoly = v_add(atanPoly, v_add(xUsedSq, v_splats(_ATAN_EST_S1)));
-  atanPoly = v_mul(v_rcp_est(atanPoly), v_splats(_ATAN_EST_T1));
-
-  atanPoly = v_add(atanPoly, v_add(xUsedSq, v_splats(_ATAN_EST_S2)));
-  atanPoly = v_mul(v_rcp_est(atanPoly), v_splats(_ATAN_EST_T2));
-
-  atanPoly = v_add(atanPoly, v_add(xUsedSq, v_splats(_ATAN_EST_S3)));
-  atanPoly = v_mul(v_rcp_est(atanPoly), v_mul(xUsed, v_splats(_ATAN_EST_T3)));
-
-  vec4f res = v_or(v_and(xUsed, v_msbit()), V_C_HALFPI);
-  res = v_sub(res, atanPoly);
-  return v_sel(atanPoly, res, isOut1m1);
+  vec4f offs, t = v_atan_reduce_internal(v_abs(x), offs);
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd(z, v_splats(_ATAN2_EST_P0), v_splats(_ATAN2_EST_P1));
+  return v_xor(v_add(v_madd(v_mul(p, z), t, t), offs), v_and(x, V_CI_SIGN_MASK));
 }
 
-// calculates 4 in ~1.47x speed of win libc implementation for 1, with same precision
+// atan_t is atan of the min/max ratio, reduced by pi/4 in the reduce lanes
+VECTORCALL VECMATH_FINLINE vec4f v_atan2_octant_internal(vec4f atan_t, vec4f reduce, vec4f y, vec4f x, vec4f ax, vec4f ay)
+{
+  vec4f swap = v_cmp_gt(ay, ax);
+  vec4f negX = v_cast_vec4f(v_cmp_lti(v_cast_vec4i(x), v_zeroi())); // -0 is negative, as in libc
+  vec4f flip = v_and(v_xor(swap, negX), V_CI_SIGN_MASK);
+  vec4f signY = v_and(y, V_CI_SIGN_MASK);
+  vec4f offs = v_add(v_sel(v_and(negX, V_C_PI), V_C_HALFPI, swap), v_xor(v_and(reduce, V_C_PI_DIV_4), flip));
+  return v_add(v_xor(offs, signY), v_xor(atan_t, v_xor(flip, signY))); // signY * (offs + flip * atan_t)
+}
+
+// min/max ratio stays in [0,1], so tiny inputs need no divisor cutoff
 VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f y, vec4f x)
 {
-  vec4f maskXeq0 = v_is_unsafe_divisor(x);
-  vec4f maskXlt0 = v_cast_vec4f(v_cmp_lti(v_cast_vec4i(x), v_zeroi()));
-  vec4f maskYeq0 = v_cmp_eq(y, v_zero());
-  vec4f signY = v_and(y, V_CI_SIGN_MASK);
-  vec4f zeroXres = v_or(signY, v_sel(V_C_HALFPI, v_and(V_C_PI, maskXlt0), maskYeq0));
-  vec4f offs = v_or(signY, v_and(V_C_PI, maskXlt0));
-  vec4f atan = v_atan(v_div(y, x));
-  atan = v_add(atan, offs);
-  return v_sel(atan, zeroXres, maskXeq0);
+  vec4f ax = v_abs(x), ay = v_abs(y);
+  vec4f hi = v_max(ax, ay), lo = v_min(ay, ax);
+  vec4f r = v_div(lo, v_max(v_splats(_ATAN2_MIN_HI), hi));
+  vec4f reduce = v_cmp_gt(r, v_splats(_ATAN_Q1));
+  vec4f t = v_sel(r, v_div(v_sub(r, V_C_ONE), v_add(r, V_C_ONE)), reduce);
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd(z, v_splats(_ATAN_P0), v_splats(_ATAN_P1));
+  p = v_madd(p, z, v_splats(_ATAN_P2));
+  p = v_madd(p, z, v_splats(_ATAN_P3));
+  return v_atan2_octant_internal(v_madd(v_mul(p, z), t, t), reduce, y, x, ax, ay);
 }
 
-// fast approx atan2 version. |error| is < 0.0004
-// calculates 4 in ~1.47x+ (untested, faster than v_atan2) speed of win libc implementation for 1
-VECTORCALL VECMATH_INLINE vec4f v_atan2_est(vec4f y, vec4f x)
+// one division: lo - hi can flush below 1e-33, lo + hi overflows above 1.7e38
+// and/add, not v_sel: AVX blendvps is 3 uops on Intel big cores
+VECTORCALL VECMATH_FINLINE vec4f v_atan2_est(vec4f y, vec4f x)
 {
-  vec4f maskXeq0 = v_is_unsafe_divisor(x);
-  vec4f maskXlt0 = v_cast_vec4f(v_cmp_lti(v_cast_vec4i(x), v_zeroi()));
-  vec4f maskYneq0 = v_cmp_neq(y, v_zero());
-  vec4f signY = v_and(y, V_CI_SIGN_MASK);
-  vec4f zeroXres = v_or(signY, v_and(V_C_HALFPI, maskYneq0));
-  vec4f offs = v_or(signY, v_and(V_C_PI, maskXlt0));
-  vec4f atan = v_atan_est(v_div(y, x));
-  atan = v_add(atan, offs);
-  return v_sel(atan, zeroXres, maskXeq0);
+  vec4f ax = v_abs(x), ay = v_abs(y);
+  vec4f hi = v_max(v_splats(_ATAN2_MIN_HI), v_max(ax, ay)), lo = v_min(ay, ax);
+  vec4f reduce = v_cmp_gt(lo, v_mul(hi, v_splats(_ATAN_Q1)));
+  vec4f t = v_div(v_sub(lo, v_and(hi, reduce)), v_add(hi, v_and(lo, reduce)));
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd(z, v_splats(_ATAN2_EST_P0), v_splats(_ATAN2_EST_P1));
+  return v_atan2_octant_internal(v_madd(v_mul(p, z), t, t), reduce, y, x, ax, ay);
 }
 
 VECTORCALL VECMATH_FINLINE void v_sincos_x(vec4f ang, vec4f& s, vec4f& c)
@@ -373,11 +291,6 @@ VECTORCALL VECMATH_FINLINE vec4f v_tan_x(vec4f ang)
 VECTORCALL VECMATH_FINLINE vec4f v_asin_x(vec4f ang)
 {
   return v_asin(ang);
-}
-
-VECTORCALL VECMATH_FINLINE vec4f v_acos_x(vec4f ang)
-{
-  return v_acos(ang);
 }
 
 VECTORCALL VECMATH_FINLINE vec4f v_atan_x(vec4f ang)

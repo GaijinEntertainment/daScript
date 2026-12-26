@@ -16,7 +16,6 @@
 
 #if _TARGET_SIMD_SSE || _TARGET_SIMD_SCALAR || _TARGET_SIMD_WASM
   DECL_VEC_CONST vec4f_const V_C_HALF = { REPLICATE(0.5f) };
-  DECL_VEC_CONST vec4f_const V_C_HALF_MINUS_EPS = { REPLICATE(0.5f - 1.192092896e-07f * 32) };
   DECL_VEC_CONST vec4f_const V_C_ONE = { REPLICATE(1.0f) };
   DECL_VEC_CONST vec4f_const V_C_TWO = { REPLICATE(2.0f) };
   DECL_VEC_CONST vec4f_const V_C_PI = { REPLICATE(3.14159265f) };                  // pi
@@ -78,7 +77,6 @@
 
 #elif _TARGET_SIMD_NEON
   #define V_C_HALF            vdupq_n_f32(0.5f)
-  #define V_C_HALF_MINUS_EPS  vdupq_n_f32(0.5f - 1.192092896e-07f * 32)
   #define V_C_ONE             vdupq_n_f32(1.0f)
   #define V_C_TWO             vdupq_n_f32(2.0f)
   #define V_C_PI              vdupq_n_f32(3.14159265f)             // pi

@@ -10,7 +10,7 @@ typedef const struct mat33f& mat33f_cref;
 typedef const struct bbox3f& bbox3f_cref;
 typedef const struct bsph3f& bsph3f_cref;
 
-//either _TARGET_SIMD_SSE = 2,3,4 (SSE2, SSSE3, SSE4.1), _TARGET_SIMD_NEON or _TARGET_SIMD_SCALAR should be defined
+//either _TARGET_SIMD_SSE = 2,3,4 (SSE2, SSSE3, SSE4.1), _TARGET_SIMD_NEON, _TARGET_SIMD_WASM or _TARGET_SIMD_SCALAR should be defined
 //however, header will try to auto-detect target
 
 #ifndef DECL_ALIGN16
@@ -47,6 +47,12 @@ typedef const struct bsph3f& bsph3f_cref;
 # endif
 #endif
 
+#if defined(__has_feature)
+# if __has_feature(undefined_behavior_sanitizer)
+#   define DAGOR_UBSAN_ENABLED
+# endif
+#endif
+
 //if target is not defined, try to auto-detect target. wasm comes first: emscripten's -msse*
 //compat layer predefines __SSE2__ over the same SIMD128 instructions, and the native backend
 //is the one that answers with single instructions
@@ -61,7 +67,7 @@ typedef const struct bsph3f& bsph3f_cref;
     #define _TARGET_SIMD_SSE 4
   #elif __SSSE3__
     #define _TARGET_SIMD_SSE 3
-  #elif defined(__SSE2__) || defined(_M_AMD64) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)
+  #elif (defined(__SSE2__) || defined(_M_AMD64) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP>=1)) && !defined(_M_ARM64EC)
     #define _TARGET_SIMD_SSE 2
   #endif
 #endif
@@ -268,7 +274,7 @@ namespace eastl
 {
   template <typename Count> inline void uninitialized_value_construct_n(vec4f* , Count){}
   template <typename Count> inline void uninitialized_value_construct_n(vec4d* , Count){}
-#if !(defined(_M_ARM64) && defined(_MSC_VER) && !defined(__clang__))
+#if !((defined(_M_ARM64) || defined(_M_ARM64EC)) && defined(_MSC_VER) && !defined(__clang__))
   template <typename Count> inline void uninitialized_value_construct_n(vec4i* , Count){}
 #endif
   template <typename Count> inline void uninitialized_value_construct_n(bsph3f*, Count){}

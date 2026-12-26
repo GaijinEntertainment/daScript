@@ -29,7 +29,8 @@ require llvm/daslib/llvm_jit_common
 // fuses on aarch64 and on an x64 target with FMA; the interpreter
 // fuses on aarch64 and in an MSVC x64 build with AVX2, and not in a
 // clang or gcc x64 build. A rail that does not fuse takes the coarse
-// bound, which still catches structural failures. The bit-for-bit
+// bound, which still catches structural failures; the sin and cos
+// cells pass the unfused error instead. The bit-for-bit
 // cells of sin, cos and tan run where the two rails fuse alike, and
 // where they do not, sin and cos are held to the unfused side's
 // error; exp2, log2, log and pow fuse nowhere, so their cells never
@@ -37,7 +38,8 @@ require llvm/daslib/llvm_jit_common
 
 let private COARSE_REL = 1.0e-2         // unfused / non-polynomial rails: catches sign, branch and NaN failures
 let private SINCOS_ABS = 3.0e-7         // measured 1.1920929e-07 (1 ulp) over |x| <= 1e5
-let private UNFUSED_SINCOS_ABS = 5.0e-3 // an unfused reduction, measured 3.9e-3 at |x| ~ 1e5
+// over |x| <= 1e5 unfused is 9.6e-7 off libm, 9.7e-7 off fused
+let private UNFUSED_SINCOS_ABS = 2.0e-6
 
 // which: the op selector shared by the jitted and the interpreted worker
 let private OP_TAN = 0
@@ -76,10 +78,11 @@ def private jit_fuses : bool {
     return (named == CpuClass.none ? cpu_features_native() : jit_cpu_class_row(named).features).fma
 }
 
-//! probed on sin, where an unfused reduction lands 4e-3 off libm
+//! probed on sin at 1e6, where the unfused reduction lands 0.03 off
+//! libm and the fused 2.5e-8
 def private interp_fuses : bool {
     return true if (on_aarch64())
-    let far = 99557.055
+    let far = 1000000.0
     let xs <- [float4(far)]
     let got <- apply_sincos_interp(xs, 4, false)
     return abs(got[0].x - float(sin(double(far)))) < 1.0e-4
@@ -98,9 +101,9 @@ def private op_comparable_to_interp(which : int) : bool {
     return which == OP_TAN ? rails_fuse_alike() : (on_aarch64() || on_x64())
 }
 
-def private bound(tightValue : float) : float {
+def private bound(tightValue : float; unfusedValue : float = COARSE_REL) : float {
     let fused = jit_enabled() ? jit_fuses() : on_aarch64()
-    return fused ? tightValue : COARSE_REL
+    return fused ? tightValue : unfusedValue
 }
 
 def private ramp(lo, hi : float; n : int) : array<float4> {
@@ -384,7 +387,8 @@ def test_vector_sin_matches_libm(t : T?) {
     t |> success(!jit_enabled() || is_jit_function(@@apply_op), "the op worker is jitted")
     t |> success(!jit_enabled() || !is_jit_function(@@apply_op_interp), "the reference worker stays interpreted")
     t |> success(!jit_enabled() || is_jit_function(@@sincos_error), "the sin/cos libm worker is jitted")
-    report_abs(t, "sin(float4)", sincos_error(xs, false), bound(SINCOS_ABS), length(xs) * 4)
+    report_abs(t, "sin(float4)", sincos_error(xs, false),
+        bound(SINCOS_ABS, UNFUSED_SINCOS_ABS), length(xs) * 4)
 }
 
 // sin and cos mirror v_sincos instruction for instruction at every width the emitter serves, so the
@@ -407,15 +411,20 @@ def test_vector_sin_cos_rail_consistency(t : T?) {
 def test_vector_cos_matches_libm(t : T?) {
     g_offset = 0.0
     let xs <- build_sincos_samples()
-    report_abs(t, "cos(float4)", sincos_error(xs, true), bound(SINCOS_ABS), length(xs) * 4)
+    report_abs(t, "cos(float4)", sincos_error(xs, true),
+        bound(SINCOS_ABS, UNFUSED_SINCOS_ABS), length(xs) * 4)
 }
 
 [test(description = "the JIT's float2 and float3 sin hold the same libm bound as float4")]
 def test_vector_sin_narrow_widths(t : T?) {
     g_offset = 0.0
     let xs <- build_sincos_samples()
-    report_abs(t, "sin(float2)", sin_error_narrow(xs, 2), bound(SINCOS_ABS), length(xs) * 2)
-    report_abs(t, "sin(float3)", sin_error_narrow(xs, 3), bound(SINCOS_ABS), length(xs) * 3)
+    t |> success(!jit_enabled() || is_jit_function(@@sin_error_narrow),
+        "the narrow sin worker is jitted")
+    report_abs(t, "sin(float2)", sin_error_narrow(xs, 2),
+        bound(SINCOS_ABS, UNFUSED_SINCOS_ABS), length(xs) * 2)
+    report_abs(t, "sin(float3)", sin_error_narrow(xs, 3),
+        bound(SINCOS_ABS, UNFUSED_SINCOS_ABS), length(xs) * 3)
 }
 
 // ===== tan =====
@@ -479,6 +488,33 @@ def test_vector_exp2(t : T?) {
     let ys <- ramp(-4.0, 4.0, 50000)
     report_rel(t, "exp2(float4)", op_error(xs, ys, OP_EXP2), bound(4.0e-7), length(xs) * 4)
     report_divergence(t, "exp2(float4)", xs, ys, OP_EXP2, 0.0)
+}
+
+[test(description = "exp2 of 128 and more is inf on both rails, below it is finite, and a NaN lane agrees, at each width")]
+def test_vector_exp2_overflow(t : T?) {
+    g_offset = 0.0
+    let q = 0.0 / g_offset
+    let xs <- [float4(127.99999, 128.0, 128.5, 129.0), float4(1.0e9, q, -127.0, 127.0)]
+    let ys <- ramp(-4.0, 4.0, length(xs))
+    let got <- apply_op(xs, ys, OP_EXP2)
+    let ref <- apply_op_interp(xs, ys, OP_EXP2)
+    for (g, e, x in got, ref, xs) {
+        for (l in range(4)) {
+            t |> success(g[l] == e[l] || (is_nan(g[l]) && is_nan(e[l])),
+                "exp2({x[l]}): JIT {g[l]}, interpreter {e[l]}")
+            let holds = x[l] >= 128.0 ? g[l] > FLT_MAX : (g[l] >= 0.0 && g[l] <= FLT_MAX)
+            t |> success(is_nan(x[l]) || holds, "exp2({x[l]}) = {g[l]}")
+        }
+    }
+    for (dim in [2, 3]) {
+        var inscope narrow <- apply_unary_narrow(xs, OP_EXP2, dim)
+        for (g, e, x in narrow, ref, xs) {
+            for (l in range(dim)) {
+                t |> success(g[l] == e[l] || (is_nan(g[l]) && is_nan(e[l])),
+                    "exp2(float{dim}) of {x[l]}: JIT {g[l]}, interpreter {e[l]}")
+            }
+        }
+    }
 }
 
 [test(description = "float4 exp stays within 8e-6 of libm; off AVX-512 x64 has the interpreter's bits")]

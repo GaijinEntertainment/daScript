@@ -1672,8 +1672,11 @@ def intrinsic_math_exp(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array
 
 // Vectorized sinf/cosf emitted as inline IR — the same v_sincos the interpreter and AOT run
 // (vecmath, include/vecmath/dag_vecMath_trig.h): quadrant q = round(x*2/pi), a two-constant
-// Cody-Waite reduction (KC1 + KC2 sums to pi/2 within 1.8e-15, so the reduction still holds at
-// |x| = 1e5), a degree-3-in-x^2 minimax pair for sin and cos of the reduced argument, and a
+// Cody-Waite reduction where the target fuses (KC1 + KC2 sums to
+// pi/2 within 1.8e-15, so the reduction still holds at |x| = 1e5)
+// and an unfused three-constant one where it does not, a
+// degree-3-in-x^2 minimax pair for sin and cos of the reduced
+// argument, and a
 // branchless quadrant select. Both polynomials are always evaluated — the select is per lane —
 // so sin and cos cost the same.
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion")]
@@ -1686,6 +1689,8 @@ def private build_vector_sincos(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaq
     let fma_decl = vmath_fma_decl(opType, lt)
     let TWO_DIV_PI = vmath_fsplat(ctx, opType, 0.63661977lf)
     let KC1 = vmath_fsplat(ctx, opType, -1.57079625129lf); let KC2 = vmath_fsplat(ctx, opType, -7.54978995489e-8lf)
+    let DP1 = vmath_fsplat(ctx, opType, -1.5703125lf)
+    let DP2 = vmath_fsplat(ctx, opType, -4.837512969970703125e-4lf)
     let CC0 = vmath_fsplat(ctx, opType, -0.0013602249lf); let CC1 = vmath_fsplat(ctx, opType, 0.0416566950lf)
     let CC2 = vmath_fsplat(ctx, opType, -0.4999990225lf)
     let SC0 = vmath_fsplat(ctx, opType, -0.0001950727lf); let SC1 = vmath_fsplat(ctx, opType, 0.0083320758lf)
@@ -1697,7 +1702,17 @@ def private build_vector_sincos(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaq
     let xl = LLVMBuildFAdd(bld, LLVMBuildFMul(bld, x, TWO_DIV_PI, ""), half, "")  // x*2/pi + copysign(0.5,x)
     let q = vmath_call1_2t(ctx, "llvm.fptosi.sat", it, lt, xl)                    // round(x*2/pi), the quadrant
     let qf = vmath_call1(ctx, opType, "trunc", xl)
-    let xr = vmath_fma(bld, fma_decl, fty, qf, KC2, vmath_fma(bld, fma_decl, fty, qf, KC1, x))  // x - q*pi/2
+    var xr = x                                                                    // x - q*pi/2
+    if (target_aarch64(ctx.target) || ctx.target.features.fma) {
+        xr = vmath_fma(bld, fma_decl, fty, qf, KC2, vmath_fma(bld, fma_decl, fty, qf, KC1, x))
+    } else {
+        for (k in [DP1, DP2, KC2]) {
+            let p = LLVMBuildFMul(bld, qf, k, "")
+            xr = LLVMBuildFAdd(bld, xr, p, "")
+            LLVMSetFastMathFlags(p, 0x40u)   // afn: no stamp, no reassoc or contract
+            LLVMSetFastMathFlags(xr, 0x40u)
+        }
+    }
     let x2 = LLVMBuildFMul(bld, xr, xr, "")
     let x3 = LLVMBuildFMul(bld, x2, xr, "")
     let ct = vmath_fma(bld, fma_decl, fty, vmath_fma(bld, fma_decl, fty, CC0, x2, CC1), x2, CC2)
@@ -1777,19 +1792,20 @@ def intrinsic_math_tan(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array
 }
 
 // Vectorized exp2f as inline IR - vecmath v_exp2 (dag_vecMath_common.h): clamp to the
-// representable exponent window, split off the integer part by round-to-nearest-even, build 2^i
-// straight into the exponent field, and take a degree-5 minimax of 2^f on [-0.5, 0.5). The final
+// representable exponent window, split off the integer part with
+// floor, build 2^i straight into the exponent field, and take a
+// degree-5 minimax of 2^f on [0, 1). The final
 // select is vecmath's, not an optimization: it forces exp2(integer) to be exact.
 def private build_vector_exp2(ctx : JitCtx; opType : TypeDeclPtr; x0 : LLVMOpaqueValue?) : LLVMOpaqueValue? {
     let bld = ctx.builder
     let dim = opType.vectorDim
     let lt = type_to_llvm_type(opType)
     let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let hi = vmath_fminmax(ctx, true, x0, vmath_fsplat(ctx, opType, 129.0lf))
+    let hi = vmath_fminmax(ctx, true, x0, vmath_fsplat(ctx, opType, 128.5lf))
     let x = vmath_fminmax(ctx, false, hi, vmath_fsplat(ctx, opType, -126.99999lf))
-    let biased = LLVMBuildFSub(bld, x, vmath_fsplat(ctx, opType, 0.499996185302734375lf), "")  // 0.5f - 32*2^-23
-    let ipart = LLVMBuildFPToSI(bld, vmath_call1(ctx, opType, "roundeven", biased), it, "")
-    let fpart = LLVMBuildFSub(bld, x, LLVMBuildSIToFP(bld, ipart, lt, ""), "")
+    let whole = vmath_call1(ctx, opType, "floor", x)
+    let ipart = LLVMBuildFPToSI(bld, whole, it, "")
+    let fpart = LLVMBuildFSub(bld, x, whole, "")
     let expipart = LLVMBuildBitCast(bld, LLVMBuildShl(bld,
         LLVMBuildAdd(bld, ipart, vmath_isplat(ctx, dim, 127u), ""), vmath_isplat(ctx, dim,
             23u), ""), lt, "")
