@@ -224,3 +224,57 @@ def test_loop_walk(t : T?) {
         t |> equal(b, a)
     }
 }
+
+def private hint_bodies_by_name(t : T?; jit : bool; driver : string) : table<string; string> {
+    var res : table<string; string>
+    with_client(t, "_llvm_hints_client.das", jit, driver) $(program) {
+        get_this_module(program) |> for_each_function("") $(fn) {
+            res |> insert(string(fn.name), describe(fn.body))
+        }
+    }
+    return <- res
+}
+
+def private loop_hints(t : T?; client, name, driver : string) : string {
+    var hints : array<string>
+    with_client(t, client, true, driver) $(program) {
+        get_this_module(program) |> for_each_function(name) $(fn) {
+            for (e in (fn.body as ExprBlock).list) {
+                continue if (!(e is ExprFor))
+                for (a in (e as ExprFor).annotations) {
+                    hints |> push(string(a.name))
+                }
+            }
+        }
+    }
+    return join(hints, " ")
+}
+
+[test(description = "when the dasAsm JIT is the driver a call of a function with hint(alwaysinline) is spliced and a loop with [unroll_full] is unrolled, a call of one whose hint is false or that is [never_inline] a loop with no hint and a loop of a function that carries [sideeffects] stay, the last with the one hint its author wrote, a file that turns loop_unroll_full off keeps its loop, with no driver named or no JIT all of them stay, and the program prints what the interpreter prints", timeout = 1200)]
+def test_llvm_hints(t : T?) {
+    let asm = "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
+    for (jit, driver in [true, true, false], [asm, "", asm]) {
+        var inscope bodies <- hint_bodies_by_name(t, jit, driver)
+        let hints_apply = jit && !empty(driver)
+        let setup = "jit {jit}, driver '{driver}'"
+        let still_called = find(bodies?["target_hinted"] ?? "", "hinted_sum(") >= 0
+        t |> equal(still_called, !hints_apply, "hint(alwaysinline), {setup}")
+        let still_loops = find(bodies?["target_unroll_full"] ?? "", "for ") >= 0
+        t |> equal(still_loops, !hints_apply, "[unroll_full], {setup}")
+        t |> success(find(bodies?["target_plain"] ?? "", "plain_sum(") >= 0, "hint off, {setup}")
+        let kept = bodies?["target_kept"] ?? ""
+        t |> success(find(kept, "kept_sum(") >= 0, "[never_inline], {setup}")
+        t |> success(find(bodies?["target_no_unroll"] ?? "", "for ") >= 0, "no hint, {setup}")
+        t |> success(find(bodies?["target_annotated"] ?? "", "for ") >= 0, "[sideeffects], {setup}")
+    }
+    let hints = loop_hints(t, "_llvm_hints_client.das", "target_annotated", asm)
+    t |> equal(hints, "unroll_full", "the loop that stays has its author's hint and no other")
+    let own_choice = loop_hints(t, "_llvm_hints_off_client.das", "target_own_choice", asm)
+    t |> equal(own_choice, "unroll_full", "a file that turns loop_unroll_full off keeps its loop")
+    return if (!host_is_x64())
+    let none : array<string>
+    let plain <- client_lines(t, "_llvm_hints_client.das", "HINT ", false, none)
+    let native <- client_lines(t, "_llvm_hints_client.das", "HINT ", true, none)
+    t |> equal(length(plain), 2, "the client printed its two lines")
+    t |> equal(join(native, "|"), join(plain, "|"))
+}

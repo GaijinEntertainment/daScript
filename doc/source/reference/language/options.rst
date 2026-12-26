@@ -224,6 +224,7 @@ Optimization
      - bool
      - false
      - ``for [unroll_full]`` lifts the limit of ``loop_unroll_cost`` as ``for [unroll]`` does.
+       The dasAsm JIT turns it on for a file that does not set it.
    * - ``max_fast_call_depth``
      - int
      - 0

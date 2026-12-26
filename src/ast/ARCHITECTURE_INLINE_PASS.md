@@ -167,3 +167,6 @@ a frame a `finally` holds, `hint(noinline)`, a module with `options never_inline
 only those that remove checks, widen a read or speak about aliasing are compared
 (`ARCHITECTURE_EFFECTS.md#hints-across-a-splice`). Everything that turns the best-effort tier off
 turns `[try_inline]` off.
+
+A macro can set the flag for an author who asked in another way, as dasAsm does for
+`hint(alwaysinline)`.

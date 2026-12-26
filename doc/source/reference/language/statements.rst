@@ -328,7 +328,7 @@ interpreter, AOT and JIT alike (``dont_unroll`` does not; see ``loop_unroll_cost
      - Unroll the loop.
    * - ``unroll_full``
      - Unroll the loop completely. It takes effect only when the number of iterations is
-       known at compile time.
+       known at compile time. The dasAsm JIT turns ``options loop_unroll_full`` on.
    * - ``unroll_count = N``
      - Unroll ``N`` iterations at a time.
    * - ``unroll_disable``, ``dont_unroll``
