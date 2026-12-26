@@ -6,6 +6,28 @@
 
 namespace das {
 
+    bool isCheckedDivision ( const Expression * expr ) {
+        if ( !expr->rtti_isOp2() ) return false;
+        auto op2 = static_cast<const ExprOp2 *>(expr);
+        if ( op2->op!="/" && op2->op!="%" && op2->op!="/=" && op2->op!="%=" ) return false;
+        auto dividend = op2->left->type;
+        if ( !dividend || !(dividend->isSignedIntegerOrIntVec() || dividend->isUnsignedIntegerOrIntVec()) ) return false;
+        auto divisor = op2->right;
+        bool literal = divisor->rtti_isConstant() && divisor->type && divisor->type->isInteger();
+        return !literal || constEquals(divisor, 0) || constEquals(divisor, -1);
+    }
+
+    bool isVec3InMemory ( const Expression * expr ) {
+        auto type = expr->type;
+        if ( !type || !type->isVectorType() || type->getVectorDim()!=3 ) return false;
+        if ( expr->rtti_isVar() ) {
+            auto var = static_cast<const ExprVar *>(expr)->variable;
+            return !var || var->global || var->type->ref;
+        }
+        if ( expr->rtti_isSwizzle() ) return type->ref || static_cast<const ExprSwizzle *>(expr)->r2v;
+        return type->ref || expr->rtti_isField() || expr->rtti_isAt() || expr->rtti_isAsVariant() || expr->rtti_isNullCoalescing();
+    }
+
     bool nodeRaises ( Expression * expr ) {
         if ( expr->rtti_isAsVariant() || expr->rtti_isInvoke() || expr->rtti_isAssert() ) return true;
         if ( expr->rtti_isAt() ) {
@@ -107,6 +129,15 @@ namespace das {
             if ( ann->annotation && ann->annotation->name=="hint" && ann->arguments.getBoolOption(name, false) ) return true;
         }
         return false;
+    }
+
+    HintState hintState ( const Function * fn, const string & name ) {
+        auto state = HintState::unset;
+        for ( auto & ann : fn->annotations ) {
+            if ( !ann->annotation || ann->annotation->name!="hint" ) continue;
+            if ( auto arg = ann->arguments.find(name, Type::tBool) ) state = arg->bValue ? HintState::on : HintState::off;
+        }
+        return state;
     }
 
     // src/ast/ARCHITECTURE_EFFECTS.md#hints-across-a-splice

@@ -971,6 +971,38 @@ namespace das {
             return false;
         }
 
+        bool bodyHas ( const Function * fn, bool (*isOne)(const Expression *) ) {
+            bool found = false;
+            lookupExpressions(fn->body, [&](const Expression * e) {
+                found = found || isOne(e);
+            });
+            return found;
+        }
+
+        // src/ast/ARCHITECTURE_EFFECTS.md#hints-across-a-splice
+        string annotationOnOneSide ( const Function * caller, const Function * callee, bool blockLiteral ) {
+            auto only = [](const string & annotation, bool onCaller) {
+                return annotation + " is on the " + (onCaller ? "caller" : "callee") + " only";
+            };
+            const string divisionHint = "unsafe_division_check", wideHint = "vec3_ldu";
+            bool callerDivision = hasHint(caller, divisionHint);
+            if ( callerDivision!=hasHint(callee, divisionHint) && bodyHas(callee, isCheckedDivision) ) {
+                return only("hint(" + divisionHint + ")", callerDivision);
+            }
+            auto callerWide = hintState(caller, wideHint), calleeWide = hintState(callee, wideHint);
+            if ( callerWide!=calleeWide && bodyHas(callee, isVec3InMemory) ) {
+                bool oneIsOn = callerWide==HintState::on || calleeWide==HintState::on;
+                return only("hint(" + wideHint + (oneIsOn ? ")" : " = false)"), callerWide==(oneIsOn ? HintState::on : HintState::off));
+            }
+            const string rangeHint = "unsafe_range_check";
+            bool callerRange = hasHint(caller, rangeHint), calleeRange = hasHint(callee, rangeHint);
+            auto hint = hintMissingFrom(caller, callee);
+            if ( !hint.empty() ) return only("hint(" + hint + ")", false);
+            if ( !blockLiteral ) hint = hintMissingFrom(callee, caller);
+            else if ( callerRange && !calleeRange ) hint = rangeHint;
+            return hint.empty() ? "" : only("hint(" + hint + ")", true);
+        }
+
         // collects splice sites, each tagged with its (block, index) statement anchor
         class InlineCollect : public Visitor {
         public:
@@ -2657,17 +2689,8 @@ namespace das {
                 } else {
                     string why;
                     if ( !autoCalleeOk(calleeFn, why) ) { decline(site, subj.name + ": " + why, callLike->at); return false; }
-                    auto hint = hintMissingFrom(caller, calleeFn);
-                    const char * hintedSide = "callee";
-                    if ( hint.empty() ) {
-                        if ( !passesBlockLiteral(callLike) ) hint = hintMissingFrom(calleeFn, caller);
-                        else if ( hasHint(caller, "unsafe_range_check") && !hasHint(calleeFn, "unsafe_range_check") ) hint = "unsafe_range_check";
-                        hintedSide = "caller";
-                    }
-                    if ( !hint.empty() ) {
-                        decline(site, subj.name + ": hint(" + hint + ") is on the " + hintedSide + " only", callLike->at);
-                        return false;
-                    }
+                    why = annotationOnOneSide(caller, calleeFn, passesBlockLiteral(callLike));
+                    if ( !why.empty() ) { decline(site, subj.name + ": " + why, callLike->at); return false; }
                 }
                 if ( callLike->rtti_isCall() ) {
                     auto call = static_cast<ExprCall *>(callLike);

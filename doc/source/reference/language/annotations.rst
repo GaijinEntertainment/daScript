@@ -405,6 +405,9 @@ Optimization and AOT
     ``[tag_function]``. ``[hint]`` is compared: a plain call splices when both functions carry
     the same flags, ``alwaysinline`` left out, and stays when a flag is on one side only. A call
     that passes a block literal splices when the caller carries every flag of the callee.
+    For every one of these calls, a callee that divides integers needs the same
+    ``unsafe_division_check`` as the caller, and one that reads a 3-component vector from
+    memory the same ``vec3_ldu``.
     ``hint(noinline)`` on the callee keeps the call. ``options log_optimization`` prints a line
     for each call the heuristic passed on, and one line for each function it found over the budget:
     ``AUTO-INLINE OVER BUDGET name at file:line:column: 71 nodes, budget 64 (auto_inline_cost)``.
@@ -504,7 +507,13 @@ Markers and Hints
     - ``unsafe_division_check`` - every integer ``/`` and ``%`` in the function skips its
       division-by-zero and ``INT_MIN / -1`` guards (JIT). Those inputs are then undefined
       behavior in the emitted code - never a daslang panic: x86 traps the process, ARM's
-      ``sdiv`` yields 0 with no trap.
+      ``sdiv`` yields 0 with no trap. The body of an ``[inline]`` function called here loses its
+      guards too.
+    - ``vec3_ldu`` - a 3-component vector (``float3``, ``int3``, ``uint3``) is read from memory as
+      four lanes, 4 bytes past its end (JIT). A read that crosses into unmapped memory crashes
+      the process. ``options _jit_vec3_ldu`` is the default of every function that does not say,
+      and ``hint(vec3_ldu = false)`` keeps the exact read. The body of an ``[inline]`` function
+      called here is read as this function says.
 
     The JIT also reads ``alwaysinline``, ``noinline``, ``optnone``, ``hot``, ``cold`` and the
     other LLVM attribute keys spelled in ``modules/dasLLVM/daslib/llvm_jit.das``.
