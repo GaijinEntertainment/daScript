@@ -16,7 +16,7 @@ def initialize(project_path : string) {
         register_native_path("llama", "{path}", "{project_path}/llama/{path}.das")
     }
     let qwen35_paths = [
-        "qwen35", "qwen35_file", "qwen35_card", "qwen35_cpu", "qwen35_metal", "qwen35_cuda", "qwen35_vulkan"
+        "qwen35", "qwen35_file", "qwen35_dflash", "qwen35_card", "qwen35_cpu", "qwen35_metal", "qwen35_dflash_metal", "qwen35_cuda", "qwen35_vulkan"
     ]
     for (path in qwen35_paths) {
         register_native_path("qwen35", "{path}", "{project_path}/qwen35/{path}.das")

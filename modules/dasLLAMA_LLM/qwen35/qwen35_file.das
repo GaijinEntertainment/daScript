@@ -285,9 +285,13 @@ def open_qwen35(path : string; words : bool = true; drafter : bool = false; besi
 //! the file at `path`, its deltanets' two gates apart
 def open_split(path : string; words : bool) : Qwen35File => open_qwen35(path, words, false, "", true)
 
+//! a small model that drafts a block of tokens at once, in a file of its own: no drafting head
+def is_dflash(path : string) : bool => !empty(path) && gguf_file_arch(path) == "dflash"
+
 //! The file with its drafting head, its own or one beside it, for a driver that drafts; `why` = what `refuse` says of it, "" = nothing.
 //! A head the driver cannot run keeps the file from being served only where it is asked for
 def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse : block<(f : Qwen35File) : string>) : Qwen35File {
+    if (how.drafts != 0l && is_dflash(how.drafter)) return Qwen35File(why = "{base_name(how.drafter)} drafts a block at a time, which this home does not run")
     var f <- open_qwen35(path, words, true, head_beside(path, how), split)
     f.why = empty(f.why) ? invoke(refuse, f) : f.why
     if (empty(f.why) || how.must_draft || (how.drafts != 0l && !empty(how.drafter))) return <- f
@@ -299,10 +303,10 @@ def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse 
     return <- plain
 }
 
-//! the drafting head that lies in a file of its own: the settings' drafter, else the one published beside a `path` that has none.
-//! With no drafts wanted too: one image of the model stands for both
+//! the drafting head that lies in a file of its own: the settings' drafter where that is one, else the one published beside a `path` that
+//! has none. With no drafts wanted too: one image of the model stands for both
 def private head_beside(path : string; how : LlmSettings) : string {
-    return how.drafter if (!empty(how.drafter))
+    return how.drafter if (!empty(how.drafter) && !is_dflash(how.drafter))
     return gguf_file_int(path, "qwen35.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
 }
 

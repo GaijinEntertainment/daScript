@@ -701,6 +701,41 @@ def private df_cap_rows_gate(t : T?; var dev, queue; rows, slots, dim, nr : int)
     }
 }
 
+//! rows of `d` values into part `part` of rows `parts` parts wide, as they are and as halves of a sixteenth: what lies between keeps its sentinel
+def private df_take_gate(t : T?; var dev, queue; rows, d, part, parts : int) {
+    let tag = "dflash take rows={rows} d={d} part={part} of {parts}"
+    let wide = d * parts
+    let room = (rows + 1) * wide    //! a row past the last: a lane of the last group that missed the count check writes there
+    var inscope x <- [for (i in range(rows * d)); float(df_hash(i + 17) % 4096) * 0.125 - 256.0]
+    for (half in [false, true]) {
+        var inscope want <- [for (i in range(room)); i < rows * wide && i % wide / d == part ? x[i / wide * d + i % d] * (half ? 0.0625 : 1.0) : -77.0]
+        with_metal_cell(dev, queue) $(var mc : MetalCell) {
+            var err : string
+            let kf = kernel_of(@@enc_dflash_take)
+            let kh = kernel_of(@@enc_dflash_take_half)
+            var pso = half ? (mc |> keep_stamp(kh, err)) : (mc |> keep_stamp(kf, err))
+            return if (!pso_ok(t, tag, pso, err))
+            let px = mc |> in_(x)
+            let pd = half ? (mc |> out_words(room, float16(-77.0))) : (mc |> out_words(room, -77.0))
+            var ka = dflash_take_args(int64(rows), int64(d), int64(wide), half ? 0.0625 : 1.0)
+            let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
+                if (half) {
+                    invoke(kh.enc, enc, pso, mc.buf[px], mc.buf[pd], uint64(part * d) * 2ul, ka, int64((rows * d + 3) / 4))
+                } else {
+                    ka.hoff = uint(part * d)
+                    invoke(kf.enc, enc, pso, mc.buf[px], mc.buf[pd], ka, int64((rows * d + 3) / 4))
+                }
+            }
+            return if (!ran)
+            if (half) {
+                check_buf_h(t, "{tag} halves", mc.buf[pd], want, Bar(rel = 0.0), Shape(row_width = wide))
+            } else {
+                check_buf(t, tag, mc.buf[pd], want, BAR_BITS, Shape(row_width = wide))
+            }
+        }
+    }
+}
+
 //! a kargs block's encode on the capture-rows stamp: the dispatch whose kargs bind from a device block writes what the inline
 //! dispatch writes, its struct recorded at the block's first stride; a dry encode under other kargs issues no dispatch,
 //! records them and sums the real encode's shape, where one over another grid sums another; a block of the struct's own
@@ -4150,6 +4185,8 @@ def test_metal_misc_kernels(t : T?) {
                 df_cap_rows_gate(t, dev, queue, 8, 8, 2048, 8)   //! the 35B round's captures: eight layers of eight rows
                 df_cap_rows_gate(t, dev, queue, 8, 5, 96, 6)     //! rows taken short of the image's, a width off the threadgroup's
                 df_cap_rows_gate(t, dev, queue, 2, 3, 64, 2)
+                df_take_gate(t, dev, queue, 8, 256, 0, 3)
+                df_take_gate(t, dev, queue, 5, 100, 2, 3)        //! rows off the threadgroup's width, into the last part
                 df_cap_rows_gate(t, dev, queue, 4, 3, 64, 3)     //! the kargs block gate's shape
                 kargs_block_gate(t, dev, queue)
                 sel_draw_gate(t, dev, queue, 1000)

@@ -628,6 +628,35 @@ class MetalDflashCapRows {
     }
 }
 
+//! A trunk layer's rows into their part of the wide rows the drafter's context is joined from (`GkClampRows`): `rown` values
+//! every `hxs`, as they are
+[metal_dispatch(name = "enc_dflash_take", pso = "g_df_pso_take", tg = 64, grid = "total/64", params = "total : int64")]
+class MetalDflashTake : GkClampRows {
+    override COPY = true
+    override STRIDED = true
+
+    [metal_kernel(name = "metal_dflash_take_msl")]
+    def metal_dflash_take {
+        clamp_rows_body()
+    }
+}
+
+//! ... as halves (`GkClampRows`), the form a window's wide rows are multiplied in
+[metal_dispatch(name = "enc_dflash_take_half", pso = "g_df_pso_take_half", tg = 64, grid = "total/64", params = "total : int64")]
+class MetalDflashTakeHalf : GkClampRows {
+    override OUT16 = true
+    override STRIDED = true
+
+    [metal_kernel(name = "metal_dflash_take_half_msl")]
+    def metal_dflash_take_half {
+        clamp_rows_body()
+    }
+}
+
+//! what a take of `rows` rows of `d` values reads: a row lands every `stride` values, its values times `scale`
+def dflash_take_args(rows, d, stride : int64; scale : float) : GkClampArgs
+    => GkClampArgs(nelem = uint(rows * d), lo = -FLT_MAX, hi = FLT_MAX, scale = scale, rown = uint(d), hxs = uint(stride))
+
 var g_df_pso_conv : MetalComputePipeline?
 var g_df_pso_qkn : MetalComputePipeline?
 var g_df_pso_attn_tile : MetalComputePipeline?
@@ -641,6 +670,7 @@ var g_df_pso_accept : MetalComputePipeline?
 var g_df_pso_walk_conf, g_df_pso_depth : MetalComputePipeline?   //! the depth rule's pair: the walk landing confidences, the kept depth
 var g_df_pso_next, g_df_pso_cap_rows : MetalComputePipeline?     //! the pass ahead's pair: the round's count, the captures' rows
 var g_df_pso_walk_split, g_df_pso_chase : MetalComputePipeline?  //! the greedy walk's split form: every predecessor's scores, the walk over them
+var g_df_pso_take, g_df_pso_take_half : MetalComputePipeline?    //! a trunk layer's rows into the commit's
 var private g_df_kernels_tried = false
 
 //! the drafter's pipelines compiled into the slots above, once until `metal_dflash_kernels_release`; whether the four every pass
@@ -673,6 +703,9 @@ def metal_dflash_kernels_init : bool {
         var next_ok = true
         g_df_pso_next = compile_stamp(metal_dflash_next_msl, next_ok)
         g_df_pso_cap_rows = compile_stamp(metal_dflash_cap_rows_msl, next_ok)
+        var take_ok = true
+        g_df_pso_take = compile_stamp(metal_dflash_take_msl, take_ok)
+        g_df_pso_take_half = compile_stamp(metal_dflash_take_half_msl, take_ok)
     }
     return g_df_pso_conv != null && g_df_pso_qkn != null && g_df_pso_attn_tile != null && g_df_pso_attn_merge != null
 }
@@ -682,6 +715,6 @@ def metal_dflash_kernels_release {
     release_handles(g_df_pso_conv, g_df_pso_qkn, g_df_pso_attn_tile, g_df_pso_attn_merge, g_df_pso_flash)
     release_handles(g_df_pso_topk_slices, g_df_pso_topk_merge, g_df_pso_walk, g_df_pso_walk_soft, g_df_pso_accept)
     release_handles(g_df_pso_walk_conf, g_df_pso_depth, g_df_pso_next, g_df_pso_cap_rows)
-    release_handles(g_df_pso_walk_split, g_df_pso_chase)
+    release_handles(g_df_pso_walk_split, g_df_pso_chase, g_df_pso_take, g_df_pso_take_half)
     g_df_kernels_tried = false
 }
