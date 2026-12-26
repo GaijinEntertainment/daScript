@@ -9,32 +9,45 @@ require daslib/ast_boost
 require daslib/module_path
 require daslib/fio
 require daslib/strings_boost
+require daslib/strings_convert
 require strings
 require _agent_store
+
+//! compiles the program `client` of this folder, for the JIT driver
+//! `driver` with `jit` - an empty one names none - and hands it to
+//! `body` when it compiles
+def private with_client(t : T?; client : string; jit : bool; driver : string;
+                        body : block<(program : smart_ptr<Program>) : void>) {
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.threadlock_context = true
+            cop.jit_enabled = jit
+            cop.jit_dll_mode = false
+            cop.jit_driver := driver
+            let path = "{get_this_module_dir()}/{client}"
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "{issues}")
+                if (ok) {
+                    invoke(body, program)
+                }
+            }
+        }
+    }
+}
 
 //! the row of the tune-cut client's function `name` a compile under
 //! the JIT driver `driver` stamps, empty when it stamps none
 def private stamped_row(t : T?; driver : string; name : string = "cut_add") : string {
     var row = ""
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            cop.threadlock_context = true
-            cop.jit_enabled = true
-            cop.jit_driver := driver
-            let client = "{get_this_module_dir()}/_tune_cut_client.das"
-            compile_file(client, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
-                t |> success(ok, "{issues}")
-                return if (!ok)
-                program |> get_ptr() |> for_each_module() $(mod) {
-                    mod |> for_each_function(name) $(fn) {
-                        for (ann in fn.annotations) {
-                            continue if (ann.annotation.name != "llvm_code")
-                            for (arg in ann.arguments) {
-                                if (arg.name == "tune_suffix") {
-                                    row = string(arg.sValue)
-                                }
-                            }
+    with_client(t, "_tune_cut_client.das", true, driver) $(program) {
+        program |> get_ptr() |> for_each_module() $(mod) {
+            mod |> for_each_function(name) $(fn) {
+                for (ann in fn.annotations) {
+                    continue if (ann.annotation.name != "llvm_code")
+                    for (arg in ann.arguments) {
+                        if (arg.name == "tune_suffix") {
+                            row = string(arg.sValue)
                         }
                     }
                 }
@@ -56,27 +69,33 @@ def test_tune_stamps_under_the_cut(t : T?) {
     t |> equal(stamped_row(t, asm, "cut_gen"), "", "under dasAsm a gen= family is not stamped")
 }
 
+//! the lines starting with `mark` that the program `client` of this
+//! folder prints, interpreted or compiled by the dasAsm JIT
+def private client_lines(t : T?; client, mark : string; jit : bool;
+                         env : array<string>) : array<string> {
+    let exe <- get_command_line_arguments()
+    var args <- [exe[0], "-no-module-cache"]
+    if (jit) {
+        args |> push_from(["-jit", "-jit-no-cache", "-jit-driver",
+                           "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"])
+    }
+    args |> push("{get_this_module_dir()}/{client}")
+    var output = ""
+    let rc = run_and_capture(args, "", env, output, 300.0)
+    t |> equal(rc, 0, output)
+    return <- [for (ln in split(output, "\n")); strip(ln); where ln |> starts_with(mark)]
+}
+
 //! what the tune-cut client prints when the dasAsm JIT compiles and
 //! runs it, with `manifest` as its `DAS_TUNE_MANIFEST` when one is
 //! named: the words of its `CUT` line
 def private client_says(t : T?; manifest : string) : array<string> {
-    let exe <- get_command_line_arguments()
-    let asm = "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
-    let client = "{get_this_module_dir()}/_tune_cut_client.das"
     var env : array<string>
     if (!empty(manifest)) {
         env |> push("DAS_TUNE_MANIFEST={manifest}")
     }
-    var output = ""
-    let rc = run_and_capture([exe[0], "-no-module-cache", "-jit", "-jit-no-cache", "-jit-driver",
-                              asm, client], "", env, output, 300.0)
-    t |> equal(rc, 0, output)
-    var said = ""
-    for (ln in split(output, "\n")) {
-        if (ln |> starts_with("CUT ")) {
-            said = strip(ln)
-        }
-    }
+    let lines <- client_lines(t, "_tune_cut_client.das", "CUT ", true, env)
+    let said = empty(lines) ? "" : back(lines)
     var words <- split(said, " ")
     t |> equal(length(words), 7, "the client said {said}")
     return <- words
@@ -113,22 +132,95 @@ def test_globals_of_another_program(t : T?) {
     start_store()
     store_second(5)
     t |> equal(store_state(), 100)
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            cop.threadlock_context = true
-            cop.jit_enabled = true
-            cop.jit_dll_mode = false
-            cop.jit_driver := "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
-            let client = "{get_this_module_dir()}/_agent_client.das"
-            compile_file(client, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
-                t |> success(ok, "{issues}")
-                return if (!ok)
-                simulate(program) $(simulated; _context; errors) {
-                    t |> success(simulated, "{errors}")
+    let asm = "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
+    with_client(t, "_agent_client.das", true, asm) $(program) {
+        simulate(program) $(simulated; _context; errors) {
+            t |> success(simulated, "{errors}")
+        }
+    }
+    t |> equal(store_state(), 2103, "the client's two calls reach the store's own arrays")
+}
+
+//! counts, in the visited function, the pointers the loop walk made,
+//! the steps it computes in front of a loop, and the elements still
+//! reached by an index from another pointer
+class private WalkerCount : AstVisitor {
+    count : int
+    steps : int
+    indexed : int
+    def override preVisitExprLetVariable(expr : ExprLet?; arg : VariablePtr;
+                                         lastArg : bool) : void {
+        let name = string(arg.name)
+        if (name |> starts_with("`walk`")) {
+            let is_step = name |> ends_with("`step")
+            count += is_step ? 0 : 1
+            steps += is_step ? 1 : 0
+        }
+    }
+    def override preVisitExprAt(expr : ExprAt?) : void {
+        let walks = (expr.subexpr is ExprVar
+            && string((expr.subexpr as ExprVar).name) |> starts_with("`walk`"))
+        indexed += walks ? 0 : 1
+    }
+}
+
+//! how many pointers walk in each function of the loop-walk client
+def private walker_counts(t : T?; jit : bool; driver : string) : table<string; int> {
+    var res : table<string; int>
+    with_client(t, "_loop_walk_client.das", jit, driver) $(program) {
+        program |> program_for_each_module() $(m) {
+            return if (m != get_this_module(program) && m.name != "_loop_walk_module")
+            m |> for_each_function("") $(fn) {
+                var counter = new WalkerCount()
+                make_visitor(*counter) $(adapter) {
+                    visit(fn, adapter)
+                }
+                res |> insert(string(fn.name), counter.count)
+                res |> insert("steps of {fn.name}", counter.steps)
+                res |> insert("indexed in {fn.name}", counter.indexed)
+                unsafe {
+                    delete counter
                 }
             }
         }
     }
-    t |> equal(store_state(), 2103, "the client's two calls reach the store's own arrays")
+    return <- res
+}
+
+[test(description = "a file with `options _optimize_loops` gets, when the dasAsm JIT is the driver and not with no driver named or no JIT, as many walking pointers in each function as the shape allows - one for every pointer indexed in an innermost loop by a step the loop leaves alone, constant or variable, one for indices a constant apart, none for an index that is not linear, is unsigned, has a step or an offset that moves in the loop, in its source or in a block it calls, has a product of more than eight variables, or is read only under a condition, and none in a loop that skips a pass - a module it requires that does not set the option gets none, and the program answers what the interpreter answers", timeout = 1200)]
+def test_loop_walk(t : T?) {
+    let asm = "{get_das_root()}/modules/dasAsm/asm/just_in_time_x64_asm.das"
+    var checked = 0
+    let walked_by_name <- walker_counts(t, true, asm)
+    for (name, count in keys(walked_by_name), values(walked_by_name)) {
+        let at = rfind(name, "_")
+        let want = at < 0 ? -1 : (try_to_int(slice(name, at + 1)) ?? -1)
+        continue if (want < 0 || find(name, " ") >= 0)
+        t |> equal(count, want, "the pointers that walk in {name}")
+        checked ++
+    }
+    t |> equal(checked, 85, "every shape of the client was compiled")
+    let steps = walked_by_name?["steps of struct_fields_1"] ?? -1
+    t |> equal(steps, 0, "a constant step is added as it is")
+    t |> equal(walked_by_name?["steps of variable_step_1"] ?? -1, 1, "another one is computed once")
+    let left = walked_by_name?["indexed in condition_joins_1"] ?? -1
+    t |> equal(left, 0, "an access under a condition joins the pointer that walks")
+    for (jit in [false, true]) {
+        var inscope plain_by_name <- walker_counts(t, jit, "")
+        t |> success(!empty(plain_by_name), "the client compiles")
+        let how = jit ? "no driver named" : "no JIT"
+        for (name, count in keys(plain_by_name), values(plain_by_name)) {
+            continue if (find(name, " ") >= 0)
+            t |> equal(count, 0, "no pointer walks in {name} with {how}")
+        }
+    }
+    return if (!host_is_x64())
+    let none : array<string>
+    let plain <- client_lines(t, "_loop_walk_client.das", "WALK ", false, none)
+    let walked <- client_lines(t, "_loop_walk_client.das", "WALK ", true, none)
+    t |> equal(length(plain), checked, "the client printed a line a shape")
+    t |> equal(length(plain), length(walked))
+    for (a, b in plain, walked) {
+        t |> equal(b, a)
+    }
 }

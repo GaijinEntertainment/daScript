@@ -8,6 +8,7 @@ module jit_x64_link shared private
 require asm/asm_x64
 require asm/jit_x64
 require asm/jit_x64_blob
+require asm/jit_x64_walk
 require daslib/ast_boost
 require daslib/clargs
 require daslib/rtti

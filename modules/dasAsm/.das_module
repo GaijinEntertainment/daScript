@@ -3,7 +3,7 @@ require daslib/fio
 
 [export]
 def initialize(project_path : string) {
-    for (path in ["asm_x64", "asm_x64_vec", "jit_x64_map", "jit_x64_unwind", "jit_x64_frame", "jit_x64_intrin_common", "jit_x64_intrin_math", "jit_x64_intrin_build", "jit_x64_intrin_convert", "jit_x64_intrin_mem", "jit_x64_intrin_bits", "jit_x64_intrin_cmp", "jit_x64_intrin_idot", "jit_x64_intrin_vmath", "jit_x64_intrin_x64_avx", "jit_x64_intrin", "jit_x64_plan", "jit_x64_ops", "jit_x64_vec", "jit_x64_externs", "jit_x64_blob", "jit_x64_type_info", "jit_x64", "jit_x64_link", "just_in_time_x64_asm"]) {
+    for (path in ["asm_x64", "asm_x64_vec", "jit_x64_map", "jit_x64_unwind", "jit_x64_frame", "jit_x64_intrin_common", "jit_x64_intrin_math", "jit_x64_intrin_build", "jit_x64_intrin_convert", "jit_x64_intrin_mem", "jit_x64_intrin_bits", "jit_x64_intrin_cmp", "jit_x64_intrin_idot", "jit_x64_intrin_vmath", "jit_x64_intrin_x64_avx", "jit_x64_intrin", "jit_x64_plan", "jit_x64_ops", "jit_x64_vec", "jit_x64_externs", "jit_x64_blob", "jit_x64_type_info", "jit_x64", "jit_x64_link", "jit_x64_walk", "just_in_time_x64_asm"]) {
         register_native_path("asm", "{path}", "{project_path}/asm/{path}.das")
     }
 }
