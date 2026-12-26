@@ -220,6 +220,10 @@ Optimization
        ``for [unroll]`` lifts the limit for one loop and ``for [unroll_disable]`` keeps one
        loop. It runs where automatic inlining runs: an optimized build with no debugger and
        ``disable_auto_inline`` off.
+   * - ``loop_unroll_full``
+     - bool
+     - false
+     - ``for [unroll_full]`` lifts the limit of ``loop_unroll_cost`` as ``for [unroll]`` does.
    * - ``max_fast_call_depth``
      - int
      - 0

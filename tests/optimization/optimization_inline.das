@@ -2856,6 +2856,30 @@ def test_no_fold_after_splice_unoptimized(t : T?) {
     t |> success(!has(as_written, "rows_for(") && has(as_written, "?"), "not folded: {as_written}")
 }
 
+def private unroll_source(settings, hints : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n{settings}[export]\ndef target(v : int) : int \{\n")
+        w |> write("    var total = v\n    for [{hints}] (i in range(12)) \{\n")
+        w |> write("        total += i * v\n    \}\n    return total\n\}\n")
+        w |> write("[export]\ndef main \{\n    print(\"\{target(2)\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "a loop past the unroll budget with [unroll_full] unrolls under options loop_unroll_full; it stays without the option, with unroll = false or unroll_disable beside the hint, and with loop_unroll_cost at 0")]
+def test_loop_unroll_full_option(t : T?) {
+    let on = "options loop_unroll_full\n"
+    let unrolled = compiled_body_of(t, "full_on", unroll_source(on, "unroll_full"), "target")
+    t |> success(!has_loop(unrolled), "unrolled: {unrolled}")
+    t |> equal(count_of(unrolled, "total +="), 12, "one copy a pass: {unrolled}")
+    let keeping_options = ["", on, on, "{on}options loop_unroll_cost = 0\n"]
+    let hints = ["unroll_full", "unroll_full, unroll = false", "unroll_full, unroll_disable",
+        "unroll_full"]
+    for (i, settings, hint in count(), keeping_options, hints) {
+        let kept = compiled_body_of(t, "full_off_{i}", unroll_source(settings, hint), "target")
+        t |> success(has_loop(kept), "[{hint}] stays under '{settings}': {kept}")
+    }
+}
+
 def private try_source(settings : string) : string {
     return build_string() $(w) {
         w |> write("options gen2\n{settings}var g_from = 1\n")

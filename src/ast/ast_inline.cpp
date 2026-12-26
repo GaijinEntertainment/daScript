@@ -776,6 +776,7 @@ namespace das {
             bool collectingCaller = false;
             int  budget = 64;               // heuristic node budget (auto_inline_cost)
             int  unrollBudget = 0;
+            bool unrollFull = false;        // loop_unroll_full
             Module * thisModule = nullptr;  // heuristic tier is same-module-only
             das_hash_map<Function *, string> * budgetCache = nullptr;   // why a body is over the budget; empty when it fits
             das_hash_map<Function *, bool> * blockBudgetCache = nullptr;
@@ -2480,7 +2481,7 @@ namespace das {
             bool fitsHeldFrame ( const PlannedSite & site, const SpliceSubject & subj, const SpliceInputs & in,
                 const ArgPlan & plan, const CallerSpliceState & state, int64_t & bytes );
             void processSite ( Function * caller, const PlannedSite & site, CallerSpliceState & state );
-            void unrollLoop ( const PlannedLoop & site, int unrollBudget );
+            void unrollLoop ( const PlannedLoop & site, const AutoInlineCfg & cfg );
             bool processFunction ( Function * caller, bool again );
             void forgetBody ( Function * fn ) {
                 autoOkCache.erase(fn);
@@ -2510,8 +2511,8 @@ namespace das {
                 || callerOnCallCycle(caller);               // recursive or recursive-ish
         }
 
-        void InlinePatch::unrollLoop ( const PlannedLoop & site, int unrollBudget ) {
         // src/ast/ARCHITECTURE_INLINE_PASS.md#loop-unroll
+        void InlinePatch::unrollLoop ( const PlannedLoop & site, const AutoInlineCfg & cfg ) {
             auto loop = site.loop;
             auto & list = site.block->list;
             auto slot = find(list.begin(), list.end(), loop);
@@ -2520,8 +2521,9 @@ namespace das {
             if ( !body->finalList.empty() || !body->annotations.empty() ) return;
             if ( loop->annotations.getBoolOption("unroll_disable", false) ) return;
             uint64_t maxPasses = UNROLL_ANNOTATION_MAX_PASSES;
-            if ( !loop->annotations.getBoolOption("unroll", false) ) {
-                maxPasses = das::max(uint64_t(unrollBudget) / uint64_t(das::max(bodyCost(body).statements, 1)), uint64_t(1));
+            const bool fullAsks = cfg.unrollFull && loop->annotations.getBoolOption("unroll_full", false);
+            if ( !loop->annotations.getBoolOption("unroll", fullAsks) ) {
+                maxPasses = das::max(uint64_t(cfg.unrollBudget) / uint64_t(das::max(bodyCost(body).statements, 1)), uint64_t(1));
             }
             vector<ExpressionPtr> values;
             bool constantValues;
@@ -2608,7 +2610,7 @@ namespace das {
                 }
             }
             for ( auto & site : collect.loops ) {
-                unrollLoop(site, callerCfg.unrollBudget);
+                unrollLoop(site, callerCfg);
             }
             bool spliced = changed;
             if ( spliced ) forgetBody(caller);
@@ -3858,6 +3860,7 @@ namespace das {
         autoCfg.functions = autoFns;
         autoCfg.budget = options.getIntOption("auto_inline_cost", policies.auto_inline_cost);
         autoCfg.unrollBudget = autoEnabled ? options.getIntOption("loop_unroll_cost", policies.loop_unroll_cost) : 0;
+        autoCfg.unrollFull = options.getBoolOption("loop_unroll_full", false);
         autoCfg.thisModule = thisModule.get();
         autoCfg.budgetCache = &budgetCache;
         autoCfg.blockBudgetCache = &blockBudgetCache;
