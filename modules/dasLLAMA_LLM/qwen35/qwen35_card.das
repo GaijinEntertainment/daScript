@@ -199,22 +199,20 @@ def drafts_to_score(sure : float[int(STEP_ROWS)]; n : int64) : int64 {
     return n
 }
 
-//! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. Where
-//! `drafts` tokens are drafted at once the rows of a round have a state each, and the file's own head has rows as an attention does and
-//! a place the model's last row; a block drafter in its place has a `ring` of so many bytes a stream
-def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; drafts : int64 = 0l; ring : uint64 = 0ul) : MemPlan {
+//! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. A file `headed`,
+//! drafting by its own head, has rows for it as for an attention, and a place the model's last row; a block drafter has a `ring` of so
+//! many bytes a stream. `round_states` more states are what a round reads: one, or one a row
+def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : bool = false; ring : uint64 = 0ul; round_states : int64 = 0l) : MemPlan {
     let s & = unsafe(f.shape)
-    let headed = drafts > 0l && ring == 0ul
     let stands = state_bytes(s, f) + history_bytes(s, f)
     let place = stands + (headed ? uint64(s.dim) * 4ul : 0ul)
-    let rounds = drafts > 0l ? uint64(drafts + 1l) * stands : 0ul
     var plan = plan_memory(
-        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s), stream = place + ring, checkpoint = place, gpu_fixed = fixed + rounds),
+        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s), stream = place + ring, checkpoint = place, gpu_fixed = fixed + uint64(round_states) * stands),
         mem_ask(how),
         MemBox(gpu = free, host = free, spared = true))
-    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's rows are past every state kept
+    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's are past every state kept
     let streams = uint64(plan.streams)
-    let places = drafts > 0l ? uint64(state_places(plan) + drafts + 1l) : streams
+    let places = round_states > 0l ? uint64(state_places(plan) + round_states) : streams
     if (empty(plan.why) && max(streams * state_bytes(s, f) / 2ul, uint64(history_start(s, f)) + places * history_bytes(s, f) / 4ul) >> 32ul != 0ul) {
         plan.why = "{places} states are more than a step's kernel reaches"
     }

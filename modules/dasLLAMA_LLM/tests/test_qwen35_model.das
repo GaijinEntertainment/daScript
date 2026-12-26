@@ -732,7 +732,7 @@ def test_qwen35_far_rows(t : T?) {
         desk |> resize(STEP_ROWS * (TOK_WORDS + 1l + 64l))
         m.desk_in.host = unsafe(addr<void?>(desk[0]))
         for (slot in [0l, 9l]) {
-            m->row_in(0l, slot, 0l, 7l, slot, 0l)
+            m->row_in(0l, slot, 0l, 7l)
             var row : TokMeta
             unsafe {
                 memcpy(addr(row), addr(desk[0]), typeinfo sizeof(row))

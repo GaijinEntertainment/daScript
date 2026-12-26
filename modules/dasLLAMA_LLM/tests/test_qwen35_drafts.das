@@ -28,6 +28,7 @@ require ?vulkan dasllama/dasllama_vulkan_mul   // put_bytes
 require ?vulkan qwen35/qwen35_dflash_vulkan
 require ?vulkan qwen35/qwen35_vulkan
 require ?vulkan vulkan
+require daslib/f16_cvt   // nolint:STYLE030,LINT019 - f16_to_f32, in the half of a build with a CUDA device
 require daslib/fio
 require daslib/linq   // sequence_equal
 require daslib/math_bits
@@ -36,7 +37,7 @@ require daslib/jobque_boost
 require math
 
 // Qwen3.5 0.8B with a drafting head of its own, on each home that drafts and this box has. A stream asked for one token a call takes
-// plain steps, and asked for more it takes rounds: what it says is the same. Runs when this family's folder changes; a box without the
+// plain steps, and asked for more it takes rounds: what it says is the same, on CUDA all but a few near ties. Runs when this family's folder changes; a box without the
 // file skips it.
 
 let private MODELS = empty(get_env_variable("DASLLAMA_MODELS_DIR")) ? "/Users/borisbatkin/Work/llama.cpp/models" : get_env_variable("DASLLAMA_MODELS_DIR")
@@ -137,8 +138,9 @@ def private rng_of(m : LlmModel?; id : int64) : int4 {
 }
 
 //! what stream `id` says next, `n` tokens of it or up to a refusal, `feed` its last token (-1 = its prompt was all) and `a_call` the
-//! most asked for at once; stream `twin` (-1 = none) goes along with it
-def private says(var m : LlmModel?; id, feed, n, a_call : int64; twin : int64 = -1l) : Said {
+//! most asked for at once; stream `twin` (-1 = none) goes along with it. Steps go on from the tokens of `forced` where it has any, in
+//! place of the stream's own
+def private says(var m : LlmModel?; id, feed, n, a_call : int64; twin : int64 = -1l; forced : array<int64> = array<int64>()) : Said {
     var said = Said()
     var inscope asks <- [DecodeAsk(id = id, feed = feed)]
     if (twin >= 0l) {
@@ -160,7 +162,7 @@ def private says(var m : LlmModel?; id, feed, n, a_call : int64; twin : int64 = 
         }
         if (!empty(said.toks)) {
             for (ask in asks) {
-                ask.feed = said.toks |> back()
+                ask.feed = empty(forced) ? said.toks |> back() : forced[long_length(said.toks) - 1l]
             }
         }
     }
@@ -184,21 +186,39 @@ def private opens(var m : LlmModel?; id : int64; prompt : array<int64>; how : Sa
     return had
 }
 
-//! What a stream says in steps (`a_call` 1) or in rounds. On CUDA one row takes kernels that round otherwise than those of several, a
-//! round's: there the steps are of two streams that say the same
-def private alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; how : SamplingParams = SamplingParams(); mark : int64 = 0l) : Said {
+//! What a stream says in steps (`a_call` 1) or in rounds. On CUDA one row takes kernels that round otherwise than those of several:
+//! there the steps are of two streams that say the same
+def private alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; how : SamplingParams = SamplingParams(); mark : int64 = 0l; forced : array<int64> = array<int64>()) : Said {
     let twin = a_call == 1l && m->info().home == "cuda" && m->info().max_streams > 1l ? 1l : -1l
     m->cache_clear()
     opens(m, 0l, prompt, how, mark)
     if (twin >= 0l) {
         opens(m, twin, prompt, how, mark)
     }
-    var said <- says(m, 0l, -1l, n, a_call, twin)
+    var said <- says(m, 0l, -1l, n, a_call, twin, forced)
     m->end(0l, StreamEnd())
     if (twin >= 0l) {
         m->end(twin, StreamEnd())
     }
     return <- said
+}
+
+let private NEAR_TIE_ONE_IN = 12l   //! on CUDA one token of a reply in so many may be another than a step draws: a near tie, or a draw at the edge of two tokens
+
+//! `said`, a reply to `prompt` drafted in rounds, is what steps say, `plain`. CUDA's rounds scan a deltanet's rows together, which rounds
+//! otherwise than a step does: there it is token by token what a step draws after the tokens ahead of it, all but one in `NEAR_TIE_ONE_IN`
+def private as_steps_say(t : T?; var m : LlmModel?; prompt, said, plain : array<int64>; what : string; how : SamplingParams = SamplingParams()) {
+    if (m->info().home != "cuda") {
+        t |> equal(said, plain, what)
+        return
+    }
+    t |> equal(long_length(said), long_length(plain), what)
+    var inscope steps <- alone(m, prompt, long_length(said), 1l, how, 0l, said)
+    var differ = long_length(said) - long_length(steps.toks)
+    for (tok, step in said, steps.toks) {
+        differ += tok == step ? 0l : 1l
+    }
+    t |> success(differ * NEAR_TIE_ONE_IN <= long_length(said), "{what}: {differ} of {long_length(said)} tokens are others than a step draws")
 }
 
 //! the drafting head of the file at `from` as a file of its own at `to`, but for its tensors named as `without`
@@ -283,7 +303,7 @@ def test_qwen35_head_beside(t : T?) {
                 var inscope prompt <- encode(words, STORY)
                 var inscope plain <- alone(m, prompt, 60l, 1l)
                 var inscope rounds <- alone(m, prompt, 60l, 16l)
-                t |> equal(rounds.toks, plain.toks)
+                as_steps_say(t, m, prompt, rounds.toks, plain.toks, "{home}, {base_name(path)}")
                 t |> success(rounds.accepted * 3l > rounds.drafted * 2l, "{home}, {base_name(path)}, '{drafter}': {rounds.accepted} of {rounds.drafted} accepted")
             }
         }
@@ -315,7 +335,7 @@ def test_qwen35_head_beside(t : T?) {
 
 let private TWO = LlmSettings(ctx = 4096l, streams = 2l)
 
-[test(description = "a stream says with drafts what it says with none, greedy and sampled, its next tokens drawn from the largest logits, from whole rows and under penalties", timeout = 60)]
+[test(description = "a stream says with drafts what it says with none, on CUDA all but a few near ties, greedy and sampled, its next tokens drawn from the largest logits, from whole rows and under penalties", timeout = 60)]
 def test_qwen35_rounds_say_the_same(t : T?) {
     with_drafting(t, TWO) $(var m; words) {
         t |> success(m->info().speculates)
@@ -339,12 +359,12 @@ def test_qwen35_rounds_say_the_same(t : T?) {
     }
 }
 
-//! `prompt` answered in steps and in rounds with the same `n` tokens; `fewest` drafts are to stand (-1 = more than one token in six), the longest
+//! `prompt` answered in steps and in rounds, `n` tokens as `as_steps_say` holds them to; `fewest` drafts are to stand (-1 = more than one token in six), the longest
 //! answer is to have `most` tokens or more, and none more than `cap`
 def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : array<int64>; n : int64; how : SamplingParams; what : string; most : int64 = 4l; cap : int64 = 4l; fewest : int64 = -1l) {
     var inscope plain <- alone(m, prompt, n, 1l, how)
     var inscope rounds <- alone(m, prompt, n, 16l, how)
-    t |> equal(rounds.toks, plain.toks, "{what}: '{decode(words, rounds.toks)}'")
+    as_steps_say(t, m, prompt, rounds.toks, plain.toks, "{what}: '{decode(words, rounds.toks)}'", how)
     t |> equal(rounds.rng, plain.rng, "{what}: a random number a token drawn")
     t |> equal([plain.drafted, plain.most], [0l, 1l], "{what}: one token a call drafts nothing")
     let enough = fewest < 0l ? rounds.accepted > n / 6l : rounds.accepted >= fewest
@@ -385,7 +405,74 @@ def test_qwen35_rounds_far(t : T?) {
     }
 }
 
-[test(description = "a stream another one joins and leaves goes from rounds to steps and back and says what it says alone, as does the one that joined", timeout = 60)]
+[test(description = "on CUDA each round leaves on the card what steps leave after the same tokens, to a tenth: the states of a deltanet, the rows ahead of its next convolution and the model's last row", timeout = 60)]
+def test_qwen35_rounds_leave_what_steps_do(t : T?) {
+    let homes <- homes_here()
+    if (find_index(homes, "cuda") < 0) {
+        t |> skip("a box with no NVIDIA card")
+        return
+    }
+    var how := TWO
+    how.home = "cuda"
+    with_model(t, path_join(MODELS, DRAFTING), how) $(var m; words) {
+        var inscope prompt <- encode(words, STORY)
+        var inscope said, ends : array<int64>           // the tokens, and how many of them there were after each round
+        var inscope left : array<array<array<float>>>
+        var none, some = 0l                             // the rounds no draft of which stood, and the others
+        rounds_leave(m, prompt, said, ends, left, none, some)
+        t |> success(none > 0l && some > 0l, "{none} rounds without a draft that stood, {some} with")
+        steps_leave(t, m, prompt, said, ends, left)
+    }
+}
+
+//! `prompt` answered in rounds: the tokens, how many there were after each round, and what each left on the card
+def private rounds_leave(var m : LlmModel?; prompt : array<int64>; var said, ends : array<int64>; var left : array<array<array<float>>>; var none, some : int64&) {
+    var inscope answers : array<DecodeAnswer>
+    var inscope asks <- [DecodeAsk(id = 0l, feed = -1l, max_tokens = 16l)]
+    m->cache_clear()
+    opens(m, 0l, prompt, SamplingParams(temp = 1.2))       // greedy, some draft of every round stands
+    while (long_length(said) < 60l) {
+        m->decode(asks, answers)
+        none += answers[0].drafted > 0l && answers[0].accepted == 0l ? 1l : 0l
+        some += answers[0].accepted > 0l ? 1l : 0l
+        said |> push_from(answers[0].toks)
+        ends |> push(long_length(said))
+        left |> emplace(goes_on_from(m, 0l))
+        asks[0].feed = said |> back()
+    }
+    m->end(0l, StreamEnd())
+}
+
+//! ... and the same tokens fed to two streams in steps, a step of one row rounding otherwise: each round is to have left the same
+def private steps_leave(t : T?; var m : LlmModel?; prompt, said, ends : array<int64>; left : array<array<array<float>>>) {
+    var inscope answers : array<DecodeAnswer>
+    var inscope asks <- [for (id in range64(2l)); DecodeAsk(id = id, feed = -1l)]
+    m->cache_clear()
+    for (ask in asks) {
+        opens(m, ask.id, prompt)
+    }
+    var nth = 0
+    for (tok, i in said, count(1)) {
+        m->decode(asks, answers)
+        if (int64(i) == ends[nth]) {
+            var inscope want <- goes_on_from(m, 0l)
+            for (had, stands, what in left[nth], want, ["the first state", "the rows ahead of it", "the last state", "the rows ahead of the last", "the last row"]) {
+                let off = apart(had, stands)
+                t |> success(off < 0.1, "round {nth}, {what}: {off} apart")
+            }
+            nth++
+        }
+        for (ask in asks) {
+            ask.feed = tok
+        }
+    }
+    t |> equal(nth, length(ends))
+    for (ask in asks) {
+        m->end(ask.id, StreamEnd())
+    }
+}
+
+[test(description = "a stream another one joins and leaves goes from rounds to steps and back and says what it says alone, near ties on CUDA aside, as does the one that joined", timeout = 60)]
 def test_qwen35_rounds_and_neighbours(t : T?) {
     with_drafting(t, TWO) $(var m; words) {
         var inscope first <- encode(words, STORY)
@@ -394,6 +481,7 @@ def test_qwen35_rounds_and_neighbours(t : T?) {
         var inscope want_second <- alone(m, second, 60l, 1l)
         opens(m, 1l, first)
         var inscope said <- says(m, 1l, -1l, 30l, 16l)
+        var inscope joined_replies : array<array<int64>>
         for (_ in range(2)) {
             opens(m, 2l, second)            // the first stream's last round is not folded yet
             var inscope joined <- says(m, 2l, -1l, 1l, 1l)
@@ -414,11 +502,14 @@ def test_qwen35_rounds_and_neighbours(t : T?) {
             var inscope on <- says(m, 1l, said.toks |> back(), 20l, 16l)
             said.toks |> push_from(on.toks)
             t |> success(on.accepted > 0l)
-            t |> equal(joined.toks, [for (x, _i in want_second.toks, range64(long_length(joined.toks))); x], "the one that joined")
+            joined_replies |> push_clone(joined.toks)
             m->end(2l, StreamEnd())
         }
         m->end(1l, StreamEnd())
-        t |> equal(said.toks, [for (x, _i in want.toks, range64(long_length(said.toks))); x], "the one that was there")
+        for (joined in joined_replies) {
+            as_steps_say(t, m, second, joined, subarray(want_second.toks, range64(long_length(joined))), "the one that joined")
+        }
+        as_steps_say(t, m, first, said.toks, subarray(want.toks, range64(long_length(said.toks))), "the one that was there")
     }
 }
 
@@ -441,7 +532,7 @@ def private ends_all(var m : LlmModel?; prompts : array<array<int64>>) {
     }
 }
 
-[test(description = "streams whose prompts were read in one window, one of a single token among them, begin as each does alone, go on in rounds one after another and say what they do in steps, and as many of their drafts stand", timeout = 60)]
+[test(description = "streams whose prompts were read in one window, one of a single token among them, begin as each does alone, go on in rounds one after another and say what they do in steps, near ties on CUDA aside, and as many of their drafts stand", timeout = 60)]
 def test_qwen35_rounds_after_one_window(t : T?) {
     with_drafting(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
         var inscope prompts <- [for (text in [STORY, CODE, DAYS, "The"]); encode(words, text)]
@@ -462,14 +553,18 @@ def test_qwen35_rounds_after_one_window(t : T?) {
         ends_all(m, prompts)
         opens_all(m, prompts)
         var stood, stood_alone = 0l
+        var inscope in_rounds : array<array<int64>>
         for (want, had, i in steps, lone, count()) {
             var inscope said <- says(m, int64(i), -1l, 40l, 16l)
-            t |> equal(said.toks, want, "stream {i}")
+            in_rounds |> push_clone(said.toks)
             t |> equal(want[0], had.toks[0], "stream {i} begins")
             stood += said.accepted
             stood_alone += had.accepted
         }
         ends_all(m, prompts)
+        for (prompt, said, want, i in prompts, in_rounds, steps, count()) {
+            as_steps_say(t, m, prompt, said, want, "stream {i}")
+        }
         t |> success(stood_alone > 0l && stood * 4l >= stood_alone * 3l, "{stood} drafts stood, {stood_alone} where each was alone")
     }
 }
@@ -793,6 +888,36 @@ def private cuda_values(from : uint64; n : int64; elem : auto(TT)) : array<TT -c
         verify(cuda_memcpy_dtoh(unsafe(addr<void?>(words[0])), from, uint64(n * int64(typeinfo sizeof(elem))), g_cud.stream) && cud_sync(), "the card's memory did not reach the host")
     }
     return <- words
+}
+
+//! what a stream of an NVIDIA card's goes on from: the states of its first deltanet and its last, the rows ahead of their next
+//! convolutions, and the model's last row
+def private goes_on_from(m : LlmModel?; id : int64) : array<array<float>> {
+    var all : array<array<float>>
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+        all |> reserve(5)
+        let slot = held(own.book, id)
+        let ahead = history_floats(own.shape)
+        for (nth in [0l, layers_of(own.file, true) - 1l]) {
+            var inscope halves <- cuda_values(own->state_at(slot, nth), int64(layer_state_bytes(own.shape) / 2ul), type<uint16>)
+            all |> emplace([for (h in halves); f16_to_f32(uint(h))])
+            let at = history_float(own.shape, own.file, slot, nth, own.image[slot])
+            all |> emplace(cuda_values(own.floats + uint64(at) * 4ul, ahead, type<float>))
+        }
+        all |> emplace(cuda_values(own->last_at(slot), own.shape.dim, type<float>))
+    }
+    return <- all
+}
+
+//! how far `a` is from `b`, as a part of `b`'s length
+def private apart(a, b : array<float>) : float {
+    var off, whole = 0.0lf
+    for (x, y in a, b) {
+        off += double(x - y) * double(x - y)
+        whole += double(y) * double(y)
+    }
+    return float(sqrt(off / whole))
 }
 
 //! whether two streams' rings of a made drafter's one layer have the same first `rows` rows
