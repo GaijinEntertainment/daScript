@@ -848,7 +848,7 @@ def private drafts_behind(var m : LlmModel?; wide : array<float>; start, fed, fe
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var own = unsafe(reinterpret<Qwen35Metal?>(m))
         var d = own.block_drafter
-        let row = d.wide_dim()
+        let row = wide_dim(d.file)
         let rows = long_length(wide) / row - fed
         let ring = own.ring_of(0l)
         d.seen[0] = DflashSeen(lo = start, to = start)

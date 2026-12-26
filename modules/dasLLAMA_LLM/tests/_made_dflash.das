@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module _made_dflash shared public
 
 require dastest/testing_boost public
+require dasllama/dasllama_convert   // dequant_q4k_superblock_p
 require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_weight_file
@@ -22,11 +23,11 @@ struct private MadePlane {
     name : string
     n : int64               //!< the values of a row
     rows : int64
-    floats : bool           //!< F32, `value` but where `put_plane` says otherwise; else Q8_0, or Q4_0 with `nibbles`
+    floats : bool           //!< F32, `value` but where `put_plane` says otherwise; else `kind`
     value : float
     ones_at : int64 = -1l   //!< Q8_0: row r has a one at `ones_at` + r; -1 = all zeros
     seed : uint             //!< other than 0: the values are hashed from it
-    nibbles : bool          //!< ... and the weights are Q4_0
+    kind : int = GGML_TYPE_Q8_0     //!< ... in this format, or in Q4_0 or Q4_K
 }
 
 //! what a made file has other than a good one
@@ -51,7 +52,8 @@ def private layer_planes(s : DflashShape; l : int64) : array<MadePlane> {
         MadePlane(name = "{b}attn_conv_base", n = d, rows = 4l, floats = true, value = 1.0), MadePlane(name = "{b}ffn_conv_base", n = d, rows = 4l, floats = true, value = 1.0)]
 }
 
-//! a layer's weights hand a row's values on as they are, and every key weighs the same; `hashed` = every weight is a number of its own, two planes' in Q4_0
+//! a layer's weights hand a row's values on as they are, and every key weighs the same; `hashed` = every weight is a number of its own, two planes' in Q4_0 and, where
+//! the rank is 256, both tables' in Q4_K
 def private made_planes(s : DflashShape; reads : int64; hashed : bool) : array<MadePlane> {
     let d = s.dim
     var all <- [MadePlane(name = "fc.weight", n = reads * d, rows = d, ones_at = (reads - 1l) * d),
@@ -66,13 +68,17 @@ def private made_planes(s : DflashShape; reads : int64; hashed : bool) : array<M
     if (hashed) {
         for (p, i in all, count(1)) {
             p.seed = uint(i)
-            p.nibbles = p.name == "blk.0.attn_q.weight" || p.name == "blk.0.ffn_gate.weight"
+            if (p.name == "blk.0.attn_q.weight" || p.name == "blk.0.ffn_gate.weight") {
+                p.kind = GGML_TYPE_Q4_0
+            } elif (s.rank == 256l && starts_with(p.name, "selector_") && p.name != "selector_hidden.weight") {      // a row is a whole block
+                p.kind = GGML_TYPE_Q4_K
+            }
         }
     }
     return <- all
 }
 
-def private kind_of(p : MadePlane) : int => p.floats ? GGML_TYPE_F32 : p.nibbles ? GGML_TYPE_Q4_0 : GGML_TYPE_Q8_0
+def private kind_of(p : MadePlane) : int => p.floats ? GGML_TYPE_F32 : p.kind
 def private bytes_of(p : MadePlane) : int64 => (ggml_type_bytes(kind_of(p), p.n * p.rows) + 31l) / 32l * 32l
 
 def private hash_of(seed : uint; i : int64) : uint {
@@ -93,8 +99,15 @@ def private put_hashed(var b : array<uint8>; at : int64; p : MadePlane) {
         }
         return
     }
-    let bytes = p.nibbles ? 16l : 32l
-    let scale = p.nibbles ? 0x20u8 : starts_with(p.name, "selector_") ? 0x1cu8 : 0x10u8     // 1/128, 1/256 and 1/2048 as halves
+    if (p.kind == GGML_TYPE_Q4_K) {
+        for (i in range64(p.n * p.rows / 256l * 144l)) {
+            let k = i % 144l            // two halves, 1/512 and 1/64, then the scales and the weights
+            b[at + i] = k == 1l ? 0x18u8 : k == 3l ? 0x24u8 : k < 4l ? 0u8 : uint8(hash_of(p.seed, i) >> 24u)
+        }
+        return
+    }
+    let bytes = p.kind == GGML_TYPE_Q4_0 ? 16l : 32l
+    let scale = p.kind == GGML_TYPE_Q4_0 ? 0x20u8 : starts_with(p.name, "selector_") ? 0x1cu8 : 0x10u8     // 1/128, 1/256 and 1/2048 as halves
     for (i in range64(p.n * p.rows / 32l * bytes)) {
         let from = at + i / bytes * (bytes + 2l)
         b[from + 1l] = scale
@@ -138,7 +151,7 @@ def write_dflash(t : T?; path : string; s : DflashShape; reads : array<int64>; n
     if (!empty(wrong.more)) {
         planes |> push(MadePlane(name = wrong.more, n = 32l, rows = 1l, floats = true))
     }
-    var inscope b : array<uint8>
+    var inscope @exact_size b : array<uint8>
     gguf_header(b, uint64(long_length(planes)), empty(wrong.also) ? 17ul : 18ul)
     gguf_kv_str(b, "general.architecture", "dflash")
     for (name, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length", "block_size",
@@ -162,6 +175,7 @@ def write_dflash(t : T?; path : string; s : DflashShape; reads : array<int64>; n
     }
     gguf_pad_data(b)
     var at = long_length(b)
+    b |> reserve(at + end)
     b |> resize(at + end)
     for (p in planes) {
         put_plane(b, at, p, norm)
@@ -178,6 +192,15 @@ def write_dflash(t : T?; path : string; s : DflashShape; reads : array<int64>; n
 def private row_into(var w : array<float>; f : WeightFile; plane, row : int64) {
     let p & = unsafe(f.planes[plane])
     w |> resize(p.n)
+    if (p.fmt == KqFmt.k4) {
+        unsafe {
+            let from = reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off) + row * p.n / 256l * 144l
+            for (b in range64(p.n / 256l)) {
+                dequant_q4k_superblock_p(from, b * 144l, addr(w[0]), b * 256l)
+            }
+        }
+        return
+    }
     let nibbles = p.fmt == KqFmt.q40
     let size = nibbles ? 18l : 34l
     unsafe {
@@ -303,34 +326,26 @@ def private behind(kept, own : array<float>; from : int64) : array<float> {
     return <- all
 }
 
-//! the block's last rows picked from: each row's best tokens by the model's own table, and of those the one that follows the last pick best
-def private picked(f : DflashFile; trunk : Qwen35File; x : array<float>; likely, feed : int64) : array<int64> {
+//! the drafts a walk picks behind `feed`: of each row's best tokens `ids`, whose logits are `vals`, the one that follows the last pick best
+//! by the row itself, `by`, in the selector's width
+def walked(f : DflashFile; ids : array<int64>; vals, by : array<float>; feed : int64) : array<int64> {
     let s & = unsafe(f.shape)
-    var inscope last <- normed(f.weights, f.out_norm, x, s.eps)
-    var inscope logits <- times(trunk.weights, trunk.head, last, likely)
-    var inscope narrowed <- times(f.weights, f.select, last)
-    let rows = long_length(x) / s.dim
     var picks : array<int64>
-    picks |> reserve(rows)
+    picks |> reserve(long_length(ids) / s.top)
     var inscope before, after : array<float>
     var pred = feed
-    for (r in range64(rows)) {
+    for (r in range64(long_length(ids) / s.top)) {
         row_into(before, f.weights, int64(f.before), pred)
         var best = -FLT_MAX
-        for (_ in range64(s.top)) {
-            var top = 0l
-            for (c in range64(1l, likely)) {
-                top = logits[r * likely + c] > logits[r * likely + top] ? c : top
-            }
-            row_into(after, f.weights, int64(f.after), top)
-            var score = logits[r * likely + top]
+        for (c in range64(r * s.top, (r + 1l) * s.top)) {
+            row_into(after, f.weights, int64(f.after), ids[c])
+            var score = vals[c]
             for (i in range64(s.rank)) {
-                score += before[i] * after[i] * narrowed[r * s.rank + i]
+                score += before[i] * after[i] * by[r * s.rank + i]
             }
-            logits[r * likely + top] = -FLT_MAX
             if (score > best) {
                 best = score
-                pred = top
+                pred = ids[c]
             }
         }
         picks |> push(pred)
@@ -338,11 +353,36 @@ def private picked(f : DflashFile; trunk : Qwen35File; x : array<float>; likely,
     return <- picks
 }
 
+//! the block's last rows picked from: each row's best tokens by the model's own table, and a walk over them
+def private picked(f : DflashFile; trunk : Qwen35File; x : array<float>; likely, feed : int64) : array<int64> {
+    let s & = unsafe(f.shape)
+    var inscope last <- normed(f.weights, f.out_norm, x, s.eps)
+    var inscope logits <- times(trunk.weights, trunk.head, last, likely)
+    var inscope narrowed <- times(f.weights, f.select, last)
+    let rows = long_length(x) / s.dim
+    var inscope ids : array<int64>
+    var inscope vals : array<float>
+    ids |> reserve(rows * s.top)
+    vals |> reserve(rows * s.top)
+    for (r in range64(rows)) {
+        for (_ in range64(s.top)) {
+            var top = 0l
+            for (c in range64(1l, likely)) {
+                top = logits[r * likely + c] > logits[r * likely + top] ? c : top
+            }
+            ids |> push(top)
+            vals |> push(logits[r * likely + top])
+            logits[r * likely + top] = -FLT_MAX
+        }
+    }
+    return <- walked(f, ids, vals, narrowed, feed)
+}
+
 //! The tokens `f` drafts behind `feed`: `wide` = the trunk's rows it read, the first at position `start` and the last the one before `feed`
 def dflash_says(f : DflashFile; trunk : Qwen35File; wide : array<float>; start, likely, feed, n : int64) : array<int64> {
     let s & = unsafe(f.shape)
     let w & = unsafe(f.weights)
-    let pos = start + long_length(wide) / (long_length(f.reads) * s.dim)
+    let pos = start + long_length(wide) / wide_dim(f)
     let lo = max(start, pos + s.rows - s.window)
     var inscope kept <- normed(w, f.join_norm, times(w, f.join, wide), s.eps)
     var x : array<float>

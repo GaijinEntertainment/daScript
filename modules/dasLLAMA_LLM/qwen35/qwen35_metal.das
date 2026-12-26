@@ -685,7 +685,7 @@ class Qwen35Metal : LlmModel {
         }
         let last = shape.layers - 1l
         window_qkv(last, mp, rows, plans[layers[last].kind])
-        if (head < 0l && (empty(runs) || block_drafter.part_of(last) < 0l)) {
+        if (head < 0l && (empty(runs) || part_of(block_drafter.file, last) < 0l)) {
             window_last()
         } else {
             window_attend(last, segs)
@@ -716,7 +716,7 @@ class Qwen35Metal : LlmModel {
         return <- runs if (block_drafter == null)
         for (g in segs) {
             go_on(block_drafter.seen[g.slot], g.start, block_drafter.shape.window)      // with no run too: rows the slot has of another conversation are void
-            let rows = block_drafter.rows_in_reach(long_length(book.slots[g.slot].ask.prompt), g.start, g.rows)
+            let rows = rows_in_reach(block_drafter.shape, long_length(book.slots[g.slot].ask.prompt), g.start, g.rows)
             if (rows > 0l) {
                 let skip = g.rows - rows
                 runs |> push(DflashRun(slot = g.slot, ring = ring_of(g.slot), row0 = g.row0 + skip, rows = rows, pos = g.start + skip))
@@ -729,7 +729,7 @@ class Qwen35Metal : LlmModel {
     //! ... past layer `l`, where the drafter reads it
     def window_take(l : int64; runs : array<DflashRun>) {
         return if (empty(runs))
-        let part = block_drafter.part_of(l)
+        let part = part_of(block_drafter.file, l)
         return if (part < 0l)
         for (r in runs) {
             block_drafter.take_layer(enc, part, row_of(w.x, r.row0), r.row0, r.rows, true)
@@ -1248,7 +1248,7 @@ class Qwen35Metal : LlmModel {
 
     //! the rows of a step past layer `l`, where the block drafter reads it
     def step_take(l, rows : int64) {
-        let part = block_drafter == null ? -1l : block_drafter.part_of(l)
+        let part = block_drafter == null ? -1l : part_of(block_drafter.file, l)
         if (part >= 0l) {
             block_drafter.take_layer(enc, part, d.x, 0l, rows, false)
         }
