@@ -1499,6 +1499,61 @@ def target_unroll_annotation() : int {
     return s
 }
 
+[inline]
+def sum_steps(v, n : int) : int {
+    var s = v
+    for (i in range(n)) {
+        s += i
+    }
+    return s
+}
+
+[inline]
+def sum_rows(v : int; wide : bool) : int {
+    let rows = wide ? 4 : 2
+    var s = v
+    for (i in range(rows)) {
+        s += i
+    }
+    return s
+}
+
+[inline]
+def sum_rows_bool_let(v : int; wide : bool) : int {
+    let both = wide
+    var s = v
+    for (i in range(both ? 4 : 2)) {
+        s += i
+    }
+    return s
+}
+
+[inline]
+def sum_grown(v, n : int) : int {
+    var rows = n
+    rows += g_unroll
+    var s = v
+    for (i in range(rows)) {
+        s += i
+    }
+    return s
+}
+
+[export]
+def target_unroll_spliced_count() : int => sum_steps(g_unroll, 4)
+
+[export]
+def target_unroll_spliced_int_let() : int => sum_rows(g_unroll, true)
+
+[export]
+def target_unroll_spliced_bool_let() : int => sum_rows_bool_let(g_unroll, true)
+
+[export]
+def target_unroll_keep_spliced_over_budget() : int => sum_steps(g_unroll, 9)
+
+[export]
+def target_unroll_keep_spliced_written_local() : int => sum_grown(g_unroll, 3)
+
 [export]
 def target_unroll_keep_over_budget() : int {
     var s = g_unroll
@@ -1838,6 +1893,14 @@ def test_loop_unroll_keeps(t : T?) {
             let b = body_of(t, "target_unroll_keep_unknown_count")
             t |> success(has_loop(b), "kept: {b}")
         }
+        t |> run("a pass count a splice makes constant, over the budget") @(t : T?) {
+            let b = body_of(t, "target_unroll_keep_spliced_over_budget")
+            t |> success(has_loop(b), "kept: {b}")
+        }
+        t |> run("a pass count in a local the spliced body writes") @(t : T?) {
+            let b = body_of(t, "target_unroll_keep_spliced_written_local")
+            t |> success(has_loop(b), "kept: {b}")
+        }
         t |> run("a body with a finally") @(t : T?) {
             let b = body_of(t, "target_unroll_keep_finally")
             t |> success(has_loop(b), "kept: {b}")
@@ -1869,11 +1932,30 @@ def test_loop_unroll_keeps(t : T?) {
     }
 }
 
-[test(description = "unrolled loops and the loops that stayed compute what the loops computed, and an unrolled loop over a fixed array writes its elements")]
+[test(description = "a range counts for the loop unroll when only the constant argument of a spliced call makes it constant, itself or through a let of the callee")]
+def test_loop_unroll_spliced_count(t : T?) {
+    ast_gc_guard() {
+        for (name in ["target_unroll_spliced_count", "target_unroll_spliced_int_let",
+                "target_unroll_spliced_bool_let"]) {
+            let b = body_of(t, name)
+            t |> success(!has_loop(b), "{name} unrolled: {b}")
+            t |> equal(count_of(b, "s +="), 4, "{name}, one copy a pass: {b}")
+        }
+    }
+}
+
+[test(description = "unrolled loops and the loops that stayed compute what the loops computed, an unrolled loop over a fixed array writes its elements, and a parameter with a default value keeps what the caller passed")]
 def test_loop_unroll_behavior(t : T?) {
     g_unroll = 1
     t |> equal(target_unroll_range(), 7)
     t |> equal(target_unroll_literal(), 101)
+    for (value in [target_unroll_spliced_count(), target_unroll_spliced_int_let(),
+            target_unroll_spliced_bool_let(),
+            target_unroll_keep_spliced_written_local()]) {
+        t |> equal(value, 7)
+    }
+    t |> equal(target_unroll_keep_spliced_over_budget(), 37)
+    t |> equal(target_fold_keep_defaulted_parameter(), 2 + 21)
     t |> equal(target_unroll_fixed_array(fixed_array(1, 2, 3, 4)), 11)
     var cells = fixed_array(10, 20, 30)
     target_unroll_writes_fixed_array(cells)
@@ -2208,4 +2290,32 @@ def test_sort_inline_under_jit(t : T?) {
     sort_in_macro_module(a)
     t |> equal(a[0], 3)
     t |> equal(a[2], 1)
+}
+
+def total_from_default(v : int; n : int = 4) : int {
+    return sum_steps(v, 2) + sum_to(n)
+}
+
+[never_inline]
+def sum_to(n : int) : int {
+    var s = 0
+    for (i in range(n)) {
+        s += i
+    }
+    return s
+}
+
+[export]
+def target_fold_keep_defaulted_parameter() : int => total_from_default(1, 7)
+
+[test(description = "with the optimizer off an [inline] call splices, and the ternary it leaves on a constant condition stays")]
+def test_no_fold_after_splice_unoptimized(t : T?) {
+    let source = build_string() $(w) {
+        w |> write("options gen2\noptions optimize = false\n")
+        w |> write("[inline]\ndef rows_for(wide : bool) : int => wide ? 4 : 2\n")
+        w |> write("[export]\ndef target(n : int) : int => n * rows_for(true)\n")
+        w |> write("[export]\ndef main \{\n    print(\"\{target(1)\}\\n\")\n\}\n")
+    }
+    let as_written = compiled_body_of(t, "splice_unoptimized", source, "target")
+    t |> success(!has(as_written, "rows_for(") && has(as_written, "?"), "not folded: {as_written}")
 }

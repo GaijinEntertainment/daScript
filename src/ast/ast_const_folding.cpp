@@ -1142,34 +1142,39 @@ namespace das {
             return Visitor::visit(expr);
         }
     // variable
-        ExpressionPtr foldConstGlobalRead ( Expression * expr ) {
+        ExpressionPtr foldConstRead ( Expression * expr ) {
             if ( !expr->rtti_isVar() ) return nullptr;
             auto evar = static_cast<ExprVar *>(expr);
             auto variable = evar->variable;
             if ( !variable || !variable->init || !variable->type->isConst() || !variable->type->isFoldable() ) return nullptr;
-            if ( evar->local || evar->argument || evar->block ) return nullptr;
+            if ( evar->argument || evar->block ) return nullptr;
             if ( !variable->init->rtti_isConstant() ) return nullptr;
             reportFolding();
             auto folded = cloneWithType(variable->init);
             // a C++-registered constant carries no location, so the folded
             // value reports where it was read
             stampMissingAt(folded, evar->at);
+            folded->constexpression = true;
             return folded;
         }
         virtual ExpressionPtr visit ( ExprVar * var ) override {
             if ( var->r2v ) {
-                if ( auto folded = foldConstGlobalRead(var) ) return folded;
+                if ( auto folded = foldConstRead(var) ) return folded;
             }
             return Visitor::visit(var);
         }
+        virtual ExpressionPtr visit ( ExprRef2Value * expr ) override {
+            if ( auto folded = foldConstRead(expr->subexpr) ) return folded;
+            return Visitor::visit(expr);
+        }
         virtual ExpressionPtr visitLetInit ( ExprLet * expr, const VariablePtr & var, Expression * init ) override {
             if ( !var->type->ref ) {
-                if ( auto folded = foldConstGlobalRead(init) ) return folded;
+                if ( auto folded = foldConstRead(init) ) return folded;
             }
             return Visitor::visitLetInit(expr,var,init);
         }
         virtual ExpressionPtr visit ( ExprCopy * expr ) override {
-            if ( auto folded = foldConstGlobalRead(expr->right) ) expr->right = folded;
+            if ( auto folded = foldConstRead(expr->right) ) expr->right = folded;
             return Visitor::visit(expr);
         }
 
@@ -1867,6 +1872,13 @@ namespace das {
             }
         }
         return any;
+    }
+
+    // src/ast/ARCHITECTURE_INLINE_PASS.md#fold-after-splice
+    void foldAfterSplice ( Program * prog, Function * fn ) {
+        ConstFolding folding(prog, 0);
+        folding.preVisitProgram(prog);
+        fn->visit(folding);
     }
 
     bool Program::verifyAndFoldContracts() {
