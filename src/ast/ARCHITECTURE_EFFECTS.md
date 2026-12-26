@@ -103,6 +103,14 @@ for speed (`hot`) does not stop it; but a walker without `unsafe_range_check` re
 and the caller speaks for its own indexes only. `hint(noinline)` on the callee keeps the call
 whatever the caller carries. An `[inline]` call compares nothing: it is the author's order.
 
+Two hints are compared for every best-effort call, one that passes a block literal included, and
+only when the callee does what they speak about (`annotationOnOneSide`, `ast_inline.cpp`).
+`unsafe_division_check` must be on both sides or on neither when the callee has a checked division
+(`isCheckedDivision`): an integer `/` or `%` whose divisor is no literal, or the literal 0 or -1.
+`vec3_ldu` must say the same on both sides when the callee reads a 3-component vector from memory
+(`isVec3InMemory`). It is compared as on, off or absent, because `options _jit_vec3_ldu` decides
+for a function that does not say.
+
 ## A caller that can collect the heap {#collecting-caller}
 
 A compiled function that can reach a heap collection must hold nothing the collector walks:

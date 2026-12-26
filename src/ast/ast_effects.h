@@ -5,6 +5,9 @@
 namespace das {
     bool nodeRaises ( Expression * expr );
     bool callRaises ( Function * fn );
+    bool isCheckedDivision ( const Expression * expr );
+    bool isVec3InMemory ( const Expression * expr );
+    bool constEquals ( Expression * e, double v );
     bool nodeMayNotEnd ( Expression * expr );
     bool callCompletes ( Function * fn );
     void armFoldingLoopBudget ();
@@ -16,6 +19,8 @@ namespace das {
     const Annotation * macroAnnotation ( const Function * fn );
     bool hasMacroOwnedShape ( const Function * fn );
     bool hasHint ( const Function * fn, const string & name );
+    enum class HintState { unset, off, on };
+    HintState hintState ( const Function * fn, const string & name );
     string hintMissingFrom ( const Function * target, const Function * hinted );
     // a global of a frozen (already compiled) module is read-only: module jobs that require it
     // must not stamp its flags. src/ast/ARCHITECTURE_COMPILE_MODULES.md#compile-workers

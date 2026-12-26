@@ -908,7 +908,7 @@ namespace das {
     }
 
     // every lane of a numeric constant equals `v` (v is small and exactly representable in every type tested)
-    static bool constEquals ( Expression * e, double v ) {
+    bool constEquals ( Expression * e, double v ) {
         if ( !e || !e->rtti_isConstant() || !e->type || e->type->ref ) return false;
         auto c = static_cast<ExprConst *>(e);
         switch ( e->type->baseType ) {

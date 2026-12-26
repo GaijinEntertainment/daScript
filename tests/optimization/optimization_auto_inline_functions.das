@@ -441,6 +441,54 @@ def target_checked_walker(xs : array<int>; i : int) : int {
     return sum
 }
 
+def quotient(a, b : int; blk : block<(x : int) : void>) {
+    invoke(blk, a / b)
+}
+
+[export, hint(unsafe_division_check)]
+def target_division_walker(a, b : int) : int {
+    var sum = 0
+    quotient(a, b) $(x) {
+        sum += x
+    }
+    return sum
+}
+
+def halves(a : int; blk : block<(x : int) : void>) {
+    invoke(blk, a / 2 + a % 8)
+}
+
+[export, hint(unsafe_division_check)]
+def target_literal_division_walker(a : int) : int {
+    var sum = 0
+    halves(a) $(x) {
+        sum += x
+    }
+    return sum
+}
+
+def doubled_point(p : float3 const&; blk : block<(x : float3) : void>) {
+    invoke(blk, p + p)
+}
+
+[export, hint(vec3_ldu)]
+def target_wide_walker(p : float3 const&) : float3 {
+    var sum = float3(0.)
+    doubled_point(p) $(x) {
+        sum += x
+    }
+    return sum
+}
+
+[hint(vec3_ldu = false)]
+def exact_point(p : float3 const&) : float3 => p * 2.
+
+[export]
+def target_exact_read(p : float3 const&) : float3 => exact_point(p)
+
+[export, hint(vec3_ldu = false)]
+def target_same_exact_read(p : float3 const&) : float3 => exact_point(p)
+
 [export, hint(hot)]
 def target_hot_block_caller(p : int const?) : int {
     var sum = 0
@@ -1607,6 +1655,38 @@ def test_hints_across_a_splice(t : T?) {
     t |> equal(target_unhinted_caller(p), 2 * 7 + 3 * 11)
     t |> equal(target_unhinted_caller_keeps(p), 3 * 3 + 4 * 17)
     t |> equal(target_noinline_caller(p), 3 * 17)
+}
+
+[test(description = "a call that passes a block to a function with a checked division stays a call under hint(unsafe_division_check), and the division still panics; it splices when each divisor is a literal")]
+def test_division_check_across_a_splice(t : T?) {
+    ast_gc_guard() {
+        t |> check_calls("target_division_walker", [], ["quotient("])
+        t |> check_calls("target_literal_division_walker", ["halves("], [])
+    }
+    t |> equal(target_division_walker(42, 6), 7)
+    t |> equal(target_literal_division_walker(21), 10 + 5)
+    for (a, b in fixed_array(INT_MIN, 1), fixed_array(-1, 0)) {
+        var panicked = false
+        try {
+            feint("{target_division_walker(a, b)}")
+        } recover {
+            panicked = true
+        }
+        t |> success(panicked, "{a} / {b} still panics")
+    }
+}
+
+[test(description = "a function that reads a float3 through a reference splices when hint(vec3_ldu) says the same on both sides, and stays a call when one side has it on or off and the other does not say")]
+def test_vec3_read_across_a_splice(t : T?) {
+    ast_gc_guard() {
+        t |> check_calls("target_wide_walker", [], ["doubled_point("])
+        t |> check_calls("target_exact_read", [], ["exact_point("])
+        t |> check_calls("target_same_exact_read", ["exact_point("], [])
+    }
+    let p = float3(1., 2., 3.)
+    t |> equal(target_wide_walker(p), float3(2., 4., 6.))
+    t |> equal(target_exact_read(p), float3(2., 4., 6.))
+    t |> equal(target_same_exact_read(p), float3(2., 4., 6.))
 }
 
 [test(description = "an instance of a generic splices into a function of its own module, into a function of another module, and into an instance of another module's generic; a plain function of the program splices into such an instance too")]
