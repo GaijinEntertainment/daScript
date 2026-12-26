@@ -1259,7 +1259,7 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
     if (empty(why) && drafts == 0l && file.shape.drafts) {
         drop_head(file)
     }
-    var m = new Qwen35Cuda(shape = file.shape, drafts = drafts, depth = DraftDepth(worth = WORTH, next = drafts), attentions = attentions_of(file, drafts))
+    var m = new Qwen35Cuda(shape = file.shape, drafts = drafts, depth = DraftDepth(worth = WORTH, next = drafts), attentions = attentions_of(file, drafts > 0l))
     m.file <- file
     if (empty(why)) {
         apply_box_profile_runtime()
