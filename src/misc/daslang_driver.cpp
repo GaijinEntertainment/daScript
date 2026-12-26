@@ -32,23 +32,6 @@ das::FileAccessPtr get_file_access( char * pak );//link time resolved dependenci
 
 static TextPrinter tout;
 
-static string projectFile;
-static string depFilePath;      // -MF; empty with -MD means DAS_DEPFILE names it
-static string depFileTarget;    // -MT
-static bool depFileArmed = false;
-// aot config
-static bool aotMacros = false;
-static bool isAotLib = false;
-static string aotResult = "";
-// aot config end
-static bool paranoid_validation = false;
-static bool profilerRequired = false;
-static bool debuggerRequired = false;
-static bool astVerifyRequired = false;
-static bool scopedStackAllocator = true;
-static bool pauseAfterErrors = false;
-static bool quiet = false;
-
 enum class JitMode {
     None,
     Direct,
@@ -57,13 +40,62 @@ enum class JitMode {
     Library,
 };
 
-static bool saveToFile ( const string_view & fname, const string_view & str ) {
+namespace {
+    struct DriverOptions : DaslangMainOptions {
+        explicit DriverOptions ( const DaslangMainOptions & host ) : DaslangMainOptions(host) {}
+
+        string projectFile;
+        bool isAotLib = false;
+        bool paranoid_validation = false;
+        bool profilerRequired = false;
+        bool debuggerRequired = false;
+        bool astVerifyRequired = false;
+        bool scopedStackAllocator = true;
+        bool pauseAfterErrors = false;
+        bool quiet = false;
+
+        JitMode jitEnabled = JitMode::None; // Disabled by default.
+        bool jitNoCache = false; // -jit-no-cache: bypass DLL-cache path, run in-memory.
+        bool jitStack = false; // -jit-stack: retain every generated call in the logical das stack.
+        string jitOutPath = ""; // Empty, JIT module will choose default.
+        string jitDriver = "";
+        bool jitSelf = false;
+        bool jitMacroModules = false;
+        bool libExportAll = false;
+        string serFile = "";   // -ser <path>: write the AST module cache (env serializer rail) after compile
+        string deserFile = ""; // -deser <path>: read the AST module cache during compile instead of parsing
+        string moduleCacheFile = ""; // -module-cache <path>: both - read when present, refresh when the compile diverged
+        bool moduleCacheExplicit = false; // -module-cache given
+        bool noModuleCache = false;  // -no-module-cache: off, over -module-cache and the default alike
+        bool noOptimization = false; // -no-optimization: `options optimize = false` for the whole program
+        string hostBinary = "";
+        string hostOptions = "";     // argv up to "--": the compile's own options key the default cache
+
+        bool noDynamicModules = false;
+        bool noLint = false;
+
+        bool trackAllocations = false;
+        bool heapReportAtExit = false;
+        bool logModuleCompileTime = false;
+        int32_t compileThreads = 1;
+        int64_t startupCompileUsec = 0;
+        int64_t startupSimulateUsec = 0;
+        int64_t startupRunUsec = 0;
+        bool buildingDocumentation = false;
+
+        vector<string> dllSearchPaths;
+        vector<string> dllNames;
+        vector<string> policyOverrides;
+    };
+}
+
+static bool saveToFile ( const DriverOptions & opts, const string_view & fname, const string_view & str ) {
     FILE * f = das_fopen_utf8 ( fname.data(), "wb" );
     if ( !f ) {
         tout << "can't open " << fname.data() << "\n";
         return false;
     }
-    if ( !quiet )  {
+    if ( !opts.quiet )  {
         tout << "saving to " << fname.data() << "\n";
     }
     fwrite ( str.data(), str.length(), 1, f );
@@ -78,43 +110,7 @@ static bool gc_thread_root_is_settled ( TextWriter & tout, const char * what, co
     root.gc_report();
     return false;
 }
-static JitMode jitEnabled = JitMode::None; // Disabled by default.
-static bool jitNoCache = false; // -jit-no-cache: bypass DLL-cache path, run in-memory.
-static bool jitStack = false; // -jit-stack: retain every generated call in the logical das stack.
-static string jitOutPath = ""; // Empty, JIT module will choose default.
-static string jitDriver = "";
-static bool jitSelf = false;
-static bool jitMacroModules = false;
-static bool libExportAll = false;
-static bool libNeedsOutput = false;
-static string serFile = "";   // -ser <path>: write the AST module cache (env serializer rail) after compile
-static string deserFile = ""; // -deser <path>: read the AST module cache during compile instead of parsing
-static string moduleCacheFile = ""; // -module-cache <path>: both - read when present, refresh when the compile diverged
-static bool moduleCacheExplicit = false; // -module-cache given
-static bool noModuleCache = false;  // -no-module-cache: off, over -module-cache and the default alike
-static bool noOptimization = false; // -no-optimization: `options optimize = false` for the whole program
-static string hostBinary = "";
-static string hostOptions = "";     // argv up to "--": the compile's own options key the default cache
 
-static bool noDynamicModules = false;
-static bool noLint = false;
-
-static bool version2syntax = true;
-static bool gen2MakeSyntax = false;
-static bool exitOnLeaks = true;
-static bool quietModuleCache = false;
-static bool trackAllocations = false;
-static bool heapReportAtExit = false;
-static bool logModuleCompileTime = false;
-static int32_t compileThreads = 1;
-static int64_t startupCompileUsec = 0;
-static int64_t startupSimulateUsec = 0;
-static int64_t startupRunUsec = 0;
-static bool buildingDocumentation = false;
-
-static vector<string> dllSearchPaths;
-static vector<string> dllNames;
-static vector<string> policyOverrides;
 
 static void set_dasbind_settings ( const vector<string> & searchPaths, const vector<string> & libraryNames ) {
     auto dasbind = Module::require("dasbind");
@@ -125,38 +121,38 @@ static void set_dasbind_settings ( const vector<string> & searchPaths, const vec
     }
 }
 
-static bool set_project_and_command_line_policies ( CodeOfPolicies & policies, const FileAccessPtr & access ) {
+static bool set_project_and_command_line_policies ( const DriverOptions & opts, CodeOfPolicies & policies, const FileAccessPtr & access ) {
     string error;
-    if ( setProjectAndCommandLinePolicies(policies, access, policyOverrides, error) ) return true;
+    if ( setProjectAndCommandLinePolicies(policies, access, opts.policyOverrides, error) ) return true;
     tout << error << "\n";
     return false;
 }
 
-static CodeOfPolicies getPolicies() {
+static CodeOfPolicies getPolicies ( const DriverOptions & opts ) {
     CodeOfPolicies policies;
-    set_dasbind_settings(dllSearchPaths, dllNames);
+    set_dasbind_settings(opts.dllSearchPaths, opts.dllNames);
     policies.aot = false;
     policies.aot_module = true;
     policies.tune_frozen = true;    // -aot output is a cross-box artifact — no per-box [tune] stamps
-    if (aotMacros) {
+    if (opts.aotMacros) {
         policies.aot_macros = true;
     }
     policies.fail_on_lack_of_aot_export = true;
-    policies.version_2_syntax = version2syntax;
-    policies.gen2_make_syntax = gen2MakeSyntax;
-    policies.scoped_stack_allocator = scopedStackAllocator;
-    policies.track_allocations = trackAllocations;
-    policies.no_lint = noLint;
-    policies.no_optimizations = noOptimization;
-    policies.log_module_compile_time = logModuleCompileTime;
-    policies.compile_threads = compileThreads;
-    policies.building_documentation = buildingDocumentation;
+    policies.version_2_syntax = opts.version2syntax;
+    policies.gen2_make_syntax = opts.gen2MakeSyntax;
+    policies.scoped_stack_allocator = opts.scopedStackAllocator;
+    policies.track_allocations = opts.trackAllocations;
+    policies.no_lint = opts.noLint;
+    policies.no_optimizations = opts.noOptimization;
+    policies.log_module_compile_time = opts.logModuleCompileTime;
+    policies.compile_threads = opts.compileThreads;
+    policies.building_documentation = opts.buildingDocumentation;
     return policies;
 }
 
-static bool aot_compile ( vector<pair<string, string>> &aot_files, bool dryRun, bool cross_platform ) {
+static bool aot_compile ( const DriverOptions & opts, vector<pair<string, string>> &aot_files, bool dryRun, bool cross_platform ) {
     // call daslib/aot_cpp `aot()` from C++
-    auto access = get_file_access((char*)(projectFile.empty() ? nullptr : projectFile.c_str()));
+    auto access = get_file_access((char*)(opts.projectFile.empty() ? nullptr : opts.projectFile.c_str()));
     ModuleGroup dummyGroup;
     CodeOfPolicies stubPolicies;
     stubPolicies.version_2_syntax = true;
@@ -179,18 +175,18 @@ static bool aot_compile ( vector<pair<string, string>> &aot_files, bool dryRun, 
         tout << "daslib aot() not found\n";
         return false;
     }
-    CodeOfPolicies cop = getPolicies();
+    CodeOfPolicies cop = getPolicies(opts);
     cop.aot = false;
-    cop.aot_lib = isAotLib;
+    cop.aot_lib = opts.isAotLib;
     cop.ignore_shared_modules = false;
-    if ( !set_project_and_command_line_policies(cop, access) ) return false;
+    if ( !set_project_and_command_line_policies(opts, cop, access) ) return false;
     bool compiled = true;
     for (const auto &[in, out] : aot_files) {
         // Use `or` here, to return `true` if at least one file compiled successfully.
         string inputStr = in;
         vec4f args[4];
         args[0] = cast<char*>::from((char*)inputStr.c_str());
-        args[1] = cast<bool>::from(paranoid_validation);
+        args[1] = cast<bool>::from(opts.paranoid_validation);
         args[2] = cast<bool>::from(cross_platform);
         args[3] = cast<CodeOfPolicies*>::from(&cop);
         pctx->restart();
@@ -206,8 +202,8 @@ static bool aot_compile ( vector<pair<string, string>> &aot_files, bool dryRun, 
             tout << "aot returned empty result for " << in << "\n";
             compiled = false;
         } else {
-            bool is_ok = saveToFile(out, resultStr);
-            if (!is_ok && !quiet) {
+            bool is_ok = saveToFile(opts, out, resultStr);
+            if (!is_ok && !opts.quiet) {
                 tout << "Failed to compile `" << out << "` in aot.\n";
             }
             compiled &= is_ok;
@@ -216,7 +212,7 @@ static bool aot_compile ( vector<pair<string, string>> &aot_files, bool dryRun, 
     return compiled;
 }
 
-static int das_aot_main ( int argc, char * argv[], const DaslangMainOptions & options ) {
+static int das_aot_main ( int argc, char * argv[], DriverOptions & opts ) {
     setCommandLineArguments(argc, argv);
     #ifdef _MSC_VER
     _CrtSetReportMode(_CRT_ASSERT, 0);
@@ -235,7 +231,7 @@ static int das_aot_main ( int argc, char * argv[], const DaslangMainOptions & op
     if ( argc>3  ) {
         for (int ai = 1; ai != argc; ++ai) {
             if ( strcmp(argv[ai],"-q")==0 ) {
-                quiet = true;
+                opts.quiet = true;
             } else if ( strcmp(argv[ai],"-aot")==0 || strcmp(argv[ai],"-aotlib")==0 ) {
                 if (ai + 2 >= argc) {
                     tout << "-aot requires 2 arguments <in> <out>.";
@@ -244,40 +240,40 @@ static int das_aot_main ( int argc, char * argv[], const DaslangMainOptions & op
                 aot_files.emplace_back(argv[ai + 1], argv[ai + 2]);
                 ai += 2;
             } else if ( strcmp(argv[ai],"-p")==0 ) {
-                paranoid_validation = true;
+                opts.paranoid_validation = true;
             } else if ( strcmp(argv[ai],"-dry-run")==0 ) {
                 dryRun = true;
             } else if ( strcmp(argv[ai],"-cross-platform")==0 ) {
                 cross_platform = true;
             } else if ( strcmp(argv[ai],"-aot-macros")==0 ) {
-                aotMacros = true;
+                opts.aotMacros = true;
             } else if ( strcmp(argv[ai],"-project")==0 ) {
                 if ( ai+1 >= argc ) {
                     tout << "das-project requires argument";
                     return -1;
                 }
-                projectFile = argv[ai+1];
+                opts.projectFile = argv[ai+1];
                 ai += 1;
             } else if ( !scriptArgs && strcmp(argv[ai],"-policy")==0 ) {
                 if ( ai+1 >= argc ) {
                     tout << "-policy requires name=value";
                     return -1;
                 }
-                policyOverrides.push_back(argv[ai+1]);
+                opts.policyOverrides.push_back(argv[ai+1]);
                 ai += 1;
             } else if ( strcmp(argv[ai],"-dll-path")==0 ) {
                 if ( ai+1 >= argc ) {
                     tout << "dll-path requires argument";
                     return -1;
                 }
-                dllSearchPaths.push_back(argv[ai+1]);
+                opts.dllSearchPaths.push_back(argv[ai+1]);
                 ai += 1;
             } else if ( strcmp(argv[ai],"-dll-name")==0 ) {
                 if ( ai+1 >= argc || !strchr(argv[ai+1],'=') ) {
                     tout << "dll-name requires alias=library";
                     return -1;
                 }
-                dllNames.push_back(argv[ai+1]);
+                opts.dllNames.push_back(argv[ai+1]);
                 ai += 1;
             } else if ( strcmp(argv[ai],"-dasroot")==0 ) {
                 if ( ai+1 >= argc ) {
@@ -297,20 +293,20 @@ static int das_aot_main ( int argc, char * argv[], const DaslangMainOptions & op
                 load_modules.push_back(argv[ai + 1]);
                 ai++;
             } else if ( strcmp(argv[ai],"-v2syntax")==0 ) {
-                version2syntax = true;
+                opts.version2syntax = true;
             } else if ( strcmp(argv[ai],"-v1syntax")==0 ) {
-                version2syntax = false;
+                opts.version2syntax = false;
             } else if ( strcmp(argv[ai],"-v2makeSyntax")==0 ) {
-                version2syntax = false;
-                gen2MakeSyntax = true;
+                opts.version2syntax = false;
+                opts.gen2MakeSyntax = true;
             } else if ( strcmp(argv[ai],"-no-dynamic-modules")==0 ) {
-                noDynamicModules = true;
+                opts.noDynamicModules = true;
             } else if ( strcmp(argv[ai],"-ignore-manifest")==0 ) {
                 ignore_dynamic_module_manifests(true);
             } else if ( strcmp(argv[ai],"-no-lint")==0 ) {
-                noLint = true;
+                opts.noLint = true;
             } else if ( strcmp(argv[ai],"-log-compile-time")==0 ) {
-                logModuleCompileTime = true;
+                opts.logModuleCompileTime = true;
             } else if ( strcmp(argv[ai],"--")==0 ) {
                 scriptArgs = true;
             } else if ( !scriptArgs ) {
@@ -322,18 +318,18 @@ static int das_aot_main ( int argc, char * argv[], const DaslangMainOptions & op
     // register all builtin modules
     register_builtin_modules();
     require_project_specific_modules();
-    if ( options.requireStaticModules ) options.requireStaticModules();
+    if ( opts.requireStaticModules ) opts.requireStaticModules();
     #ifdef DAS_ENABLE_DYN_INCLUDES
-    if ( !noDynamicModules ) {
+    if ( !opts.noDynamicModules ) {
         daScriptEnvironment::ensure();
-        auto access = get_file_access((char*)(projectFile.empty() ? nullptr : projectFile.c_str()));
+        auto access = get_file_access((char*)(opts.projectFile.empty() ? nullptr : opts.projectFile.c_str()));
         require_dynamic_modules(access, getDasRoot(), project_root, load_modules, tout);
     }
     #endif
     Module::Initialize();
     daScriptEnvironment::getBound()->g_isInAot = true;
     bool compiled = true;
-    compiled = aot_compile(aot_files, dryRun, cross_platform);
+    compiled = aot_compile(opts, aot_files, dryRun, cross_platform);
     Module::Shutdown();
     return compiled ? 0 : -1;
 }
@@ -484,7 +480,7 @@ namespace {
 // returns process exit code:
 //   0 on success
 //   non-zero from int main, or 1 on compile/simulate/verify/exception failure
-static int compile_and_run ( const string & fn, const string & mainFnName, bool outputProgramCode, bool dryRun, bool compileOnly, const char * introFile = nullptr ) {
+static int compile_and_run ( DriverOptions & opts, const string & fn, const string & mainFnName, bool outputProgramCode, bool dryRun, bool compileOnly, const char * introFile = nullptr ) {
     // Heap-leak tracker: arm the tail-memoize landmark so per-allocation stack
     // captures below this frame skip re-walking ancestors. No-op when
     // DAS_TRACK_ALLOC is off or on non-Win64.
@@ -495,7 +491,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     // a new program, else its glfwCreateWindow aborts. No-op when none is active.
     stop_browser_loop();
 #endif
-    auto access = get_file_access((char*)(projectFile.empty() ? nullptr : projectFile.c_str()));
+    auto access = get_file_access((char*)(opts.projectFile.empty() ? nullptr : opts.projectFile.c_str()));
     if ( introFile ) {
         auto fileInfo = make_unique<TextFileInfo>(introFile, uint32_t(strlen(introFile)), false);
         access->setFileInfo("____intro____", das::move(fileInfo));
@@ -506,30 +502,30 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     ModuleFileCache moduleCache;
     ModuleGroup dummyGroup;
     CodeOfPolicies policies;
-    set_dasbind_settings(dllSearchPaths, dllNames);
-    if ( debuggerRequired ) {
+    set_dasbind_settings(opts.dllSearchPaths, opts.dllNames);
+    if ( opts.debuggerRequired ) {
         policies.debugger = true;
         access->addExtraModule("debug", getDasRoot() + "/daslib/debug.das");
-    } else if ( profilerRequired ) {
+    } else if ( opts.profilerRequired ) {
         policies.profiler = true;
         access->addExtraModule("profiler", getDasRoot() + "/daslib/profiler.das");
-    } /*else*/ if ( jitEnabled != JitMode::None ) {
+    } /*else*/ if ( opts.jitEnabled != JitMode::None ) {
         policies.jit_enabled = true;
-        switch (jitEnabled) {
+        switch (opts.jitEnabled) {
             case JitMode::Executable: policies.jit_exe_mode = true; break;
             case JitMode::Library:
                 policies.jit_exe_mode = true;
-                policies.export_public_functions = libExportAll;
+                policies.export_public_functions = opts.libExportAll;
                 break;
             case JitMode::Dll: policies.jit_dll_mode = true; break;
             case JitMode::Direct: break;
             default: break;
         }
-        if ( jitNoCache ) policies.jit_dll_mode = false;
-        policies.jit_emit_prologue = jitStack;
-        policies.jit_self = jitSelf;
-        policies.jit_macro_modules = jitMacroModules;
-        policies.jit_driver = jitDriver;
+        if ( opts.jitNoCache ) policies.jit_dll_mode = false;
+        policies.jit_emit_prologue = opts.jitStack;
+        policies.jit_self = opts.jitSelf;
+        policies.jit_macro_modules = opts.jitMacroModules;
+        policies.jit_driver = opts.jitDriver;
         if ( policies.jit_driver.empty() ) {
             auto picked = getDefaultJitDriver(access, policies);
             if ( !picked.error.empty() ) {
@@ -538,43 +534,43 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
             }
             policies.jit_driver = picked.fileName;
         }
-        policies.jit_output_path = jitOutPath;
+        policies.jit_output_path = opts.jitOutPath;
     }
-    if ( astVerifyRequired ) {
+    if ( opts.astVerifyRequired ) {
         // force-include the AST verifier the same way -jit/-debugger pull in their
         // daslib support; its pre/post-infer macros then run over the program's modules
         // (--ast-verify-batch keeps only the post-infer one, read from argv by the module).
         access->addExtraModule("ast_verify", getDasRoot() + "/daslib/ast_verify.das");
     }
-    policies.aot = jitEnabled != JitMode::Executable && jitEnabled != JitMode::Library && !debuggerRequired
-        && !buildingDocumentation;
+    policies.aot = opts.jitEnabled != JitMode::Executable && opts.jitEnabled != JitMode::Library && !opts.debuggerRequired
+        && !opts.buildingDocumentation;
     policies.fail_on_no_aot = false;
     policies.fail_on_lack_of_aot_export = false;
-    policies.aot_macros = aotMacros;
-    policies.version_2_syntax = version2syntax;
-    policies.gen2_make_syntax = gen2MakeSyntax;
-    policies.scoped_stack_allocator = scopedStackAllocator;
-    policies.track_allocations = trackAllocations;
-    policies.no_lint = noLint;
-    policies.no_optimizations = noOptimization;
-    policies.log_module_compile_time = logModuleCompileTime;
-    policies.compile_threads = compileThreads;
-    policies.building_documentation = buildingDocumentation;
+    policies.aot_macros = opts.aotMacros;
+    policies.version_2_syntax = opts.version2syntax;
+    policies.gen2_make_syntax = opts.gen2MakeSyntax;
+    policies.scoped_stack_allocator = opts.scopedStackAllocator;
+    policies.track_allocations = opts.trackAllocations;
+    policies.no_lint = opts.noLint;
+    policies.no_optimizations = opts.noOptimization;
+    policies.log_module_compile_time = opts.logModuleCompileTime;
+    policies.compile_threads = opts.compileThreads;
+    policies.building_documentation = opts.buildingDocumentation;
     policies.persistent_heap = true;
-    if ( !set_project_and_command_line_policies(policies, access) ) return 1;
+    if ( !set_project_and_command_line_policies(opts, policies, access) ) return 1;
     // The AST module-cache rail (env serializer): -ser captures every parsed module as the
     // compile runs, -deser feeds them back in the same order instead of parsing (loud
     // verdict below - the silent fallback-to-parse must not fake a cache hit). -module-cache
     // is the self-maintaining composition: read the file when present, keep a writer armed,
     // and save only when the writeback fired (first run, or a changed module cut the
     // stream). serialize_main_module defaults true, so the whole program rides the cache.
-    string explicitCache = noModuleCache ? string() : moduleCacheFile;
-    string cacheReadPath = !deserFile.empty() ? deserFile : explicitCache;
-    string cacheWritePath = !serFile.empty() ? serFile : explicitCache;
-    bool cacheQuiet = quietModuleCache;
-    if ( !moduleCacheExplicit && !noModuleCache && serFile.empty() && deserFile.empty()
-        && !compileOnly && !buildingDocumentation && !debuggerRequired ) {
-        cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, hostBinary, hostOptions);
+    string explicitCache = opts.noModuleCache ? string() : opts.moduleCacheFile;
+    string cacheReadPath = !opts.deserFile.empty() ? opts.deserFile : explicitCache;
+    string cacheWritePath = !opts.serFile.empty() ? opts.serFile : explicitCache;
+    bool cacheQuiet = opts.quietModuleCache;
+    if ( !opts.moduleCacheExplicit && !opts.noModuleCache && opts.serFile.empty() && opts.deserFile.empty()
+        && !compileOnly && !opts.buildingDocumentation && !opts.debuggerRequired ) {
+        cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, opts.hostBinary, opts.hostOptions);
         cacheQuiet = true;
         moduleCache.installDefault(cacheWritePath);
     } else {
@@ -583,7 +579,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
     policies.module_cache = moduleCache.requested;
     auto compile0 = ref_time_ticks();
     auto program = compileDaScript(fn,access,tout,dummyGroup,policies,moduleCache.stream());
-    startupCompileUsec += get_time_usec(compile0);
+    opts.startupCompileUsec += get_time_usec(compile0);
     bool cacheFinished = false;
     auto finishModuleCache = [&]() {
         if ( cacheFinished ) return;
@@ -629,7 +625,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
             for ( auto & err : program->errors ) {
                 tout << reportError(err.at, err.what, err.extra, err.fixme, err.cerr );
             }
-            if ( pauseAfterErrors ) {
+            if ( opts.pauseAfterErrors ) {
                 getchar();
             }
         } else {
@@ -640,12 +636,12 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
                 return 0;
             }
 
-            if ( jitEnabled==JitMode::Library ) {
+            if ( opts.jitEnabled==JitMode::Library ) {
                 program->options.push_back(AnnotationArgument("_jit_lib", true));
             }
             auto simulate0 = ref_time_ticks();
             auto pctx = SimulateWithErrReport(program, tout);
-            startupSimulateUsec += get_time_usec(simulate0);
+            opts.startupSimulateUsec += get_time_usec(simulate0);
             finishModuleCache();
             // Check for compiler leaks (TypeDecl nodes left on thread root after compile+simulate)
             auto compileLeaked = !gc_thread_root_is_settled(tout, "GC COMPILE LEAK", "after compile");
@@ -690,12 +686,12 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
                     pctx->restart();
                     vec4f res;
                     auto run0 = ref_time_ticks();
-                    if ( debuggerRequired ) {
+                    if ( opts.debuggerRequired ) {
                         res = pctx->eval(fnTest, nullptr);
                     } else {
                         res = pctx->evalWithCatch(fnTest, nullptr);
                     }
-                    startupRunUsec += get_time_usec(run0);
+                    opts.startupRunUsec += get_time_usec(run0);
                     if ( auto ex = pctx->getException() ) {
                         tout << "EXCEPTION: " << ex << " at " << pctx->exceptionAt.describe() << "\n";
                         exitCode = das::DAS_PANIC_EXIT_CODE;
@@ -715,7 +711,7 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
                     }
                 }
             }
-            if ( heapReportAtExit && pctx ) {
+            if ( opts.heapReportAtExit && pctx ) {
                 tout << "--- heap report ---\n";
                 pctx->heap->report();
                 tout << "--- string heap report ---\n";
@@ -732,12 +728,12 @@ static int compile_and_run ( const string & fn, const string & mainFnName, bool 
 // Second try: project file
 // Third try: path from compiled file
 // Default: empty
-static string deduce_project_root(string maybe_project_root, string compile_file) {
+static string deduce_project_root(const DriverOptions & opts, string maybe_project_root, string compile_file) {
     if (!maybe_project_root.empty()) {
         return maybe_project_root;
     }
-    if (!projectFile.empty()) {
-        auto access = get_file_access((char*)(projectFile.empty() ? nullptr : projectFile.c_str()));
+    if (!opts.projectFile.empty()) {
+        auto access = get_file_access((char*)(opts.projectFile.empty() ? nullptr : opts.projectFile.c_str()));
         auto maybe_result = access->getDynModulesFolder();
         if (!maybe_result.empty()) {
             return maybe_result;
@@ -941,11 +937,7 @@ static ToolCommandLine tool_command_line ( int argc, char * argv[] ) {
 #include <inttypes.h>
 
 int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & options ) {
-    version2syntax = options.version2syntax;
-    gen2MakeSyntax = options.gen2MakeSyntax;
-    aotMacros = options.aotMacros;
-    exitOnLeaks = options.exitOnLeaks;
-    quietModuleCache = options.quietModuleCache;
+    DriverOptions opts(options);
 #if defined(_WIN32) && defined(_DEBUG)
     // Suppress all CRT assertion/error dialogs — print to stderr instead
     _CrtSetReportMode(_CRT_ASSERT, _CRTDBG_MODE_FILE);
@@ -979,11 +971,11 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     bool isArgAot = false;
     if (argc > 1) {
         isArgAot = strcmp(argv[1],"-aot")==0;
-        isAotLib = !isArgAot && strcmp(argv[1],"-aotlib")==0;
+        opts.isAotLib = !isArgAot && strcmp(argv[1],"-aotlib")==0;
     }
 
-    if ( argc>2 && (isArgAot || isAotLib) ) {
-        return das_aot_main(argc, argv, options);
+    if ( argc>2 && (isArgAot || opts.isAotLib) ) {
+        return das_aot_main(argc, argv, opts);
     }
     use_utf8();
     if ( argc==2 && (strcmp(argv[1],"--version")==0 || strcmp(argv[1],"-version")==0) ) {
@@ -995,22 +987,22 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
         return -1;
     }
     setCommandLineArguments(argc,argv);
-    hostBinary = getHostBinaryFileName(options.requireStaticModules ? (const void *) options.requireStaticModules : (const void *) &das::daslang_main);
+    opts.hostBinary = getHostBinaryFileName(options.requireStaticModules ? (const void *) options.requireStaticModules : (const void *) &das::daslang_main);
     for ( int i=1; i < argc && strcmp(argv[i],"--")!=0; ++i ) {
         if ( int skip = ModuleFileCache::unkeyedHostArgc(argv[i]) ) { i += skip - 1; continue; }
-        hostOptions += argv[i];
-        hostOptions += '\n';
+        opts.hostOptions += argv[i];
+        opts.hostOptions += '\n';
     }
     // a --jit-target after the separator is a compile input too: get_target_triple and every fold
     // over it bake the target into each module, so a cached native compile must not serve a cross one
     for ( int i=1, sep=0; i < argc; ++i ) {
         if ( !sep ) { sep = strcmp(argv[i],"--")==0; continue; }
         if ( strcmp(argv[i],"--jit-target")==0 || strncmp(argv[i],"--jit-target=",13)==0 ) {
-            hostOptions += argv[i];
-            hostOptions += '\n';
+            opts.hostOptions += argv[i];
+            opts.hostOptions += '\n';
             if ( strcmp(argv[i],"--jit-target")==0 && i+1<argc ) {
-                hostOptions += argv[i+1];
-                hostOptions += '\n';
+                opts.hostOptions += argv[i+1];
+                opts.hostOptions += '\n';
             }
         }
     }
@@ -1022,6 +1014,10 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     bool dryRun = false;
     bool compileOnly = false;
     bool dumpLeaks = true;
+    string depFilePath;      // -MF; empty with -MD means DAS_DEPFILE names it
+    string depFileTarget;    // -MT
+    bool depFileArmed = false;
+    bool libNeedsOutput = false;
     string project_root;
     vector<string> load_modules;
     vector<string> disabled_modules;
@@ -1045,7 +1041,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                     print_help();
                     return -1;
                 }
-                dllSearchPaths.push_back(argv[i+1]);
+                opts.dllSearchPaths.push_back(argv[i+1]);
                 i += 1;
             } else if ( cmd=="dll-name" ) {
                 if ( i+1 >= argc || !strchr(argv[i+1],'=') ) {
@@ -1053,7 +1049,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                     print_help();
                     return -1;
                 }
-                dllNames.push_back(argv[i+1]);
+                opts.dllNames.push_back(argv[i+1]);
                 i += 1;
             } else if ( cmd=="dasroot" ) {
                 if ( i+1 >= argc ) {
@@ -1064,60 +1060,60 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                 setDasRoot(argv[i+1]);
                 i += 1;
             } else if ( cmd=="v2syntax" ) {
-                version2syntax = true;
+                opts.version2syntax = true;
             } else if ( cmd=="v1syntax" ) {
-                version2syntax = false;
+                opts.version2syntax = false;
             } else if ( cmd=="v2makeSyntax" ) {
-                version2syntax = false;
-                gen2MakeSyntax = true;
+                opts.version2syntax = false;
+                opts.gen2MakeSyntax = true;
             } else if ( cmd=="track-allocations" ) {
-                trackAllocations = true;
+                opts.trackAllocations = true;
             } else if ( cmd=="heap-report" ) {
-                heapReportAtExit = true;
+                opts.heapReportAtExit = true;
             } else if ( cmd=="jit") {
-                jitEnabled = JitMode::Direct;
+                opts.jitEnabled = JitMode::Direct;
             } else if ( cmd=="jit-no-cache") {
-                jitNoCache = true;
+                opts.jitNoCache = true;
             } else if ( cmd=="jit-stack") {
-                jitStack = true;
+                opts.jitStack = true;
             } else if ( cmd=="jit-self") {
-                jitSelf = true;
+                opts.jitSelf = true;
             } else if ( cmd=="jit-macro-modules") {
-                jitMacroModules = true;
+                opts.jitMacroModules = true;
             } else if ( cmd=="jit-driver") {
                 if ( i+1 >= argc ) {
                     printf("jit-driver requires argument\n");
                     print_help();
                     return -1;
                 }
-                jitDriver = argv[i+1];
+                opts.jitDriver = argv[i+1];
                 i += 1;
             } else if ( cmd=="aot-macros") {
-                aotMacros = true;
+                opts.aotMacros = true;
             } else if ( cmd=="output") {
                 if ( i+1 >= argc ) {
                     printf("output requires argument\n");
                     print_help();
                     return -1;
                 }
-                jitOutPath = argv[i+1];
+                opts.jitOutPath = argv[i+1];
                 i += 1;
             } else if ( cmd=="exe") {
-                jitEnabled = JitMode::Executable;
+                opts.jitEnabled = JitMode::Executable;
                 dryRun = true;
             } else if ( cmd=="lib") {
-                jitEnabled = JitMode::Library;
+                opts.jitEnabled = JitMode::Library;
                 dryRun = true;
                 libNeedsOutput = true;
             } else if ( cmd=="lib-export-all") {
-                libExportAll = true;
+                opts.libExportAll = true;
             } else if ( cmd=="ser" ) {
                 if ( i+1 >= argc ) {
                     printf("-ser requires path argument\n");
                     print_help();
                     return -1;
                 }
-                serFile = argv[i+1];
+                opts.serFile = argv[i+1];
                 i += 1;
             } else if ( cmd=="deser" ) {
                 if ( i+1 >= argc ) {
@@ -1125,7 +1121,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                     print_help();
                     return -1;
                 }
-                deserFile = argv[i+1];
+                opts.deserFile = argv[i+1];
                 i += 1;
             } else if ( cmd=="module-cache" ) {
                 if ( i+1 >= argc ) {
@@ -1133,8 +1129,8 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                     print_help();
                     return -1;
                 }
-                moduleCacheFile = argv[i+1];
-                moduleCacheExplicit = true;
+                opts.moduleCacheFile = argv[i+1];
+                opts.moduleCacheExplicit = true;
                 i += 1;
             } else if ( cmd=="MD" ) {
                 depFileArmed = true;
@@ -1156,16 +1152,16 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                 depFileTarget = argv[i+1];
                 i += 1;
             } else if ( cmd=="no-module-cache" ) {
-                noModuleCache = true;
+                opts.noModuleCache = true;
             } else if ( cmd=="no-optimization" ) {
-                noOptimization = true;
+                opts.noOptimization = true;
             } else if ( !scriptArgs && cmd=="policy" ) {
                 if ( i+1 >= argc ) {
                     printf("-policy requires name=value\n");
                     print_help();
                     return -1;
                 }
-                policyOverrides.push_back(argv[i+1]);
+                opts.policyOverrides.push_back(argv[i+1]);
                 i += 1;
             } else if ( cmd=="-list-shared-modules" ) {
                 // script will pick up next argument by itself (read from llvm_exe.das via get_command_line_arguments())
@@ -1191,11 +1187,11 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
             } else if ( cmd=="compile-only" ) {
                 compileOnly = true;
             } else if ( cmd=="documentation" ) {
-                buildingDocumentation = true;
+                opts.buildingDocumentation = true;
             } else if ( cmd=="no-lint" ) {
-                noLint = true;
+                opts.noLint = true;
             } else if ( cmd=="log-compile-time" ) {
-                logModuleCompileTime = true;
+                opts.logModuleCompileTime = true;
             } else if ( cmd=="compile-threads" ) {
                 if ( i+1 >= argc ) {
                     printf("-compile-threads requires a thread count or auto\n");
@@ -1208,7 +1204,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                     printf("-compile-threads expects a positive thread count or auto, got '%s'\n", threads.c_str());
                     return -1;
                 }
-                compileThreads = count;
+                opts.compileThreads = count;
                 i += 1;
             } else if ( cmd=="project-root" || cmd=="project_root" ) {
                 project_root = argv[i + 1];
@@ -1232,7 +1228,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
             } else if ( cmd=="args" ) {
                 break;
             } else if ( cmd=="pause" ) {
-                pauseAfterErrors = true;
+                opts.pauseAfterErrors = true;
                 pauseAfterDone = true;
             } else if ( cmd=="project") {
                 if ( i+1 >= argc ) {
@@ -1240,7 +1236,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                     print_help();
                     return -1;
                 }
-                projectFile = argv[i+1];
+                opts.projectFile = argv[i+1];
                 i += 1;
             } else if ( cmd=="-track-smart-ptr" ) {
                 // script will pick up next argument by itself
@@ -1272,13 +1268,13 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                 i += 1;
                 printf("tracking JobStatus #%" PRIu64 "\n", id);
             } else if ( cmd=="-das-wait-debugger") {
-                debuggerRequired = true;
+                opts.debuggerRequired = true;
             } else if ( cmd=="-ast-verify" || cmd=="-ast-verify-batch" || cmd=="-ast-verify-each-pass" ) {
-                astVerifyRequired = true;   // daslib/ast_verify reads --ast-verify-batch from argv itself
+                opts.astVerifyRequired = true;   // daslib/ast_verify reads --ast-verify-batch from argv itself
             } else if ( cmd=="-linear-stack-allocator") {
-                scopedStackAllocator = false;
+                opts.scopedStackAllocator = false;
             } else if ( cmd=="-das-profiler") {
-                profilerRequired = true;
+                opts.profilerRequired = true;
             } else if ( cmd=="-das-profiler-log-file") {
                 // script will pick up next argument by itself
                 if ( i+1 >= argc ) {
@@ -1306,7 +1302,7 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
                 }
                 i += 1;
             } else if ( cmd=="no-dynamic-modules" ) {
-                noDynamicModules = true;
+                opts.noDynamicModules = true;
             } else if ( cmd=="ignore-manifest" ) {
                 ignore_dynamic_module_manifests(true);
             } else if ( cmd=="-dump-leaks" ) {
@@ -1333,15 +1329,15 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
         print_help();
         return -1;
     }
-    if ( moduleCacheExplicit && (!serFile.empty() || !deserFile.empty()) ) {
+    if ( opts.moduleCacheExplicit && (!opts.serFile.empty() || !opts.deserFile.empty()) ) {
         printf("-module-cache already reads and writes; do not combine it with -ser/-deser\n");
         return -1;
     }
-    if ( noModuleCache && (!serFile.empty() || !deserFile.empty()) ) {
+    if ( opts.noModuleCache && (!opts.serFile.empty() || !opts.deserFile.empty()) ) {
         printf("-no-module-cache disables the cache; do not combine it with -ser/-deser\n");
         return -1;
     }
-    if ( libNeedsOutput && jitOutPath.empty() ) {
+    if ( libNeedsOutput && opts.jitOutPath.empty() ) {
         printf("-lib needs -output <path>: a host includes the generated header by name, and the\n"
                "default JIT cache path is hash-named and swept\n");
         return -1;
@@ -1362,11 +1358,11 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     startupBuiltinUsec = get_time_usec(builtin0);
     auto scan0 = ref_time_ticks();
     #ifdef DAS_ENABLE_DYN_INCLUDES
-    if ( !noDynamicModules ) {
+    if ( !opts.noDynamicModules ) {
         // Search for external modules and init them. Only if flag is enabled.
         daScriptEnvironment::ensure();
-        project_root = deduce_project_root(project_root, files.front());
-        auto access = get_file_access((char*)(projectFile.empty() ? nullptr : projectFile.c_str()));
+        project_root = deduce_project_root(opts, project_root, files.front());
+        auto access = get_file_access((char*)(opts.projectFile.empty() ? nullptr : opts.projectFile.c_str()));
         require_dynamic_modules(access, getDasRoot(), project_root, load_modules, disabled_modules, tout);
     }
     #endif
@@ -1377,18 +1373,13 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
 
     // compile and run
     int exitCode = 0;
-    if (!aotResult.empty() && files.size() > 1) {
-        printf("Aotting more than 1 file is not supported yet.\n");
-        return -1;
-    }
-
 #ifdef __EMSCRIPTEN__
     g_webloop_dump_leaks = dumpLeaks;   // stop_browser_loop's leak check honors -no-dump-leaks
 #endif
     for ( auto & fn : files ) {
         replace(fn, "_dasroot_", getDasRoot());
         auto compileAndRun0 = ref_time_ticks();
-        int rc = compile_and_run(fn, mainName, outputProgramCode, dryRun, compileOnly);
+        int rc = compile_and_run(opts, fn, mainName, outputProgramCode, dryRun, compileOnly);
         startupCompileAndRunUsec += get_time_usec(compileAndRun0);
         if ( rc != 0 ) {
             exitCode = rc;
@@ -1413,24 +1404,24 @@ int das::daslang_main ( int argc, char * argv[], const DaslangMainOptions & opti
     if ( dumpLeaks ) {
         JobStatus::DumpJobQueLeaks();
     }
-    if ( logModuleCompileTime ) {
+    if ( opts.logModuleCompileTime ) {
         auto shutdownUsec = get_time_usec(shutdown0);
-        auto teardownUsec = startupCompileAndRunUsec - startupCompileUsec - startupSimulateUsec - startupRunUsec;
+        auto teardownUsec = startupCompileAndRunUsec - opts.startupCompileUsec - opts.startupSimulateUsec - opts.startupRunUsec;
         tout << "startup: main total " << (get_time_usec(startupMain0) / 1000000.) << "\n"
              << "\targuments " << (startupPreScanUsec / 1000000.) << "\n"
              << "\tbuiltin modules " << (startupBuiltinUsec / 1000000.) << "\n"
              << "\tmodule scan " << (startupScanUsec / 1000000.) << "\n"
              << "\tinitialize " << (startupInitUsec / 1000000.) << "\n"
-             << "\tcompile  " << (startupCompileUsec / 1000000.) << "\n"
-             << "\tsimulate " << (startupSimulateUsec / 1000000.) << "\n"
-             << "\trun      " << (startupRunUsec / 1000000.) << "\n"
+             << "\tcompile  " << (opts.startupCompileUsec / 1000000.) << "\n"
+             << "\tsimulate " << (opts.startupSimulateUsec / 1000000.) << "\n"
+             << "\trun      " << (opts.startupRunUsec / 1000000.) << "\n"
              << "\tteardown " << (teardownUsec / 1000000.) << "\n"
              << "\tshutdown " << (shutdownUsec / 1000000.) << "\n"
         ;
     }
     // das::dump_alloc_leaks registers itself as the FIRST atexit handler, so it
     // fires after all static destructors — cleaner than dumping here.
-    if ( exitOnLeaks && g_smart_ptr_total!=0 ) {
+    if ( opts.exitOnLeaks && g_smart_ptr_total!=0 ) {
         // The exit is unconditional but the explanation used to sit inside `if (dumpLeaks)`, so
         // `-no-dump-leaks` turned this into a bare exit(1) -- indistinguishable from a script that
         // simply returned 1. Announce the reason either way; only the per-pointer dump is optional.

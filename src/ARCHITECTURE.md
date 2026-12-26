@@ -42,9 +42,6 @@ Ruled exceptions:
   `register_fusion` under `std::call_once`, when the host registers fusion before it compiles
   anything - `NEED_FUSION`, or the entry an LLVM-built exe runs first. A hook still null means
   the process has no fusion (`simulate/ARCHITECTURE.md`).
-- The command-line flags of `misc/daslang_driver.cpp` are file statics that one parse of the
-  process arguments writes, on the thread that runs `main`, before that thread compiles or
-  starts anything.
 - The process environment is the C runtime's object, not one of these homes. `misc/env_cfg.cpp`
   is the one file that touches it: `das_getenv`, `das_setenv` and `das_unsetenv` forward to the
   runtime's calls with no lock of their own, and `das_environ` returns the runtime's own array.
