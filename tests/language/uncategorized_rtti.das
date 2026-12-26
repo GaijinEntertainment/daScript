@@ -4,8 +4,10 @@ options rtti
 module uncategorized_rtti shared public
 
 require dastest/testing_boost public
+require daslib/ast
 require daslib/rtti
 require _init_seed_helper
+require _aliasing_generic_lax
 
 struct public RttiInitProbe {
     value : int = 7
@@ -31,4 +33,12 @@ def test_named_module_structure_init_mnh(t : T?) {
 [test(description = "a test file that declares a module name runs the [init] of the modules it requires")]
 def test_named_root_runs_required_init(t : T?) {
     t |> equal(seed_set_by_init(), 7, "the required module's [init] ran")
+}
+
+[test(description = "moduleFlags.aliasingAllowed is set for a module that writes options no_aliasing = false and clear for one that does not")]
+def test_module_flag_aliasing_allowed(t : T?) {
+    let lax = find_module("_aliasing_generic_lax")
+    t |> success(lax.moduleFlags.aliasingAllowed, "the module that turns no_aliasing off")
+    let plain = find_module("_init_seed_helper")
+    t |> success(!plain.moduleFlags.aliasingAllowed, "a module that leaves the option alone")
 }
