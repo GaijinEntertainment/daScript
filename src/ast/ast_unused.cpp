@@ -290,6 +290,10 @@ namespace das {
                 }
             }
         }
+        void refresh ( Function * fn ) {
+            fn->knownSideEffects = false;
+            getSideEffects(fn);
+        }
         void MarkSideEffects ( Module & mod ) {
             // function bodies stamp access_info on globals too (preVisitLet only covers locals
             // and arguments) — clear here or the bits go sticky across buildAccessFlags rounds
@@ -1224,6 +1228,12 @@ namespace das {
             return Visitor::visit(expr);
         }
     };
+
+    void refreshAccessFlags ( Program * prog, Function * fn ) {
+        TrackFieldAndAtFlags flags;
+        flags.program = prog;
+        flags.refresh(fn);
+    }
 
     // program
 

@@ -663,6 +663,12 @@ def target_mirror_rule() : int {
 }
 
 [export]
+def target_finished_callee(on : bool) : int => picked_steps(length(g_log), on)
+
+[export]
+def target_finished_plain_callee(on : bool) : int => picked_steps_of_int(length(g_log), on)
+
+[export]
 def target_block_literal(src : array<int>) : int => scoped_filter_sum(src) $(v) => v % 2 == 0
 
 [export]
@@ -709,13 +715,20 @@ def target_same_names(v : int) : int {
     return cell.v + scoped_over_base(v) + g_scoped_base + scoped_same_named(v) + __::same_named(v)
 }
 
-[test(description = "an [inline] callee that uses its module's private symbols still splices, under a generated with (module) wrapper, and so does a call inside a user with (module) block")]
+[test(description = "an [inline] callee that uses its module's private symbols still splices, under a generated with (module) wrapper, and so does a call inside a user with (module) block; a call such a callee makes to a third module is spliced with it")]
 def test_scope_wrapped_inline_fired(t : T?) {
     ast_gc_guard() {
         t |> run("[inline] callee with private use splices under with (module)") @(t : T?) {
             let b = body_of(t, "target_scoped_add")
             t |> success(!has(b, "scoped_add("), "call is gone: {b}")
             t |> success(has(b, "hidden_boost("), "private call spliced in: {b}")
+        }
+        t |> run("a call the callee makes to a third module is gone from its callers") @(t : T?) {
+            for (name in ["target_finished_callee", "target_finished_plain_callee"]) {
+                let b = body_of(t, name)
+                t |> success(!has(b, "picked_steps"), "call is gone: {b}")
+                t |> success(!has(b, "steps_of("), "and so is the one it made: {b}")
+            }
         }
         t |> run("multi-return callee rides the same wrapped splice") @(t : T?) {
             let b = body_of(t, "target_scoped_pick")
@@ -756,6 +769,10 @@ def test_scope_wrapped_inline_behavior(t : T?) {
         t |> equal(target_scoped_pick(5), 5 + 7)
         t |> equal(target_scoped_pick(-5), -(5 + 7))
         t |> equal(target_inside_with(3, 4), (3 + 7) + (4 + 7))
+        g_log = "abc"
+        t |> equal(target_finished_callee(true), 3 + 3 * 3 + 7)
+        t |> equal(target_finished_plain_callee(true), 3 + 3 * 3 + 7)
+        t |> equal(target_finished_callee(false), 7)
         t |> success(!empty(target_visible_dependency()))
         t |> success(!empty(target_generated_dependency_scope()))
         t |> equal(target_unoptimized_scope(), 43)

@@ -67,6 +67,17 @@ def scaled_bits(x : int; k : int) : int {
     return r
 }
 
+[inline]
+def steps_of(v : int) : int {
+    // the loop needs statements at the call site, so a call under a
+    // condition is moved out of it first and spliced at the next visit
+    var total = v
+    for (i in range(3)) {
+        total += i * v
+    }
+    return total
+}
+
 [never_inline]
 def auto_inline_visibility_root() : string {
     var error : string
