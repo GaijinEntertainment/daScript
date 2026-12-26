@@ -75,6 +75,12 @@ struct DflashFile {
     layers : array<DflashLayer>
 }
 
+//! the values of a row of each of the trunk's layers it reads, side by side
+def wide_dim(f : DflashFile) : int64 => long_length(f.reads) * f.shape.dim
+
+//! which part of such a row trunk layer `l` is; -1 = none
+def part_of(f : DflashFile; l : int64) : int64 => long_find_index(f.reads, l)
+
 //! the settings the trunk's own file is opened under where a DFlash file drafts for it: one image of the trunk stands with it and without
 def without_dflash(how : LlmSettings) : LlmSettings {
     var alone = how
@@ -176,7 +182,7 @@ def open_dflash(path : string; trunk : Qwen35Shape) : DflashFile {
         }
         if (empty(r.why)) {
             let s = f.shape
-            f.join = plane(f.weights, r, "fc.weight", s.dim, long_length(f.reads) * s.dim)
+            f.join = plane(f.weights, r, "fc.weight", s.dim, wide_dim(f))
             f.join_norm = plane(f.weights, r, "enc.output_norm.weight", 1l, s.dim, true)
             f.layers |> reserve(s.layers)
             for (l in range64(s.layers)) {
@@ -214,3 +220,6 @@ def first_seen(seen : DflashSeen; s : DflashShape; pos : int64) : int64 {
     let kept = max(seen.lo, pos + s.rows - s.window)
     return min(kept, pos)
 }
+
+//! ... and how many of a prefill pass's rows, its last ones, a ring is to have: the drafter reaches back a window from the prompt's end
+def rows_in_reach(s : DflashShape; prompt, pos, rows : int64) : int64 => clamp(pos + rows - (prompt - s.window), 0l, rows)

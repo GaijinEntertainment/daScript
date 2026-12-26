@@ -127,16 +127,6 @@ class Qwen35DflashMetal {
     turn : int64                        //! the set of rope rows the step or round being encoded has
     muls : MetalSpan                    //! the trunk's driver's
 
-    def const wide_dim : int64 => long_length(file.reads) * shape.dim
-
-    //! which part of the wide row trunk layer `l` is; -1 = none
-    def const part_of(l : int64) : int64 {
-        for (r, i in file.reads, count()) {
-            return int64(i) if (r == l)
-        }
-        return -1l
-    }
-
     // ===== the rings =====
 
     //! the bytes of a ring's keys, every layer's `window` rows and the step of rows the attention's kernel may read past them; its values are as many, behind
@@ -184,7 +174,7 @@ class Qwen35DflashMetal {
     }
 
     //! the wide rows' one multiply, `asked` rows of a step or of a window
-    def const join_plans(asked : int64; decode : bool) : array<MulPlan> => <- [pick_mul(mul_ask(join.fmt, shape.dim, wide_dim(), asked, decode, !decode), box)]
+    def const join_plans(asked : int64; decode : bool) : array<MulPlan> => <- [pick_mul(mul_ask(join.fmt, shape.dim, wide_dim(file), asked, decode, !decode), box)]
 
     //! a layer's keys and values off the joined rows
     def const kv_plans(y : DflashSpans; asked : int64; decode : bool) : array<MulPlan> =>
@@ -194,7 +184,7 @@ class Qwen35DflashMetal {
     //! have a row for each
     def keep(enc : MetalComputeEncoder?; var s : KeepSpans; runs : array<DflashRun>; first, rows : int64; decode : bool; cosines, sines : MetalSpan) {
         fence(enc)
-        let n = wide_dim()
+        let n = wide_dim(file)
         let dim = shape.dim
         let kvd = kv_dim(shape)
         let asked = decode ? rows : (rows + 31l) / 32l * 32l        // no row by itself behind a window's tiles: those read floats
@@ -219,9 +209,6 @@ class Qwen35DflashMetal {
         }
     }
 
-    //! how many of a prefill pass's rows, its last ones, the ring is to have: the drafter reaches back `shape.window` positions from the prompt's end
-    def const rows_in_reach(prompt, pos, rows : int64) : int64 => clamp(pos + rows - (prompt - shape.window), 0l, rows)
-
     //! a run's keys, normed and roped, and its values into layer `l` of its ring, in two pieces where it runs past the ring's end
     def store(enc : MetalComputeEncoder?; s : KeepSpans; y : DflashSpans; l : int64; r : DflashRun; first : int64; cosines, sines : MetalSpan) {
         let kvd = kv_dim(shape)
@@ -241,11 +228,11 @@ class Qwen35DflashMetal {
 
     //! `rows` rows a trunk layer made into its part of the wide rows from row `row0` on; `half` = a window's
     def take_layer(enc : MetalComputeEncoder?; part : int64; x : MetalSpan; row0, rows : int64; half : bool) {
-        let to = (row0 * wide_dim() + part * shape.dim)
+        let to = (row0 * wide_dim(file) + part * shape.dim)
         use_kernel(enc, *k, half ? "metal_dflash_take_half" : "metal_dflash_take")
         bind(enc, 0, x)
         bind(enc, half ? 1 : 2, half ? window.wide.half + uint64(to) * 2ul : step.wide.f32 + uint64(to) * 4ul)
-        bind_value(enc, half ? 2 : 3, dflash_take_args(rows, shape.dim, wide_dim(), half ? TAKE : 1.0))
+        bind_value(enc, half ? 2 : 3, dflash_take_args(rows, shape.dim, wide_dim(file), half ? TAKE : 1.0))
         go(enc, 64l, rows * shape.dim / 4l, 64l)
     }
 
@@ -449,7 +436,7 @@ class Qwen35DflashMetal {
     //! `rows` = the rows multiplied at a time, `most` = a pass's, `turns` = the sets of them the host has at once
     def lay_keep(var m : MetalBump; rows, most, turns : int64; decode : bool) : KeepSpans {
         var s : KeepSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
-        s.wide = decode ? take_rows(m, most, wide_dim(), true) : MulX(half = take(m, uint64((most + 32l) * wide_dim()) * 2ul))
+        s.wide = decode ? take_rows(m, most, wide_dim(file), true) : MulX(half = take(m, uint64((most + 32l) * wide_dim(file)) * 2ul))
         s.joined = take_floats(m, rows, shape.dim)
         s.normed = take_rows(m, rows, shape.dim, decode)
         s.k = take_floats(m, rows, kv_dim(shape))
@@ -565,7 +552,7 @@ def private refuse_dflash_metal(f : DflashFile) : string {
 //! "" = this box multiplies the join's weights by half floats, the one form a prefill pass's rows are kept in
 def refuse_join(f : DflashFile; box : BoxPicks) : string {
     let join = f.weights.planes[f.join].fmt
-    let plan <- pick_mul(mul_ask(join, f.shape.dim, long_length(f.reads) * f.shape.dim, KEEP, false), box)
+    let plan <- pick_mul(mul_ask(join, f.shape.dim, wide_dim(f), KEEP, false), box)
     return plan.x == XForm.half ? "" : "{base_name(f.path)}: weights of {format_name(join)} are not multiplied by half floats here"
 }
 
