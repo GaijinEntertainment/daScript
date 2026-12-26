@@ -12,6 +12,7 @@ require _inline_unsafe_helper
 
 var private secret_bias = 7
 
+[never_inline]
 def private hidden_boost(x : int) : int => x + secret_bias
 
 // same name as the caller's global: the mirror-rule collision probe.

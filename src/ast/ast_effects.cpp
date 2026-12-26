@@ -76,7 +76,8 @@ namespace das {
     // src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape
     static bool leavesShapeAlone ( const string & name ) {
         return name=="export" || name=="unused_argument" || name=="tag_function" || name=="nodiscard"
-            || name=="deprecated" || name=="no_lint" || name=="arch" || name=="marker";
+            || name=="deprecated" || name=="no_lint" || name=="arch" || name=="marker"
+            || name=="inline" || name=="never_inline";
     }
 
     static const Annotation * annotationOutside ( const Function * fn, bool ignoreJit ) {

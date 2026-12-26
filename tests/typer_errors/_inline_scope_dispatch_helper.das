@@ -5,9 +5,8 @@ options gen2
 
 module _inline_scope_dispatch_helper public
 
+[never_inline]
 def help_scale(x : int) : int => x * 2
 
 [inline]
-def dispatched(x : int) : int {
-    return _::help_scale(x) + 1
-}
+def dispatched(x : int) : int => _::help_scale(x) + 1

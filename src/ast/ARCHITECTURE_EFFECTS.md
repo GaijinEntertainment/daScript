@@ -256,9 +256,11 @@ the forward off and leaves the sink on; `options disable_sink` turns the whole p
 
 `hasMacroOwnedShape` is true of a function that carries an annotation outside two lists, and of
 a generated function that is neither a lambda nor a local function. The first list
-(`leavesShapeAlone`) is the annotations that neither act at a call nor have a macro read the
-body: `export`, `unused_argument`, `tag_function`, `nodiscard`, `deprecated`, `no_lint`, `arch`
-and `marker`. `tag_function` only checks its own arguments, and the macro a tag binds lands on
+(`leavesShapeAlone`) is the annotations under which the function's own body is ordinary code: no
+macro reads it, and none acts at the calls in it. They are `export`, `unused_argument`,
+`tag_function`, `nodiscard`, `deprecated`, `no_lint`, `arch`, `marker`, `inline` and
+`never_inline`. The last two say what happens to calls of the function, not to its body.
+`tag_function` only checks its own arguments, and the macro a tag binds lands on
 the function as an annotation of its own; `nodiscard` and `deprecated` are reported by inference
 and lint, which run before any rewrite (`ARCHITECTURE.md#lint-before-rewrites`); `no_lint`,
 `arch` and `marker` are read by lint, by tools and by the coverage macro, which instruments

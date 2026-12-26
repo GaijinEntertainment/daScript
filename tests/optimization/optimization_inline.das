@@ -1682,6 +1682,24 @@ def target_unroll_in_jit_function() : int {
 }
 
 [export, never_inline]
+def target_unroll_in_never_inline_function() : int {
+    var s = g_unroll
+    for (i in range(4)) {
+        s += i
+    }
+    return s
+}
+
+[export, inline]
+def target_unroll_in_inline_function() : int {
+    var s = g_unroll
+    for (i in range(4)) {
+        s += i
+    }
+    return s
+}
+
+[export, sideeffects]
 def target_unroll_keep_annotated() : int {
     var s = g_unroll
     for (i in range(4)) {
@@ -1808,7 +1826,7 @@ def target_trailing_return_keep_unsafe(x : int) : int {
 
 def has_loop(body : string) : bool => has(body, "for (") || has(body, "for [")
 
-[test(description = "a for loop over a constant range, an array literal of constants or a fixed array becomes one copy of its body a pass while passes times body statements fits loop_unroll_cost; a loop of one pass or under [unroll] always does, a loop of no passes goes away, and a function that carries [hint] or [jit] unrolls like a plain one")]
+[test(description = "a for loop over a constant range, an array literal of constants or a fixed array becomes one copy of its body a pass while passes times body statements fits loop_unroll_cost; a loop of one pass or under [unroll] always does, a loop of no passes goes away, a function that carries [hint], [jit], [nodiscard], [inline] or [never_inline] unrolls like a plain one")]
 def test_loop_unroll_fired(t : T?) {
     ast_gc_guard() {
         t |> run("four passes of one statement over a constant range") @(t : T?) {
@@ -1855,9 +1873,10 @@ def test_loop_unroll_fired(t : T?) {
                 t |> equal(count_of(b, "s +="), 4, "{name}, one copy a pass: {b}")
             }
         }
-        t |> run("a [hint], [jit] or [nodiscard] function unrolls like a plain one") @(t : T?) {
+        t |> run("[hint], [jit], [nodiscard], [inline] and [never_inline] keep no loop") @(t : T?) {
             for (name in ["target_unroll_in_hint_function", "target_unroll_in_jit_function",
-                    "target_unroll_in_nodiscard_function"]) {
+                    "target_unroll_in_nodiscard_function", "target_unroll_in_inline_function",
+                    "target_unroll_in_never_inline_function"]) {
                 let b = body_of(t, name)
                 t |> success(!has_loop(b), "{name} unrolled: {b}")
             }
@@ -1870,7 +1889,7 @@ def test_loop_unroll_fired(t : T?) {
     }
 }
 
-[test(description = "a loop stays a loop when passes times statements is over the budget, under [unroll_disable], with a break or a finally in its body, with two sources, with a pass count not known at compile time, when the body writes a constant value or passes it by reference, in a function that carries an annotation, in a module with loop_unroll_cost = 0, and in a module compiled with optimize = false")]
+[test(description = "a loop stays a loop when passes times statements is over the budget, under [unroll_disable], with a break or a finally in its body, with two sources, with a pass count not known at compile time, when the body writes a constant value or passes it by reference, in a function that carries [sideeffects], in a module with loop_unroll_cost = 0, and in a module compiled with optimize = false")]
 def test_loop_unroll_keeps(t : T?) {
     ast_gc_guard() {
         t |> run("five passes of two statements is over the budget") @(t : T?) {
@@ -1981,6 +2000,8 @@ def test_loop_unroll_behavior(t : T?) {
     t |> equal(target_unroll_keep_annotated(), 7)
     t |> equal(target_unroll_in_hint_function(), 7)
     t |> equal(target_unroll_in_jit_function(), 7)
+    t |> equal(target_unroll_in_inline_function(), 7)
+    t |> equal(target_unroll_in_never_inline_function(), 7)
     t |> equal(target_unroll_in_nodiscard_function(), 7)
     t |> equal(unroll_off_sum(), 7)
     t |> equal(unoptimized_loop_sum(), 7)

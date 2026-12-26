@@ -3,6 +3,9 @@ options rtti
 // this file pins linq splice shapes; auto-splicing would dissolve
 // them
 options disable_auto_inline
+// test_unroll5d_reverse_take_skip_into_tail_splice_shape pins a
+// local that is read once
+options disable_forward
 // file contains intentional cascade tests (regression guards for
 // tier-2 fallthrough)
 options _no_linq_perf_warn = true
