@@ -568,7 +568,7 @@ static int compile_and_run ( DriverOptions & opts, const string & fn, const stri
     string cacheReadPath = !opts.deserFile.empty() ? opts.deserFile : explicitCache;
     string cacheWritePath = !opts.serFile.empty() ? opts.serFile : explicitCache;
     bool cacheQuiet = opts.quietModuleCache;
-    if ( !opts.moduleCacheExplicit && !opts.noModuleCache && opts.serFile.empty() && opts.deserFile.empty()
+    if ( opts.defaultModuleCache && !opts.moduleCacheExplicit && !opts.noModuleCache && opts.serFile.empty() && opts.deserFile.empty()
         && !compileOnly && !opts.buildingDocumentation && !opts.debuggerRequired ) {
         cacheReadPath = cacheWritePath = ModuleFileCache::defaultPath(fn, opts.hostBinary, opts.hostOptions);
         cacheQuiet = true;
@@ -796,7 +796,8 @@ static void print_help() {
         << "                when the compile diverged; prints 'deser: clean'/'partial'/'FALLBACK'. Default ON,\n"
         << "                silently, at .cache/daslang/module_cache/<script>-<hash>.dascache (the folder\n"
         << "                DAS_MODULE_CACHE_DIR names, when set) for a run that\n"
-        << "                executes and for an -exe build; off under -compile-only, -documentation\n"
+        << "                executes and for an -exe build; off under -compile-only, -documentation,\n"
+        << "                and in a host that turns it off\n"
         << "    -MD -MF <path> write a Make dependency file naming every source, data file and\n"
         << "                directory this run read, the way a C compiler's -MD does. -MT <target>\n"
         << "                names the rule (default: <path> without its trailing .d). DAS_DEPFILE in\n"
