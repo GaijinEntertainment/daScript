@@ -45,9 +45,11 @@ def public reach_hit(changed : array<string>; reach : array<string>) : bool {
     return has_path_under_any(changed, reach) || has_path_under_any(changed, CORE_REACH)
 }
 
-//! the review-md discovery suites' reach: the tools they test, the framework they run on, and a REVIEW.das anywhere -
-//! test_walkers copies utils/REVIEW.das into its fixture, so a gate edit is red only there
-let public REVIEW_MD_TESTS_REACH <- ["utils/internal/review-md/", "utils/internal/make-pr/", "utils/internal/preflight/", "dastest/"]
+//! the review-md discovery suites' reach: the tools they test, the
+//! framework they run on, and a REVIEW.das anywhere - test_walkers
+//! copies utils/REVIEW.das and the kernel census, red only there
+let public REVIEW_MD_TESTS_REACH <- ["utils/internal/review-md/", "utils/internal/make-pr/",
+    "utils/internal/preflight/", "dastest/", "modules/dasLLAMA/KERNEL_CENSUS.das"]
 
 def public review_md_tests_reach(changed : array<string>) : bool {
     return true if (reach_hit(changed, REVIEW_MD_TESTS_REACH))

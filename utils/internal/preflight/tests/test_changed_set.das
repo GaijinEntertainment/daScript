@@ -36,6 +36,8 @@ def test_review_md_tests_reach(t : T?) {
     t |> success(review_md_tests_reach(["utils/REVIEW.das"]), "a gate under utils/ reaches the suites")
     t |> success(review_md_tests_reach(["modules/dasLLAMA/REVIEW.das", "x.md"]), "a module's gate reaches them")
     t |> success(review_md_tests_reach(["utils/internal/review-md/gate.das"]), "the walkers reach them")
+    t |> success(review_md_tests_reach(["modules/dasLLAMA/KERNEL_CENSUS.das"]),
+        "the census a fixture copies reaches them")
     t |> success(review_md_tests_reach(["dastest/review_gate.das"]), "the gate library reaches them")
     t |> success(!review_md_tests_reach(["utils/watchdog/REVIEW.md", "utils/watchdog/watchdog.das"]), "a checklist or a tool edit misses them")
     t |> success(!review_md_tests_reach(["modules/dasLLAMA/dasllama/PREVIEW.das"]), "a name that merely ends in the letters misses them")
