@@ -491,7 +491,8 @@ def gate_review_md_tests(ctx : PreflightCtx) : GateResult {
     let t0 = ref_time_ticks()
     if (!review_md_tests_reach(ctx.changed_all)) {
         return GateResult(name = "review-md-tests", status = GateStatus.Skip, seconds = seconds_since(t0),
-            detail = "no REVIEW.das, walker, make-pr, preflight or dastest change vs {ctx.base}")
+            detail = "no REVIEW.das, kernel census, walker, make-pr, preflight or dastest change "
+                + "vs {ctx.base}")
     }
     for (suite in REVIEW_MD_TEST_SUITES) {
         let r = run_argv([ctx.daslang, "dastest/dastest.das", "--", "--failures-only", "--test", suite], 600.0)
@@ -1703,7 +1704,10 @@ def gate_table() : array<GateInfo> {
                      + " added .das lines within CI's length limits (code 100, comments 70)"),
         GateInfo(name = "hash-refs", tier = "fast", doc = "no bare #N in branch commit messages that GitHub would mislink - ledger cites spell out or backtick"),
         GateInfo(name = "review-md", tier = "fast", doc = "REVIEW.das gates of every folder the diff touches (utils/internal/review-md; CI's extended_checks step runs every gate)"),
-        GateInfo(name = "review-md-tests", tier = "fast", doc = "the review-md discovery suites (walker fixtures, make-pr gate tests, preflight's own) when the diff touches a REVIEW.das or those tools (mirrors CI's extended_checks step)"),
+        GateInfo(name = "review-md-tests", tier = "fast",
+            doc = ("the review-md discovery suites (walker fixtures, make-pr gate tests,"
+                + " preflight's own) when the diff touches a REVIEW.das, the kernel census"
+                + " or those tools (mirrors CI's extended_checks step)")),
         GateInfo(name = "md-ascii", tier = "fast", doc = "ci/fix_md_ascii.py --check when the diff touches .md (mirrors CI's Markdown ASCII gate in extended_checks)"),
         GateInfo(name = "ast-verify", tier = "fast",
             doc = ("daslang -dry-run --ast-verify-batch on changed .das (parallel, 600s/file;"
