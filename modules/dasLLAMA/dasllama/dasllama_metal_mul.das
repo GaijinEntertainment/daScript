@@ -219,6 +219,9 @@ def land(var cbs : array<MetalCommandBuffer?>) {
     }
 }
 
+//! the threads of a group that norms a row of `n` values: the same kernel takes a row past its slab on a wider group
+def norm_threads(n : int64) : int64 => n > ADD_RMS_MAX_DIM ? 1024l : 256l
+
 //! `n` floats, a dispatch for each run the kernel's 32-bit count holds
 def copy_row(enc : MetalComputeEncoder?; k : MetalKit; from, to : MetalSpan; n : int64) {
     use_kernel(enc, k, "metal_copy_row")

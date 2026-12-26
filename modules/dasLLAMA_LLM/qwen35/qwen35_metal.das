@@ -207,9 +207,6 @@ struct private LayerPlans {
     down : array<MulPlan>
 }
 
-//! the threads that norm a step's row of `n` values
-def private norm_threads(n : int64) : int64 => n > ADD_RMS_MAX_DIM ? 1024l : 256l
-
 //! the widest row the fused kernels read
 def private widest(s : Qwen35Shape) : int64 => max(s.dim, max(q_dim(s), value_dim(s)))
 
