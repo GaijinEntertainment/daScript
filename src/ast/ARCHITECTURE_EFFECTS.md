@@ -88,6 +88,21 @@ the function - and for a null check the pass makes the two say the same.
 The null marks reach into the function's block literals, which run on its frame, as inference
 does for the nodes the author wrote there; the bounds marks stop at a block literal.
 
+## Hints on the two sides of a call {#hints-across-a-splice}
+
+A hint speaks for a whole function: `unsafe_range_check` drops its checks, `hot` and the other
+flags become attributes of its compiled form. A spliced body takes the hints of the caller, so
+the heuristic tier splices a plain call when the caller and the callee carry the same ones, and
+leaves the call when a hint is on one side only (`hintMissingFrom`, `ast_effects.cpp`). A hint
+counts when it is a flag that is on. `alwaysinline` is left out: it speaks about the call. A hint
+that names a parameter (`noalias = p`) is no flag, and a spliced body has no parameters.
+
+A call that passes a block literal compares the callee's hints against the caller's, and of the
+caller's own only `unsafe_range_check`. The splice is what removes the invoke, so a hint that asks
+for speed (`hot`) does not stop it; but a walker without `unsafe_range_check` relies on its checks,
+and the caller speaks for its own indexes only. `hint(noinline)` on the callee keeps the call
+whatever the caller carries. An `[inline]` call compares nothing: it is the author's order.
+
 ## A caller that can collect the heap {#collecting-caller}
 
 A compiled function that can reach a heap collection must hold nothing the collector walks:
@@ -243,9 +258,9 @@ during inference. `sideeffects` is not on the list: it says a call must stay, an
 body is ordinary code the optimizer may remove. The second list is `jit` and `hint`. They are
 left out because they mark the hot functions for a back
 end and no macro reads the body they sit on: a gate that took them would keep the rewrites out
-of exactly the code they are for. The heuristic splice tier of the inliner has its own list
-(`macroAnnotation`), the first list alone, for the callee and for the caller: a splice brings reference locals into the caller, and
-a shader backend that lowers a `[hint]` helper it reaches through a call does not accept them.
+of exactly the code they are for. The heuristic splice tier of the inliner (`macroAnnotation`),
+for the callee and for the caller, leaves out `hint` alone, which it compares across the call
+(`#hints-across-a-splice`); a `jit` function keeps its calls.
 A macro may read any other annotated body after the optimizer ran: a shader backend lowers an entry point,
 `[flatten]` matches the `let`s of the twin it generated. Forwarding a local and unrolling a loop
 (`ARCHITECTURE_INLINE.md#loop-unroll`) keep the values and change the statements, which is what

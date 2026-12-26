@@ -154,7 +154,7 @@ def private big_private_addr(a : int) : int {
 
 def recur_inc(n : int) : int => n <= 0 ? 0 : recur_inc(n - 1) + 1
 
-def gadd(a, b : auto) => a + b  // generic: instances stay out of the heuristic tier
+def gadd(a, b : auto) => a + b
 
 struct Node {
     v : int
@@ -173,7 +173,7 @@ def len_plus(xs : array<int>; k : int) : int => length(xs) + k
 def private chain_inner(k : int) : tuple<ok : bool; xs : array<string>> {
     var r : tuple<ok : bool; xs : array<string>>
     r.ok = k > 0
-    r.xs |> push("x{k}")
+    r.xs <- ["x{k}"]
     return <- r
 }
 
@@ -363,11 +363,111 @@ def target_sideeffects_callee(a, b : int) : int => kept_call_sideeffects(a, b)
 [export, nodiscard]
 def target_shape_alone_caller(a : int) : int => small_mul(a, 3)
 
-[export, hint(hot)]
-def target_hint_caller(a : int) : int => small_mul(a, 3)
+[hint(unsafe_range_check)]
+def hinted_read(p : int const?; i : int) : int => unsafe(p[i]) * 3
 
-[export, jit]
-def target_jit_caller(a : int) : int => small_mul(a, 3)
+[hint(unsafe_range_check, alwaysinline)]
+def hinted_read_generic(p : auto(TT) const?; i : int) : TT => unsafe(p[i]) * TT(5)
+
+[hint(noalias = p, alwaysinline)]
+def advised_read(p : int const?; i : int) : int => unsafe(p[i]) * 7
+
+[hint(unsafe_range_check = false)]
+def hint_off_read(p : int const?; i : int) : int => unsafe(p[i]) * 11
+
+[hint(unsafe_range_check, hot)]
+def hot_read(p : int const?; i : int) : int => unsafe(p[i]) * 13
+
+[hint(noinline)]
+def noinline_read(p : int const?; i : int) : int => unsafe(p[i]) * 17
+
+[export, hint(unsafe_range_check, noalias = p)]
+def target_hints_match(p : int const?) : int => hinted_read(p, 1) + hinted_read_generic(p, 2)
+
+[export, hint(unsafe_range_check)]
+def target_hints_differ(p : int const?) : int =>
+    advised_read(p, 0) + hint_off_read(p, 1) + hot_read(p, 2)
+
+[export]
+def target_unhinted_caller(p : int const?) : int => advised_read(p, 0) + hint_off_read(p, 1)
+
+[export]
+def target_unhinted_caller_keeps(p : int const?) : int => hinted_read(p, 1) + noinline_read(p, 2)
+
+[export, hint(noinline)]
+def target_noinline_caller(p : int const?) : int => noinline_read(p, 1)
+
+def twice(blk : block<(i : int) : void>) {
+    invoke(blk, 0)
+    invoke(blk, 1)
+}
+
+[hint(unsafe_range_check)]
+def hinted_twice(blk : block<(i : int) : void>) {
+    invoke(blk, 1)
+    invoke(blk, 2)
+}
+
+[export, hint(unsafe_range_check)]
+def target_hinted_block_caller(p : int const?) : int {
+    var sum = 0
+    twice() $(i) {
+        sum += unsafe(p[i])
+    }
+    hinted_twice() $(i) {
+        sum += unsafe(p[i]) * 10
+    }
+    return sum
+}
+
+[hint(unsafe_range_check = false)]
+def checked_item(xs : array<int>; i : int; blk : block<(x : int) : void>) {
+    invoke(blk, xs[i])
+}
+
+def plain_item(xs : array<int>; i : int; blk : block<(x : int) : void>) {
+    invoke(blk, xs[i])
+}
+
+[export, hint(unsafe_range_check)]
+def target_checked_walker(xs : array<int>; i : int) : int {
+    var sum = 0
+    checked_item(xs, i) $(x) {
+        sum += x
+    }
+    plain_item(xs, i) $(x) {
+        sum += x
+    }
+    return sum
+}
+
+[export, hint(hot)]
+def target_hot_block_caller(p : int const?) : int {
+    var sum = 0
+    twice() $(i) {
+        sum += unsafe(p[i])
+    }
+    return sum
+}
+
+[export]
+def target_unhinted_block_caller(p : int const?) : int {
+    var sum = 0
+    hinted_twice() $(i) {
+        sum += unsafe(p[i])
+    }
+    return sum
+}
+
+[export]
+def target_foreign_instance(a : int) : int => gscale_steps(a, 3)
+
+var private g_step_bias = 5
+
+def private biased_step(v : int) : int => v + g_step_bias
+
+[export]
+def target_program_step(a : int) : int => gbiased_steps(a)
 
 var g_kept_names : array<string>
 
@@ -534,6 +634,12 @@ def target_rows_beside_finally(v : int) : int {
 } finally {
     g_rows_done++
 }
+
+[export]
+def target_array_literal(a : int) : array<int> => <- [a, a * 2, a + 1]
+
+[export, jit]
+def target_jit_caller(a : int) : int => small_mul(a, 3)
 
 def deferred_inc(a : int) : int {
     // top-level defer = function-level finally: the splicer pops the trailing return
@@ -802,7 +908,7 @@ def test_auto_inline_functions_fired(t : T?) {
     }
 }
 
-[test(description = "heuristic auto inlining declines [never_inline], over-budget, looping, recursive, twice-referenced, @@-taken, generic-instance and reference-binding callees, leaving them calls")]
+[test(description = "heuristic auto inlining declines [never_inline], over-budget, looping, recursive, twice-referenced, @@-taken and reference-binding callees, leaving them calls")]
 def test_auto_inline_functions_declines(t : T?) {
     ast_gc_guard() {
         t |> run("[never_inline] callee stays a call") @(t : T?) {
@@ -831,10 +937,6 @@ def test_auto_inline_functions_declines(t : T?) {
             let b = body_of(t, "target_recursive")
             t |> success(has(b, "recur_inc("), "call stays regular: {b}")
         }
-        t |> run("generic instance stays a call") @(t : T?) {
-            let b = body_of(t, "target_generic")
-            t |> success(has(b, "gadd"), "call stays regular: {b}")
-        }
         t |> run("reference-binding callee stays a call") @(t : T?) {
             let b = body_of(t, "target_ref_binder")
             t |> success(has(b, "ref_binder("), "call stays regular: {b}")
@@ -862,11 +964,6 @@ def test_auto_inline_macro_fences(t : T?) {
             t |> success(has(b, "deferred_inc("), "call stays regular: {b}")
         }
         t |> run("cross-origin generic instance pattern compiles and runs") @(t : T?) {
-            // pattern regression for the cross-origin instance fence (a splice
-            // re-infers the whole instance under this module's visibility). the
-            // miniature can't reproduce the sqlite_boost name-late-binding failure
-            // (calls here are already bound by re-infer time) - the authoritative
-            // coverage is the dasSQLITE suite; this pins the shape compiling+running
             t |> equal(target_cross_origin_generic(4, 5), (4 + 1 + 3) * 5)
         }
     }
@@ -1473,16 +1570,57 @@ def test_foreign_generic_instance_keeps_its_loop(t : T?) {
     t |> equal(target_foreign_generic_loop(), 7)
 }
 
-[test(description = "a caller that carries [hint] or [jit] keeps its heuristic sites as calls")]
-def test_hint_and_jit_callers_keep_heuristic_sites(t : T?) {
+[test(description = "a caller that carries [jit] keeps its heuristic sites as calls")]
+def test_jit_caller_keeps_heuristic_sites(t : T?) {
     ast_gc_guard() {
-        for (name in ["target_hint_caller", "target_jit_caller"]) {
-            let b = body_of(t, name)
-            t |> success(has(b, "small_mul("), "{name} keeps the call: {b}")
-        }
+        let b = body_of(t, "target_jit_caller")
+        t |> success(has(b, "small_mul("), "the call stays: {b}")
     }
-    t |> equal(target_hint_caller(5), 15)
     t |> equal(target_jit_caller(5), 15)
+}
+
+[test(description = "a plain call splices when the hints that change code are the same on both sides, alwaysinline, noalias and a flag turned off left out of the comparison; it stays a call when they differ, and when the callee carries hint(noinline); a call that passes a block needs the callee's hints on the caller, and unsafe_range_check on both sides or on none")]
+def test_hints_across_a_splice(t : T?) {
+    ast_gc_guard() {
+        t |> check_calls("target_hints_match", ["hinted_read"], [])
+        t |> check_calls("target_hints_differ", [], ["advised_read(", "hint_off_read(", "hot_read"])
+        t |> check_calls("target_unhinted_caller", ["advised_read(", "hint_off_read("], [])
+        t |> check_calls("target_unhinted_caller_keeps", [], ["hinted_read(", "noinline_read("])
+        t |> check_calls("target_noinline_caller", [], ["noinline_read("])
+    }
+    let data = fixed_array(2, 3, 4)
+    let p = unsafe(addr(data[0]))
+    t |> run("a call that passes a block compares the callee's hints and range checks") @(t : T?) {
+        ast_gc_guard() {
+            t |> check_calls("target_hinted_block_caller", ["hinted_twice("], ["twice("])
+            t |> check_calls("target_unhinted_block_caller", [], ["hinted_twice("])
+            t |> check_calls("target_checked_walker", [], ["checked_item(", "plain_item("])
+            t |> check_calls("target_hot_block_caller", ["twice("], [])
+        }
+        t |> equal(target_hinted_block_caller(p), 2 + 3 + (3 + 4) * 10)
+        t |> equal(target_unhinted_block_caller(p), 3 + 4)
+        t |> equal(target_checked_walker([2, 3, 4], 1), 3 + 3)
+        t |> equal(target_hot_block_caller(p), 2 + 3)
+    }
+    t |> equal(target_hints_match(p), 3 * 3 + 4 * 5)
+    t |> equal(target_hints_differ(p), 2 * 7 + 3 * 11 + 4 * 13)
+    t |> equal(target_unhinted_caller(p), 2 * 7 + 3 * 11)
+    t |> equal(target_unhinted_caller_keeps(p), 3 * 3 + 4 * 17)
+    t |> equal(target_noinline_caller(p), 3 * 17)
+}
+
+[test(description = "an instance of a generic splices into a function of its own module, into a function of another module, and into an instance of another module's generic; a plain function of the program splices into such an instance too")]
+def test_generic_instances_splice(t : T?) {
+    ast_gc_guard() {
+        t |> check_calls("target_generic", ["gadd"], [])
+        t |> check_calls("target_cross_origin_generic", ["gscale"], ["tiny_scale_helper("])
+        let scale_body = instance_body_of(t, "gscale_steps")
+        t |> success(!has(scale_body, "gstep"), "spliced: {scale_body}")
+        let biased_body = instance_body_of(t, "gbiased_steps")
+        t |> success(!has(biased_body, "biased_step("), "spliced: {biased_body}")
+    }
+    t |> equal(target_foreign_instance(4), 3 + (4 + 2) * (0 + 1 + 2))
+    t |> equal(target_program_step(4), (4 + 5) * 2 + 1)
 }
 
 [test(description = "a function that reaches heap_collect through a call keeps its plain calls and splices one that passes a block")]
@@ -1521,6 +1659,16 @@ def test_splices_beside_a_finally_fit_the_frame(t : T?) {
     t |> equal(target_conditions_beside_finally(3), false)
 }
 
+[test(description = "an array literal built on the heap keeps its to_array_move call, and the array holds the literal's elements")]
+def test_heap_literal_keeps_its_call(t : T?) {
+    ast_gc_guard() {
+        t |> check_calls("target_array_literal", [], ["to_array_move"])
+    }
+    let got <- target_array_literal(5)
+    t |> equal(length(got), 3)
+    t |> equal(int3(got[0], got[1], got[2]), int3(5, 10, 6))
+}
+
 [test(description = "a callee or a caller whose only annotations are [nodiscard], [no_lint], [marker], [tag_function] or [arch] splices like a plain one, and a [sideeffects] callee stays a call")]
 def test_auto_inline_shape_alone_annotations(t : T?) {
     ast_gc_guard() {
@@ -1552,7 +1700,7 @@ def private lines_with(text, mark : string) : array<string> =>
 def private over_budget_lines(log, name : string) : array<string> =>
     <- lines_with(log, "AUTO-INLINE OVER BUDGET {name} at ")
 
-[test(timeout = 1200, description = "under log_optimization the heuristic inliner writes a line for each function it finds over its budget at a call or an operator site, naming the limit it breaks - nodes, a loop or bytes of locals - once however many calls it has, and none for a callee that fits, is called from a fenced caller or is private and referenced once; a line for each splice, [deprecated] and [unused_argument] callees included; and a line for a [sideeffects] callee it declines")]
+[test(timeout = 1200, description = "under log_optimization the heuristic inliner writes a line for each function it finds over its budget at a call or an operator site, naming the limit it breaks - nodes, a loop or bytes of locals - once however many calls it has, and none for a callee that fits, is called from a fenced caller or is private and referenced once; a line for each splice, [deprecated] and [unused_argument] callees included; and a line for a callee it declines over [sideeffects] or over a hint only one side carries, naming that side")]
 def test_auto_inline_log(t : T?) {
     let compiled = compile_issues(
         "{get_das_root()}/tests/optimization/_over_budget_log_fixture.das")
@@ -1575,6 +1723,10 @@ def test_auto_inline_log(t : T?) {
     }
     for (name in ["fits", "old_fits", "spare_fits", "over_loop_of_known_passes"]) {
         t |> success(find(log, "AUTO-INLINE {name} into main at ") >= 0, "{name} spliced: {log}")
+    }
+    for (callee, side in fixed_array("hinted_callee", "fits"), fixed_array("callee", "caller")) {
+        let reason = ": {callee}: hint(hot) is on the {side} only"
+        t |> success(!empty(lines_with(log, reason)), "{reason}: {log}")
     }
     let declined <- lines_with(log, ": kept_call: annotated function [sideeffects]")
     t |> success(!empty(declined), "a decline line: {log}")

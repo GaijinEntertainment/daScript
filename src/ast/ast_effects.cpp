@@ -57,12 +57,12 @@ namespace das {
             || name=="deprecated" || name=="no_lint" || name=="arch" || name=="marker";
     }
 
-    static const Annotation * annotationOutside ( const Function * fn, bool alsoHotMarks ) {
+    static const Annotation * annotationOutside ( const Function * fn, bool ignoreJit ) {
         for ( auto & ann : fn->annotations ) {
             if ( !ann->annotation ) continue;
             auto & name = ann->annotation->name;
             if ( leavesShapeAlone(name) ) continue;
-            if ( alsoHotMarks && (name=="jit" || name=="hint") ) continue;
+            if ( name=="hint" || (ignoreJit && name=="jit") ) continue;
             return &*ann->annotation;
         }
         return nullptr;
@@ -100,5 +100,24 @@ namespace das {
         if ( !init->rtti_isOp3() ) return false;
         auto op3 = static_cast<ExprOp3 *>(init);
         return isTemporaryElement(op3->left, throughCasts) && isTemporaryElement(op3->right, throughCasts);
+    }
+
+    bool hasHint ( const Function * fn, const string & name ) {
+        for ( auto & ann : fn->annotations ) {
+            if ( ann->annotation && ann->annotation->name=="hint" && ann->arguments.getBoolOption(name, false) ) return true;
+        }
+        return false;
+    }
+
+    // src/ast/ARCHITECTURE_EFFECTS.md#hints-across-a-splice
+    string hintMissingFrom ( const Function * target, const Function * hinted ) {
+        for ( auto & ann : hinted->annotations ) {
+            if ( !ann->annotation || ann->annotation->name!="hint" ) continue;
+            for ( auto & arg : ann->arguments ) {
+                bool on = arg.type==Type::tBool && arg.bValue;
+                if ( on && arg.name!="alwaysinline" && !hasHint(target, arg.name) ) return arg.name;
+            }
+        }
+        return "";
     }
 }

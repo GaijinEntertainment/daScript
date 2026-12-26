@@ -143,6 +143,7 @@ def test_lint018_reports_the_cast(t : T?) {
             using() $(var cop : CodeOfPolicies) {
                 cop.export_all = true
                 cop.lint_check = true
+                cop.no_optimizations = true
                 compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
                     if (!ok) {
                         t |> failure("fixture failed to compile: {issues}")
