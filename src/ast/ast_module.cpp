@@ -879,7 +879,7 @@ namespace das {
             fn->aliasCMRES, fn->neverAliasCMRES, fn->propertyFunction, fn->requestNoJit,
             fn->jitContextAndLineInfo, fn->nodiscard, fn->captureString, fn->unsafeWhenNotCloneArray,
             fn->neverInline, fn->tempStringResult, fn->needCallerStackFrame, fn->nttp,
-            fn->noCaptureString,
+            fn->noCaptureString, fn->tryInline,
         };
         hb.updateString((const char *)traits, sizeof(traits));
         hb.update(fn->builtIn && static_cast<const BuiltInFunction *>(fn)->noFolding);

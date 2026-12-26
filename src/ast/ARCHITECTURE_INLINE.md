@@ -209,7 +209,7 @@ reference result has no statement form, so the call stays a call: `keptCalls` ho
 `reportUnsplicedCalls` leaves it alone.
 
 The heuristic tier takes such a function from its own module only, like any other. A function
-of another module is spliced when its author marks it `[inline]`: a backend may give a library
+of another module is spliced when its author marks it `[inline]` or `[try_inline]`: a backend may give a library
 function's call a meaning of its own - a shader emitter lowers `float_bits_to_uint` to a
 bitcast - and would not know the body grafted in its place.
 

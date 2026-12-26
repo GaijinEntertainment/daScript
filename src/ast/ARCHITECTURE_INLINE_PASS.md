@@ -27,6 +27,7 @@ nodes, at most 512 bytes of locals. Two calls skip the budget: one to a private 
 referenced once, whose body moves, and one that passes a block literal, which the block tier
 plans.
 The first of them skips it only at the first visit to its caller in a round (`#function-at-a-time`).
+A `[try_inline]` function has no budget and may be in another module (`#try-inline`).
 Any other candidate over the budget never becomes a site, so the
 decline lines of `log_optimization`, which are written per site, say nothing about it.
 `InlineCollect::logOverBudget` writes the missing line where the collector passes such a call:
@@ -144,3 +145,21 @@ The removal of unused symbols (`Program::removeUnusedSymbols`) walks the same re
 ones to a removed function to null. The default value of a parameter does not make a function used,
 because inference has already copied the value into the calls. So the function goes and the
 expression stays, and writing the module to the module cache would read the freed function.
+
+## Asking for a splice {#try-inline}
+
+`[try_inline]` (`Function::tryInline`) asks for the splice that `[inline]` demands. The best-effort
+tier plans its calls, and a check that fails leaves the call and, under `log_optimization`, a
+decline line.
+
+The annotation replaces what the heuristic tier decides by itself: the function has no budget,
+may be in another module, and splices with `auto_inline_functions` off. As under `[inline]`, any
+argument the call accepts will do: the heuristic tier's stricter comparison with the parameter's
+type is skipped.
+
+The checks that make a best-effort splice safe stay: an `[unsafe_operation]`, a recursive
+function, an argument or a result with the temporary flavor, a caller that can collect the heap,
+a frame a `finally` holds, `hint(noinline)`, a module with `options never_inline`. Of the hints
+only those that remove checks, widen a read or speak about aliasing are compared
+(`ARCHITECTURE_EFFECTS.md#hints-across-a-splice`). Everything that turns the best-effort tier off
+turns `[try_inline]` off.

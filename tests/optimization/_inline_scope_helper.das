@@ -30,6 +30,42 @@ def picked_steps(a : auto(TT); on : bool) : TT => (on ? steps_of(a) : 0) + secre
 [inline]
 def picked_steps_of_int(a : int; on : bool) : int => (on ? steps_of(a) : 0) + secret_bias
 
+[try_inline]
+def try_biased_total(n : int) : int {
+    var total = secret_bias
+    for (i in range(n)) {
+        total += i * i
+    }
+    return total
+}
+
+struct TryPoint {
+    at : float3
+}
+
+variant TryShape {
+    at : float3
+    size : float
+}
+
+[try_inline]
+def try_point_field(p : TryPoint const&) : float3 => p.at + float3(float(secret_bias))
+
+[try_inline]
+def try_point_element(ps : array<float3>) : float3 => ps[0] + float3(float(secret_bias))
+
+[try_inline]
+def try_point_variant(s : TryShape const&) : float3 => s as at + float3(float(secret_bias))
+
+[try_inline]
+def try_point_swizzle(p : float4 const&) : float3 => p.xyz + float3(float(secret_bias))
+
+[never_inline]
+def biased_value(a : int) : int => a + secret_bias
+
+[try_inline]
+def try_dispatched(a : int) : int => _::biased_value(a) + 1
+
 struct ScopedCell {
     v : int
 }

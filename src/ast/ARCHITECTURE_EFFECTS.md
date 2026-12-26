@@ -111,6 +111,14 @@ only when the callee does what they speak about (`annotationOnOneSide`, `ast_inl
 (`isVec3InMemory`). It is compared as on, off or absent, because `options _jit_vec3_ldu` decides
 for a function that does not say.
 
+A `[try_inline]` call compares what removes checks, in both directions: `hint(unsafe_range_check)`
+and `[unsafe_deref]` must be on both sides or on neither (`annotationOnOneSide`, `ast_inline.cpp`). A body
+that indexes nothing and reads nothing through a pointer has no check to lose, so it splices
+whatever the two carry. `[unsafe_deref]` on the callee, an annotation the heuristic tier stops at,
+is therefore no obstacle here. `hint(strict_aliasing)` and `hint(no_strict_aliasing)` are compared
+whatever the body does: they say what a back end may assume about the memory a function reads. The
+flags that ask for speed are not compared: the author asked for the splice.
+
 ## A caller that can collect the heap {#collecting-caller}
 
 A compiled function that can reach a heap collection must hold nothing the collector walks:
@@ -260,6 +268,7 @@ a generated function that is neither a lambda nor a local function. The first li
 macro reads it, and none acts at the calls in it. They are `export`, `unused_argument`,
 `tag_function`, `nodiscard`, `deprecated`, `no_lint`, `arch`, `marker`, `inline` and
 `never_inline`. The last two say what happens to calls of the function, not to its body.
+`try_inline` is on the list for the same reason.
 `tag_function` only checks its own arguments, and the macro a tag binds lands on
 the function as an annotation of its own; `nodiscard` and `deprecated` are reported by inference
 and lint, which run before any rewrite (`ARCHITECTURE.md#lint-before-rewrites`); `no_lint`,
@@ -270,7 +279,8 @@ left out because they mark the hot functions for a back
 end and no macro reads the body they sit on: a gate that took them would keep the rewrites out
 of exactly the code they are for. The heuristic splice tier of the inliner (`macroAnnotation`),
 for the callee and for the caller, leaves out `hint` alone, which it compares across the call
-(`#hints-across-a-splice`); a `jit` function keeps its calls.
+(`#hints-across-a-splice`); a `jit` function keeps its calls. For a `[try_inline]` callee it leaves
+out `unsafe_deref` too, compared in the same place.
 A macro may read any other annotated body after the optimizer ran: a shader backend lowers an entry point,
 `[flatten]` matches the `let`s of the twin it generated. Forwarding a local and unrolling a loop
 (`ARCHITECTURE_INLINE_PASS.md#loop-unroll`) keep the values and change the statements, which is what

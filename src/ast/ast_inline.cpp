@@ -714,11 +714,9 @@ namespace das {
             bool        slotsHeld = false;
         };
 
-        // annotations other than inert markers and [hint] may carry
-        // call-site semantics (verifyCall, transform, per-call codegen)
-        // that splicing the call away would bypass
-        bool isAnnotated ( Function * fn, string & why ) {
-            auto annotation = macroAnnotation(fn);
+        // src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape
+        bool isAnnotated ( Function * fn, bool ignoreUnsafeDeref, string & why ) {
+            auto annotation = macroAnnotation(fn, ignoreUnsafeDeref);
             if ( annotation ) why = "annotated function [" + annotation->name + "]";
             return annotation!=nullptr;
         }
@@ -799,6 +797,7 @@ namespace das {
         }
 
         bool fitsAutoInlineBudget ( Function * fn, const AutoInlineCfg & cfg ) {
+            if ( fn->tryInline ) return true;
             if ( cfg.budgetExempt && cfg.budgetExempt->find(fn)!=cfg.budgetExempt->end() ) return true;
             if ( !cfg.budgetCache ) return false;
             auto it = cfg.budgetCache->find(fn);
@@ -824,8 +823,9 @@ namespace das {
             if ( !fn->body || fn->isTemplate ) return false;
             if ( fn->neverInline ) return false;
             if ( fn->generated ) return false;
+            if ( fn->tryInline ) return cfg.blockLiterals;
             if ( !cfg.functions ) return false;
-            if ( fn->module != cfg.thisModule ) return false;   // cross-module is [inline]'s contract, not a heuristic's call
+            if ( fn->module != cfg.thisModule ) return false;
             return true;
         }
 
@@ -834,7 +834,7 @@ namespace das {
         }
 
         bool fitsBlockLiteralBudget ( Function * fn, const AutoInlineCfg & cfg ) {
-            if ( !cfg.blockBudgetCache ) return true;
+            if ( !cfg.blockBudgetCache || fn->tryInline ) return true;
             if ( cfg.budgetExempt && cfg.budgetExempt->find(fn)!=cfg.budgetExempt->end() ) return true;
             auto it = cfg.blockBudgetCache->find(fn);
             if ( it != cfg.blockBudgetCache->end() ) return it->second;
@@ -996,6 +996,14 @@ namespace das {
             }
             const string rangeHint = "unsafe_range_check";
             bool callerRange = hasHint(caller, rangeHint), calleeRange = hasHint(callee, rangeHint);
+            if ( callee->tryInline ) {
+                for ( const char * hint : { "strict_aliasing", "no_strict_aliasing" } ) {
+                    if ( hasHint(caller, hint)!=hasHint(callee, hint) ) return only(string("hint(") + hint + ")", hasHint(caller, hint));
+                }
+                bool sameRange = callerRange==calleeRange;
+                if ( (sameRange && caller->unsafeDeref==callee->unsafeDeref) || !bodyHas(callee, isCheckedAccess) ) return "";
+                return sameRange ? only("[unsafe_deref]", caller->unsafeDeref) : only("hint(" + rangeHint + ")", callerRange);
+            }
             auto hint = hintMissingFrom(caller, callee);
             if ( !hint.empty() ) return only("hint(" + hint + ")", false);
             if ( !blockLiteral ) hint = hintMissingFrom(callee, caller);
@@ -1051,7 +1059,7 @@ namespace das {
             void plan ( Expression * expr, SiteKind kind ) {
                 if ( auto callee = callLikeFunc(expr) ) {
                     if ( moduleNeverInlines(callee) ) {         // stays a plain call
-                        if ( logs && kind==SiteKind::MustCall ) {
+                        if ( logs && (kind==SiteKind::MustCall || callee->tryInline) ) {
                             *logs << "INLINE  declined " << callee->name << " - `options never_inline` module " << callee->module->name << "\n";
                         }
                         return;
@@ -1081,6 +1089,14 @@ namespace das {
                 *logs << "AUTO-INLINE OVER BUDGET " << fn->name << " at " << fn->at.describe()
                       << ": " << verdict->second << "\n";
             }
+            void logNotPlanned ( ExprCallFunc * expr ) {
+                auto fn = expr->func;
+                if ( logs && cfg.collectingCaller && fn && fn->tryInline ) {
+                    *logs << "AUTO-INLINE DECLINED at " << expr->at.describe() << ": " << fn->name
+                          << ": the caller can collect the heap\n";
+                }
+                logOverBudget(fn);
+            }
             virtual void preVisit ( ExprCall * expr ) override {
                 Visitor::preVisit(expr);
                 if ( expr->func && expr->func->mustInline ) {
@@ -1088,7 +1104,7 @@ namespace das {
                 } else if ( autoEligibleCall(expr, cfg) ) {
                     plan(expr, SiteKind::AutoCall);
                 } else {
-                    logOverBudget(expr->func);
+                    logNotPlanned(expr);
                 }
             }
             // operator-overload sites. dispatch is exact-typed, so these never fire
@@ -1099,7 +1115,7 @@ namespace das {
                 } else if ( autoEligibleOp(expr, cfg) ) {
                     plan(expr, SiteKind::AutoCall);
                 } else {
-                    logOverBudget(expr->func);
+                    logNotPlanned(expr);
                 }
             }
             virtual void preVisit ( ExprOp1 * expr ) override { Visitor::preVisit(expr); planOp(expr); }
@@ -2313,7 +2329,7 @@ namespace das {
                 } else if ( bindsLocalRef(fn->body) ) {     // a chained splice can re-bind it to a non-addressable initializer (31019)
                     ok = false;
                     why = "body binds a local reference";
-                } else if ( isAnnotated(fn, why) ) {
+                } else if ( isAnnotated(fn, fn->tryInline, why) ) {
                     ok = false;
                 } else {
                     string genericAlias;    // type<TT> naming the generic's own alias
@@ -2478,14 +2494,14 @@ namespace das {
         // src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape
         AutoInlineCfg InlinePatch::callerAutoCfg ( Function * caller ) {
             AutoInlineCfg callerCfg = moduleAutoCfg;
+            // src/ast/ARCHITECTURE_EFFECTS.md#collecting-caller
+            callerCfg.collectingCaller = caller->needCallerStackFrame;
             if ( !callerCfg.functions && !callerCfg.unrollBudget ) return callerCfg;
             string why;
             bool foreignInstance = caller->fromGeneric && originOf(caller)->module
                 && originOf(caller)->module != program->thisModule.get();
             if ( hasMacroOwnedShape(caller) || foreignInstance ) callerCfg.unrollBudget = 0;
-            // src/ast/ARCHITECTURE_EFFECTS.md#collecting-caller
-            callerCfg.collectingCaller = caller->needCallerStackFrame;
-            if ( isAnnotated(caller, why) ) callerCfg.functions = false;
+            if ( isAnnotated(caller, false, why) ) callerCfg.functions = false;
             return callerCfg;
         }
 
@@ -2558,6 +2574,7 @@ namespace das {
                     callerCfg.functions = false;
                     collect.sites.clear();
                     collect.loops.clear();
+                    collect.heldBytes = 0;
                     caller->body->visit(collect);
                 }
             }
@@ -2841,7 +2858,8 @@ namespace das {
                 // past top-level ref/const, the argument's type must EQUAL the parameter's -
                 // a substitution would hand the body a deeper flavor (element const, temp-ness)
                 // than it was typed against, and the optimizer trusts types
-                if ( site.kind!=SiteKind::MustCall && arg->type && param->type ) {
+                bool askedByAuthor = site.kind==SiteKind::MustCall || (subj.fn && subj.fn->tryInline);
+                if ( !askedByAuthor && arg->type && param->type ) {
                     if ( !stripConstRef(arg->type)->isSameType(*stripConstRef(param->type), RefMatters::yes,
                             ConstMatters::yes, TemporaryMatters::yes, AllowSubstitute::no, false) ) {
                         decline(site, subjName + ": argument '" + param->name + "' flavor '"
@@ -3691,7 +3709,7 @@ namespace das {
             for ( auto & arg : fn->arguments ) {
                 if ( arg->type && arg->type->baseType==Type::tBlock ) { hasBlockParam = true; break; }
             }
-            if ( !hasBlockParam && !fn->mustInline ) {
+            if ( !hasBlockParam && !fn->mustInline && !fn->tryInline ) {
                 if ( !cfg.functions ) return false;
                 bool exempt = cfg.budgetExempt
                     && cfg.budgetExempt->find(fn)!=cfg.budgetExempt->end();

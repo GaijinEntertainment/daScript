@@ -127,9 +127,12 @@ class SpirvShader : AstFunctionAnnotation {
         // GPU compilers do their own inlining — the CPU auto-inliner (patchInline, which shares
         // this patch slot and runs once annotation patches go quiet) must not reshape the shader
         // tree the emitter reads at fixup. Callee-side neverInline pins every reachable function;
-        // flag writes need no re-infer, so astChanged stays untouched. SAME-MODULE only: that is
-        // the inliner's whole candidate universe, and the flag folds into the semantic hash — a
-        // cross-module mark desyncs that module's separately-compiled AOT registration (50101).
+        // flag writes need no re-infer, so astChanged stays untouched.
+        // SAME-MODULE only: the inliner takes a plain call from no other
+        // module (an [inline] or [try_inline] function it takes from any,
+        // as its author asked), and the flag folds into the semantic
+        // hash: a cross-module mark desyncs that module's
+        // separately-compiled AOT registration (50101).
         collect_dependencies(func) $(vfun, _vvar) {
             for (dfn in vfun) {
                 if (dfn._module == compiling_module()) {

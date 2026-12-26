@@ -982,7 +982,7 @@ namespace das
                 bool    hasUnsafe : 1;               // has unsafe { }
                 bool    isConstClassMethod : 1;      // method is const
                 bool    isCustomProperty : 1;        // this is a user function which looks like a property ("`name")
-                bool    neverInline : 1;             // [never_inline] - excluded from best-effort (auto) inlining; conflicts with [inline]
+                bool    neverInline : 1;             // [never_inline] - excluded from best-effort (auto) inlining; conflicts with [inline] and [try_inline]
             };
             uint32_t moreFlags = 0;
         };
@@ -999,6 +999,7 @@ namespace das
                 bool    needRtti : 1;
                 bool    nestsCompile : 1;     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#deadlock-prevention
                 bool    noCaptureString : 1;
+                bool    tryInline : 1;
             };
             uint32_t moreFlags2 = 0;
         };
