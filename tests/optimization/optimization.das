@@ -647,6 +647,55 @@ def test_dead_locals_share_the_frame(t : T?) {
         compiled_frame_of(t, "frame_24", sequential_locals_source(24, true), "main"))
 }
 
+def private passed_locals_source(locals : int; body : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n[never_inline]\n")
+        w |> write("def use(var buf : int[200]; n : int) : int \{\n    {body}\n\}\n")
+        w |> write("[export]\ndef main(n : int) : int \{\n    var s = 0\n")
+        for (i in range(locals)) {
+            w |> write("    var buf{i} : int[200]\n    s += use(buf{i}, n + {i})\n")
+        }
+        w |> write("    return s\n\}\n")
+    }
+}
+
+[test(description = "lifetime stack: a local passed by reference dies after its last use, unless the function takes its address")]
+def test_passed_locals_share_the_frame(t : T?) {
+    let reads = "buf[n % 200] = n\n    return buf[0]"
+    t |> equal(compiled_frame_of(t, "passed_4", passed_locals_source(4, reads), "main"),
+        compiled_frame_of(t, "passed_24", passed_locals_source(24, reads), "main"))
+    let addresses = "let p = unsafe(addr(buf[0]))\n    return unsafe(p[n % 200])"
+    t |> success(compiled_frame_of(t, "addressed_24", passed_locals_source(24, addresses), "main")
+        > compiled_frame_of(t, "addressed_4", passed_locals_source(4, addresses), "main"))
+}
+
+def private index_arrays_source(arrays : int; use : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n[never_inline]\ndef pick(a : int[200]) : int => a[1]\n")
+        w |> write("[never_inline]\ndef store(var buf : int[4]; at : int[200]) : int \{\n")
+        w |> write("    let p = unsafe(addr(buf[at[0]]))\n    return *p\n\}\n")
+        w |> write("[never_inline]\ndef run(blk : block<() : void>) \{\n    invoke(blk)\n\}\n")
+        w |> write("[export]\ndef main(n : int) : int \{\n    var s = 0\n    var buf : int[4]\n")
+        w |> write("    var p : int?\n")
+        for (i in range(arrays)) {
+            let take = replace(use, "AT", "at{i}")
+            w |> write("    var at{i} : int[200]\n    at{i}[0] = n & 3\n    {take}\n")
+        }
+        w |> write("    return s + *p\n\}\n")
+    }
+}
+
+[test(description = "lifetime stack: a local that only tells which element's address is taken dies after its last use: in the called function, in the function itself, through a call that returns a number, and in a block")]
+def test_index_arrays_share_the_frame(t : T?) {
+    let own = "p = unsafe(addr(buf[AT[0]]))"
+    for (name, use in ["callee", "own", "call", "block"],
+            ["s += store(buf, AT)", own, "p = unsafe(addr(buf[pick(AT)]))",
+             "run() <| $() \{\n        {own}\n    \}"]) {
+        t |> equal(compiled_frame_of(t, "index_4", index_arrays_source(4, use), "main"),
+            compiled_frame_of(t, "index_24", index_arrays_source(24, use), "main"), name)
+    }
+}
+
 [test(description = "block-exit stack: the same 24 locals each keep a slot to the end of the block")]
 def test_block_exit_locals_grow_the_frame(t : T?) {
     t |> success(compiled_frame_of(t, "exit_frame_24", sequential_locals_source(24, false), "main")

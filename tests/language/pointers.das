@@ -2191,3 +2191,125 @@ def test_hash_of_pointers(t : T?) {
         delete box
     }
 }
+
+struct PointedAt {
+    value : int
+}
+
+struct PointsAt {
+    target : PointedAt?
+}
+
+[never_inline]
+def keep_address(var h : PointsAt; var n : PointedAt) {
+    h.target = unsafe(addr(n))
+}
+
+[never_inline]
+def keep_address_of_alias(var h : PointsAt; var n : PointedAt) {
+    var alias & = unsafe(n)
+    h.target = unsafe(addr(alias))
+}
+
+[never_inline]
+def keep_address_below(var h : PointsAt; var n : PointedAt; depth : int) {
+    if (depth > 0) {
+        keep_address_below(h, n, depth - 1)
+    } else {
+        keep_address(h, n)
+    }
+}
+
+[never_inline]
+def make_pointed_at(value : int) => PointedAt(value = value)
+
+[never_inline]
+def read_address_kept(value : int) : int2 {
+    var h : PointsAt
+    var kept = make_pointed_at(value)
+    keep_address(h, kept)
+    var later = make_pointed_at(value * 100)
+    later.value ++
+    return int2(h.target.value, later.value)
+}
+
+[never_inline]
+def read_address_kept_of_alias(value : int) : int2 {
+    var h : PointsAt
+    var kept = make_pointed_at(value)
+    keep_address_of_alias(h, kept)
+    var later = make_pointed_at(value * 100)
+    later.value ++
+    return int2(h.target.value, later.value)
+}
+
+[never_inline]
+def read_address_kept_below(value : int) : int2 {
+    var h : PointsAt
+    var kept = make_pointed_at(value)
+    keep_address_below(h, kept, 2)
+    var later = make_pointed_at(value * 100)
+    later.value ++
+    return int2(h.target.value, later.value)
+}
+
+[never_inline]
+def keep_address_of_element(var h : PointsAt; var rows : PointedAt[2][2]) {
+    for (row in rows) {
+        for (n in row) {
+            keep_address(h, n)
+        }
+    }
+}
+
+[never_inline]
+def make_rows(value : int) : PointedAt[2][2] {
+    var rows : PointedAt[2][2]
+    for (row in rows) {
+        for (n in row) {
+            n.value = value
+        }
+    }
+    return rows
+}
+
+[never_inline]
+def read_address_kept_of_element(value : int) : int2 {
+    var h : PointsAt
+    var kept <- make_rows(value)
+    keep_address_of_element(h, kept)
+    let later <- make_rows(value * 100 + 1)
+    return int2(h.target.value, later[1][1].value)
+}
+
+[never_inline]
+def read_address_of_own_element(value : int) : int2 {
+    var target : PointedAt?
+    var kept <- make_rows(value)
+    for (row in kept) {
+        for (n in row) {
+            target = unsafe(addr(n))
+        }
+    }
+    let later <- make_rows(value * 100 + 1)
+    return int2(target.value, later[1][1].value)
+}
+
+[never_inline]
+def read_through_a_kept_block(value : int) : int2 {
+    let kept = make_pointed_at(value)
+    let read <- $() : int => kept.value
+    var later = make_pointed_at(value * 100)
+    later.value ++
+    return int2(invoke(read), later.value)
+}
+
+[test(description = "a local whose address outlives the statement that took it is not overwritten by a later local: a function took it directly, through a reference, further down or through a loop variable, the function's own loop took it, or a block kept in a local reads it")]
+def test_address_kept_by_a_callee(t : T?) {
+    t |> equal(read_address_kept(7), int2(7, 701), "directly")
+    t |> equal(read_address_kept_of_alias(7), int2(7, 701), "through a reference")
+    t |> equal(read_address_kept_below(7), int2(7, 701), "further down")
+    t |> equal(read_address_kept_of_element(7), int2(7, 701), "through a loop variable")
+    t |> equal(read_address_of_own_element(7), int2(7, 701), "in a loop of its own")
+    t |> equal(read_through_a_kept_block(7), int2(7, 701), "in a block")
+}

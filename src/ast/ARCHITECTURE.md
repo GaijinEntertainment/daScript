@@ -6,7 +6,7 @@ host-built programs, `ARCHITECTURE_GC.md` gc roots, `ARCHITECTURE_SHARED.md` sha
 `ARCHITECTURE_MODULE_SCAN.md` the module scan and the descriptor manifest, `ARCHITECTURE_INLINE.md`
 the inliner's conditional call lowering, `ARCHITECTURE_LIBRARIES.md` which library a source links into,
 `ARCHITECTURE_LOOP_SOURCE.md` a value made in a loop header or a call argument, `ARCHITECTURE_ALIASING.md` in-place
-builds and what the alias pass counts as a read of the target, `ARCHITECTURE_COMPILE_MODULES.md`
+builds, reads of their target and locals a call may point at, `ARCHITECTURE_COMPILE_MODULES.md`
 compiling the required modules, `ARCHITECTURE_TEMP_STRINGS.md` which call is a temporary string site,
 `ARCHITECTURE_LITERAL_MOVE.md` a literal or comprehension element that moves its source,
 `ARCHITECTURE_STATIC_MEMBERS.md` a static member reached through its type name,
