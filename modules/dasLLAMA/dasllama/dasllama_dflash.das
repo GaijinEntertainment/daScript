@@ -1188,7 +1188,7 @@ def private dflash_dev_w(var dr : DflashDrafter; m : GGUFMeta; bytes : array<uin
 //! why codebook `w` (`tag`) has no device walk form ("" = it has one): the walk reads its own formats, on their block lattice,
 //! and folds no per-tensor scale
 def private dflash_book_walk_why(dr : DflashDrafter; w : DflashW; tag : string) : string {
-    return "the {tag} codebook's format {w.fmt} has no walk code" if (dflash_walk_fmt_code(w.fmt) < 0)
+    return "the {tag} codebook's format {w.fmt} has no walk code" if (kq_walk_code(w.fmt) < 0)
     return "the {tag} codebook carries a per-tensor scale ({w.scale}), which the device walk does not fold" if (w.scale != 0.0)
     let e = w.fmt == KqFmt.q8 ? Q8_BLOCK_ELEMS : kq_elems(w.fmt)
     return "the {tag} codebook's rows of rank {dr.rank} at {w.off} sit off its {e}-element blocks" if (dr.rank % e != 0l || (w.fmt != KqFmt.q8 && w.off % e != 0l))
@@ -1201,21 +1201,11 @@ def private dflash_book_walk_why(dr : DflashDrafter; w : DflashW; tag : string) 
 def dflash_device_walk_why(dr : DflashDrafter; sel_k : int64; kernels : bool) : string {
     return "" if (!dr.v2)
     return "its {dr.topk} candidates a row pass the device lists' {sel_k}" if (dr.topk < 1l || dr.topk > sel_k)
-    return "rank {dr.rank} with {dr.topk} candidates passes the walk's staged row (1024 and 4096 products)" if (dr.rank > 1024l || dr.topk * dr.rank > 4096l)
+    return "rank {dr.rank} with {dr.topk} candidates passes the walk's staged row ({KQ_WALK_RANK} and {KQ_WALK_PRODS} products)" if (!kq_walk_fits(dr.rank, dr.topk))
     return "its kernels did not build on this device" if (!kernels)
     let prev = dflash_book_walk_why(dr, dr.sel_prev, "previous-token")
     return prev if (!empty(prev))
     return dflash_book_walk_why(dr, dr.sel_next, "next-token")
-}
-
-//! the selector walk kernel's code for a codebook of format `f` (the formats `GkDflashWalk` dequantizes), -1 = none
-def dflash_walk_fmt_code(f : KqFmt) : int {
-    return 0 if (f == KqFmt.q8)
-    return 4 if (f == KqFmt.k4)
-    return 5 if (f == KqFmt.k5)
-    return 6 if (f == KqFmt.k6)
-    return 9 if (f == KqFmt.nv4)
-    return -1
 }
 
 def private planes_scaled(ws : array<DflashW>) : bool {

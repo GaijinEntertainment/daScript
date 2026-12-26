@@ -262,8 +262,8 @@ def private df_walk_books(dr : DflashDrafter; var g : DflashVk; vocab : int64; v
     g.wids = soft_device_buf(oom, g.wids_bytes)
     g.qo = soft_device_buf(oom, dr.nblock * dr.topk * 4l)
     g.rng = soft_call_buf(oom, 16l)   //! the host writes the stream's state into it before each sampled walk
-    g.walk = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(dflash_walk_fmt_code(dr.sel_prev.fmt)),
-        nfmt = uint(dflash_walk_fmt_code(dr.sel_next.fmt)), pq0 = 0u, nq0 = 0u, tbase = 0u, rbase = 0u)
+    g.walk = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(kq_walk_code(dr.sel_prev.fmt)),
+        nfmt = uint(kq_walk_code(dr.sel_next.fmt)), pq0 = 0u, nq0 = 0u, tbase = 0u, rbase = 0u)
     return !oom
 }
 

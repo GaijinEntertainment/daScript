@@ -24,8 +24,6 @@ require dasllama/dasllama_layout   // metal_kq_scale_form - a K-quant plane's de
 require dasllama/dasllama_env   // g_env_metal.rows_mm8 - the eight-row stamps' A/B rail
 
 var private g_df_cut = 0.0   //! the next held greedy round's cut (`df_depth_cut`)
-let private DFLASH_SEL_RANK = 1024    //! the codebook rank the walk stages at most
-let private DFLASH_SEL_PRODS = 4096   //! the (candidate, i) products the walk stages a position, top-k x rank at most
 
 var private g_df_announced = false
 var private g_df_select = g_env_metal.dflash_select   //! the device selector serves where the drafter's shapes let it
@@ -580,7 +578,7 @@ def private sel_codebook(dr : DflashDrafter; var g : DflashGpu; w : DflashW) : t
         return (q = g.bbook_q, qoff = uint64(w.off & ~3l), q0 = uint(w.off & 3l), s = null, ok = g.bbook_q != null && dr.rank % Q8_BLOCK_ELEMS == 0l)
     }
     let e = kq_elems(w.fmt)
-    if (dflash_walk_fmt_code(w.fmt) < 0 || dr.rank % e != 0l || w.off % e != 0l || g.bbook_q == null) {
+    if (kq_walk_code(w.fmt) < 0 || dr.rank % e != 0l || w.off % e != 0l || g.bbook_q == null) {
         return (q = null, qoff = 0ul, q0 = 0u, s = null, ok = false)
     }
     let sb0 = w.off / e
@@ -597,7 +595,7 @@ def private df_ready_select(dr : DflashDrafter; var g : DflashGpu) : bool {
         return g.bcid != null
     }
     return false if (g_df_pso_topk_slices == null || g_df_pso_topk_merge == null || g_df_pso_walk == null
-        || dr.topk > int64(GK_DFLASH_SEL_K) || dr.rank > int64(DFLASH_SEL_RANK) || dr.topk * dr.rank > int64(DFLASH_SEL_PRODS))
+        || dr.topk > int64(GK_DFLASH_SEL_K) || !kq_walk_fits(dr.rank, dr.topk))
     let nd = max(dr.nblock, DF_JOINT_ROWS)   //! a joint pass's draft rows over every stream
     g.sel_nsl = gk_dflash_topk_slices(g.cls)
     g.bcid = metal_new_buffer(g_dev, uint64(nd * dr.topk * 4l))
@@ -621,8 +619,8 @@ def private df_ready_select(dr : DflashDrafter; var g : DflashGpu) : bool {
     g.sel_nq = nx.q
     g.sel_nqoff = nx.qoff
     g.sel_ns = nx.s
-    g.sel_args = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(dflash_walk_fmt_code(dr.sel_prev.fmt)),
-        nfmt = uint(dflash_walk_fmt_code(dr.sel_next.fmt)), pq0 = uint(p.qoff) + p.q0, nq0 = uint(nx.qoff) + nx.q0)   //! the codebooks' rows as byte offsets into their whole bindings
+    g.sel_args = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(kq_walk_code(dr.sel_prev.fmt)),
+        nfmt = uint(kq_walk_code(dr.sel_next.fmt)), pq0 = uint(p.qoff) + p.q0, nq0 = uint(nx.qoff) + nx.q0)   //! the codebooks' rows as byte offsets into their whole bindings
     return p.ok && nx.ok && g.bcid != null && g.bcval != null && g.bpid != null && g.bpval != null && g.bids != null
 }
 

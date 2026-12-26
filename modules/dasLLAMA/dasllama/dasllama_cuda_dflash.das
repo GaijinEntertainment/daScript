@@ -225,8 +225,8 @@ def private df_walk_books(dr : DflashDrafter; var g : DflashCud; vocab : int64; 
     g.wids = cud_dev_zero(oom, (2l * dr.nblock + 1l) * 4l)
     g.qo = cud_dev_zero(oom, dr.nblock * dr.topk * 4l)
     g.rng = cud_dev_zero(oom, 16l)
-    g.walk = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(dflash_walk_fmt_code(dr.sel_prev.fmt)),
-        nfmt = uint(dflash_walk_fmt_code(dr.sel_next.fmt)), pq0 = 0u, nq0 = 0u, tbase = 0u, rbase = 0u)
+    g.walk = GkDflashWalkArgs(rank = uint(dr.rank), k = uint(dr.topk), pfmt = uint(kq_walk_code(dr.sel_prev.fmt)),
+        nfmt = uint(kq_walk_code(dr.sel_next.fmt)), pq0 = 0u, nq0 = 0u, tbase = 0u, rbase = 0u)
     return !oom
 }
 
