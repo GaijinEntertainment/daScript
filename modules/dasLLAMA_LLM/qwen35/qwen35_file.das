@@ -291,7 +291,6 @@ def is_dflash(path : string) : bool => !empty(path) && gguf_file_arch(path) == "
 //! The file with its drafting head, its own or one beside it, for a driver that drafts; `why` = what `refuse` says of it, "" = nothing.
 //! A head the driver cannot run keeps the file from being served only where it is asked for
 def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse : block<(f : Qwen35File) : string>) : Qwen35File {
-    if (how.drafts != 0l && is_dflash(how.drafter)) return Qwen35File(why = "{base_name(how.drafter)} drafts a block at a time, which this home does not run")
     var f <- open_qwen35(path, words, true, head_beside(path, how), split)
     f.why = empty(f.why) ? invoke(refuse, f) : f.why
     if (empty(f.why) || how.must_draft || (how.drafts != 0l && !empty(how.drafter))) return <- f
