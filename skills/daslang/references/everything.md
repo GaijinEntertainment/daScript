@@ -5258,6 +5258,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `getVectorOffset` - Returns the zero-based element index for a named swizzle component (`x`/`y`/`z`/`w` or `r`/`g`/`b`/`a`) within a vector `Type`, or `-1` if out of bounds.
 - `get_for_source_index` - Returns the zero-based index of a given iterator variable or source expression within a `for` loop's source list, or `-1` if not found.
 - `get_workhorse_types` - Returns a fixed array of all commonly used `Type` values — booleans, strings, pointers, numeric scalars, enumerations, bitfields, vectors, and ranges.
+- `has_hint_flag` - Returns true when a [hint] annotation among a function's annotations turns the flag on.
 - `isCMRES` - Returns true if the given function uses copy-on-return elimination (CMRES), meaning its return value is constructed directly in the caller's memory rather than being copied.
 - `isCMRESType` - Returns `true` if a `TypeDeclPtr` represents a reference type without an explicit `ref` flag, meaning it will use copy-or-move-on-stack semantics.
 - `isExprCallFunc` - Returns `true` if the expression's RTTI tag is `ExprCallFunc`, `ExprOp`, `ExprNew`, or `ExprCall` — i.e., any function-call-like expression.
@@ -5267,6 +5268,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `is_bare_variant_case` - Returns true when `name` is a case of the variant `typ` that was declared without a value (with no type).
 - `is_class_method` - Returns `true` if a `TypeDeclPtr` field represents a class method — a non-dim `tFunction` whose first argument is the class structure (or a parent of it).
 - `is_handled_ptr` - Returns `true` if `t` is a pointer to the handled (C++-bound) type `type_name` of the module `module_name`.
+- `is_hint_on` - Returns true when an argument of a [hint] annotation is a flag that is on: hint(hot) is, hint(hot = false) and a hint that names a parameter are not.
 - `is_same_or_inherited` - Returns `true` if `child` is the same `Structure` as `parent` or is transitively inherited from `parent` by walking the parent chain.
 - `need_rtti` - Returns true when a standalone AOT context or JIT exe built from the program must carry its function and global RTTI tables.
 - `no_bracket` - Returns `true` when `expr` is printed without brackets according to `levels`.

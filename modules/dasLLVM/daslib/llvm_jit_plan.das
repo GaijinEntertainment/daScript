@@ -208,21 +208,6 @@ var public g_jit_max_stack_size = 0u
 let public JIT_STRICT_ALIASING_ATTR = "das-strict-aliasing"
 let public JIT_NO_STRICT_ALIASING_ATTR = "das-no-strict-aliasing"
 
-//! `[hint(<flag>)]` is on; `[hint(<flag> = false)]` is off
-def public is_hint_on(arg : AnnotationArgument) : bool => arg.basicType == Type.tBool && arg.bValue
-
-//! true when `annotations` turns `[hint(<flag>)]` on
-def public has_hint_flag(annotations : AnnotationList; flag : string) : bool {
-    for (ann in annotations) {
-        if (ann.annotation.name == "hint") {
-            for (arg in ann.arguments) {
-                if (arg.name == flag && is_hint_on(arg)) return true
-            }
-        }
-    }
-    return false
-}
-
 //! a pointer to `void` or a byte: a view no class tags
 def private has_untyped_pointee(t : TypeDeclPtr) : bool {
     let pointee = t.firstType
