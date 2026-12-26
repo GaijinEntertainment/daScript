@@ -118,3 +118,29 @@ function has returned, and the rest of the body would run under a test of that f
 `joinBareBlocks` puts the statements of such a block into the block that holds it, and the guard
 is then one like any other. A block keeps its braces (`needsBraces`) when it declares a local,
 whose name would reach the outer block, or has a `finally`.
+
+## An instance nothing refers to {#unreferenced-instances}
+
+An instance of a generic belongs to the module that called the generic. When the pass splices
+every call of one, its body is dead, but a module that others require keeps all its functions, and
+each program that requires it pays for the body: it loads the body, walks it for used symbols and
+writes it to the module cache again. `Program::removeUnreferencedInstances` runs after the last
+round of a module in which something was spliced, and drops these instances.
+
+A candidate is an instance that only a call can reach (`canOnlyBeCalled`): it is private and not
+exported, it is no `[init]`, `[shutdown]` or macro function, and its address is not taken. The
+references are the calls, the operator sites, the `@@` and the constructors of structure literals,
+in function bodies and in the initializers of globals, structure fields and parameters
+(`FunctionReferenceVisitor`, `ast_export.cpp`). The body of a candidate counts only when something
+refers to the candidate, so a chain of unreferenced instances goes at once.
+`options remove_unused_symbols = false` keeps them all.
+
+An unreferenced instance with an open contract stays, and so does what it calls. An open contract
+(`hasOpenContract`, `ast_inline.cpp`) is a `static_assert` or `concept_assert` whose condition is
+not a constant `true`, or a call to a `[run]` function. `Program::verifyAndFoldContracts` reports
+the broken ones after the optimizer, so an instance dropped before it would take its error along.
+
+The removal of unused symbols (`Program::removeUnusedSymbols`) walks the same references to set the
+ones to a removed function to null. The default value of a parameter does not make a function used,
+because inference has already copied the value into the calls. So the function goes and the
+expression stays, and writing the module to the module cache would read the freed function.

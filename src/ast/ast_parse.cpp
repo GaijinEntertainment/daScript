@@ -1757,8 +1757,14 @@ namespace das {
         }
         if ( !program->failed() ) {
             uint64_t gcLastCount = gc_root::gc_get_active_root()->gc_count;
+            bool spliced = false;
             while ( !program->failed() && program->patchInline() ) {
+                spliced = true;
                 gcLastCount = gcCollectModuleRoot(program.get(), gcLastCount);
+                program->buildAccessFlags(logs);
+            }
+            if ( spliced && !program->failed() ) {
+                program->removeUnreferencedInstances();
                 program->buildAccessFlags(logs);
             }
         }

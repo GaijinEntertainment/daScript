@@ -3856,11 +3856,8 @@ namespace das {
             auto exemptCandidate = [&](Function * f) -> bool {
                 // instances are STAMPED private by instantiation - exempting them would
                 // splice library generics of any size
-                return f && f->privateFunction && !f->fromGeneric && f->module==thisModule.get()
-                    && f->body && !f->builtIn && !f->isTemplate
-                    && !f->addr && !f->addressTaken && !f->mustInline && !f->neverInline
-                    && !f->exports && !f->init && !f->shutdown && !f->lateInit
-                    && !f->macroFunction;
+                return f && canOnlyBeCalled(f) && !f->fromGeneric && f->module==thisModule.get()
+                    && !f->mustInline && !f->neverInline;
             };
             auto scanRefs = [&](Expression * root, bool inBody) {
                 lookupExpressions(root, [&](const Expression * e) {
@@ -3955,4 +3952,14 @@ namespace das {
         return patch.changed;
     }
 
+    bool hasOpenContract ( const Function * fn ) {
+        bool found = false;
+        lookupExpressions(fn->body, [&](const Expression * e) {
+            found = found || (isStaticAssert(e) && !isPassedStaticAssert(e));
+            if ( !e->rtti_isCall() ) return;
+            auto callee = static_cast<const ExprCall *>(e)->func;
+            found = found || (callee && callee->hasToRunAtCompileTime);
+        });
+        return found;
+    }
 }

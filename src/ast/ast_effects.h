@@ -8,6 +8,8 @@ namespace das {
     bool isCheckedDivision ( const Expression * expr );
     bool isVec3InMemory ( const Expression * expr );
     bool constEquals ( Expression * e, double v );
+    bool canOnlyBeCalled ( const Function * fn );
+    bool hasOpenContract ( const Function * fn );
     bool nodeMayNotEnd ( Expression * expr );
     bool callCompletes ( Function * fn );
     void armFoldingLoopBudget ();

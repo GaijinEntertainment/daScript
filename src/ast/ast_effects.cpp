@@ -43,6 +43,13 @@ namespace das {
         return false;
     }
 
+    // src/ast/ARCHITECTURE_INLINE_PASS.md#unreferenced-instances
+    bool canOnlyBeCalled ( const Function * fn ) {
+        return fn->privateFunction && fn->body && !fn->builtIn && !fn->isTemplate
+            && !fn->addr && !fn->addressTaken && !fn->exports
+            && !fn->init && !fn->shutdown && !fn->lateInit && !fn->macroFunction;
+    }
+
     bool callRaises ( Function * fn ) {
         return fn && (fn->mayRaise() || (!fn->builtIn && !fn->knownSideEffects));
     }

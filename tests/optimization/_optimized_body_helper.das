@@ -78,6 +78,20 @@ def public instance_body_of(t : T?; nm : string) : string {
     return join(clean, "\n")
 }
 
+def public count_named(mod : Module?; nm : string) : int {
+    //! how many functions of `mod` have `nm` in their name
+    var count = 0
+    mod |> for_each_function("") $(func) {
+        if (find("{func.name}", nm) >= 0) {
+            count ++
+        }
+    }
+    return count
+}
+
+def public count_in_module(mod, nm : string) : int =>
+    count_named(find_module(this_program(), mod), nm)
+
 def public compiled_frame_of(t : T?; name, src, fn : string) : int {
     var frame = -1
     using() $(var cop : CodeOfPolicies) {

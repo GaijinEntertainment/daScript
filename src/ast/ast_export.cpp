@@ -4,6 +4,7 @@
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/hash.h"
 #include "daScript/simulate/aot_builtin_ast.h"
+#include "ast_effects.h"
 
 #if 1
 #define debug_aot_hash(...)
@@ -13,37 +14,44 @@
 
 namespace das {
 
-    class ClearUnusedSymbols : public Visitor {
+    // src/ast/ARCHITECTURE_INLINE_PASS.md#unreferenced-instances
+    class FunctionReferenceVisitor : public Visitor {
+    protected:
+        virtual void onReference ( Function * & fn ) = 0;
+        virtual bool canVisitStructureFieldInit ( Structure * ) override { return true; }
+        virtual bool canVisitArgumentInit ( Function *, const VariablePtr &, Expression * ) override { return true; }
+        virtual void preVisit ( ExprAddr * expr ) override {
+            Visitor::preVisit(expr);
+            if ( expr->func ) onReference(expr->func);
+        }
+        virtual void preVisit ( ExprMakeStruct * expr ) override {
+            Visitor::preVisit(expr);
+            if ( expr->constructor ) onReference(expr->constructor);
+        }
+        virtual void preVisitExpression ( Expression * expr ) override {
+            Visitor::preVisitExpression(expr);
+            if ( !expr->rtti_isCallFunc() ) return;
+            auto call = static_cast<ExprCallFunc *>(expr);
+            if ( call->func ) onReference(call->func);
+        }
+    };
+
+    static void keepFunctions ( Program * program, Module & mod, const callable<bool ( Function * )> & keep ) {
+        auto functions = das::move(mod.functions);
+        mod.functionsByName.clear();
+        for ( auto & fn : functions.each() ) {
+            if ( keep(fn) && !mod.addFunction(fn, true) ) {
+                program->error("internal error, failed to add function " + fn->name,"","", fn->at, CompilationError::internal_function );
+            }
+        }
+    }
+
+    class ClearUnusedSymbols : public FunctionReferenceVisitor {
     public:
+        using FunctionReferenceVisitor::preVisit;
         ClearUnusedSymbols ( Program * prog, Module * tm ) : program(prog), thisModule(tm) {}
         virtual bool canVisitFunction ( Function * fun ) override {
             return !fun->stub && !fun->isTemplate;    // we don't do a thing with templates
-        }
-        virtual bool canVisitStructureFieldInit ( Structure * ) override { return true; }
-        // default-argument initializers are the same dangling-ref story as field inits:
-        // MarkSymbolUse never visits them (canVisitArgumentInit is false there), so a
-        // function/global whose ONLY anchor is `def f(x = helper())` is never marked used,
-        // removeUnusedSymbols frees it, and the surviving f keeps the raw pointer in
-        // arg->init - serialization then reads it (SIGSEGV in getMangledName under --ser).
-        // infer already inlined every default into its call sites, so nulling the husk here
-        // costs nothing
-        virtual bool canVisitArgumentInit ( Function *, const VariablePtr &, Expression * ) override { return true; }
-        virtual void preVisit(ExprAddr * expr) override {
-            Visitor::preVisit(expr);
-            if ( expr->func && !program->isUsed(expr->func) && !expr->func->builtIn ) {
-                expr->func = nullptr;
-            }
-        }
-        // `WithInit()` in a struct field initializer infers to ExprMakeStruct, whose
-        // constructor ref is NOT an ExprCallFunc - left unnulled, removeUnusedSymbols frees
-        // the ctor while the surviving structure's field-init expression keeps the raw
-        // pointer, and AST serialization reads a dangling Function* (nondeterministic
-        // SIGSEGV in getMangledName under --ser)
-        virtual void preVisit(ExprMakeStruct * expr) override {
-            Visitor::preVisit(expr);
-            if ( expr->constructor && !program->isUsed(expr->constructor) && !expr->constructor->builtIn ) {
-                expr->constructor = nullptr;
-            }
         }
         // same dangling-pointer story for a global referenced only from a field initializer
         // (`s : int = g_seed`). only this module's globals get freed (RemoveUnusedSymbols
@@ -55,16 +63,10 @@ namespace das {
                 expr->variable = nullptr;
             }
         }
-        virtual void preVisitExpression(Expression * expr) override {
-            Visitor::preVisitExpression(expr);
-            if ( expr->rtti_isCallFunc() ) {
-                auto cfe = static_cast<ExprCallFunc *>(expr);
-                if ( cfe->func && !program->isUsed(cfe->func) && !cfe->func->builtIn ) {
-                    cfe->func = nullptr;
-                }
-            }
-        }
     protected:
+        virtual void onReference ( Function * & fn ) override {
+            if ( !program->isUsed(fn) && !fn->builtIn ) fn = nullptr;
+        }
         Program * program = nullptr;
         Module * thisModule = nullptr;
     };
@@ -166,18 +168,12 @@ namespace das {
             }
         }
         void RemoveUnusedSymbols ( Module & mod ) {
-            auto functions = das::move(mod.functions);
+            keepFunctions(&*program, mod, [&](Function * fn) {
+                if ( !fn->builtIn && !program->isUsed(fn) ) return false;
+                fn->inferStack.clear();
+                return true;
+            });
             auto globals = das::move(mod.globals);
-            mod.functionsByName.clear();
-            // mod.globals.clear();
-            for ( auto & fn : functions.each() ) {
-                if ( fn->builtIn || program->isUsed(fn) ) {
-                    fn->inferStack.clear();
-                    if ( !mod.addFunction(fn, true) ) {
-                        program->error("internal error, failed to add function " + fn->name,"","", fn->at, CompilationError::internal_function );
-                    }
-                }
-            }
             for ( auto & var : globals.each() ) {
                 if ( program->isUsed(var) ) {
                     if ( !mod.addVariable(var, true) ) {
@@ -477,6 +473,56 @@ namespace das {
             MarkSymbolUse vis(this, false);
             vis.RemoveUnusedSymbols(*thisModule);
         }
+    }
+
+    static bool isRemovableInstance ( const Function * fn ) {
+        return fn->fromGeneric && canOnlyBeCalled(fn);
+    }
+
+    class CollectReferencedInstances : public FunctionReferenceVisitor {
+    public:
+        CollectReferencedInstances ( Module * tm ) : thisModule(tm) {}
+        das_hash_set<Function *> referenced;
+        void keep ( Function * fn ) {
+            if ( referenced.insert(fn).second ) pending.push_back(fn);
+        }
+        void visitReferencedBodies () {
+            while ( !pending.empty() ) {
+                auto fn = pending.back();
+                pending.pop_back();
+                fn->visit(*this);
+            }
+        }
+    protected:
+        Module * thisModule = nullptr;
+        vector<Function *> pending;
+        virtual void onReference ( Function * & fn ) override {
+            if ( fn->module==thisModule && isRemovableInstance(fn) ) keep(fn);
+        }
+        virtual bool canVisitFunction ( Function * fn ) override {
+            return !isRemovableInstance(fn) || referenced.count(fn);
+        }
+    };
+
+    void Program::removeUnreferencedInstances() {
+        if ( !options.getBoolOption("remove_unused_symbols",true) ) return;
+        CollectReferencedInstances vis(thisModule.get());
+        visit(vis);
+        vis.visitReferencedBodies();
+        auto unreferenced = [&](Function * fn) { return isRemovableInstance(fn) && !vis.referenced.count(fn); };
+        for ( auto & fn : thisModule->functions.each() ) {
+            if ( unreferenced(fn) && hasOpenContract(fn) ) vis.keep(fn);
+        }
+        vis.visitReferencedBodies();
+        bool any = false;
+        for ( auto & fn : thisModule->functions.each() ) any |= unreferenced(fn);
+        if ( !any ) return;
+        keepFunctions(this, *thisModule, [&](Function * fn) {
+            if ( !unreferenced(fn) ) return true;
+            functionStates.erase(fn);
+            return false;
+        });
+        astChanged();
     }
 
     void Program::dumpSymbolUse(TextWriter & logs) {

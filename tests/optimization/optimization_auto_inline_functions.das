@@ -1857,3 +1857,73 @@ def test_copied_call_keeps_the_budget(t : T?) {
     t |> equal(target_copied_call_first(4), 22)
     t |> equal(target_copied_call_second(4), 33)
 }
+
+[test(description = "an instance of a generic whose every call was spliced is gone from its module, one that only a spliced instance called with it, and one that carries [export], that the initializer of a field (of a [no_default_initializer] struct too), an argument's default value or an address refers to, or that a kept instance calls, stays")]
+def test_unreferenced_instances(t : T?) {
+    for (name in ["gone_step", "gone_with_its_caller", "gone_chain", "gone_with_a_gone_body"]) {
+        t |> equal(count_in_module("_inline_generic_helper", "`{name}`"), 0, "{name} is dropped")
+    }
+    for (name in ["kept_by_field", "kept_by_plain_field", "kept_by_default", "kept_by_address",
+            "kept_by_kept_caller", "kept_by_export"]) {
+        t |> equal(count_in_module("_inline_generic_helper", "`{name}`"), 1, "{name} stays")
+    }
+    t |> equal(all_gone_steps(5), (5 + 2) * 3 + 5 * 4)
+    t |> equal(all_gone_chain(5), 5)
+    t |> equal(all_exported_steps(5), 6)
+    t |> equal(InstanceKeeper().value, 5 * 6)
+    t |> equal(with_kept_default(), 4 * 7)
+    t |> equal(invoke(address_of_kept(), 3), 3 * 8 + 1)
+}
+
+def private instance_source(settings : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n{settings}var g_from = 1\n")
+        w |> write("def private gone_here(a : auto(TT)) : TT => a + TT(g_from)\n")
+        w |> write("[export]\ndef main \{\n    g_from ++\n")
+        w |> write("    print(\"\{gone_here(g_from)\}\\n\")\n\}\n")
+    }
+}
+
+def private contract_source(body : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n[run]\ndef private doubled(n : int) : int => n * 2\n")
+        w |> write("var g_from = 1\n")
+        w |> write("def private gone_here(a : auto(TT)) : int \{\n{body}\}\n")
+        w |> write("[unused_argument(a)]\ndef private kind_of(a : auto(TT)) : string => \"kind\"\n")
+        w |> write("[export]\ndef main \{\n    print(kind_of(gone_here(1)))\n\}\n")
+    }
+}
+
+[test(description = "an instance whose only call went away with an argument nothing reads still fails the compile when its concept_assert is false or its [run] call cannot run, and is gone when its assert holds")]
+def test_unreferenced_instance_contracts(t : T?) {
+    let bodies = ["    concept_assert(typeinfo is_string(a), \"needs a string\")\n    return 0\n",
+        "    return doubled(int(a) + g_from)\n",
+        "    static_assert(typeinfo is_numeric(a), \"needs a number\")\n    return 0\n"]
+    let expected = ["needs a string", "function did not run at compilation time", ""]
+    for (body, message in bodies, expected) {
+        using() $(var cop : CodeOfPolicies) {
+            compile("contracts", contract_source(body), cop) $(ok; program; issues) {
+                t |> equal(ok, empty(message), "{body}: {issues}")
+                let said = empty(message) || has(string(issues), message)
+                t |> success(said, "says '{message}': {issues}")
+                if (ok) {
+                    let left = count_named(get_this_module(program), "`gone_here`")
+                    t |> equal(left, 0, "dropped once its assert holds")
+                }
+            }
+        }
+    }
+}
+
+[test(description = "with remove_unused_symbols off an instance the inliner spliced away stays in the program")]
+def test_unreferenced_instances_option(t : T?) {
+    for (settings, count in ["", "options remove_unused_symbols = false\n"], [0, 1]) {
+        using() $(var cop : CodeOfPolicies) {
+            compile("instances", instance_source(settings), cop) $(ok; program; issues) {
+                t |> success(ok, "compiles: {issues}")
+                let left = count_named(get_this_module(program), "`gone_here`")
+                t |> equal(left, count, "'{settings}'")
+            }
+        }
+    }
+}
