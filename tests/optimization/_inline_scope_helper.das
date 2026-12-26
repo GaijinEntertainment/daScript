@@ -23,6 +23,12 @@ var private g_shared = 100
 [inline]
 def scoped_add(a, b : int) : int => hidden_boost(a) + hidden_boost(b)
 
+[inline]
+def picked_steps(a : auto(TT); on : bool) : TT => (on ? steps_of(a) : 0) + secret_bias
+
+[inline]
+def picked_steps_of_int(a : int; on : bool) : int => (on ? steps_of(a) : 0) + secret_bias
+
 struct ScopedCell {
     v : int
 }

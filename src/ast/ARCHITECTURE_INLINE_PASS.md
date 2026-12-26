@@ -26,6 +26,7 @@ fits the budget (`overBudgetReason` is empty): no loop, at most `auto_inline_cos
 nodes, at most 512 bytes of locals. Two calls skip the budget: one to a private function
 referenced once, whose body moves, and one that passes a block literal, which the block tier
 plans.
+The first of them skips it only at the first visit to its caller in a round (`#function-at-a-time`).
 Any other candidate over the budget never becomes a site, so the
 decline lines of `log_optimization`, which are written per site, say nothing about it.
 `InlineCollect::logOverBudget` writes the missing line where the collector passes such a call:
@@ -74,3 +75,22 @@ their loops.
 Each pass is a clone of the body with its locals renamed under a prefix of its own and the loop
 variable substituted, built as a splice builds a callee body. The passes go into the block in
 place of the loop with no scope block around them; the renaming is what lets them share one.
+
+## One function is finished before its callers {#function-at-a-time}
+
+`Program::patchInline` takes the functions of a module callees first (`orderInlineFunctions`) and
+goes over one function again for as long as it changed (`InlinePatch::processFunction`). A call that
+had to be lowered out of a condition, a call the spliced body brought in and a loop inside it are
+handled by a later visit to the same function.
+
+A caller that took the body earlier would take the calls left in it too. Every caller would splice
+them again, and one in another module could not: the body lands there under
+`with (module <home>)`, and a call inside that scope splices only what the home module may name.
+An `[inline]` call would then be an error at a caller that wrote nothing wrong.
+
+Between two visits, what the inliner knows about the function is computed again: the saved budget
+verdicts, shapes and counts are dropped (`forgetBody`), and the inference flags and access flags are
+set again (`InferFlagRefresh`, `refreshAccessFlags`), because the next visit asks which locals are
+written. The count of places that refer to a private function (`budgetExempt`) is taken once a
+round, at its start. A copied body copies the calls in it, so only the first visit to a function
+trusts that count; the next round counts again.

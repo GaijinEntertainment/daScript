@@ -2228,7 +2228,6 @@ namespace das {
             TempPolicies tempPolicies;
             AssignmentOrder assignOrder;
             Function * notFn = nullptr;
-            das_hash_set<Function *> splicedCallers;
             das_hash_set<Expression *> keptCalls;   // src/ast/ARCHITECTURE_INLINE.md#inline-forwarding-body
             TextWriter * logs = nullptr;
             bool logOpt = false;
@@ -2466,7 +2465,13 @@ namespace das {
                 const ArgPlan & plan, const CallerSpliceState & state, int64_t & bytes );
             void processSite ( Function * caller, const PlannedSite & site, CallerSpliceState & state );
             void unrollLoop ( const PlannedLoop & site, int unrollBudget );
-            void processFunction ( Function * caller );
+            bool processFunction ( Function * caller, bool again );
+            void forgetBody ( Function * fn ) {
+                autoOkCache.erase(fn);
+                privateUseCache.erase(fn);
+                statsCache.clear();
+                invokeBlockShapeCache.clear();
+            }
             void reportUnsplicedCalls ( Function * caller );
         };
 
@@ -2537,10 +2542,12 @@ namespace das {
             changed = true;
         }
 
-        void InlinePatch::processFunction ( Function * caller ) {
-            if ( moduleNeverInlines(caller) ) return;   // the instance body is that module's code: leave it alone
+        // src/ast/ARCHITECTURE_INLINE_PASS.md#function-at-a-time
+        bool InlinePatch::processFunction ( Function * caller, bool again ) {
+            if ( moduleNeverInlines(caller) ) return false;
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
             if ( logOpt && callerCfg.functions && callerTooHeavy(caller) ) callerCfg.functions = false;
+            if ( again ) callerCfg.budgetExempt = nullptr;
             InlineCollect collect(callerCfg, logOpt ? logs : nullptr);
             caller->body->visit(collect);
             if ( !logOpt && callerCfg.functions ) {
@@ -2554,7 +2561,7 @@ namespace das {
                     caller->body->visit(collect);
                 }
             }
-            if ( collect.sites.empty() && collect.loops.empty() ) return;
+            if ( collect.sites.empty() && collect.loops.empty() ) return false;
             bool changedBefore = changed;
             changed = false;
             if ( !collect.sites.empty() ) {
@@ -2586,8 +2593,10 @@ namespace das {
             for ( auto & site : collect.loops ) {
                 unrollLoop(site, callerCfg.unrollBudget);
             }
-            if ( changed ) splicedCallers.insert(caller);
+            bool spliced = changed;
+            if ( spliced ) forgetBody(caller);
             changed |= changedBefore;
+            return spliced;
         }
 
         // src/ast/ARCHITECTURE_INLINE_PASS.md#inline-unspliced-call
@@ -3899,14 +3908,15 @@ namespace das {
             orderInlineFunctions(thisModule.get(), fn, autoCfg, order, seen);
         });
         for ( auto fn : order ) {
-            patch.processFunction(fn);
-            if ( patch.splicedCallers.count(fn) ) {
+            for ( bool again = false; patch.processFunction(fn, again); again = true ) {
+                InferFlagRefresh(fn, forceInscopePod).run();
                 budgetCache.erase(fn);
                 blockBudgetCache.erase(fn);
+                if ( failed() ) break;
+                refreshAccessFlags(this, fn);
             }
             if ( failed() ) break;
         }
-        for ( auto fn : patch.splicedCallers ) InferFlagRefresh(fn, forceInscopePod).run();
         if ( !patch.changed && mustEnabled && anyInline && !failed() ) {
             for ( auto fn : order ) patch.reportUnsplicedCalls(fn);
         }

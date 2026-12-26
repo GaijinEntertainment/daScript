@@ -1814,3 +1814,33 @@ def test_auto_inline_log(t : T?) {
         t |> success(starts_with(line, "AUTO-INLINE DECLINED at "), line)
     }
 }
+
+def private moved_once(n : int) : int {
+    var total = n
+    for (i in range(n)) {
+        total += i
+    }
+    return total
+}
+
+[inline, hint(hot)]
+def private forwards_to_moved(n : int) : int => moved_once(n) + 1
+
+[export]
+def target_copied_call_first(n : int) : int => forwards_to_moved(n) * 2
+
+[export]
+def target_copied_call_second(n : int) : int => forwards_to_moved(n) * 3
+
+[test(description = "a private function over the budget, called from one place, stays a call when the body that calls it is spliced into two callers: the copies made two references of the one")]
+def test_copied_call_keeps_the_budget(t : T?) {
+    ast_gc_guard() {
+        for (name in ["target_copied_call_first", "target_copied_call_second"]) {
+            let b = body_of(t, name)
+            t |> success(!has(b, "forwards_to_moved("), "the caller of it is spliced: {b}")
+            t |> success(has(b, "moved_once("), "the call it held is a call: {b}")
+        }
+    }
+    t |> equal(target_copied_call_first(4), 22)
+    t |> equal(target_copied_call_second(4), 33)
+}
