@@ -47,6 +47,9 @@ def clamp01f(x : float) : float =>
     x < 0.0 ? 0.0 : (x > 1.0 ? 1.0 : x)  // nolint:PERF015 -- ternaries in the inline body are the point
 
 [inline]
+def rows_of(wide : bool) : int => wide ? 4 : 2
+
+[inline]
 def madd(a, b, c : int) : int {
     let t = a * b;
     return t + c;
@@ -291,7 +294,13 @@ def has(s, sub : string) : bool => find(s, sub, 0) >= 0
 
 def count_of(s, sub : string) : int => length(split(s, sub)) - 1
 
-[test(description = "every direct call to an [inline] function is replaced by its body - expression, multi-statement, generic, multi-return and loop-return bodies alike - binding temps only where an argument needs one")]
+[export]
+def target_fold_ternary_first(n : int) : int => rows_of(true) * n
+
+[export]
+def target_fold_ternary_second(n : int) : int => rows_of(false) * n
+
+[test(description = "every direct call to an [inline] function is replaced by its body - expression, multi-statement, generic, multi-return and loop-return bodies alike - binding temps only where an argument needs one, and a ternary whose condition the call makes constant leaves its arm")]
 def test_inline_fired(t : T?) {
     ast_gc_guard() {
         t |> run("expression body with leaf + pure args grafts in place") @(t : T?) {
@@ -302,6 +311,13 @@ def test_inline_fired(t : T?) {
         t |> run("constant arg folds through the inlined body") @(t : T?) {
             let b = body_of(t, "target_fold");
             t |> equal(count_of(b, "clamp01f("), 0);
+        }
+        t |> run("a ternary whose condition the call makes constant leaves the arm") @(t : T?) {
+            for (name, arm in ["target_fold_ternary_first", "target_fold_ternary_second"],
+                    ["4", "2"]) {
+                let b = body_of(t, name)
+                t |> success(!has(b, "?") && has(b, arm), "{name}: {b}")
+            }
         }
         t |> run("multi-statement body splices") @(t : T?) {
             let b = body_of(t, "target_multi_stmt");
@@ -356,6 +372,8 @@ def test_inline_behavior(t : T?) {  // nolint:STYLE038 - flat list of independen
     t |> run("values preserved") @(t : T?) {
         t |> equal(target_basic(5, 6), 12);
         t |> equal(target_fold(), 1.0);
+        t |> equal(target_fold_ternary_first(3), 12)
+        t |> equal(target_fold_ternary_second(3), 6)
         t |> equal(target_multi_stmt(3), 17);
         t |> equal(target_generic(21, 1.5), 45.0);
         t |> equal(target_while(5), 5);
