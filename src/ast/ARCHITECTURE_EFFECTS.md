@@ -271,7 +271,7 @@ for the callee and for the caller, leaves out `hint` alone, which it compares ac
 (`#hints-across-a-splice`); a `jit` function keeps its calls.
 A macro may read any other annotated body after the optimizer ran: a shader backend lowers an entry point,
 `[flatten]` matches the `let`s of the twin it generated. Forwarding a local and unrolling a loop
-(`ARCHITECTURE_INLINE.md#loop-unroll`) keep the values and change the statements, which is what
+(`ARCHITECTURE_INLINE_PASS.md#loop-unroll`) keep the values and change the statements, which is what
 such a macro reads, so both leave these functions as written.
 
 The test is per function. A function a macro reaches only through a call - a helper a kernel
