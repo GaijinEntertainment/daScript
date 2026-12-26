@@ -1127,6 +1127,48 @@ def test_lane_operands_behind_pointers(t : T?) {
     }
 }
 
+[export, sideeffects, no_jit, unsafe_deref]
+def bytes_to_a_far_element(p : int const?) : int64 {
+    unsafe {
+        return int64(intptr(addr(p[600000000l])) - intptr(p))
+    }
+}
+
+[test(description = "a constant index whose bytes do not fit 32 bits reaches the element the interpreter reaches")]
+def test_far_constant_index(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let cells = fixed_array(2, 3, 5, 7)
+    let p = unsafe(addr(cells[0]))
+    jit_in_place(t, ["bytes_to_a_far_element"], [])
+    t |> equal(bytes_to_a_far_element(p), 2400000000l)
+    unsafe(remove_jit(@@bytes_to_a_far_element))
+}
+
+[export, sideeffects, no_jit]
+def fourth_of(p : int const?) : int => unsafe(p[3])
+
+[test(description = "a null pointer read at a constant index other than zero raises the interpreter's panic in a function that checks its pointers")]
+def test_null_pointer_at_a_constant(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let cells = fixed_array(2, 3, 5, 7)
+    jit_in_place(t, ["fourth_of"], [])
+    t |> equal(fourth_of(unsafe(addr(cells[0]))), 7)
+    var caught = false
+    try {
+        fourth_of(null)
+    } recover {
+        caught = true
+    }
+    t |> success(caught, "the null pointer reached the check")
+    unsafe(remove_jit(@@fourth_of))
+}
+
 struct WideMask {
     m : vint8
 }
