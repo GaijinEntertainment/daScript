@@ -4,6 +4,7 @@ options rtti
 
 require daslib/ast_boost
 require daslib/rtti
+require daslib/shader_emit_common   // kernel_global_name
 require daslib/fio
 require strings
 require daslib/strings_boost
@@ -15,6 +16,7 @@ require dastest/review_gate
 //! (`--write-list` writes the owed list from this tree, `--dump <file>` every stamp's state).
 
 let private ROOT = "modules/dasLLAMA"
+let private MODELS = "modules/dasLLAMA_LLM"
 let private OWED_LIST = "modules/dasLLAMA/KERNEL_CELLS_OWED.txt"
 let private AT = "ARCHITECTURE_GPU.md#gpu-backends"
 
@@ -23,7 +25,8 @@ let private REF_HARNESS = 2u
 let private REF_BENCH = 4u
 let private REF_PERF = 8u
 let private REF_TESTS = 16u
-let private REF_USE = REF_ENGINE | REF_HARNESS | REF_BENCH | REF_PERF
+let private REF_MODELS = 32u
+let private REF_USE = REF_ENGINE | REF_HARNESS | REF_BENCH | REF_PERF | REF_MODELS
 
 //! a C++ module a build may lack: the name a `require` spells, the folder its library modules are required from, and
 //! whether it is a GPU home - a module whose kernels are stamps
@@ -56,13 +59,14 @@ struct private Stamp {
     serves : string   //! the stamp whose slot a `wg_twin_of` / `alt_of` stamp is swapped into, "" for a primary
     twin : bool       //! a `wg_twin_of` stamp: the lens gives it no dispatch function, so no test can call it
     refs : uint
-    via : string   //! the first function of the engine, the harness or the benchmarks that references the stamp
+    via : string   //! the first function of the engine, the models, the harness or the benchmarks that references the stamp
     used : bool    //! `refs` holds a use, or the stamp this one `serves` is used (`read_refs`)
     covered : bool //! a kernel cell reaches one of its dispatching functions, or it is a twin of a stamp one reaches (`twin_cells`)
 }
 
 struct private Census {
     stamps : table<string; Stamp>
+    texts : table<string; string>     //! the global a Metal kernel's source text is in -> its stamp's key
     live_homes : array<string>
     skipped : array<string>
     unread : array<string>
@@ -88,12 +92,14 @@ def private stamp_tag(fn : Function?) : tuple<key : string; name : string; home 
     return (key = "", name = "", home = "", serves = "", twin = false, compile_only = false)
 }
 
-//! the path of `at`'s file under `modules/dasLLAMA/`, "" outside it
+//! the path of `at`'s file under `modules/dasLLAMA/`, `dasLLAMA_LLM/` and its path there for a model's, "" outside both
 def private module_path(at : LineInfo) : string {
     return "" if (at.fileInfo == null)
     let full = to_generic_path("{at.fileInfo.name}")
     let cut = find(full, "/{ROOT}/")
-    return cut < 0 ? "" : slice(full, cut + length(ROOT) + 2)
+    return slice(full, cut + length(ROOT) + 2) if (cut >= 0)
+    let model = find(full, "/{MODELS}/")
+    return model < 0 ? "" : "{base_name(MODELS)}/{slice(full, model + length(MODELS) + 2)}"
 }
 
 def private ref_kind(path : string) : uint {
@@ -101,7 +107,8 @@ def private ref_kind(path : string) : uint {
     return REF_HARNESS if (starts_with(path, "harness/"))
     return REF_BENCH if (starts_with(path, "benchmarks/"))
     return REF_PERF if (starts_with(path, "performance/"))
-    return REF_TESTS if (starts_with(path, "tests/"))
+    return REF_TESTS if (starts_with(path, "tests/") || starts_with(path, "dasLLAMA_LLM/tests/"))
+    return REF_MODELS if (starts_with(path, "dasLLAMA_LLM/"))
     return 0u
 }
 
@@ -144,10 +151,11 @@ def private needs_module(path : string; h : Home; by_stem : table<string; string
 }
 
 //! whether the tracked file `f` is a root of the census program: a file of the engine's, the harness's or the test folder's
-//! top level (the expected-failure compile tests aside), or any file under `benchmarks/` or `performance/`
+//! top level (the expected-failure compile tests aside), any file under `benchmarks/` or `performance/`, or a model's
 def private is_root_file(f : string) : bool {
-    let rel = slice(f, length(ROOT) + 1)
     return false if (base_name(f) == "REVIEW.das")
+    return !starts_with(f, "{MODELS}/tests/") if (starts_with(f, "{MODELS}/"))
+    let rel = slice(f, length(ROOT) + 1)
     return true if (starts_with(rel, "benchmarks/") || starts_with(rel, "performance/"))
     let top = dir_name(rel)
     return top == "dasllama" || top == "harness" || (top == "tests" && !starts_with(base_name(f), "failed_"))
@@ -155,7 +163,7 @@ def private is_root_file(f : string) : bool {
 
 //! the root files, less the files that cannot compile without a module this build lacks
 def private root_files(var census : Census) : array<string> {
-    let tracked <- tracked_files(["{ROOT}/*.das"], "the kernel census")
+    let tracked <- tracked_files(["{ROOT}/*.das", "{MODELS}/*.das"], "the kernel census")
     var files <- [for (f in tracked); f; where is_root_file(f)]
     let by_stem <- {for (f in tracked); trim_suffix(base_name(f), ".das") => f}
     for (h in homes()) {
@@ -176,7 +184,8 @@ def private root_text(files : array<string>) : string {
     return build_string() $(var w) {
         w |> write("options gen2\noptions _dasllama_internal = true\n")
         for (f in files) {
-            w |> write("require {chop(f, length(ROOT) + 1, length(f) - length(ROOT) - 5)}\n")
+            let folder = length(starts_with(f, "{MODELS}/") ? MODELS : ROOT) + 1
+            w |> write("require {slice(f, folder, length(f) - 4)}\n")
         }
     }
 }
@@ -241,6 +250,23 @@ def private read_universe(program : ProgramPtr; var census : Census) {
     }
 }
 
+//! the Metal kernels' source texts, each under the stamp its class makes: the lens puts a stamp's functions on the class's own line
+def private read_texts(program : ProgramPtr; var census : Census) {
+    let by_line <- {for (k, st in keys(census.stamps), values(census.stamps)); "{st.file}:{st.line}" => k; where st.home == "metal"}
+    program_for_each_module(program) $(mod) {
+        for_each_function(mod, "") $(fn) {
+            return if (fn.classParent == null)
+            for (ann in fn.annotations) {
+                continue if (ann.annotation.name != "metal_kernel")
+                let key = by_line?["{ROOT}/{module_path(fn.classParent.at)}:{int(fn.classParent.at.line)}"] ?? ""
+                if (!empty(key)) {
+                    census.texts[kernel_global_name(fn, ann.arguments, "_msl")] = key
+                }
+            }
+        }
+    }
+}
+
 //! the kind of the file a module is, by most of its own functions (a macro may add a function whose source is elsewhere): a generic instance lives in the module that instantiates it, and its references are
 //! that module's, not the generic's
 def private module_kind(mod : Module?) : uint {
@@ -261,7 +287,8 @@ def private module_kind(mod : Module?) : uint {
     return kind
 }
 
-//! the references to stamps: every function and global initializer of the program, a stamp's own functions aside
+//! the references to stamps: every function and global initializer of the program, a stamp's own functions aside. A model's driver
+//! names a kernel's source text: it compiles the kernels it dispatches into a kit of its own
 def private read_refs(program : ProgramPtr; var census : Census) {
     program_for_each_module(program) $(mod) {
         let home_kind = module_kind(mod)
@@ -272,6 +299,10 @@ def private read_refs(program : ProgramPtr; var census : Census) {
             let site = "{fn.name} at {module_path(fn.at)}:{int(fn.at.line)}"
             get_use_functions(fn) $(callee) {
                 note_ref(census, callee, kind, own, site)
+            }
+            return if (kind != REF_MODELS)
+            get_use_global_variables(fn) $(gv) {
+                note_use(census, census.texts?["{gv.name}"] ?? "", kind, site)
             }
         }
         for_each_global(mod) $(gv) {
@@ -299,7 +330,11 @@ def private served_stamp(census : Census; st : Stamp) : Stamp =>
 def private note_ref(var census : Census; callee : Function?; kind : uint; own, site : string) {
     let tag = stamp_tag(callee)
     return if (empty(tag.key) || tag.key == own || ((kind & REF_USE) != 0u && tag.compile_only))
-    census.stamps |> get(tag.key) $(var st) {
+    note_use(census, tag.key, kind, site)
+}
+
+def private note_use(var census : Census; key : string; kind : uint; site : string) {
+    census.stamps |> get(key) $(var st) {
         st.refs |= kind
         if (empty(st.via) && (kind & REF_USE) != 0u) {
             st.via = site
@@ -423,7 +458,7 @@ def private check(census : Census; listed : array<string>) {
     for (k in keys_sorted) {
         let st = census.stamps?[k] ?? Stamp()
         if (!st.used) {
-            gate_finding(st.file, st.line, "{st.home} stamp '{st.name}' is unused - the engine, the harness and the benchmarks reference none of its functions, {refs_word(st.refs)}: delete it with its tests ({AT})")
+            gate_finding(st.file, st.line, "{st.home} stamp '{st.name}' is unused - the engine, the models, the harness and the benchmarks reference none of its functions and no model's driver compiles its source text, {refs_word(st.refs)}: delete it with its tests ({AT})")
         } elif (!st.covered && !has_value(listed, k)) {
             let what = st.twin ? "its base stamp '{st.serves}'" : "it"
             gate_finding(st.file, st.line, "{st.home} stamp '{st.name}' has no kernel cell - add a [test] to a model-free kernel file that dispatches {what} on synthetic data ({AT})")
@@ -491,6 +526,7 @@ def check_kernel_census(write : bool; dump : string = "") {
         census.ms_compile = get_time_usec(t0) / 1000
         t0 = ref_time_ticks()
         read_universe(program, census)
+        read_texts(program, census)
         read_refs(program, census)
         census.ms_refs = get_time_usec(t0) / 1000
         t0 = ref_time_ticks()
