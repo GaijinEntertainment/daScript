@@ -1396,11 +1396,13 @@ void das_accept_cpp_comment ( vector<CommentReader *> & crdi, yyscan_t scanner, 
 
 #define YY_EXTRA_TYPE das::DasParserState *
 
-#line 1400 "ds_lexer.cpp"
+#define yyguts_t das_yyguts_t
+
+#line 1402 "ds_lexer.cpp"
 #define YY_NO_UNISTD_H 1
 /* %option debug */
 
-#line 1404 "ds_lexer.cpp"
+#line 1406 "ds_lexer.cpp"
 
 #define INITIAL 0
 #define indent 1
@@ -1682,10 +1684,10 @@ YY_DECL
 		}
 
 	{
-#line 79 "ds_lexer.lpp"
+#line 81 "ds_lexer.lpp"
 
 
-#line 1689 "ds_lexer.cpp"
+#line 1691 "ds_lexer.cpp"
 
 	while ( /*CONSTCOND*/1 )		/* loops until end-of-file is reached */
 		{
@@ -1753,7 +1755,7 @@ do_action:	/* This label is used only to access EOF actions. */
 case 1:
 /* rule 1 can match eol */
 YY_RULE_SETUP
-#line 81 "ds_lexer.lpp"
+#line 83 "ds_lexer.lpp"
 {
     int lRow, lCol;
     if ( sscanf ( yytext, "#%i,%i,", &lRow, &lCol )==2 ) {
@@ -1778,12 +1780,12 @@ YY_RULE_SETUP
 	YY_BREAK
 case 2:
 YY_RULE_SETUP
-#line 102 "ds_lexer.lpp"
+#line 104 "ds_lexer.lpp"
 das_yyfatalerror(yylloc_param,yyscanner,"Unexpected */", CompilationError::invalid_line); return LEXER_ERROR;
 	YY_BREAK
 case 3:
 YY_RULE_SETUP
-#line 103 "ds_lexer.lpp"
+#line 105 "ds_lexer.lpp"
 {
     BEGIN(c_comment);
     yyextra->das_c_style_depth = 1;
@@ -1796,12 +1798,12 @@ YY_RULE_SETUP
 	YY_BREAK
 case 4:
 YY_RULE_SETUP
-#line 112 "ds_lexer.lpp"
+#line 114 "ds_lexer.lpp"
 das_yyfatalerror(yylloc_param,yyscanner,"Unexpected */", CompilationError::invalid_line); return LEXER_ERROR;
 	YY_BREAK
 case 5:
 YY_RULE_SETUP
-#line 113 "ds_lexer.lpp"
+#line 115 "ds_lexer.lpp"
 {
     BEGIN(c_comment);
     yyextra->das_c_style_depth = 1;
@@ -1814,7 +1816,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 6:
 YY_RULE_SETUP
-#line 122 "ds_lexer.lpp"
+#line 124 "ds_lexer.lpp"
 {
     BEGIN(cpp_comment);
     if ( !yyextra->g_CommentReaders.empty() ) {
@@ -1825,7 +1827,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 7:
 YY_RULE_SETUP
-#line 129 "ds_lexer.lpp"
+#line 131 "ds_lexer.lpp"
 {
     yyextra->last_token_end = tokAt(yyscanner,*yylloc_param);
     yyextra->last_token_end.last_line = yyextra->last_token_end.line;
@@ -1840,7 +1842,7 @@ YY_RULE_SETUP
 case 8:
 /* rule 8 can match eol */
 YY_RULE_SETUP
-#line 139 "ds_lexer.lpp"
+#line 141 "ds_lexer.lpp"
 {
     BEGIN(normal);
     unput('\n');
@@ -1851,12 +1853,12 @@ YY_RULE_SETUP
 }
 	YY_BREAK
 case YY_STATE_EOF(cpp_comment):
-#line 147 "ds_lexer.lpp"
+#line 149 "ds_lexer.lpp"
 BEGIN(normal);
 	YY_BREAK
 case 9:
 YY_RULE_SETUP
-#line 148 "ds_lexer.lpp"
+#line 150 "ds_lexer.lpp"
 {
     if ( !yyextra->g_CommentReaders.empty() ) {
         auto tak = tokAt(yyscanner,*yylloc_param);
@@ -1866,14 +1868,14 @@ YY_RULE_SETUP
 	YY_BREAK
 case 10:
 YY_RULE_SETUP
-#line 154 "ds_lexer.lpp"
+#line 156 "ds_lexer.lpp"
 {
     yyextra->das_c_style_depth ++;
 }
 	YY_BREAK
 case 11:
 YY_RULE_SETUP
-#line 157 "ds_lexer.lpp"
+#line 159 "ds_lexer.lpp"
 {
     yyextra->das_c_style_depth --;
     if ( yyextra->das_c_style_depth==0 ) {
@@ -1891,7 +1893,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 12:
 YY_RULE_SETUP
-#line 171 "ds_lexer.lpp"
+#line 173 "ds_lexer.lpp"
 {                      /* skipping comment body */
     if ( !yyextra->g_CommentReaders.empty() ) {
         auto tak = tokAt(yyscanner,*yylloc_param);
@@ -1902,7 +1904,7 @@ YY_RULE_SETUP
 case 13:
 /* rule 13 can match eol */
 YY_RULE_SETUP
-#line 177 "ds_lexer.lpp"
+#line 179 "ds_lexer.lpp"
 {                 /* skipping comment eol */
     YYNEWLINE(yyscanner);
     if ( !yyextra->g_CommentReaders.empty() ) {
@@ -1912,14 +1914,14 @@ YY_RULE_SETUP
 }
 	YY_BREAK
 case YY_STATE_EOF(c_comment):
-#line 184 "ds_lexer.lpp"
+#line 186 "ds_lexer.lpp"
 {
     das_yyfatalerror(yylloc_param,yyscanner,"end of file encountered inside c-style comment", CompilationError::exceeds_file);
     BEGIN(normal);
 }
 	YY_BREAK
 case YY_STATE_EOF(reader):
-#line 188 "ds_lexer.lpp"
+#line 190 "ds_lexer.lpp"
 {
     das_yyfatalerror(yylloc_param,yyscanner,"reader constant exceeds file", CompilationError::exceeds_file);
     BEGIN(normal);
@@ -1929,7 +1931,7 @@ case YY_STATE_EOF(reader):
 case 14:
 /* rule 14 can match eol */
 YY_RULE_SETUP
-#line 193 "ds_lexer.lpp"
+#line 195 "ds_lexer.lpp"
 {
     YYNEWLINE(yyscanner);
     yylval_param->ch = yytext[0];
@@ -1938,7 +1940,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 15:
 YY_RULE_SETUP
-#line 198 "ds_lexer.lpp"
+#line 200 "ds_lexer.lpp"
 {
     yylval_param->ch = yytext[0];
     return STRING_CHARACTER;
@@ -1946,7 +1948,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 16:
 YY_RULE_SETUP
-#line 202 "ds_lexer.lpp"
+#line 204 "ds_lexer.lpp"
 {
     // assert(nested_sb==0);
     BEGIN(normal);
@@ -1955,7 +1957,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 17:
 YY_RULE_SETUP
-#line 207 "ds_lexer.lpp"
+#line 209 "ds_lexer.lpp"
 {
     if ( yyextra->das_nested_sb ) {
         das_yyfatalerror(yylloc_param,yyscanner,"nested string constants are not allowed", CompilationError::invalid_string);
@@ -1968,7 +1970,7 @@ YY_RULE_SETUP
 }
 	YY_BREAK
 case YY_STATE_EOF(strb):
-#line 217 "ds_lexer.lpp"
+#line 219 "ds_lexer.lpp"
 {
     das_yyfatalerror(yylloc_param,yyscanner,"string constant exceeds file", CompilationError::exceeds_file);
     BEGIN(normal);
@@ -1977,14 +1979,14 @@ case YY_STATE_EOF(strb):
 	YY_BREAK
 case 18:
 YY_RULE_SETUP
-#line 222 "ds_lexer.lpp"
+#line 224 "ds_lexer.lpp"
 {
     return STRING_CHARACTER_ESC;
 }
 	YY_BREAK
 case 19:
 YY_RULE_SETUP
-#line 225 "ds_lexer.lpp"
+#line 227 "ds_lexer.lpp"
 {
     yylval_param->ch = yytext[1];
     return STRING_CHARACTER;
@@ -1992,13 +1994,13 @@ YY_RULE_SETUP
 	YY_BREAK
 case 20:
 YY_RULE_SETUP
-#line 229 "ds_lexer.lpp"
+#line 231 "ds_lexer.lpp"
 /* do exactly nothing */
 	YY_BREAK
 case 21:
 /* rule 21 can match eol */
 YY_RULE_SETUP
-#line 230 "ds_lexer.lpp"
+#line 232 "ds_lexer.lpp"
 {
     yylval_param->ch = *yytext;
     YYNEWLINE(yyscanner);
@@ -2007,7 +2009,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 22:
 YY_RULE_SETUP
-#line 235 "ds_lexer.lpp"
+#line 237 "ds_lexer.lpp"
 {
     YYTAB();
     yylval_param->ch = *yytext;
@@ -2016,14 +2018,14 @@ YY_RULE_SETUP
 	YY_BREAK
 case 23:
 YY_RULE_SETUP
-#line 240 "ds_lexer.lpp"
+#line 242 "ds_lexer.lpp"
 {
     yylval_param->ch = *yytext;
     return STRING_CHARACTER;
 }
 	YY_BREAK
 case YY_STATE_EOF(strfmt):
-#line 244 "ds_lexer.lpp"
+#line 246 "ds_lexer.lpp"
 {
     das_yyfatalerror(yylloc_param,yyscanner,"string format exceeds file", CompilationError::exceeds_file);
     BEGIN(normal);
@@ -2033,7 +2035,7 @@ case YY_STATE_EOF(strfmt):
 case 24:
 /* rule 24 can match eol */
 YY_RULE_SETUP
-#line 249 "ds_lexer.lpp"
+#line 251 "ds_lexer.lpp"
 {
     yylval_param->ch = *yytext;
     YYNEWLINE(yyscanner);
@@ -2042,7 +2044,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 25:
 YY_RULE_SETUP
-#line 254 "ds_lexer.lpp"
+#line 256 "ds_lexer.lpp"
 {
     yylval_param->ch = *yytext;
     return STRING_CHARACTER;
@@ -2050,7 +2052,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 26:
 YY_RULE_SETUP
-#line 258 "ds_lexer.lpp"
+#line 260 "ds_lexer.lpp"
 {
     BEGIN(normal);
     unput('}');
@@ -2061,7 +2063,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 27:
 YY_RULE_SETUP
-#line 265 "ds_lexer.lpp"
+#line 267 "ds_lexer.lpp"
 {
     yylval_param->ch = *yytext;
     return STRING_CHARACTER;
@@ -2070,7 +2072,7 @@ YY_RULE_SETUP
 case 28:
 /* rule 28 can match eol */
 YY_RULE_SETUP
-#line 269 "ds_lexer.lpp"
+#line 271 "ds_lexer.lpp"
 /* skip empty line */ {
     yyextra->das_current_line_indent = 0;
     YYNEWLINE(yyscanner);
@@ -2078,7 +2080,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 29:
 YY_RULE_SETUP
-#line 273 "ds_lexer.lpp"
+#line 275 "ds_lexer.lpp"
 {
     yyextra->das_current_line_indent++;
     #ifdef FLEX_DEBUG
@@ -2088,7 +2090,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 30:
 YY_RULE_SETUP
-#line 279 "ds_lexer.lpp"
+#line 281 "ds_lexer.lpp"
 {
     yyextra->das_current_line_indent = (yyextra->das_current_line_indent + yyextra->das_tab_size) & ~(yyextra->das_tab_size-1);
     #ifdef FLEX_DEBUG
@@ -2100,7 +2102,7 @@ YY_RULE_SETUP
 case 31:
 /* rule 31 can match eol */
 YY_RULE_SETUP
-#line 286 "ds_lexer.lpp"
+#line 288 "ds_lexer.lpp"
 {
     yyextra->das_current_line_indent = 0;
     yyextra->das_need_oxford_comma = true;
@@ -2113,7 +2115,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 32:
 YY_RULE_SETUP
-#line 295 "ds_lexer.lpp"
+#line 297 "ds_lexer.lpp"
 {
     unput(*yytext);
     YYCOLUMN(yyextra->das_yycolumn--, "UNPUT");
@@ -2161,7 +2163,7 @@ YY_RULE_SETUP
 }
 	YY_BREAK
 case YY_STATE_EOF(indent):
-#line 340 "ds_lexer.lpp"
+#line 342 "ds_lexer.lpp"
 {
     if ( yyextra->g_FileAccessStack.size()==1 ) {
         if ( yyextra->das_indent_level ) {
@@ -2188,19 +2190,19 @@ case YY_STATE_EOF(indent):
 	YY_BREAK
 case 33:
 YY_RULE_SETUP
-#line 364 "ds_lexer.lpp"
+#line 366 "ds_lexer.lpp"
 /* eat the whitespace */
 	YY_BREAK
 case 34:
 YY_RULE_SETUP
-#line 365 "ds_lexer.lpp"
+#line 367 "ds_lexer.lpp"
 {
     YYTAB();
 }
 	YY_BREAK
 case 35:
 YY_RULE_SETUP
-#line 368 "ds_lexer.lpp"
+#line 370 "ds_lexer.lpp"
 { /* got the include file name */
     auto cfi = yyextra->g_FileAccessStack.back();
     string incFileName = yyextra->g_Access->getIncludeFileName(cfi->name,yytext);
@@ -2226,78 +2228,78 @@ YY_RULE_SETUP
 	YY_BREAK
 case 36:
 YY_RULE_SETUP
-#line 391 "ds_lexer.lpp"
+#line 393 "ds_lexer.lpp"
 BEGIN(include);
 	YY_BREAK
 case 37:
 YY_RULE_SETUP
-#line 392 "ds_lexer.lpp"
+#line 394 "ds_lexer.lpp"
 return DAS_CAPTURE;
 	YY_BREAK
 case 38:
 YY_RULE_SETUP
-#line 393 "ds_lexer.lpp"
+#line 395 "ds_lexer.lpp"
 /* yyextra->das_need_oxford_comma = false; */ return DAS_FOR;
 	YY_BREAK
 case 39:
 YY_RULE_SETUP
-#line 394 "ds_lexer.lpp"
+#line 396 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_WHILE;
 	YY_BREAK
 case 40:
 YY_RULE_SETUP
-#line 395 "ds_lexer.lpp"
+#line 397 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_IF;
 	YY_BREAK
 case 41:
 YY_RULE_SETUP
-#line 396 "ds_lexer.lpp"
+#line 398 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_STATIC_IF;
 	YY_BREAK
 case 42:
 YY_RULE_SETUP
-#line 397 "ds_lexer.lpp"
+#line 399 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_ELIF;
 	YY_BREAK
 case 43:
 YY_RULE_SETUP
-#line 398 "ds_lexer.lpp"
+#line 400 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_STATIC_ELIF;
 	YY_BREAK
 case 44:
 YY_RULE_SETUP
-#line 399 "ds_lexer.lpp"
+#line 401 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_ELSE;
 	YY_BREAK
 case 45:
 YY_RULE_SETUP
-#line 400 "ds_lexer.lpp"
+#line 402 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_FINALLY;
 	YY_BREAK
 case 46:
 YY_RULE_SETUP
-#line 401 "ds_lexer.lpp"
+#line 403 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_DEF;
 	YY_BREAK
 case 47:
 YY_RULE_SETUP
-#line 402 "ds_lexer.lpp"
+#line 404 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_WITH;
 	YY_BREAK
 case 48:
 YY_RULE_SETUP
-#line 403 "ds_lexer.lpp"
+#line 405 "ds_lexer.lpp"
 return DAS_AKA;
 	YY_BREAK
 case 49:
 YY_RULE_SETUP
-#line 404 "ds_lexer.lpp"
+#line 406 "ds_lexer.lpp"
 return DAS_ASSUME;
 	YY_BREAK
 case 50:
 /* rule 50 can match eol */
 YY_RULE_SETUP
-#line 405 "ds_lexer.lpp"
+#line 407 "ds_lexer.lpp"
 {
     yyextra->das_need_oxford_comma = false;
     unput('\n');
@@ -2307,13 +2309,13 @@ YY_RULE_SETUP
 	YY_BREAK
 case 51:
 YY_RULE_SETUP
-#line 411 "ds_lexer.lpp"
+#line 413 "ds_lexer.lpp"
 return DAS_LET;
 	YY_BREAK
 case 52:
 /* rule 52 can match eol */
 YY_RULE_SETUP
-#line 412 "ds_lexer.lpp"
+#line 414 "ds_lexer.lpp"
 {
     yyextra->das_need_oxford_comma = false;
     unput('\n');
@@ -2323,232 +2325,232 @@ YY_RULE_SETUP
 	YY_BREAK
 case 53:
 YY_RULE_SETUP
-#line 418 "ds_lexer.lpp"
+#line 420 "ds_lexer.lpp"
 return DAS_VAR;
 	YY_BREAK
 case 54:
 YY_RULE_SETUP
-#line 419 "ds_lexer.lpp"
+#line 421 "ds_lexer.lpp"
 return DAS_UNINITIALIZED;
 	YY_BREAK
 case 55:
 YY_RULE_SETUP
-#line 420 "ds_lexer.lpp"
+#line 422 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_STRUCT;
 	YY_BREAK
 case 56:
 YY_RULE_SETUP
-#line 421 "ds_lexer.lpp"
+#line 423 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_CLASS;
 	YY_BREAK
 case 57:
 YY_RULE_SETUP
-#line 422 "ds_lexer.lpp"
+#line 424 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_ENUM;
 	YY_BREAK
 case 58:
 YY_RULE_SETUP
-#line 423 "ds_lexer.lpp"
+#line 425 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_TRY;
 	YY_BREAK
 case 59:
 YY_RULE_SETUP
-#line 424 "ds_lexer.lpp"
+#line 426 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_CATCH;
 	YY_BREAK
 case 60:
 YY_RULE_SETUP
-#line 425 "ds_lexer.lpp"
+#line 427 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_TYPEDEF;
 	YY_BREAK
 case 61:
 YY_RULE_SETUP
-#line 426 "ds_lexer.lpp"
+#line 428 "ds_lexer.lpp"
 return DAS_TYPEDECL;
 	YY_BREAK
 case 62:
 YY_RULE_SETUP
-#line 427 "ds_lexer.lpp"
+#line 429 "ds_lexer.lpp"
 return DAS_LABEL;
 	YY_BREAK
 case 63:
 YY_RULE_SETUP
-#line 428 "ds_lexer.lpp"
+#line 430 "ds_lexer.lpp"
 return DAS_GOTO;
 	YY_BREAK
 case 64:
 YY_RULE_SETUP
-#line 429 "ds_lexer.lpp"
+#line 431 "ds_lexer.lpp"
 return DAS_MODULE;
 	YY_BREAK
 case 65:
 YY_RULE_SETUP
-#line 430 "ds_lexer.lpp"
+#line 432 "ds_lexer.lpp"
 return DAS_PUBLIC;
 	YY_BREAK
 case 66:
 YY_RULE_SETUP
-#line 431 "ds_lexer.lpp"
+#line 433 "ds_lexer.lpp"
 return DAS_OPTIONS;
 	YY_BREAK
 case 67:
 YY_RULE_SETUP
-#line 432 "ds_lexer.lpp"
+#line 434 "ds_lexer.lpp"
 return DAS_OPERATOR;
 	YY_BREAK
 case 68:
 YY_RULE_SETUP
-#line 433 "ds_lexer.lpp"
+#line 435 "ds_lexer.lpp"
 return DAS_REQUIRE;
 	YY_BREAK
 case 69:
 YY_RULE_SETUP
-#line 434 "ds_lexer.lpp"
+#line 436 "ds_lexer.lpp"
 return DAS_TBLOCK;
 	YY_BREAK
 case 70:
 YY_RULE_SETUP
-#line 435 "ds_lexer.lpp"
+#line 437 "ds_lexer.lpp"
 return DAS_TFUNCTION;
 	YY_BREAK
 case 71:
 YY_RULE_SETUP
-#line 436 "ds_lexer.lpp"
+#line 438 "ds_lexer.lpp"
 return DAS_TLAMBDA;
 	YY_BREAK
 case 72:
 YY_RULE_SETUP
-#line 437 "ds_lexer.lpp"
+#line 439 "ds_lexer.lpp"
 return DAS_GENERATOR;
 	YY_BREAK
 case 73:
 YY_RULE_SETUP
-#line 438 "ds_lexer.lpp"
+#line 440 "ds_lexer.lpp"
 return DAS_TTUPLE;
 	YY_BREAK
 case 74:
 YY_RULE_SETUP
-#line 439 "ds_lexer.lpp"
+#line 441 "ds_lexer.lpp"
 return DAS_TVARIANT;
 	YY_BREAK
 case 75:
 YY_RULE_SETUP
-#line 440 "ds_lexer.lpp"
+#line 442 "ds_lexer.lpp"
 return DAS_CONST;
 	YY_BREAK
 case 76:
 YY_RULE_SETUP
-#line 441 "ds_lexer.lpp"
+#line 443 "ds_lexer.lpp"
 return DAS_CONTINUE;
 	YY_BREAK
 case 77:
 YY_RULE_SETUP
-#line 442 "ds_lexer.lpp"
+#line 444 "ds_lexer.lpp"
 return DAS_WHERE;
 	YY_BREAK
 case 78:
 YY_RULE_SETUP
-#line 443 "ds_lexer.lpp"
+#line 445 "ds_lexer.lpp"
 return DAS_CAST;
 	YY_BREAK
 case 79:
 YY_RULE_SETUP
-#line 444 "ds_lexer.lpp"
+#line 446 "ds_lexer.lpp"
 return DAS_UPCAST;
 	YY_BREAK
 case 80:
 YY_RULE_SETUP
-#line 445 "ds_lexer.lpp"
+#line 447 "ds_lexer.lpp"
 return DAS_PASS;
 	YY_BREAK
 case 81:
 YY_RULE_SETUP
-#line 446 "ds_lexer.lpp"
+#line 448 "ds_lexer.lpp"
 return DAS_REINTERPRET;
 	YY_BREAK
 case 82:
 YY_RULE_SETUP
-#line 447 "ds_lexer.lpp"
+#line 449 "ds_lexer.lpp"
 return DAS_OVERRIDE;
 	YY_BREAK
 case 83:
 YY_RULE_SETUP
-#line 448 "ds_lexer.lpp"
+#line 450 "ds_lexer.lpp"
 return DAS_SEALED;
 	YY_BREAK
 case 84:
 YY_RULE_SETUP
-#line 449 "ds_lexer.lpp"
+#line 451 "ds_lexer.lpp"
 return DAS_TEMPLATE;
 	YY_BREAK
 case 85:
 YY_RULE_SETUP
-#line 450 "ds_lexer.lpp"
+#line 452 "ds_lexer.lpp"
 return DAS_ABSTRACT;
 	YY_BREAK
 case 86:
 YY_RULE_SETUP
-#line 451 "ds_lexer.lpp"
+#line 453 "ds_lexer.lpp"
 return DAS_EXPECT;
 	YY_BREAK
 case 87:
 YY_RULE_SETUP
-#line 452 "ds_lexer.lpp"
+#line 454 "ds_lexer.lpp"
 return DAS_TABLE;
 	YY_BREAK
 case 88:
 YY_RULE_SETUP
-#line 453 "ds_lexer.lpp"
+#line 455 "ds_lexer.lpp"
 return DAS_ARRAY;
 	YY_BREAK
 case 89:
 YY_RULE_SETUP
-#line 454 "ds_lexer.lpp"
+#line 456 "ds_lexer.lpp"
 return DAS_FIXED_ARRAY;
 	YY_BREAK
 case 90:
 YY_RULE_SETUP
-#line 455 "ds_lexer.lpp"
+#line 457 "ds_lexer.lpp"
 return DAS_DEFAULT;
 	YY_BREAK
 case 91:
 YY_RULE_SETUP
-#line 456 "ds_lexer.lpp"
+#line 458 "ds_lexer.lpp"
 return DAS_ITERATOR;
 	YY_BREAK
 case 92:
 YY_RULE_SETUP
-#line 457 "ds_lexer.lpp"
+#line 459 "ds_lexer.lpp"
 return DAS_IN;
 	YY_BREAK
 case 93:
 YY_RULE_SETUP
-#line 458 "ds_lexer.lpp"
+#line 460 "ds_lexer.lpp"
 return DAS_IMPLICIT;
 	YY_BREAK
 case 94:
 YY_RULE_SETUP
-#line 459 "ds_lexer.lpp"
+#line 461 "ds_lexer.lpp"
 return DAS_EXPLICIT;
 	YY_BREAK
 case 95:
 YY_RULE_SETUP
-#line 460 "ds_lexer.lpp"
+#line 462 "ds_lexer.lpp"
 return DAS_SHARED;
 	YY_BREAK
 case 96:
 YY_RULE_SETUP
-#line 461 "ds_lexer.lpp"
+#line 463 "ds_lexer.lpp"
 return DAS_PRIVATE;
 	YY_BREAK
 case 97:
 YY_RULE_SETUP
-#line 462 "ds_lexer.lpp"
+#line 464 "ds_lexer.lpp"
 return DAS_SMART_PTR;
 	YY_BREAK
 case 98:
 YY_RULE_SETUP
-#line 463 "ds_lexer.lpp"
+#line 465 "ds_lexer.lpp"
 {
     unput('(');
     YYCOLUMN(yyextra->das_yycolumn--, "UNPUT (");
@@ -2557,427 +2559,427 @@ YY_RULE_SETUP
 	YY_BREAK
 case 99:
 YY_RULE_SETUP
-#line 468 "ds_lexer.lpp"
+#line 470 "ds_lexer.lpp"
 yyextra->das_need_oxford_comma = false; return DAS_UNSAFE;
 	YY_BREAK
 case 100:
 YY_RULE_SETUP
-#line 469 "ds_lexer.lpp"
+#line 471 "ds_lexer.lpp"
 return DAS_INSCOPE;
 	YY_BREAK
 case 101:
 YY_RULE_SETUP
-#line 470 "ds_lexer.lpp"
+#line 472 "ds_lexer.lpp"
 return DAS_STATIC;
 	YY_BREAK
 case 102:
 YY_RULE_SETUP
-#line 471 "ds_lexer.lpp"
+#line 473 "ds_lexer.lpp"
 return DAS_AS;
 	YY_BREAK
 case 103:
 YY_RULE_SETUP
-#line 472 "ds_lexer.lpp"
+#line 474 "ds_lexer.lpp"
 return DAS_IS;
 	YY_BREAK
 case 104:
 YY_RULE_SETUP
-#line 473 "ds_lexer.lpp"
+#line 475 "ds_lexer.lpp"
 return DAS_DEREF;
 	YY_BREAK
 case 105:
 YY_RULE_SETUP
-#line 474 "ds_lexer.lpp"
+#line 476 "ds_lexer.lpp"
 return DAS_ADDR;
 	YY_BREAK
 case 106:
 YY_RULE_SETUP
-#line 475 "ds_lexer.lpp"
+#line 477 "ds_lexer.lpp"
 return DAS_NULL;
 	YY_BREAK
 case 107:
 YY_RULE_SETUP
-#line 476 "ds_lexer.lpp"
+#line 478 "ds_lexer.lpp"
 return DAS_RETURN;
 	YY_BREAK
 case 108:
 YY_RULE_SETUP
-#line 477 "ds_lexer.lpp"
+#line 479 "ds_lexer.lpp"
 return DAS_YIELD;
 	YY_BREAK
 case 109:
 YY_RULE_SETUP
-#line 478 "ds_lexer.lpp"
+#line 480 "ds_lexer.lpp"
 return DAS_BREAK;
 	YY_BREAK
 case 110:
 YY_RULE_SETUP
-#line 479 "ds_lexer.lpp"
+#line 481 "ds_lexer.lpp"
 return DAS_TYPEINFO;
 	YY_BREAK
 case 111:
 YY_RULE_SETUP
-#line 480 "ds_lexer.lpp"
+#line 482 "ds_lexer.lpp"
 return DAS_TYPE;
 	YY_BREAK
 case 112:
 YY_RULE_SETUP
-#line 481 "ds_lexer.lpp"
+#line 483 "ds_lexer.lpp"
 return DAS_NEWT;
 	YY_BREAK
 case 113:
 YY_RULE_SETUP
-#line 482 "ds_lexer.lpp"
+#line 484 "ds_lexer.lpp"
 return DAS_DELETE;
 	YY_BREAK
 case 114:
 YY_RULE_SETUP
-#line 483 "ds_lexer.lpp"
+#line 485 "ds_lexer.lpp"
 return DAS_TRUE;
 	YY_BREAK
 case 115:
 YY_RULE_SETUP
-#line 484 "ds_lexer.lpp"
+#line 486 "ds_lexer.lpp"
 return DAS_FALSE;
 	YY_BREAK
 case 116:
 YY_RULE_SETUP
-#line 485 "ds_lexer.lpp"
+#line 487 "ds_lexer.lpp"
 return DAS_TAUTO;
 	YY_BREAK
 case 117:
 YY_RULE_SETUP
-#line 486 "ds_lexer.lpp"
+#line 488 "ds_lexer.lpp"
 return DAS_TBOOL;
 	YY_BREAK
 case 118:
 YY_RULE_SETUP
-#line 487 "ds_lexer.lpp"
+#line 489 "ds_lexer.lpp"
 return DAS_TVOID;
 	YY_BREAK
 case 119:
 YY_RULE_SETUP
-#line 488 "ds_lexer.lpp"
+#line 490 "ds_lexer.lpp"
 return DAS_TSTRING;
 	YY_BREAK
 case 120:
 YY_RULE_SETUP
-#line 489 "ds_lexer.lpp"
+#line 491 "ds_lexer.lpp"
 return DAS_TRANGE64;
 	YY_BREAK
 case 121:
 YY_RULE_SETUP
-#line 490 "ds_lexer.lpp"
+#line 492 "ds_lexer.lpp"
 return DAS_TURANGE64;
 	YY_BREAK
 case 122:
 YY_RULE_SETUP
-#line 491 "ds_lexer.lpp"
+#line 493 "ds_lexer.lpp"
 return DAS_TRANGE;
 	YY_BREAK
 case 123:
 YY_RULE_SETUP
-#line 492 "ds_lexer.lpp"
+#line 494 "ds_lexer.lpp"
 return DAS_TURANGE;
 	YY_BREAK
 case 124:
 YY_RULE_SETUP
-#line 493 "ds_lexer.lpp"
+#line 495 "ds_lexer.lpp"
 return DAS_TINT;
 	YY_BREAK
 case 125:
 YY_RULE_SETUP
-#line 494 "ds_lexer.lpp"
+#line 496 "ds_lexer.lpp"
 return DAS_TINT8;
 	YY_BREAK
 case 126:
 YY_RULE_SETUP
-#line 495 "ds_lexer.lpp"
+#line 497 "ds_lexer.lpp"
 return DAS_TINT16;
 	YY_BREAK
 case 127:
 YY_RULE_SETUP
-#line 496 "ds_lexer.lpp"
+#line 498 "ds_lexer.lpp"
 return DAS_TINT64;
 	YY_BREAK
 case 128:
 YY_RULE_SETUP
-#line 497 "ds_lexer.lpp"
+#line 499 "ds_lexer.lpp"
 return DAS_TINT2;
 	YY_BREAK
 case 129:
 YY_RULE_SETUP
-#line 498 "ds_lexer.lpp"
+#line 500 "ds_lexer.lpp"
 return DAS_TINT3;
 	YY_BREAK
 case 130:
 YY_RULE_SETUP
-#line 499 "ds_lexer.lpp"
+#line 501 "ds_lexer.lpp"
 return DAS_TINT4;
 	YY_BREAK
 case 131:
 YY_RULE_SETUP
-#line 500 "ds_lexer.lpp"
+#line 502 "ds_lexer.lpp"
 return DAS_TUINT;
 	YY_BREAK
 case 132:
 YY_RULE_SETUP
-#line 501 "ds_lexer.lpp"
+#line 503 "ds_lexer.lpp"
 return DAS_TBITFIELD;
 	YY_BREAK
 case 133:
 YY_RULE_SETUP
-#line 502 "ds_lexer.lpp"
+#line 504 "ds_lexer.lpp"
 return DAS_TUINT8;
 	YY_BREAK
 case 134:
 YY_RULE_SETUP
-#line 503 "ds_lexer.lpp"
+#line 505 "ds_lexer.lpp"
 return DAS_TUINT16;
 	YY_BREAK
 case 135:
 YY_RULE_SETUP
-#line 504 "ds_lexer.lpp"
+#line 506 "ds_lexer.lpp"
 return DAS_TUINT64;
 	YY_BREAK
 case 136:
 YY_RULE_SETUP
-#line 505 "ds_lexer.lpp"
+#line 507 "ds_lexer.lpp"
 return DAS_TUINT2;
 	YY_BREAK
 case 137:
 YY_RULE_SETUP
-#line 506 "ds_lexer.lpp"
+#line 508 "ds_lexer.lpp"
 return DAS_TUINT3;
 	YY_BREAK
 case 138:
 YY_RULE_SETUP
-#line 507 "ds_lexer.lpp"
+#line 509 "ds_lexer.lpp"
 return DAS_TUINT4;
 	YY_BREAK
 case 139:
 YY_RULE_SETUP
-#line 508 "ds_lexer.lpp"
+#line 510 "ds_lexer.lpp"
 return DAS_TDOUBLE;
 	YY_BREAK
 case 140:
 YY_RULE_SETUP
-#line 509 "ds_lexer.lpp"
+#line 511 "ds_lexer.lpp"
 return DAS_TFLOAT;
 	YY_BREAK
 case 141:
 YY_RULE_SETUP
-#line 510 "ds_lexer.lpp"
+#line 512 "ds_lexer.lpp"
 return DAS_TFLOAT2;
 	YY_BREAK
 case 142:
 YY_RULE_SETUP
-#line 511 "ds_lexer.lpp"
+#line 513 "ds_lexer.lpp"
 return DAS_TFLOAT3;
 	YY_BREAK
 case 143:
 YY_RULE_SETUP
-#line 512 "ds_lexer.lpp"
+#line 514 "ds_lexer.lpp"
 return DAS_TFLOAT4;
 	YY_BREAK
 case 144:
 YY_RULE_SETUP
-#line 513 "ds_lexer.lpp"
+#line 515 "ds_lexer.lpp"
 return DAS_TFLOAT16;
 	YY_BREAK
 case 145:
 YY_RULE_SETUP
-#line 514 "ds_lexer.lpp"
+#line 516 "ds_lexer.lpp"
 return DAS_THALF2;
 	YY_BREAK
 case 146:
 YY_RULE_SETUP
-#line 515 "ds_lexer.lpp"
+#line 517 "ds_lexer.lpp"
 return DAS_THALF3;
 	YY_BREAK
 case 147:
 YY_RULE_SETUP
-#line 516 "ds_lexer.lpp"
+#line 518 "ds_lexer.lpp"
 return DAS_THALF4;
 	YY_BREAK
 case 148:
 YY_RULE_SETUP
-#line 517 "ds_lexer.lpp"
+#line 519 "ds_lexer.lpp"
 return DAS_THALF8;
 	YY_BREAK
 case 149:
 YY_RULE_SETUP
-#line 518 "ds_lexer.lpp"
+#line 520 "ds_lexer.lpp"
 return DAS_TSHORT2;
 	YY_BREAK
 case 150:
 YY_RULE_SETUP
-#line 519 "ds_lexer.lpp"
+#line 521 "ds_lexer.lpp"
 return DAS_TSHORT3;
 	YY_BREAK
 case 151:
 YY_RULE_SETUP
-#line 520 "ds_lexer.lpp"
+#line 522 "ds_lexer.lpp"
 return DAS_TSHORT4;
 	YY_BREAK
 case 152:
 YY_RULE_SETUP
-#line 521 "ds_lexer.lpp"
+#line 523 "ds_lexer.lpp"
 return DAS_TSHORT8;
 	YY_BREAK
 case 153:
 YY_RULE_SETUP
-#line 522 "ds_lexer.lpp"
+#line 524 "ds_lexer.lpp"
 return DAS_TUSHORT2;
 	YY_BREAK
 case 154:
 YY_RULE_SETUP
-#line 523 "ds_lexer.lpp"
+#line 525 "ds_lexer.lpp"
 return DAS_TUSHORT3;
 	YY_BREAK
 case 155:
 YY_RULE_SETUP
-#line 524 "ds_lexer.lpp"
+#line 526 "ds_lexer.lpp"
 return DAS_TUSHORT4;
 	YY_BREAK
 case 156:
 YY_RULE_SETUP
-#line 525 "ds_lexer.lpp"
+#line 527 "ds_lexer.lpp"
 return DAS_TUSHORT8;
 	YY_BREAK
 case 157:
 YY_RULE_SETUP
-#line 526 "ds_lexer.lpp"
+#line 528 "ds_lexer.lpp"
 return DAS_TBYTE2;
 	YY_BREAK
 case 158:
 YY_RULE_SETUP
-#line 527 "ds_lexer.lpp"
+#line 529 "ds_lexer.lpp"
 return DAS_TBYTE3;
 	YY_BREAK
 case 159:
 YY_RULE_SETUP
-#line 528 "ds_lexer.lpp"
+#line 530 "ds_lexer.lpp"
 return DAS_TBYTE4;
 	YY_BREAK
 case 160:
 YY_RULE_SETUP
-#line 529 "ds_lexer.lpp"
+#line 531 "ds_lexer.lpp"
 return DAS_TBYTE8;
 	YY_BREAK
 case 161:
 YY_RULE_SETUP
-#line 530 "ds_lexer.lpp"
+#line 532 "ds_lexer.lpp"
 return DAS_TBYTE16;
 	YY_BREAK
 case 162:
 YY_RULE_SETUP
-#line 531 "ds_lexer.lpp"
+#line 533 "ds_lexer.lpp"
 return DAS_TUBYTE2;
 	YY_BREAK
 case 163:
 YY_RULE_SETUP
-#line 532 "ds_lexer.lpp"
+#line 534 "ds_lexer.lpp"
 return DAS_TUBYTE3;
 	YY_BREAK
 case 164:
 YY_RULE_SETUP
-#line 533 "ds_lexer.lpp"
+#line 535 "ds_lexer.lpp"
 return DAS_TUBYTE4;
 	YY_BREAK
 case 165:
 YY_RULE_SETUP
-#line 534 "ds_lexer.lpp"
+#line 536 "ds_lexer.lpp"
 return DAS_TUBYTE8;
 	YY_BREAK
 case 166:
 YY_RULE_SETUP
-#line 535 "ds_lexer.lpp"
+#line 537 "ds_lexer.lpp"
 return DAS_TUBYTE16;
 	YY_BREAK
 case 167:
 YY_RULE_SETUP
-#line 536 "ds_lexer.lpp"
+#line 538 "ds_lexer.lpp"
 return DAS_TVFLOAT8;
 	YY_BREAK
 case 168:
 YY_RULE_SETUP
-#line 537 "ds_lexer.lpp"
+#line 539 "ds_lexer.lpp"
 return DAS_TVFLOAT16;
 	YY_BREAK
 case 169:
 YY_RULE_SETUP
-#line 538 "ds_lexer.lpp"
+#line 540 "ds_lexer.lpp"
 return DAS_TVINT8;
 	YY_BREAK
 case 170:
 YY_RULE_SETUP
-#line 539 "ds_lexer.lpp"
+#line 541 "ds_lexer.lpp"
 return DAS_TVINT16;
 	YY_BREAK
 case 171:
 YY_RULE_SETUP
-#line 540 "ds_lexer.lpp"
+#line 542 "ds_lexer.lpp"
 return DAS_TVUINT8;
 	YY_BREAK
 case 172:
 YY_RULE_SETUP
-#line 541 "ds_lexer.lpp"
+#line 543 "ds_lexer.lpp"
 return DAS_TVUINT16;
 	YY_BREAK
 case 173:
 YY_RULE_SETUP
-#line 542 "ds_lexer.lpp"
+#line 544 "ds_lexer.lpp"
 return DAS_TBYTE32;
 	YY_BREAK
 case 174:
 YY_RULE_SETUP
-#line 543 "ds_lexer.lpp"
+#line 545 "ds_lexer.lpp"
 return DAS_TBYTE64;
 	YY_BREAK
 case 175:
 YY_RULE_SETUP
-#line 544 "ds_lexer.lpp"
+#line 546 "ds_lexer.lpp"
 return DAS_TUBYTE32;
 	YY_BREAK
 case 176:
 YY_RULE_SETUP
-#line 545 "ds_lexer.lpp"
+#line 547 "ds_lexer.lpp"
 return DAS_TUBYTE64;
 	YY_BREAK
 case 177:
 YY_RULE_SETUP
-#line 546 "ds_lexer.lpp"
+#line 548 "ds_lexer.lpp"
 return DAS_TSHORT16;
 	YY_BREAK
 case 178:
 YY_RULE_SETUP
-#line 547 "ds_lexer.lpp"
+#line 549 "ds_lexer.lpp"
 return DAS_TSHORT32;
 	YY_BREAK
 case 179:
 YY_RULE_SETUP
-#line 548 "ds_lexer.lpp"
+#line 550 "ds_lexer.lpp"
 return DAS_TUSHORT16;
 	YY_BREAK
 case 180:
 YY_RULE_SETUP
-#line 549 "ds_lexer.lpp"
+#line 551 "ds_lexer.lpp"
 return DAS_TUSHORT32;
 	YY_BREAK
 case 181:
 YY_RULE_SETUP
-#line 550 "ds_lexer.lpp"
+#line 552 "ds_lexer.lpp"
 return DAS_THALF16;
 	YY_BREAK
 case 182:
 YY_RULE_SETUP
-#line 551 "ds_lexer.lpp"
+#line 553 "ds_lexer.lpp"
 return DAS_THALF32;
 	YY_BREAK
 case 183:
 YY_RULE_SETUP
-#line 552 "ds_lexer.lpp"
+#line 554 "ds_lexer.lpp"
 {
     auto it = yyextra->das_keywords.find(yytext);
     if ( it != yyextra->das_keywords.end() ) {
@@ -2993,7 +2995,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 184:
 YY_RULE_SETUP
-#line 564 "ds_lexer.lpp"
+#line 566 "ds_lexer.lpp"
 {
         BEGIN(strb);
         return BEGIN_STRING;
@@ -3001,37 +3003,37 @@ YY_RULE_SETUP
 	YY_BREAK
 case 185:
 YY_RULE_SETUP
-#line 568 "ds_lexer.lpp"
+#line 570 "ds_lexer.lpp"
 yylval_param->ui = uint32_t(decodeCharacterEscape(yytext + 1).value); return UNSIGNED_INT8;
 	YY_BREAK
 case 186:
 YY_RULE_SETUP
-#line 569 "ds_lexer.lpp"
+#line 571 "ds_lexer.lpp"
 yylval_param->ui = uint32_t(yytext[1]); return UNSIGNED_INT8;
 	YY_BREAK
 case 187:
 YY_RULE_SETUP
-#line 571 "ds_lexer.lpp"
+#line 573 "ds_lexer.lpp"
 yylval_param->ui = uint32_t(decodeCharacterEscape(yytext + 1).value); return UNSIGNED_INTEGER;
 	YY_BREAK
 case 188:
 YY_RULE_SETUP
-#line 572 "ds_lexer.lpp"
+#line 574 "ds_lexer.lpp"
 yylval_param->ui = uint32_t(yytext[1]); return UNSIGNED_INTEGER;
 	YY_BREAK
 case 189:
 YY_RULE_SETUP
-#line 574 "ds_lexer.lpp"
+#line 576 "ds_lexer.lpp"
 yylval_param->i = decodeCharacterEscape(yytext + 1).value; return INTEGER;
 	YY_BREAK
 case 190:
 YY_RULE_SETUP
-#line 576 "ds_lexer.lpp"
+#line 578 "ds_lexer.lpp"
 yylval_param->i = int32_t(yytext[1]); return INTEGER;
 	YY_BREAK
 case 191:
 YY_RULE_SETUP
-#line 577 "ds_lexer.lpp"
+#line 579 "ds_lexer.lpp"
 {
         char temptext[128];
         int templength = skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3046,7 +3048,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 192:
 YY_RULE_SETUP
-#line 588 "ds_lexer.lpp"
+#line 590 "ds_lexer.lpp"
 {
         char temptext[128];
         int templength = skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3066,7 +3068,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 193:
 YY_RULE_SETUP
-#line 604 "ds_lexer.lpp"
+#line 606 "ds_lexer.lpp"
 {
         char temptext[128];
         int templength = skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3083,7 +3085,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 194:
 YY_RULE_SETUP
-#line 617 "ds_lexer.lpp"
+#line 619 "ds_lexer.lpp"
 {
         char temptext[128];
         int templength = skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3098,7 +3100,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 195:
 YY_RULE_SETUP
-#line 628 "ds_lexer.lpp"
+#line 630 "ds_lexer.lpp"
 {
         char temptext[128];
         int templength = skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3117,7 +3119,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 196:
 YY_RULE_SETUP
-#line 643 "ds_lexer.lpp"
+#line 645 "ds_lexer.lpp"
 {
         char temptext[128];
         int templength = skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3132,7 +3134,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 197:
 YY_RULE_SETUP
-#line 654 "ds_lexer.lpp"
+#line 656 "ds_lexer.lpp"
 {
         char temptext[128];
         skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3147,7 +3149,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 198:
 YY_RULE_SETUP
-#line 665 "ds_lexer.lpp"
+#line 667 "ds_lexer.lpp"
 {
         char temptext[128];
         skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3162,7 +3164,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 199:
 YY_RULE_SETUP
-#line 676 "ds_lexer.lpp"
+#line 678 "ds_lexer.lpp"
 {
         char temptext[128];
         int templength = skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3189,7 +3191,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 200:
 YY_RULE_SETUP
-#line 699 "ds_lexer.lpp"
+#line 701 "ds_lexer.lpp"
 {
         char temptext[128];
         skip_underscode(yytext,temptext,temptext+sizeof(temptext));
@@ -3204,7 +3206,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 201:
 YY_RULE_SETUP
-#line 710 "ds_lexer.lpp"
+#line 712 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3217,7 +3219,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 202:
 YY_RULE_SETUP
-#line 719 "ds_lexer.lpp"
+#line 721 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3231,7 +3233,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 203:
 YY_RULE_SETUP
-#line 729 "ds_lexer.lpp"
+#line 731 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3244,7 +3246,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 204:
 YY_RULE_SETUP
-#line 738 "ds_lexer.lpp"
+#line 740 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3257,7 +3259,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 205:
 YY_RULE_SETUP
-#line 747 "ds_lexer.lpp"
+#line 749 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->d);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3270,7 +3272,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 206:
 YY_RULE_SETUP
-#line 756 "ds_lexer.lpp"
+#line 758 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->d);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3283,7 +3285,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 207:
 YY_RULE_SETUP
-#line 765 "ds_lexer.lpp"
+#line 767 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->d);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3296,7 +3298,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 208:
 YY_RULE_SETUP
-#line 774 "ds_lexer.lpp"
+#line 776 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->d);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3309,7 +3311,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 209:
 YY_RULE_SETUP
-#line 783 "ds_lexer.lpp"
+#line 785 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3322,7 +3324,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 210:
 YY_RULE_SETUP
-#line 792 "ds_lexer.lpp"
+#line 794 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3335,7 +3337,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 211:
 YY_RULE_SETUP
-#line 801 "ds_lexer.lpp"
+#line 803 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3348,7 +3350,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 212:
 YY_RULE_SETUP
-#line 810 "ds_lexer.lpp"
+#line 812 "ds_lexer.lpp"
 {
     auto res = fast_float::from_chars(yytext, yytext+strlen(yytext), yylval_param->fd);
     if ( res.ec == std::errc::result_out_of_range ) {
@@ -3361,7 +3363,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 213:
 YY_RULE_SETUP
-#line 819 "ds_lexer.lpp"
+#line 821 "ds_lexer.lpp"
 {
     if ( !yyextra->das_nested_parentheses ) {
         das_yyfatalerror(yylloc_param,yyscanner,"mismatching parentheses", CompilationError::mismatching_parens);
@@ -3373,7 +3375,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 214:
 YY_RULE_SETUP
-#line 827 "ds_lexer.lpp"
+#line 829 "ds_lexer.lpp"
 {
     yyextra->das_nested_parentheses ++;
     return '(';
@@ -3381,7 +3383,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 215:
 YY_RULE_SETUP
-#line 831 "ds_lexer.lpp"
+#line 833 "ds_lexer.lpp"
 {
     if ( !yyextra->das_nested_square_braces ) {
         das_yyfatalerror(yylloc_param,yyscanner,"mismatching square braces", CompilationError::mismatching_parens);
@@ -3393,7 +3395,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 216:
 YY_RULE_SETUP
-#line 839 "ds_lexer.lpp"
+#line 841 "ds_lexer.lpp"
 {
     yyextra->das_nested_square_braces ++;
     return '[';
@@ -3401,7 +3403,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 217:
 YY_RULE_SETUP
-#line 843 "ds_lexer.lpp"
+#line 845 "ds_lexer.lpp"
 {
     if ( yyextra->das_nested_sb ) {
         yyextra->das_nested_sb --;
@@ -3423,7 +3425,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 218:
 YY_RULE_SETUP
-#line 861 "ds_lexer.lpp"
+#line 863 "ds_lexer.lpp"
 {
     if ( yyextra->das_nested_sb ) {
         yyextra->das_nested_sb ++;
@@ -3435,28 +3437,28 @@ YY_RULE_SETUP
 	YY_BREAK
 case 219:
 YY_RULE_SETUP
-#line 869 "ds_lexer.lpp"
+#line 871 "ds_lexer.lpp"
 return COLCOL;
 	YY_BREAK
 case 220:
 YY_RULE_SETUP
-#line 870 "ds_lexer.lpp"
+#line 872 "ds_lexer.lpp"
 return MTAG_DOTDOTDOT;
 	YY_BREAK
 case 221:
 YY_RULE_SETUP
-#line 871 "ds_lexer.lpp"
+#line 873 "ds_lexer.lpp"
 return DOTDOT;
 	YY_BREAK
 case 222:
 YY_RULE_SETUP
-#line 872 "ds_lexer.lpp"
+#line 874 "ds_lexer.lpp"
 return RPIPE;
 	YY_BREAK
 case 223:
 /* rule 223 can match eol */
 YY_RULE_SETUP
-#line 873 "ds_lexer.lpp"
+#line 875 "ds_lexer.lpp"
 {
     yyextra->last_token_end = tokAt(yyscanner,*yylloc_param);
     yyextra->last_token_end.column += 2;
@@ -3469,7 +3471,7 @@ YY_RULE_SETUP
 case 224:
 /* rule 224 can match eol */
 YY_RULE_SETUP
-#line 882 "ds_lexer.lpp"
+#line 884 "ds_lexer.lpp"
 {
     yyextra->das_need_oxford_comma = false;
     unput('\n');
@@ -3481,7 +3483,7 @@ YY_RULE_SETUP
 case 225:
 /* rule 225 can match eol */
 YY_RULE_SETUP
-#line 890 "ds_lexer.lpp"
+#line 892 "ds_lexer.lpp"
 {
     yyextra->das_need_oxford_comma = false;
     unput('\n');
@@ -3493,7 +3495,7 @@ YY_RULE_SETUP
 case 226:
 /* rule 226 can match eol */
 YY_RULE_SETUP
-#line 897 "ds_lexer.lpp"
+#line 899 "ds_lexer.lpp"
 {
     yyextra->das_need_oxford_comma = false;
     unput('\n');
@@ -3503,7 +3505,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 227:
 YY_RULE_SETUP
-#line 903 "ds_lexer.lpp"
+#line 905 "ds_lexer.lpp"
 {
     unput('$');
     YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $");
@@ -3517,7 +3519,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 228:
 YY_RULE_SETUP
-#line 913 "ds_lexer.lpp"
+#line 915 "ds_lexer.lpp"
 {
     unput('@');
     YYCOLUMN(yyextra->das_yycolumn--, "UNPUT @");
@@ -3531,7 +3533,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 229:
 YY_RULE_SETUP
-#line 923 "ds_lexer.lpp"
+#line 925 "ds_lexer.lpp"
 {
     unput('@');
     unput('@');
@@ -3546,7 +3548,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 230:
 YY_RULE_SETUP
-#line 934 "ds_lexer.lpp"
+#line 936 "ds_lexer.lpp"
 {
     unput('@');
     YYCOLUMN(yyextra->das_yycolumn--, "UNPUT @");
@@ -3560,7 +3562,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 231:
 YY_RULE_SETUP
-#line 944 "ds_lexer.lpp"
+#line 946 "ds_lexer.lpp"
 {
     unput('$');
     YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $");
@@ -3574,70 +3576,70 @@ YY_RULE_SETUP
 	YY_BREAK
 case 232:
 YY_RULE_SETUP
-#line 954 "ds_lexer.lpp"
+#line 956 "ds_lexer.lpp"
 return LPIPE;
 	YY_BREAK
 case 233:
 YY_RULE_SETUP
-#line 955 "ds_lexer.lpp"
+#line 957 "ds_lexer.lpp"
 return MTAG_E;
 	YY_BREAK
 case 234:
 /* rule 234 can match eol */
 YY_RULE_SETUP
-#line 956 "ds_lexer.lpp"
+#line 958 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_E;
 	YY_BREAK
 case 235:
 /* rule 235 can match eol */
 YY_RULE_SETUP
-#line 957 "ds_lexer.lpp"
+#line 959 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_I;
 	YY_BREAK
 case 236:
 /* rule 236 can match eol */
 YY_RULE_SETUP
-#line 958 "ds_lexer.lpp"
+#line 960 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_V;
 	YY_BREAK
 case 237:
 /* rule 237 can match eol */
 YY_RULE_SETUP
-#line 959 "ds_lexer.lpp"
+#line 961 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_B;
 	YY_BREAK
 case 238:
 /* rule 238 can match eol */
 YY_RULE_SETUP
-#line 960 "ds_lexer.lpp"
+#line 962 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_A;
 	YY_BREAK
 case 239:
 /* rule 239 can match eol */
 YY_RULE_SETUP
-#line 961 "ds_lexer.lpp"
+#line 963 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_T;
 	YY_BREAK
 case 240:
 /* rule 240 can match eol */
 YY_RULE_SETUP
-#line 962 "ds_lexer.lpp"
+#line 964 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_C;
 	YY_BREAK
 case 241:
 /* rule 241 can match eol */
 YY_RULE_SETUP
-#line 963 "ds_lexer.lpp"
+#line 965 "ds_lexer.lpp"
 unput(yytext[yyleng-1]); YYCOLUMN(yyextra->das_yycolumn--, "UNPUT $"); return MTAG_F;
 	YY_BREAK
 case 242:
 YY_RULE_SETUP
-#line 964 "ds_lexer.lpp"
+#line 966 "ds_lexer.lpp"
 return QQ;
 	YY_BREAK
 case 243:
 YY_RULE_SETUP
-#line 965 "ds_lexer.lpp"
+#line 967 "ds_lexer.lpp"
 {
     yyextra->das_nested_square_braces ++;
     return QBRA;
@@ -3645,127 +3647,127 @@ YY_RULE_SETUP
 	YY_BREAK
 case 244:
 YY_RULE_SETUP
-#line 969 "ds_lexer.lpp"
+#line 971 "ds_lexer.lpp"
 return QDOT;
 	YY_BREAK
 case 245:
 YY_RULE_SETUP
-#line 970 "ds_lexer.lpp"
+#line 972 "ds_lexer.lpp"
 return CLONEEQU;
 	YY_BREAK
 case 246:
 YY_RULE_SETUP
-#line 971 "ds_lexer.lpp"
+#line 973 "ds_lexer.lpp"
 return RARROW;
 	YY_BREAK
 case 247:
 YY_RULE_SETUP
-#line 972 "ds_lexer.lpp"
+#line 974 "ds_lexer.lpp"
 return LARROW;
 	YY_BREAK
 case 248:
 YY_RULE_SETUP
-#line 973 "ds_lexer.lpp"
+#line 975 "ds_lexer.lpp"
 return ADDEQU;
 	YY_BREAK
 case 249:
 YY_RULE_SETUP
-#line 974 "ds_lexer.lpp"
+#line 976 "ds_lexer.lpp"
 return SUBEQU;
 	YY_BREAK
 case 250:
 YY_RULE_SETUP
-#line 975 "ds_lexer.lpp"
+#line 977 "ds_lexer.lpp"
 return DIVEQU;
 	YY_BREAK
 case 251:
 YY_RULE_SETUP
-#line 976 "ds_lexer.lpp"
+#line 978 "ds_lexer.lpp"
 return MULEQU;
 	YY_BREAK
 case 252:
 YY_RULE_SETUP
-#line 977 "ds_lexer.lpp"
+#line 979 "ds_lexer.lpp"
 return MODEQU;
 	YY_BREAK
 case 253:
 YY_RULE_SETUP
-#line 978 "ds_lexer.lpp"
+#line 980 "ds_lexer.lpp"
 return ANDANDEQU;
 	YY_BREAK
 case 254:
 YY_RULE_SETUP
-#line 979 "ds_lexer.lpp"
+#line 981 "ds_lexer.lpp"
 return OROREQU;
 	YY_BREAK
 case 255:
 YY_RULE_SETUP
-#line 980 "ds_lexer.lpp"
+#line 982 "ds_lexer.lpp"
 return XORXOREQU;
 	YY_BREAK
 case 256:
 YY_RULE_SETUP
-#line 981 "ds_lexer.lpp"
+#line 983 "ds_lexer.lpp"
 return ANDAND;
 	YY_BREAK
 case 257:
 YY_RULE_SETUP
-#line 982 "ds_lexer.lpp"
+#line 984 "ds_lexer.lpp"
 return OROR;
 	YY_BREAK
 case 258:
 YY_RULE_SETUP
-#line 983 "ds_lexer.lpp"
+#line 985 "ds_lexer.lpp"
 return XORXOR;
 	YY_BREAK
 case 259:
 YY_RULE_SETUP
-#line 984 "ds_lexer.lpp"
+#line 986 "ds_lexer.lpp"
 return ANDEQU;
 	YY_BREAK
 case 260:
 YY_RULE_SETUP
-#line 985 "ds_lexer.lpp"
+#line 987 "ds_lexer.lpp"
 return OREQU;
 	YY_BREAK
 case 261:
 YY_RULE_SETUP
-#line 986 "ds_lexer.lpp"
+#line 988 "ds_lexer.lpp"
 return XOREQU;
 	YY_BREAK
 case 262:
 YY_RULE_SETUP
-#line 987 "ds_lexer.lpp"
+#line 989 "ds_lexer.lpp"
 return ADDADD;
 	YY_BREAK
 case 263:
 YY_RULE_SETUP
-#line 988 "ds_lexer.lpp"
+#line 990 "ds_lexer.lpp"
 return SUBSUB;
 	YY_BREAK
 case 264:
 YY_RULE_SETUP
-#line 989 "ds_lexer.lpp"
+#line 991 "ds_lexer.lpp"
 return LEEQU;
 	YY_BREAK
 case 265:
 YY_RULE_SETUP
-#line 990 "ds_lexer.lpp"
+#line 992 "ds_lexer.lpp"
 return GREQU;
 	YY_BREAK
 case 266:
 YY_RULE_SETUP
-#line 991 "ds_lexer.lpp"
+#line 993 "ds_lexer.lpp"
 return EQUEQU;
 	YY_BREAK
 case 267:
 YY_RULE_SETUP
-#line 992 "ds_lexer.lpp"
+#line 994 "ds_lexer.lpp"
 return NOTEQU;
 	YY_BREAK
 case 268:
 YY_RULE_SETUP
-#line 993 "ds_lexer.lpp"
+#line 995 "ds_lexer.lpp"
 {
     if ( yyextra->das_arrow_depth ) {
         unput('>');
@@ -3779,7 +3781,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 269:
 YY_RULE_SETUP
-#line 1003 "ds_lexer.lpp"
+#line 1005 "ds_lexer.lpp"
 {
     if ( yyextra->das_arrow_depth ) {
         unput('>');
@@ -3792,42 +3794,42 @@ YY_RULE_SETUP
 	YY_BREAK
 case 270:
 YY_RULE_SETUP
-#line 1012 "ds_lexer.lpp"
+#line 1014 "ds_lexer.lpp"
 return ROTL;
 	YY_BREAK
 case 271:
 YY_RULE_SETUP
-#line 1013 "ds_lexer.lpp"
+#line 1015 "ds_lexer.lpp"
 return SHL;
 	YY_BREAK
 case 272:
 YY_RULE_SETUP
-#line 1014 "ds_lexer.lpp"
+#line 1016 "ds_lexer.lpp"
 return SHREQU;
 	YY_BREAK
 case 273:
 YY_RULE_SETUP
-#line 1015 "ds_lexer.lpp"
+#line 1017 "ds_lexer.lpp"
 return SHLEQU;
 	YY_BREAK
 case 274:
 YY_RULE_SETUP
-#line 1016 "ds_lexer.lpp"
+#line 1018 "ds_lexer.lpp"
 return ROTREQU;
 	YY_BREAK
 case 275:
 YY_RULE_SETUP
-#line 1017 "ds_lexer.lpp"
+#line 1019 "ds_lexer.lpp"
 return ROTLEQU;
 	YY_BREAK
 case 276:
 YY_RULE_SETUP
-#line 1018 "ds_lexer.lpp"
+#line 1020 "ds_lexer.lpp"
 return MAPTO;
 	YY_BREAK
 case 277:
 YY_RULE_SETUP
-#line 1019 "ds_lexer.lpp"
+#line 1021 "ds_lexer.lpp"
 {
         if ( yyextra->das_gen2_make_syntax ) {
             yyextra->das_nested_square_braces ++;
@@ -3842,7 +3844,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 278:
 YY_RULE_SETUP
-#line 1030 "ds_lexer.lpp"
+#line 1032 "ds_lexer.lpp"
 {
         if ( yyextra->das_gen2_make_syntax ) {
             yyextra->das_nested_square_braces ++;
@@ -3857,7 +3859,7 @@ YY_RULE_SETUP
 	YY_BREAK
 case 279:
 YY_RULE_SETUP
-#line 1041 "ds_lexer.lpp"
+#line 1043 "ds_lexer.lpp"
 {
         if ( yyextra->das_gen2_make_syntax ) {
             yyextra->das_nested_curly_braces ++;
@@ -3872,12 +3874,12 @@ YY_RULE_SETUP
 	YY_BREAK
 case 280:
 YY_RULE_SETUP
-#line 1052 "ds_lexer.lpp"
+#line 1054 "ds_lexer.lpp"
 /* skip white space */
 	YY_BREAK
 case 281:
 YY_RULE_SETUP
-#line 1053 "ds_lexer.lpp"
+#line 1055 "ds_lexer.lpp"
 {
     YYTAB();
 }
@@ -3885,7 +3887,7 @@ YY_RULE_SETUP
 case 282:
 /* rule 282 can match eol */
 YY_RULE_SETUP
-#line 1057 "ds_lexer.lpp"
+#line 1059 "ds_lexer.lpp"
 {
     if ( yyextra->das_nested_curly_braces < 2 ) {
         das_yyfatalerror(yylloc_param,yyscanner,"mismatching curly braces", CompilationError::mismatching_curly_bracers);
@@ -3905,7 +3907,7 @@ YY_RULE_SETUP
 case 283:
 /* rule 283 can match eol */
 YY_RULE_SETUP
-#line 1073 "ds_lexer.lpp"
+#line 1075 "ds_lexer.lpp"
 {
     if ( !yyextra->das_nested_curly_braces ) {
         das_yyfatalerror(yylloc_param,yyscanner,"mismatching curly braces", CompilationError::mismatching_curly_bracers);
@@ -3930,7 +3932,7 @@ YY_RULE_SETUP
 case 284:
 /* rule 284 can match eol */
 YY_RULE_SETUP
-#line 1094 "ds_lexer.lpp"
+#line 1096 "ds_lexer.lpp"
 {
     if ( !yyextra->das_nested_curly_braces ) {
         das_yyfatalerror(yylloc_param,yyscanner,"mismatching curly braces", CompilationError::mismatching_curly_bracers);
@@ -3955,7 +3957,7 @@ YY_RULE_SETUP
 case 285:
 /* rule 285 can match eol */
 YY_RULE_SETUP
-#line 1115 "ds_lexer.lpp"
+#line 1117 "ds_lexer.lpp"
 {
     if ( yyextra->das_nested_square_braces < 2) {
         das_yyfatalerror(yylloc_param,yyscanner,"mismatching square braces", CompilationError::mismatching_parens);
@@ -3976,7 +3978,7 @@ YY_RULE_SETUP
 case 286:
 /* rule 286 can match eol */
 YY_RULE_SETUP
-#line 1132 "ds_lexer.lpp"
+#line 1134 "ds_lexer.lpp"
 {
     if ( yyextra->das_nested_square_braces < 2) {
         das_yyfatalerror(yylloc_param,yyscanner,"mismatching square braces", CompilationError::mismatching_parens);
@@ -3996,7 +3998,7 @@ YY_RULE_SETUP
 case 287:
 /* rule 287 can match eol */
 YY_RULE_SETUP
-#line 1148 "ds_lexer.lpp"
+#line 1150 "ds_lexer.lpp"
 {
     YYCOLUMN(yyextra->das_yycolumn = 0, "NEW LINE");
 }
@@ -4004,7 +4006,7 @@ YY_RULE_SETUP
 case 288:
 /* rule 288 can match eol */
 YY_RULE_SETUP
-#line 1151 "ds_lexer.lpp"
+#line 1153 "ds_lexer.lpp"
 {
     if (yyextra->last_token_end.line != tokAt(yyscanner,*yylloc_param).line) {
         auto lineEnd = tokAt(yyscanner,*yylloc_param);
@@ -4035,7 +4037,7 @@ YY_RULE_SETUP
 }
 	YY_BREAK
 case YY_STATE_EOF(normal):
-#line 1179 "ds_lexer.lpp"
+#line 1181 "ds_lexer.lpp"
 {
     if ( yyextra->g_FileAccessStack.size()==1 ) {
         if (yyextra->last_token_end.line != tokAt(yyscanner,*yylloc_param).line) {
@@ -4071,15 +4073,15 @@ case YY_STATE_EOF(normal):
 	YY_BREAK
 case 289:
 YY_RULE_SETUP
-#line 1211 "ds_lexer.lpp"
+#line 1213 "ds_lexer.lpp"
 return *yytext;
 	YY_BREAK
 case 290:
 YY_RULE_SETUP
-#line 1213 "ds_lexer.lpp"
+#line 1215 "ds_lexer.lpp"
 ECHO;
 	YY_BREAK
-#line 4083 "ds_lexer.cpp"
+#line 4085 "ds_lexer.cpp"
 case YY_STATE_EOF(INITIAL):
 case YY_STATE_EOF(include):
 	yyterminate();
@@ -5273,7 +5275,7 @@ void yyfree (void * ptr , yyscan_t yyscanner)
 
 #define YYTABLES_NAME "yytables"
 
-#line 1213 "ds_lexer.lpp"
+#line 1215 "ds_lexer.lpp"
 
 
 void das_strfmt ( yyscan_t yyscanner ) {
