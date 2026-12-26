@@ -10,6 +10,7 @@ require dasllama/dasllama_weight_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_slots   // nolint:STYLE030,LINT019 - held, in the halves of a build with a device
 require qwen35/qwen35
+require qwen35/qwen35_card
 require qwen35/qwen35_dflash
 require _made_dflash
 require qwen35/qwen35_file   // set_draft_ids_
@@ -18,16 +19,18 @@ require ?das_metal dasllama/dasllama_metal_memory
 require ?das_metal qwen35/qwen35_dflash_metal
 require ?das_metal qwen35/qwen35_metal
 require ?cuda dasllama/dasllama_cuda_common
+require ?cuda dasllama/dasllama_cuda_mul   // the forms of a window's rows
 require ?cuda dasllama/dasllama_gpu_planes   // dev_image_bytes
 require ?cuda qwen35/qwen35_cuda
+require ?cuda qwen35/qwen35_dflash_cuda
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan dasllama/dasllama_vulkan_mul   // put_bytes
-require ?vulkan qwen35/qwen35_card   // nolint:STYLE030,LINT019 - WINDOW and drafts_to_score, in the Vulkan half
 require ?vulkan qwen35/qwen35_dflash_vulkan
 require ?vulkan qwen35/qwen35_vulkan
 require ?vulkan vulkan
-require ?vulkan daslib/math_bits   // nolint:STYLE030,LINT019 - used by the Vulkan half
 require daslib/fio
+require daslib/linq   // sequence_equal
+require daslib/math_bits
 require strings
 require daslib/jobque_boost
 require math
@@ -63,12 +66,6 @@ def private homes_here : array<string> {
         }
     }
     return <- all
-}
-
-//! ... those of them that run a block drafter
-def private block_homes : array<string> {
-    let all <- homes_here()
-    return <- [for (home in all); home; where home != "cuda"]
 }
 
 //! `blk` with the drafting file on each of its homes
@@ -663,7 +660,7 @@ let private OVER_AND_OVER = "ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha 
 //! `blk` with a made block drafter beside `name`: of shape `s`, `s.dim` and `s.vocab` the model's own, going by the model's layer `back` ahead of its last; the other layer it reads is to be ignored: layer 6, or the last where `back` > 0
 def private with_made_drafter(t : T?; name : string; s : DflashShape; back : int64; hashed : bool; asked : LlmSettings; blk : block<(var m : LlmModel?; words : ModelText; trunk, drafter : string) : void>) {
     let trunk = path_join(MODELS, name)
-    let homes <- block_homes()
+    let homes <- homes_here()
     if (empty(homes)) {
         t |> skip("a box with no home that runs a block drafter")
         return
@@ -714,8 +711,8 @@ def private with_block_drafter(t : T?; asked : LlmSettings; blk : block<(var m :
 def test_qwen35_blocks_say_the_same(t : T?) {
     with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l)) $(var m; words) {
         t |> success(m->info().speculates)
-        for (text, stand in [OVER_AND_OVER, STORY, CODE], [100l, 0l, 0l]) {
-            both_say(t, m, words, encode(words, text), 150l, SamplingParams(), "greedy", 1l, 8l, stand)
+        for (text, stand in [OVER_AND_OVER, STORY, DAYS], [100l, 0l, 0l]) {
+            both_say(t, m, words, encode(words, text), 150l, SamplingParams(), "greedy", 1l, 8l, stand)      // CODE has two tokens near a tie
         }
         for (how in [SamplingParams(temp = 0.5), SamplingParams(temp = 0.7, min_p = 0.05, presence_penalty = 0.01)]) {
             for (text in SURE) {
@@ -787,33 +784,59 @@ def private card_words(from : RailBuf) : array<uint> {
     return <- words
 }
 
+//! ... and of an NVIDIA card's, `n` values of it
+def private cuda_values(from : uint64; n : int64; elem : auto(TT)) : array<TT -const> {
+    var words : array<TT -const>
+    words |> resize(n)
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        cud_bind()
+        verify(cuda_memcpy_dtoh(unsafe(addr<void?>(words[0])), from, uint64(n * int64(typeinfo sizeof(elem))), g_cud.stream) && cud_sync(), "the card's memory did not reach the host")
+    }
+    return <- words
+}
+
 //! whether two streams' rings of a made drafter's one layer have the same first `rows` rows
 def private same_ring(var m : LlmModel?; one, other, rows : int64) : bool {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        var own = unsafe(reinterpret<Qwen35Metal?>(m))
-        land(own.gpu.sent)
-        let a = own.ring_of(held(own.book, one))
-        let b = own.ring_of(held(own.book, other))
-        let values = own.block_drafter.ring_half()
-        let bytes = rows * kv_dim(own.block_drafter.shape) * 2l
-        unsafe {
-            return memcmp(host_at(a), host_at(b), bytes) == 0 && memcmp(host_at(a + values), host_at(b + values), bytes) == 0
-        }
-    } static_elif (typeinfo builtin_module_exists(vulkan)) {
-        let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
-        let d = own.block_drafter
-        let row = kv_dim(d.shape) * 2l
-        for (ring in [d.keys, d.values]) {
-            var inscope a <- card_words(RailBuf(dev = ring, bytes = rows * row, off = held(own.book, one) * d->ring_numbers() * 2l))
-            var inscope b <- card_words(RailBuf(dev = ring, bytes = rows * row, off = held(own.book, other) * d->ring_numbers() * 2l))
+        if (m->info().home == "metal") {
+            var own = unsafe(reinterpret<Qwen35Metal?>(m))
+            land(own.gpu.sent)
+            let a = own.ring_of(held(own.book, one))
+            let b = own.ring_of(held(own.book, other))
+            let values = own.block_drafter.ring_half()
+            let bytes = rows * kv_dim(own.block_drafter.shape) * 2l
             unsafe {
-                return false if (memcmp(addr(a[0]), addr(b[0]), rows * row) != 0)
+                return memcmp(host_at(a), host_at(b), bytes) == 0 && memcmp(host_at(a + values), host_at(b + values), bytes) == 0
             }
         }
-        return true
-    } else {
-        return false
     }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (m->info().home == "cuda") {
+            let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+            let d = own.block_drafter
+            let values = rows * kv_dim(d.shape)
+            for (at in [0ul, d->layer_bytes()]) {
+                var inscope a <- cuda_values(d->keys_at(held(own.book, one), 0l) + at, values, type<uint16>)
+                var inscope b <- cuda_values(d->keys_at(held(own.book, other), 0l) + at, values, type<uint16>)
+                return false if (!sequence_equal(a, b))
+            }
+            return true
+        }
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (m->info().home == "vulkan") {
+            let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+            let d = own.block_drafter
+            let row = kv_dim(d.shape) * 2l
+            for (ring in [d.keys, d.values]) {
+                var inscope a <- card_words(RailBuf(dev = ring, bytes = rows * row, off = held(own.book, one) * d->ring_numbers() * 2l))
+                var inscope b <- card_words(RailBuf(dev = ring, bytes = rows * row, off = held(own.book, other) * d->ring_numbers() * 2l))
+                return false if (!sequence_equal(a, b))
+            }
+            return true
+        }
+    }
+    return false
 }
 
 [test(description = "a conversation a block drafter drafted for is taken up by its next turn and by a stream that shares its opening with the drafts standing as before, and from the extra cache, which has none of the drafter's rows, with the same words", timeout = 60)]
@@ -863,16 +886,27 @@ def test_qwen35_blocks_and_the_cache(t : T?) {
 //! the length of the span of rows the block drafter has for stream `id`
 def private rows_seen(m : LlmModel?; id : int64) : int64 {
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        let own = unsafe(reinterpret<Qwen35Metal?>(m))
-        let seen = own.block_drafter.seen[held(own.book, id)]
-        return seen.to - seen.lo
-    } static_elif (typeinfo builtin_module_exists(vulkan)) {
-        let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
-        let seen = own.block_drafter.seen[held(own.book, id)]
-        return seen.to - seen.lo
-    } else {
-        return -1l
+        if (m->info().home == "metal") {
+            let own = unsafe(reinterpret<Qwen35Metal?>(m))
+            let seen = own.block_drafter.seen[held(own.book, id)]
+            return seen.to - seen.lo
+        }
     }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (m->info().home == "cuda") {
+            let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+            let seen = own.block_drafter.seen[held(own.book, id)]
+            return seen.to - seen.lo
+        }
+    }
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (m->info().home == "vulkan") {
+            let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+            let seen = own.block_drafter.seen[held(own.book, id)]
+            return seen.to - seen.lo
+        }
+    }
+    return -1l
 }
 
 [test(description = "a prompt read part of the way, none of it within a block drafter's reach yet, leaves the drafter none of the rows the slot had from another conversation; read to its end it leaves a window of its own", timeout = 60)]
@@ -903,9 +937,9 @@ def private by_its_own(t : T?; f : DflashFile; picks : array<int64>; ids : uint 
     }
 }
 
-//! the first `rows` rows of `wide` kept as a prompt's windows leave them, by the card's own passes
-def private windows_kept(var m : LlmModel?; wide : array<float>; start, rows : int64) {
-    static_if (!typeinfo builtin_module_exists(das_metal) && typeinfo builtin_module_exists(vulkan)) {
+//! the first `rows` rows of `wide` kept as a prompt's windows leave them, by a Vulkan card's own passes
+def private windows_kept_vulkan(var m : LlmModel?; wide : array<float>; start, rows : int64) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
         var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
         var d = own.block_drafter
         let row = wide_dim(d.file)
@@ -932,8 +966,17 @@ def private windows_kept(var m : LlmModel?; wide : array<float>; start, rows : i
     }
 }
 
-//! the tokens the driver drafts behind `feed` where it read `wide`, the last `fed` rows of it in a step and those before in a window, the first at position `start`
-def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+//! the odds of `n` drafts, which stand in `toks` past its `rows` tokens; each is checked to be over 0 and at most 1
+def private odds_of(t : T?; toks : array<uint>; rows, n : int64) : float[int(STEP_ROWS)] {
+    var sure : float[int(STEP_ROWS)]
+    for (r in range64(n)) {
+        sure[r] = uint_bits_to_float(toks[rows + r])
+        t |> success(sure[r] > 0.0 && sure[r] <= 1.0, "draft {r}: odds of {sure[r]}")
+    }
+    return sure
+}
+
+def private drafts_behind_metal(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         var own = unsafe(reinterpret<Qwen35Metal?>(m))
         var d = own.block_drafter
@@ -967,13 +1010,60 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
             by_its_own(t, f, picks, reinterpret<uint const?>(host_at(d.b.ids)), reinterpret<float const?>(host_at(d.b.vals)), reinterpret<float const?>(host_at(d.b.narrowed)), feed)
         }
         return <- picks
-    } static_elif (typeinfo builtin_module_exists(vulkan)) {
+    } else {
+        return <- array<int64>()
+    }
+}
+
+def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        var own = unsafe(reinterpret<Qwen35Cuda?>(m))
+        var d = own.block_drafter
+        let row = wide_dim(d.file)
+        let rows = long_length(wide) / row - fed
+        cud_bind()
+        d.seen[0] = DflashSeen(lo = start, to = start)
+        for (at in range64((rows + WINDOW - 1l) / WINDOW)) {        // no pass reads more rows
+            let from = at * WINDOW
+            let run = window_rows(min(rows - from, WINDOW))
+            if (mul_forms(own.k, d.join, run) == CudForms.half) {
+                var inscope halves <- [for (i in range64(run.rows * row)); float16(wide[from * row + i] / 16.0)]
+                cuda_memcpy_htod(d.window.wide.half, unsafe(addr<void?>(halves[0])), uint64(run.rows * row) * 2ul, own.s)
+                cud_sync()
+            } else {
+                cuda_memcpy_htod(d.window.wide.floats, unsafe(addr<void?>(wide[from * row])), uint64(run.rows * row) * 4ul, own.s)
+            }
+            var inscope read <- [DflashRows(rows = run.rows, pos = start + from)]
+            d->keep(own.s, own.k, read, run)
+            own->await_card()
+        }
+        cuda_memcpy_htod(d.step.wide.floats, unsafe(addr<void?>(wide[rows * row])), uint64(fed * row) * 4ul, own.s)
+        var inscope stepped <- [DflashRows(rows = fed, pos = start + rows)]
+        d->keep(own.s, own.k, stepped, step_rows(fed))
+        let scored = own->draft_block(0l, feed, start + rows + fed, n)
+        var inscope toks <- cuda_values(d.b.picked, d.shape.rows + n, type<uint>)
+        t |> equal(scored, drafts_to_score(odds_of(t, toks, d.shape.rows, n), n), "the drafts scored")
+        var picks <- [for (r in range64(1l, n + 1l)); int64(toks[r])]
+        var inscope ids <- cuda_values(d.b.ids, n * d.shape.top, type<uint>)
+        var inscope vals <- cuda_values(d.b.vals, n * d.shape.top, type<float>)
+        var inscope by <- cuda_values(d.b.narrowed, n * d.shape.rank, type<float>)
+        unsafe {
+            by_its_own(t, f, picks, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
+        }
+        return <- picks
+    } else {
+        return <- array<int64>()
+    }
+}
+
+def private drafts_behind_vulkan(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
         var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
         var d = own.block_drafter
         let row = wide_dim(d.file)
         let rows = long_length(wide) / row - fed
         d.seen[0] = DflashSeen(lo = start, to = start)
-        windows_kept(m, wide, start, rows)
+        windows_kept_vulkan(m, wide, start, rows)
         let to = d.step.wide.floats
         put_bytes(RailBuf(dev = to.dev, bytes = fed * row * 4l, off = to.off), unsafe(addr<uint8 const?>(wide[rows * row])))
         var inscope stepped <- [DflashRows(rows = fed, pos = start + rows)]
@@ -981,12 +1071,7 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
         let scored = own->draft_block(0l, feed, start + rows + fed, n)
         let picked = d.b.picked
         var inscope toks <- card_words(RailBuf(dev = picked.dev, bytes = (d.shape.rows + n) * 4l, off = picked.off))
-        var sure : float[int(STEP_ROWS)]
-        for (r in range64(n)) {
-            sure[r] = uint_bits_to_float(toks[d.shape.rows + r])
-            t |> success(sure[r] > 0.0 && sure[r] <= 1.0, "draft {r}: odds of {sure[r]}")
-        }
-        t |> equal(scored, drafts_to_score(sure, n), "the drafts scored")
+        t |> equal(scored, drafts_to_score(odds_of(t, toks, d.shape.rows, n), n), "the drafts scored")
         own.idle |> push_from(own.spent)        // the reading waited for them
         own.spent |> clear()
         var picks <- [for (r in range64(1l, n + 1l)); int64(toks[r])]
@@ -1000,6 +1085,14 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
     } else {
         return <- array<int64>()
     }
+}
+
+//! the tokens the driver drafts behind `feed` where it read `wide`, the last `fed` rows of it in a step and those before in a window, the first at position `start`
+def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+    let home = m->info().home
+    return <- drafts_behind_metal(t, f, m, wide, start, fed, feed, n) if (home == "metal")
+    return <- drafts_behind_cuda(t, f, m, wide, start, fed, feed, n) if (home == "cuda")
+    return <- drafts_behind_vulkan(t, f, m, wide, start, fed, feed, n)
 }
 
 [test(description = "a block drafter with weights of every kind of its own drafts what the same math in plain floats does: two layers with fewer K/V heads than heads, keys in several pieces and in one, a ring that goes round, a window past one share, and planes out of an image", timeout = 60)]
@@ -1031,7 +1124,7 @@ def test_qwen35_blocks_by_the_book(t : T?) {
 [test(description = "what a start bakes is named for the log: the model's image and its block drafter's, the one of the two that is missing, and with none missing the model's", timeout = 60)]
 def test_qwen35_blocks_images_named(t : T?) {
     let k_quant = path_join(MODELS, HEADLESS_K)
-    let homes <- block_homes()
+    let homes <- homes_here()
     if (empty(homes) || !stat(k_quant).is_valid) {
         t |> skip("needs a home that runs a block drafter, and {HEADLESS_K} in {MODELS}")
         return
@@ -1077,7 +1170,7 @@ def test_qwen35_blocks_images_named(t : T?) {
     rmdir_rec(dir_)
 }
 
-[test(description = "a block drafter drafts as many as the settings say and is not loaded where they say none; one of another model's size is refused, and so is one on a home that runs none", timeout = 60)]
+[test(description = "a block drafter drafts as many as the settings say and is not loaded where they say none; one of another model's size is refused", timeout = 60)]
 def test_qwen35_blocks_asked_for(t : T?) {
     var inscope plain, ringed : array<int64>
     for (drafts, most in [0l, 2l, 20l, -1l], [1l, 3l, 8l, 8l]) {      // a block of eight has seven to give
@@ -1106,12 +1199,12 @@ def test_qwen35_blocks_asked_for(t : T?) {
     let homes <- homes_here()
     for (home in homes) {
         let why = family->refuses(trunk, LlmSettings(home = home, drafter = path))
-        t |> success(find(why, home == "cuda" ? "a block at a time" : "drafts for a model of 256") >= 0, "{home}: '{why}'")
+        t |> success(find(why, "drafts for a model of 256") >= 0, "{home}: '{why}'")
         t |> equal(family->refuses(trunk, LlmSettings(home = home, drafter = path, drafts = 0l)), "", "{home}: nothing to draft")
     }
     var inscope f <- open_qwen35(trunk, false)
     let good = made_shape(f.shape.dim, f.shape.vocab)
-    for (home in block_homes()) {
+    for (home in homes) {
         let head = home == "metal" ? 64l : 512l
         let window = home == "metal" ? 100l : 4096l
         let rows = home == "metal" ? 16l : 32l
