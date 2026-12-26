@@ -3515,7 +3515,8 @@ seams, the norm stamps that compile `rsqrt` where their Vulkan siblings compile 
 `test_vkt_tower_rows`, `test_vkt_tower_win_rows` and `test_vkt_tower_f16_feeds`, at `NORM_BAR`, the half stamps bit for bit
 their f32 twins `CuTowerLn` / `CuTowerPostAddLn` - one spelling a home) and canary's rel-plane attention, the asr file the whisper decoder's store, attention and fused requant rows (each
 fused pass with a separate one byte for byte and scale for scale against the pass then `TowerClampRq`), the clamped feed against the CPU requant
-of the clamped rows, the VAD, the transducer and the CTC pick. The CUDA rig is `_cuda_cell.das`: `CuPlanes` with `CellPlanes`'
+of the clamped rows, the VAD, the transducer and the CTC pick, and on a body of its own the copy of a layer's rows into a drafter's
+wide rows (`test_cud_dflash_take`). The CUDA rig is `_cuda_cell.das`: `CuPlanes` with `CellPlanes`'
 verbs (`in_` / `in_plain` / `out_` / `out_words` / `io_`, `plane_run` / `plane_as` / `plane_upload` / `plane_refill`,
 `cell_launch` over a `CutRail`, `cell_clear`), `cuda_up`, `stamps_built`, `cu_launched` and the f16 GEMM's s and m column
 hooks. The blocks file also holds the tower rail's
