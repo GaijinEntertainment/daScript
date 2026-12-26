@@ -494,6 +494,51 @@ def test_qwen35_metal_refuses(t : T?) {
     }
 }
 
+//! `f`, which a card serves, and then not: a table whose rows are no whole blocks, one no kernel looks up, a plane none multiplies
+def private card_drafter_refused(t : T?; var f : DflashFile) {
+    t |> equal(refuse_dflash_card(f, "Vulkan"), "")
+    var table_ & = unsafe(f.weights.planes[f.after])
+    table_.fmt = KqFmt.k4
+    t |> equal(refuse_dflash_card(f, "Vulkan"), "a selector's table in rows of 64 values: whole blocks of 256 are served")
+    f.shape.rank = 256l
+    t |> equal(refuse_dflash_card(f, "Vulkan"), "")
+    table_.fmt = KqFmt.q40
+    t |> equal(refuse_dflash_card(f, "Vulkan"), "no Vulkan kernel looks rows up in a codebook of q40 weights")
+    table_.fmt = KqFmt.q8
+    f.weights.planes[f.join].fmt = KqFmt.mx4
+    t |> equal(refuse_dflash_card(f, "Vulkan"), "no Vulkan kernels multiply mx4 weights")
+    f.weights.planes[f.join].fmt = KqFmt.q8
+    f.shape.rank = 64l
+    let head = f.shape.head
+    f.shape.head = 114l
+    t |> equal(refuse_dflash_card(f, "Vulkan"), "a head of 114 values: multiples of 4 up to 256 are served")
+    f.shape.head = head
+    let window = f.shape.window
+    f.shape.window = 4096l
+    let refused = refuse_dflash_card(f, "Vulkan")
+    t |> success(find(refused, "a window of 4096 positions") >= 0 && find(refused, "up to 2304 keys") >= 0, refused)
+    f.shape.window = window
+}
+
+[test(description = "a card's plan has room for a block drafter's ring a stream, and for neither the rows nor the place a drafting head would have")]
+def test_qwen35_ring_planned(t : T?) {
+    in_a_folder(t) $(path) {
+        var inscope f <- opened(t, path, made_tensors())
+        t |> equal(f.why, "")
+        let how = LlmSettings(ctx = 64l, streams = 3l, checkpoints = 0l)
+        let plain = plan_card(f, how, 1ul << 30ul, 0ul)
+        let ringed = plan_card(f, how, 1ul << 30ul, 0ul, 7l, 4096ul)
+        let headed = plan_card(f, how, 1ul << 30ul, 0ul, 7l)
+        t |> equal([plain.why, ringed.why, headed.why], ["", "", ""])
+        t |> equal(ringed.streams_bytes, plain.streams_bytes + 3ul * 4096ul)
+        t |> success(headed.streams_bytes > plain.streams_bytes, "a head has rows of its own")
+        t |> equal(ringed.gpu_bytes - ringed.streams_bytes, headed.gpu_bytes - headed.streams_bytes, "the rows of a round have a state each, whatever drafts them")
+        t |> equal(plan_card(f, how, ringed.gpu_bytes, 0ul, 7l, 4096ul).why, "", "room for no more")
+        t |> success(!empty(plan_card(f, how, ringed.gpu_bytes - 1ul, 0ul, 7l, 4096ul).why), "a byte short")
+        unmap(f.weights)
+    }
+}
+
 [test(description = "a block drafter's file reads as its layers, its tables as codebooks, and is refused by name where it is another model's or this family has no kernels for it")]
 def test_dflash_file(t : T?) {
     in_a_folder(t) $(path) {
@@ -509,6 +554,7 @@ def test_dflash_file(t : T?) {
         t |> equal(length(f.layers), 1)
         t |> equal([for (p, i in f.weights.planes, count()); i; where p.book], [f.before, f.after], "the tables are codebooks")
         t |> equal(f.weights.planes[f.join].n, 512l, "a row of each layer read, side by side")
+        card_drafter_refused(t, f)
         unmap(f.weights)            // Windows does not rewrite a file that is mapped
         for (wrong, want in [MadeWrong(key = "conv_kernel_size", said = 3l), MadeWrong(key = "block_size", said = 1l), MadeWrong(key = "selector_top_k"), MadeWrong(key = "mask", said = 64l),
                 MadeWrong(key = "attention.head_count_kv", said = 3l), MadeWrong(without = "blk.0.ffn_conv_proj.weight"), MadeWrong(without = "selector_successor.weight"), MadeWrong(more = "blk.0.attn_bias"),
@@ -531,6 +577,21 @@ def test_dflash_file(t : T?) {
         t |> success(empty(how.drafter) && how.drafts == 0l && !how.must_draft, "the model itself is opened as with no drafter")
         t |> equal(without_dflash(LlmSettings(drafter = "head.gguf", drafts = 2l)).drafter, "head.gguf", "a head is left named")
     }
+}
+
+[test(description = "of a block's drafts a round scores the first and those behind it while the odds that all so far stand are 0.15 or more")]
+def test_qwen35_drafts_scored(t : T?) {
+    var sure : float[int(STEP_ROWS)]
+    for (s in sure) {
+        s = 1.0
+    }
+    t |> equal([drafts_to_score(sure, 7l), drafts_to_score(sure, 1l)], [7l, 1l], "a drafter that is sure of all")
+    sure[3] = 0.5
+    sure[4] = 0.32
+    sure[5] = 0.9
+    t |> equal([drafts_to_score(sure, 7l), drafts_to_score(sure, 4l)], [5l, 4l], "the fifth brings the odds to 0.16, the sixth to 0.144")
+    sure[0] = 0.01
+    t |> equal(drafts_to_score(sure, 7l), 1l, "the first is scored however unsure")
 }
 
 [test(description = "a drafter's rows that still stand after a stream went back, and past a gap")]

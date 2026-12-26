@@ -49,25 +49,32 @@ below know no family; they stand beside the families, not in the platform, while
   nothing waits for it. Of a prompt only the rows its end still reaches are kept. A conversation back from the extra cache has
   an empty ring: it says the same, and its drafts stand less often until the ring fills. The drafter's weights are an image of
   their own beside its file.
+- **`qwen35/qwen35_dflash_vulkan.das`** - the block drafter on Vulkan, which drafts and keeps its rings as on Metal. All streams'
+  rings of keys lie in one buffer and those of values in another, beside the model's own rows. A round waits for the drafter's
+  word on how sure it is of each draft, and scores the first and those behind it while the odds that all so far stand are 0.15
+  or more.
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the
   prompt's attention kernel. The last layer of a window runs on the rows that end a prompt alone, or on all of them where
   there is a drafting head.
-  A stream decoding alone takes rounds as on Vulkan, a round one captured graph between a copy of the stream's state into
-  its first row's and one of the last kept row's back. A step of one row runs kernels that round otherwise than those of
-  several, a round's among them, so a reply with drafts can part from the one without where two tokens all but tie.
+  A stream decoding alone takes rounds off the file's head as on Vulkan, a round one captured graph between a copy of the
+  stream's state into its first row's and one of the last kept row's back. A step of one row runs kernels that round
+  otherwise than those of several, a round's among them, so a reply with drafts can part from the one without where two
+  tokens all but tie.
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
-  stream keeps and where a deltanet's numbers lie, the plan, and what a file must be. No device and no launch.
+  stream keeps and where a deltanet's numbers lie, the plan, how many of a block drafter's drafts a round scores, and what a
+  file must be. No device and no launch.
 - **`qwen35/qwen35_vulkan.das`** - Qwen3.5 on a Vulkan card, laid out as on CUDA. A window is recorded as it comes and sent
   in a few commands, so the card starts on the first layers while the host records the rest; on a card that shares the host's
   memory a full window's command is one layer, short enough for its watchdog. A decode step is recorded once for each shape
   of step and sent again. A layer's keys, and its values, are a buffer of their own, so a buffer the card's kernels cannot
   reach whole refuses the plan.
   A stream decoding alone takes rounds as on Metal, a round one command, behind a copy of the state it starts from: the
-  drafts, the pass that scores them, and the head's own rows for them once more, off the model's. Each row of that pass has
-  a state of its own, taken over from the row ahead, so the state after the last draft kept is there to go on from. A round
-  drafts on while its last draft stands at least one time in four.
+  head's drafts, the pass that scores them, and the head's own rows for them once more, off the model's. A block drafter's
+  drafts are a command of their own ahead of it. Each row of that pass has a state of its own, taken over from the row ahead,
+  so the state after the last draft kept is there to go on from. The head drafts on while its last draft stands at least one
+  time in four.
 - **`qwen35/qwen35_cpu.das`** - Qwen3.5 on the CPU, all of it in host memory. A prompt's window, of several streams side by
   side, and a decode step are one pass: some rows through every layer. A slot has one state, stepped where it lies, and a
   window leaves up to four of a stream's checkpoints on its way. A last layer that is an attention stores every row's K and

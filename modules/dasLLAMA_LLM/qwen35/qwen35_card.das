@@ -12,6 +12,7 @@ require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots   // Draws
+require qwen35/qwen35_dflash
 require qwen35/qwen35_file
 require daslib/linq
 require daslib/math_boost   // round_up
@@ -27,6 +28,7 @@ let HEAD = 256l                 //!< the one width of an attention head this fam
 let STATE = 128l                //!< ... and of a deltanet's
 let private DRAFTS = 3l         //!< the tokens a round drafts, where the settings do not say
 let private DRAFTS_MOST = 7l    //!< ... and at most
+let private LEAST_ODDS = 0.15   //!< a block drafter's drafts less likely than this to stand together are not scored
 let OPENER = 16l                //!< the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
 //! one stream's rows in a prefill pass
@@ -120,7 +122,7 @@ def key_rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow : int64) : GkQkn
 }
 
 //! the layers that keep K/V rows, the drafting head's among them where it drafts
-def attentions_of(f : Qwen35File; drafts : int64) : int64 => layers_of(f, false) + (drafts > 0l ? 1l : 0l)
+def attentions_of(f : Qwen35File; headed : bool) : int64 => layers_of(f, false) + (headed ? 1l : 0l)
 
 //! what keeps a card's driver from serving a file it can read
 def refuse_qwen35_card(f : Qwen35File; home : string; unit : int64 = 1l) : string {
@@ -138,16 +140,42 @@ def refuse_qwen35_card(f : Qwen35File; home : string; unit : int64 = 1l) : strin
     return refuse_dev_planes(f.weights, home, unit)
 }
 
-//! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. Where
-//! `drafts` tokens are drafted at once the head has rows as an attention does, a place the model's last row, and the rows of a round
-//! a state each
-def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; drafts : int64 = 0l) : MemPlan {
+//! what keeps a card's driver from running a block drafter it can read
+def refuse_dflash_card(f : DflashFile; home : string; unit : int64 = 1l) : string {
     let s & = unsafe(f.shape)
+    if (s.head > int64(GK_DFLASH_HS) || s.head % 4l != 0l) return "a head of {s.head} values: multiples of 4 up to {int(GK_DFLASH_HS)} are served"
+    if (s.rows > STEP_ROWS) return "a block of {s.rows} rows: up to {STEP_ROWS} are served"
+    if (s.window < s.rows || s.window + s.rows > int64(GK_DFLASH_ATTN_KEYS)) return "a window of {s.window} positions and a block of {s.rows} rows: a window no shorter than its block, and up to {int(GK_DFLASH_ATTN_KEYS)} keys in both, are served"
+    if (s.top > int64(GK_DFLASH_SEL_K) || !kq_walk_fits(s.rank, s.top)) return "a selector of {s.top} candidates and {s.rank} values: up to {GK_DFLASH_SEL_K} candidates and {KQ_WALK_PRODS} values in them all are served"
+    for (book in [f.before, f.after]) {
+        let blocks = kq_elems(f.weights.planes[book].fmt)
+        if (s.rank % blocks != 0l) return "a selector's table in rows of {s.rank} values: whole blocks of {blocks} are served"
+    }
+    return refuse_dev_planes(f.weights, home, unit)
+}
+
+//! How many of a block drafter's `n` drafts a round scores: always the first, then each next one while the product of `sure`, the
+//! drafter's own word on each, is at least `LEAST_ODDS`
+def drafts_to_score(sure : float[int(STEP_ROWS)]; n : int64) : int64 {
+    var odds = sure[0]
+    for (r in range64(1l, n)) {
+        odds *= sure[r]
+        return r if (odds < LEAST_ODDS)
+    }
+    return n
+}
+
+//! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. Where
+//! `drafts` tokens are drafted at once the rows of a round have a state each, and the file's own head has rows as an attention does and
+//! a place the model's last row; a block drafter in its place has a `ring` of so many bytes a stream
+def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; drafts : int64 = 0l; ring : uint64 = 0ul) : MemPlan {
+    let s & = unsafe(f.shape)
+    let headed = drafts > 0l && ring == 0ul
     let stands = state_bytes(s, f) + history_bytes(s, f)
-    let place = stands + (drafts > 0l ? uint64(s.dim) * 4ul : 0ul)
+    let place = stands + (headed ? uint64(s.dim) * 4ul : 0ul)
     let rounds = drafts > 0l ? uint64(drafts + 1l) * stands : 0ul
     var plan = plan_memory(
-        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, drafts)) * row_bytes(s), stream = place, checkpoint = place, gpu_fixed = fixed + rounds),
+        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s), stream = place + ring, checkpoint = place, gpu_fixed = fixed + rounds),
         mem_ask(how),
         MemBox(gpu = free, host = free, spared = true))
     // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's rows are past every state kept

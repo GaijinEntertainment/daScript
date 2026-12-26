@@ -115,7 +115,7 @@ struct ServerArgs {
     @clarg_doc = "Audio mmproj (a whisper-class tower: Qwen2-Audio, Qwen2.5-Omni, Ultravox, Voxtral; or gemma4a) for the default model — enables input_audio parts on /v1/chat/completions. An --image-mmproj that carries an audio tower arms it with no second flag"
     audio_mmproj : string
 
-    @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process. A qwen35 --family model on Metal, CUDA or Vulkan takes an MTP head's GGUF here, in place of the one beside its file, and on Metal a DFlash2 drafter's too, for a chat that runs alone; one it cannot run fails the start unless --mtp=false, which leaves it unused; each such model has a drafter of its own."
+    @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process. A qwen35 --family model on Metal, CUDA or Vulkan takes an MTP head's GGUF here, in place of the one beside its file, and on Metal and Vulkan a DFlash2 drafter's too, for a chat that runs alone; one it cannot run fails the start unless --mtp=false, which leaves it unused; each such model has a drafter of its own."
     drafter : string
 
     @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for a chat that runs alone unless --mtp=false. Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
@@ -206,7 +206,7 @@ struct ServerArgs {
     mtp_accept : string = ""
 
     @clarg_name = "draft-confidence"
-    @clarg_doc = "The block drafter's confidence cut, process-wide (--drafter, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 (default) takes DASLLAMA_DFLASH_CONFIDENCE, else the trunk's own default (0.25 over any routed trunk where the drafter's seat applies the cut on the device, the Metal home's; else 0.5 over routed experts - a hyper-connection trunk on any home, any routed trunk on a Vulkan or CUDA home - and none elsewhere); a negative value keeps every draft. A --family model keeps every draft, and says so in the log where this is set."
+    @clarg_doc = "The block drafter's confidence cut, process-wide (--drafter, DFlash2): a greedy round keeps its drafts while the running product of their selector probabilities stays at or above this, and its verify runs one row a kept draft; 0 (default) takes DASLLAMA_DFLASH_CONFIDENCE, else the trunk's own default (0.25 over any routed trunk where the drafter's seat applies the cut on the device, the Metal home's; else 0.5 over routed experts - a hyper-connection trunk on any home, any routed trunk on a Vulkan or CUDA home - and none elsewhere); a negative value keeps every draft. A --family model settles for itself how many drafts a round scores, and says so in the log where this is set."
     draft_confidence : float = 0.0
 
     @clarg_name = "mtp-depth"
@@ -1022,7 +1022,7 @@ def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : Ll
         to_log(LOG_WARNING, "dasllama-server: {ent.name}: mtp_accept = {g_cfg.mtp_accept} is not for the {info.family} family, whose drafts stand where they are its own draws\n")
     }
     if (info.speculates && g_cfg.draft_confidence != 0.0) {
-        to_log(LOG_WARNING, "dasllama-server: {ent.name}: draft_confidence = {g_cfg.draft_confidence} is not for the {info.family} family, which keeps every draft\n")
+        to_log(LOG_WARNING, "dasllama-server: {ent.name}: draft_confidence = {g_cfg.draft_confidence} is not for the {info.family} family, which settles for itself how many drafts a round scores\n")
     }
     var shell = Model()   // no words in it: the server renders with the served model's own
     shell.config.seq_len = info.ctx

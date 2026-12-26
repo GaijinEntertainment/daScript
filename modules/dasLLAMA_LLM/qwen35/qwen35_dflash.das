@@ -223,3 +223,20 @@ def first_seen(seen : DflashSeen; s : DflashShape; pos : int64) : int64 {
 
 //! ... and how many of a prefill pass's rows, its last ones, a ring is to have: the drafter reaches back a window from the prompt's end
 def rows_in_reach(s : DflashShape; prompt, pos, rows : int64) : int64 => clamp(pos + rows - (prompt - s.window), 0l, rows)
+
+//! rows of a pass that follow each other in one stream
+struct DflashRows {
+    slot : int64
+    rows : int64
+    pos : int64
+    row0 : int64                //! the first one's place among the rows on their way into the rings
+    from : int64                //! ... and among all rows of the pass
+}
+
+def rows_of(runs : array<DflashRows>) : int64 {
+    var rows = 0l
+    for (r in runs) {
+        rows += r.rows
+    }
+    return rows
+}
