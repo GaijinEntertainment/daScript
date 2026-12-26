@@ -16,8 +16,8 @@ require dasllama/dasllama_vulkan_mul   // the weights' buffers
 //!     let q = vul_plane_at(file, w, y.q)                          // for `vul_mul`
 //!     land_vul_image(file, w)
 
-//! room for a served file's planes, a buffer for each slab, of weights or of floats; no buffers = the card has not that much. Planes the
-//! file had `apart` and that were taken off it get none
+//! room for a served file's planes, a buffer for each slab, of weights or of floats and codebooks; no buffers = the card has not that much.
+//! Planes the file had `apart` and that were taken off it get none
 def vul_image_room(f : WeightFile; kind : ImageKind) : VulWeights {
     var inscope lay <- lay_dev_image(f, kind.slab)
     return <- vul_weights(lay.slabs, lay.bytes)
@@ -44,4 +44,11 @@ def vul_plane_at(f : WeightFile; w : VulWeights; plane : int) : DevPlane {
 def vul_norm_at(f : WeightFile; w : VulWeights; plane : int) : RailBuf {
     let p = f.planes[plane]
     return seat_of(w, p.off - IMAGE_HEAD, p.values * 4l)
+}
+
+//! a codebook's two runs, the same one twice where each block has its own scale
+def vul_book_at(f : WeightFile; w : VulWeights; plane : int) : PlaneSeats {
+    let p = f.planes[plane]
+    let bytes = dev_book_bytes(p.fmt, p.values)
+    return (quants = seat_of(w, p.off - IMAGE_HEAD, bytes.q), scales = seat_of(w, p.scales - IMAGE_HEAD, bytes.s == 0l ? bytes.q : bytes.s))
 }

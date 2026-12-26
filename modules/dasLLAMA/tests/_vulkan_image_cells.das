@@ -36,6 +36,14 @@ def private planes_on_card(t : T?; f : WeightFile; want : array<array<uint8>>) {
             t |> equal(mismatch_exact(floats, want[i * 2]), 0, "plane {i} on the card")
             continue
         }
+        if (p.book) {
+            let book = vul_book_at(f, w, i)
+            var inscope quants <- download(book.quants, type<uint8>)
+            var inscope scales <- download(book.scales, type<uint8>)
+            t |> equal(mismatch_exact(quants, want[i * 2]), 0, "codebook {i} on the card")
+            t |> equal(mismatch_exact(scales, want[p.fmt == KqFmt.q8 ? i * 2 : i * 2 + 1]), 0, "codebook {i}'s scales on the card")
+            continue
+        }
         let plane = vul_plane_at(f, w, i)
         t |> equal(plane.d * plane.n, p.values)
         let at = plane_seats(w, plane)

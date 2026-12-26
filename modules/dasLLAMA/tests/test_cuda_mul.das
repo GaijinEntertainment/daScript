@@ -106,6 +106,12 @@ def test_refused_with_no_card(t : T?) {
     t |> equal(refuse_dev_planes(loose, "Vulkan"), "", "a home with no unit of its own takes whole blocks")
     loose.planes[0].fmt = KqFmt.q40
     t |> equal(refuse_dev_planes(loose, "Vulkan"), "no Vulkan kernel multiplies rows of 288 values by q40 weights: they go by whole 256s")
+    loose.planes[0].book = true
+    t |> equal(refuse_dev_planes(loose, "Vulkan"), "no Vulkan kernel looks rows up in a codebook of q40 weights")
+    loose.planes[0].fmt = KqFmt.k4
+    t |> equal(refuse_dev_planes(loose, "Vulkan"), "", "a codebook is looked up, not multiplied: rows of 288 are no matter")
+    loose.planes[0].scale = 0.5
+    t |> equal(refuse_dev_planes(loose, "Vulkan"), "a codebook of k4 weights has a scale of its own beside it")
 }
 
 [test(description = "A row wider than the norm kernels keep in shared memory is refused, with its width")]
