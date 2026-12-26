@@ -223,76 +223,223 @@ namespace das {
         }
     };
 
-    static bool leaksAddress ( Variable * var ) {
+    static bool leaksAddress ( const Variable * var ) {
         return var->type->ref || var->type->isPointer() || var->type->baseType==Type::tBlock;
     }
 
-    typedef das_hash_map<Expression *, vector<Variable *>> LocalDeaths;
+    // src/ast/ARCHITECTURE_ALIASING.md#held-storage
+    class HeldStorage : public ConstVisitor {
+    protected:
+        using ConstVisitor::preVisit;
+        using ConstVisitor::visit;
+        struct Holder {
+            bool        address = true;
+            Function *  func = nullptr;
+            size_t      index = 0;
+        };
+        virtual void held ( const ExprVar * expr, const Holder & by ) = 0;
+        void hold ( const Holder & by ) { holders.push_back(by); }
+        void release () { holders.pop_back(); }
+        virtual void preVisitExpression ( const Expression * expr ) override {
+            ConstVisitor::preVisitExpression(expr);
+            if ( holders.size()==firstHolder || !carriesNoStorage(expr) ) return;
+            values.push_back({expr, firstHolder});
+            firstHolder = holders.size();
+        }
+        virtual void visitExpression ( const Expression * expr ) override {
+            if ( !values.empty() && values.back().first==expr ) {
+                firstHolder = values.back().second;
+                values.pop_back();
+            }
+            ConstVisitor::visitExpression(expr);
+        }
+        virtual void preVisit ( const ExprRef2Ptr * expr ) override { ConstVisitor::preVisit(expr); hold({}); }
+        virtual void visit ( const ExprRef2Ptr * expr ) override { release(); ConstVisitor::visit(expr); }
+        virtual void preVisitCallArg ( const ExprCall * call, const Expression * arg, bool last ) override {
+            ConstVisitor::preVisitCallArg(call, arg, last);
+            auto & args = call->arguments;
+            hold({false, call->func, size_t(find(args.begin(), args.end(), arg) - args.begin())});
+        }
+        virtual void visitCallArg ( const ExprCall * call, const Expression * arg, bool last ) override {
+            release();
+            ConstVisitor::visitCallArg(call, arg, last);
+        }
+        virtual void preVisit ( const ExprMakeBlock * expr ) override {
+            ConstVisitor::preVisit(expr);
+            blocks.push_back({captors.size(), firstHolder});
+            captors.insert(captors.end(), holders.begin() + firstHolder, holders.end());
+            firstHolder = holders.size();
+        }
+        virtual void visit ( const ExprMakeBlock * expr ) override {
+            captors.resize(blocks.back().first);
+            firstHolder = blocks.back().second;
+            blocks.pop_back();
+            ConstVisitor::visit(expr);
+        }
+        virtual void preVisit ( const ExprFor * expr ) override {
+            ConstVisitor::preVisit(expr);
+            for ( size_t i=0, n=min(expr->iteratorVariables.size(), expr->sources.size()); i!=n; ++i ) {
+                loopSources[expr->iteratorVariables[i]] = expr->sources[i];
+            }
+        }
+        virtual void preVisit ( const ExprVar * expr ) override {
+            ConstVisitor::preVisit(expr);
+            if ( captors.empty() && holders.size()==firstHolder ) return;
+            for ( auto & by : captors ) held(expr, by);
+            for ( size_t i=firstHolder; i!=holders.size(); ++i ) held(expr, holders[i]);
+            auto source = loopSources.find(expr->variable);
+            if ( source!=loopSources.end() ) source->second->visit(*this);
+        }
+    private:
+        vector<Holder>                          holders;
+        size_t                                  firstHolder = 0;
+        vector<pair<const Expression *, size_t>> values;
+        vector<Holder>                          captors;
+        vector<pair<size_t, size_t>>            blocks;
+        das_hash_map<const Variable *, const Expression *> loopSources;
+        static bool carriesNoStorage ( const Expression * expr ) {
+            if ( expr->rtti_isR2V() ) return true;
+            return expr->type && !expr->type->isRef() && expr->type->isWorkhorseType() && !expr->type->isPointer();
+        }
+    };
 
-    static LocalDeaths localDeaths ( Function * func ) {
-        class LocalLifetimes : public Visitor {
+    // src/ast/ARCHITECTURE_ALIASING.md#kept-argument-address
+    class KeptArguments {
+    public:
+        bool mayKeepAddress ( Function * func, size_t index ) {
+            if ( !takesReference(func, index) ) return false;
+            auto known = verdicts.find(func->arguments[index]);
+            if ( known!=verdicts.end() ) return known->second;
+            vector<Argument> work = {{func, index}};
+            das_hash_set<Variable *> seen;
+            bool kept = false;
+            while ( !work.empty() && !kept ) {
+                auto [fn, i] = work.back();
+                work.pop_back();
+                auto param = fn->arguments[i];
+                if ( !seen.insert(param).second ) continue;
+                auto & uses = usesOf(fn);
+                kept = uses.addressed.count(param)!=0;
+                for ( auto & [passed, to] : uses.passed ) {
+                    if ( passed==param && takesReference(to.func, to.index) ) work.push_back(to);
+                }
+            }
+            return verdicts[func->arguments[index]] = kept;
+        }
+    private:
+        struct Argument {
+            Function *  func;
+            size_t      index;
+        };
+        class ArgumentUses : public HeldStorage {
         public:
-            struct Stmt { Expression * expr; uint32_t index; };
+            das_hash_set<Variable *>            addressed;
+            vector<pair<Variable *, Argument>>  passed;
+        protected:
+            virtual void held ( const ExprVar * expr, const Holder & by ) override {
+                if ( !expr->argument ) return;
+                if ( by.address ) addressed.insert(expr->variable);
+                else passed.push_back({expr->variable, {by.func, by.index}});
+            }
+            virtual void preVisitLetInit ( const ExprLet * let, const Variable * var, const Expression * init ) override {
+                HeldStorage::preVisitLetInit(let, var, init);
+                if ( var->type->ref ) hold({});
+            }
+            virtual void visitLetInit ( const ExprLet * let, const Variable * var, const Expression * that ) override {
+                if ( var->type->ref ) release();
+                HeldStorage::visitLetInit(let, var, that);
+            }
+        };
+        das_hash_map<Function *, ArgumentUses>  functions;
+        das_hash_map<Variable *, bool>          verdicts;
+        static bool takesReference ( Function * func, size_t index ) {
+            return func && !func->builtIn && func->body && index<func->arguments.size()
+                && func->arguments[index]->type->isRef();
+        }
+        const ArgumentUses & usesOf ( Function * func ) {
+            auto it = functions.find(func);
+            if ( it!=functions.end() ) return it->second;
+            auto & uses = functions[func];
+            func->body->visit(uses);
+            return uses;
+        }
+    };
+
+    typedef das_hash_map<const Expression *, vector<Variable *>> LocalDeaths;
+
+    static LocalDeaths localDeaths ( Function * func, KeptArguments & keptArguments ) {
+        class LocalLifetimes : public HeldStorage {
+        public:
+            struct Stmt { const Expression * expr; uint32_t index; };
             struct Info {
                 int32_t         stmtIndex = -1;
                 Stmt            death = {nullptr, 0};
             };
             das_hash_map<Variable *, Info>  locals;
             bool                            skipFunction = false;
+            LocalLifetimes ( KeptArguments & kept ) : keptArguments(kept) {}
         protected:
+            using HeldStorage::preVisit;
+            using HeldStorage::visit;
+            KeptArguments &                 keptArguments;
             vector<Stmt>                    stmts;
             vector<uint32_t>                stmtCounts;
-            int32_t                         escapeDepth = 0;
-            virtual void preVisit ( ExprBlock * block ) override {
-                Visitor::preVisit(block);
+            int32_t                         finalDepth = 0;
+            virtual void preVisit ( const ExprBlock * block ) override {
+                HeldStorage::preVisit(block);
                 stmtCounts.push_back(0);
             }
-            virtual ExpressionPtr visit ( ExprBlock * block ) override {
+            virtual void visit ( const ExprBlock * block ) override {
                 stmtCounts.pop_back();
-                return Visitor::visit(block);
+                HeldStorage::visit(block);
             }
-            virtual void preVisitBlockExpression ( ExprBlock * block, Expression * expr ) override {
-                Visitor::preVisitBlockExpression(block, expr);
+            virtual void preVisitBlockExpression ( const ExprBlock * block, const Expression * expr ) override {
+                HeldStorage::preVisitBlockExpression(block, expr);
                 stmts.push_back({expr, stmtCounts.back()++});
             }
-            virtual ExpressionPtr visitBlockExpression ( ExprBlock * block, Expression * expr ) override {
+            virtual void visitBlockExpression ( const ExprBlock * block, const Expression * expr ) override {
                 stmts.pop_back();
-                return Visitor::visitBlockExpression(block, expr);
+                HeldStorage::visitBlockExpression(block, expr);
             }
-            virtual void preVisitLet ( ExprLet * expr, const VariablePtr & var, bool last ) override {
-                Visitor::preVisitLet(expr, var, last);
-                var->stackDeathIndex = 0;
-                if ( escapeDepth || stmts.empty() || stmts.back().expr!=expr || leaksAddress(var) || var->aliasCMRES ) return;
-                locals[var].stmtIndex = int32_t(stmts.size()) - 1;
+            virtual void preVisit ( const ExprLet * expr ) override {
+                HeldStorage::preVisit(expr);
+                for ( auto var : expr->variables ) {
+                    var->stackDeathIndex = 0;
+                    if ( finalDepth || stmts.empty() || stmts.back().expr!=expr || leaksAddress(var) || var->aliasCMRES ) continue;
+                    locals[var].stmtIndex = int32_t(stmts.size()) - 1;
+                }
             }
-            virtual void preVisitLetInit ( ExprLet * let, const VariablePtr & var, Expression * init ) override {
-                Visitor::preVisitLetInit(let, var, init);
-                if ( leaksAddress(var) ) escapeDepth ++;
+            virtual void preVisitLetInit ( const ExprLet * let, const Variable * var, const Expression * init ) override {
+                HeldStorage::preVisitLetInit(let, var, init);
+                if ( leaksAddress(var) ) hold({});
             }
-            virtual ExpressionPtr visitLetInit ( ExprLet * let, const VariablePtr & var, Expression * that ) override {
-                if ( leaksAddress(var) ) escapeDepth --;
-                return Visitor::visitLetInit(let, var, that);
+            virtual void visitLetInit ( const ExprLet * let, const Variable * var, const Expression * that ) override {
+                if ( leaksAddress(var) ) release();
+                HeldStorage::visitLetInit(let, var, that);
             }
-            virtual void preVisit ( ExprRef2Ptr * expr ) override { Visitor::preVisit(expr); escapeDepth ++; }
-            virtual ExpressionPtr visit ( ExprRef2Ptr * expr ) override { escapeDepth --; return Visitor::visit(expr); }
-            virtual void preVisitBlockFinal ( ExprBlock * block ) override { Visitor::preVisitBlockFinal(block); escapeDepth ++; }
-            virtual void visitBlockFinal ( ExprBlock * block ) override { escapeDepth --; Visitor::visitBlockFinal(block); }
-            virtual void preVisit ( ExprLabel * expr ) override { Visitor::preVisit(expr); skipFunction = true; }
-            virtual void preVisit ( ExprGoto * expr ) override { Visitor::preVisit(expr); skipFunction = true; }
-            virtual void preVisit ( ExprVar * expr ) override {
-                Visitor::preVisit(expr);
+            virtual void held ( const ExprVar * expr, const Holder & by ) override {
+                if ( !by.address && !keptArguments.mayKeepAddress(by.func, by.index) ) return;
+                auto it = locals.find(expr->variable);
+                if ( it!=locals.end() ) it->second.stmtIndex = -1;
+            }
+            virtual void preVisitBlockFinal ( const ExprBlock * block ) override { HeldStorage::preVisitBlockFinal(block); finalDepth ++; }
+            virtual void visitBlockFinal ( const ExprBlock * block ) override { finalDepth --; HeldStorage::visitBlockFinal(block); }
+            virtual void preVisit ( const ExprLabel * expr ) override { HeldStorage::preVisit(expr); skipFunction = true; }
+            virtual void preVisit ( const ExprGoto * expr ) override { HeldStorage::preVisit(expr); skipFunction = true; }
+            virtual void preVisit ( const ExprVar * expr ) override {
+                HeldStorage::preVisit(expr);
                 if ( !expr->local ) return;
                 auto it = locals.find(expr->variable);
                 if ( it==locals.end() || it->second.stmtIndex<0 ) return;
                 auto & info = it->second;
-                if ( escapeDepth || info.stmtIndex>=int32_t(stmts.size()) ) {
+                if ( finalDepth || info.stmtIndex>=int32_t(stmts.size()) ) {
                     info.stmtIndex = -1;
                 } else {
                     info.death = stmts[info.stmtIndex];
                 }
             }
         };
-        LocalLifetimes lifetimes;
+        LocalLifetimes lifetimes(keptArguments);
         func->body->visit(lifetimes);
         LocalDeaths deaths;
         if ( lifetimes.skipFunction ) return deaths;
@@ -369,6 +516,7 @@ namespace das {
         bool                    isEverything = false;
         bool                    scopedStackAllocator = false;
         bool                    lifetimeAllocator = false;
+        KeptArguments           keptArguments;
         LocalDeaths             deaths;
         SlotStack               slots;
     protected:
@@ -494,7 +642,7 @@ namespace das {
             stackTop = sizeof(Prologue);
             pushSp();
             if ( lifetimeAllocator && f->body ) {
-                deaths = localDeaths(f);
+                deaths = localDeaths(f, keptArguments);
             }
             if ( log ) {
                 if (!program->isUsed(func)) logs << "unused ";

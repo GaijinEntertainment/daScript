@@ -61,3 +61,37 @@ and following it flags every pointer read in code that cannot alias.
 Inside that scope one thing stays unseen. A reference argument of the enclosing function
 resolves to nothing: the caller can bind it to storage the right side reaches by another
 route - another reference argument, a global, or a block argument.
+
+## Which storage an address points into (`ast_allocate_stack.cpp`) {#held-storage}
+
+`HeldStorage` walks a function and reports, for each place that takes an address and for each call
+argument, the variables whose storage that expression denotes. The function can belong to a frozen
+module that another thread reads, so the walk is a `ConstVisitor`
+(`ARCHITECTURE_COMPILE_MODULES.md#compile-workers`). Not every variable an expression names is one:
+
+- A loop variable is an element of the loop's source, so its address is an address in the source.
+  `for (x in buf) { p = addr(x) }` holds `buf`. The walk notes the loops it passes instead of
+  reading `Variable::loop_source`, which a function from the module cache does not have.
+- An expression that is a number, a string or a loaded value denotes no storage. In
+  `addr(buf[at[0]])` the index only says which element: `buf` is held and `at` is not.
+- A block literal captures by reference, so a block that is held holds every variable its body
+  names, one it only reads included.
+
+## A local whose address a call may keep (`ast_allocate_stack.cpp`) {#kept-argument-address}
+
+The stack allocator gives a local's slot to a later local after the last statement that names it
+(`localDeaths`). A pointer to the local outlives that statement, so a local whose address is taken
+keeps its slot to the end of its block. `addr(x)` and a reference to `x` say so in the function
+itself. A call does not: `attach(info, x)` passes `x` by reference, and `attach` may store
+`addr(x)` in `info`.
+
+So the allocator asks the called function (`KeptArguments`). It reads the body once and notes the
+parameters whose address the body takes, directly or through a reference local, and the calls that
+pass a parameter on by reference; it follows those calls. A local passed to such a parameter keeps
+its slot, whether or not the function stores the address: telling the two apart needs a second
+analysis. A wrong yes costs frame: the local's bytes stay taken to the end of its block.
+
+A C++ function, an operator, and a function called through a pointer or a block are not asked. A
+pointer one of them keeps to a by-reference argument is good until the statement ends. The same
+goes for a block that takes the address of its own parameter, where the function that invokes the
+block passes it an element of a local.

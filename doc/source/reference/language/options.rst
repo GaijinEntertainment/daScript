@@ -650,7 +650,9 @@ Miscellaneous
    * - ``lifetime_stack_allocator``
      - bool
      - true
-     - Reuses a local's stack slot after its last use, not at block exit.
+     - Reuses a local's stack slot after its last use, not at block exit. A local keeps its slot to
+       the end of the block when its address is taken, in the function itself or in a function it
+       is passed to by reference.
    * - ``force_inscope_pod``
      - bool
      - false
