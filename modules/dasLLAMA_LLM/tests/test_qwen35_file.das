@@ -5,6 +5,8 @@ require dastest/testing_boost public
 require dasllama/dasllama_gguf
 require dasllama/dasllama_weight_file
 require dasllama_llm/dasllama_llm
+require _made_dflash
+require qwen35/qwen35_dflash
 require qwen35/qwen35_file
 require qwen35/qwen35_card
 require ?cuda qwen35/qwen35_cuda
@@ -248,6 +250,12 @@ def test_qwen35_file_to_draft(t : T?) {
         drop_head(good)
         t |> equal(long_length(good.weights.planes), good.weights.apart)
         unmap(good.weights)
+        let drafter = path_join(dir_name(path), "block.gguf")
+        write_dflash(t, drafter, made_shape(256l, 64l), [0l], [for (_ in range(256)); 1.0])
+        var inscope unused <- open_to_draft(path, LlmSettings(drafter = drafter, drafts = 0l), false, true) $(_f) => ""
+        t |> equal(unused.why, "")
+        t |> equal(unused.beside, beside, "a block drafter nobody drafts with leaves the model the image it has with none named")
+        unmap(unused.weights)
         head |> pop()
         place(head)
         write_made(t, beside, head, 0l, 1l)
@@ -483,5 +491,56 @@ def test_qwen35_metal_refuses(t : T?) {
         refused_by(t, true, @(f : Qwen35File) => refuse_qwen35_metal(f))
     } else {
         t |> skip("a build with no Metal")
+    }
+}
+
+[test(description = "a block drafter's file reads as its layers, its tables as codebooks, and is refused by name where it is another model's or this family has no kernels for it")]
+def test_dflash_file(t : T?) {
+    in_a_folder(t) $(path) {
+        let trunk = Qwen35Shape(layers = 6l, dim = 256l, vocab = 64l)
+        let s = made_shape(256l, 64l)
+        var inscope norm <- [for (_ in range(256)); 1.0]
+        write_dflash(t, path, s, [1l, 5l], norm)
+        t |> success(is_dflash(path))
+        var inscope f <- open_dflash(path, trunk)
+        t |> equal(f.why, "")
+        t |> equal(f.reads, [1l, 5l])
+        t |> equal([f.shape.rows, f.shape.window, f.shape.rank, f.shape.top, f.shape.mask, mix_dim(f.shape)], [8l, 256l, 64l, 4l, 3l, 16l])
+        t |> equal(length(f.layers), 1)
+        t |> equal([for (p, i in f.weights.planes, count()); i; where p.book], [f.before, f.after], "the tables are codebooks")
+        t |> equal(f.weights.planes[f.join].n, 512l, "a row of each layer read, side by side")
+        unmap(f.weights)            // Windows does not rewrite a file that is mapped
+        for (wrong, want in [MadeWrong(key = "conv_kernel_size", said = 3l), MadeWrong(key = "block_size", said = 1l), MadeWrong(key = "selector_top_k"), MadeWrong(key = "mask", said = 64l),
+                MadeWrong(key = "attention.head_count_kv", said = 3l), MadeWrong(without = "blk.0.ffn_conv_proj.weight"), MadeWrong(without = "selector_successor.weight"), MadeWrong(more = "blk.0.attn_bias"),
+                MadeWrong(also = "scaling"), MadeWrong(also = "whole")],
+                ["a mix of 3 rows", "a block of 1 rows", "selector_top_k is 0", "no token stands", "2 heads over 3", "ffn_conv_proj", "selector_successor", "attn_bias",
+                "yarn rope scaling", "over the whole context"]) {
+            write_dflash(t, path, s, [1l, 5l], norm, wrong)
+            var inscope bad <- open_dflash(path, trunk)
+            t |> success(find(bad.why, want) >= 0, "'{bad.why}'")
+        }
+        for (reads, want in [[1l, 6l], [5l, 1l]], ["reads layer 7 of a model of 6", "reads layer 2"]) {
+            write_dflash(t, path, s, reads, norm)
+            var inscope bad <- open_dflash(path, trunk)
+            t |> success(find(bad.why, want) >= 0, "'{bad.why}'")
+        }
+        write_dflash(t, path, s, [1l], norm)
+        var inscope other <- open_dflash(path, Qwen35Shape(layers = 6l, dim = 128l, vocab = 64l))
+        t |> success(find(other.why, "drafts for a model of 256") >= 0, "'{other.why}'")
+        let how = without_dflash(LlmSettings(drafter = path, must_draft = true))
+        t |> success(empty(how.drafter) && how.drafts == 0l && !how.must_draft, "the model itself is opened as with no drafter")
+        t |> equal(without_dflash(LlmSettings(drafter = "head.gguf", drafts = 2l)).drafter, "head.gguf", "a head is left named")
+    }
+}
+
+[test(description = "a drafter's rows that still stand after a stream went back, and past a gap")]
+def test_dflash_rows_seen(t : T?) {
+    let s = made_shape(256l, 64l)
+    var seen = DflashSeen()
+    for (pos, rows, lo, first in [0l, 100l, 90l, 300l, 296l, 0l, 50l], [100l, 8l, 210l, 8l, 1l, 20l, 10l], [0l, 0l, 0l, 44l, 52l, 0l, 50l], [0l, 0l, 0l, 52l, 52l, 0l, 50l]) {
+        go_on(seen, pos, s.window)
+        t |> equal([seen.lo, seen.to], [lo, pos], "on from {pos}")
+        t |> equal(first_seen(seen, s, pos), first, "a block from {pos}")
+        seen.to = pos + rows
     }
 }

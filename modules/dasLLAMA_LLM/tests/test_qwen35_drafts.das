@@ -9,7 +9,12 @@ require dasllama/dasllama_weight_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_slots   // nolint:STYLE030,LINT019 - held, in the halves of a build with a device
 require qwen35/qwen35
+require qwen35/qwen35_dflash
+require _made_dflash
 require qwen35/qwen35_file   // set_draft_ids_
+require ?das_metal dasllama/dasllama_metal_mul
+require ?das_metal dasllama/dasllama_metal_memory
+require ?das_metal qwen35/qwen35_dflash_metal
 require ?das_metal qwen35/qwen35_metal
 require ?cuda dasllama/dasllama_cuda_common
 require ?cuda dasllama/dasllama_gpu_planes   // dev_image_bytes
@@ -325,13 +330,16 @@ def test_qwen35_rounds_say_the_same(t : T?) {
     }
 }
 
-def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : array<int64>; n : int64; how : SamplingParams; what : string; most : int64 = 4l) {
+//! `prompt` answered in steps and in rounds with the same `n` tokens; `fewest` drafts are to stand (-1 = more than one token in six), the longest
+//! answer is to have `most` tokens or more, and none more than `cap`
+def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : array<int64>; n : int64; how : SamplingParams; what : string; most : int64 = 4l; cap : int64 = 4l; fewest : int64 = -1l) {
     var inscope plain <- alone(m, prompt, n, 1l, how)
     var inscope rounds <- alone(m, prompt, n, 16l, how)
     t |> equal(rounds.toks, plain.toks, "{what}: '{decode(words, rounds.toks)}'")
     t |> equal(rounds.rng, plain.rng, "{what}: a random number a token drawn")
     t |> equal([plain.drafted, plain.most], [0l, 1l], "{what}: one token a call drafts nothing")
-    t |> success(rounds.accepted > n / 6l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= 4l, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
+    let enough = fewest < 0l ? rounds.accepted > n / 6l : rounds.accepted >= fewest
+    t |> success(enough && rounds.drafted > 0l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= cap, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
 }
 
 [test(description = "drafts picked from the lowest 256 token ids alone: none past them stands, those among them do, and what is said is the same", timeout = 60)]
@@ -634,4 +642,332 @@ def test_qwen35_rounds_end(t : T?) {
         t |> success(find(family->refuses(headless, LlmSettings(home = home, drafter = headless)), "{HEADLESS} has no drafting head") >= 0, "{home}: a file with no head named as one")
     }
     t |> success(find(family->refuses(headless, LlmSettings(home = "cpu", must_draft = true)), "not on cpu") >= 0, "a home that does not draft")
+}
+
+// ===== a block drafter in place of the head =====
+
+let private OVER_AND_OVER = "ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha"
+
+//! `blk` with a made block drafter beside `name`: of shape `s`, `s.dim` and `s.vocab` the model's own, over the model's layer 6 and the one `back` ahead of its last
+def private with_made_drafter(t : T?; name : string; s : DflashShape; back : int64; hashed : bool; asked : LlmSettings; blk : block<(var m : LlmModel?; words : ModelText; trunk, drafter : string) : void>) {
+    let trunk = path_join(MODELS, name)
+    if (find_index(homes_here(), "metal") < 0) {
+        t |> skip("a box with no home that runs a block drafter")
+        return
+    }
+    if (!stat(trunk).is_valid) {
+        t |> skip("needs {name} in {MODELS}")
+        return
+    }
+    var inscope f <- open_qwen35(trunk, false)
+    t |> equal(f.why, "")
+    var err = ""
+    let dir_ = create_temp_directory("block_drafter", err)
+    t |> equal(err, "")
+    let path = path_join(dir_, "made.gguf")
+    var shape = s
+    shape.dim = f.shape.dim
+    shape.vocab = f.shape.vocab
+    var inscope norm <- f32_values(f.weights, f.out_norm)
+    if (hashed) {
+        norm |> clear()
+    }
+    write_dflash(t, path, shape, [6l, f.shape.layers - 1l - back], norm)
+    var how := asked
+    how.home = "metal"
+    how.drafter = path
+    with_model(t, trunk, how) $(var m; words) {
+        invoke(blk, m, words, trunk, path)
+    }
+    rmdir_rec(dir_)
+}
+
+//! `blk` with a drafter of tokens said over and over, for a model with no drafting head and for one whose own head it takes the place of
+def private with_block_drafter(t : T?; asked : LlmSettings; blk : block<(var m : LlmModel?; words : ModelText) : void>) {
+    for (name, back in [HEADLESS, DRAFTING], [0l, 1l]) {
+        var how := asked
+        how.must_draft = name == DRAFTING && asked.drafts != 0l
+        with_made_drafter(t, name, made_shape(1024l, 0l), back, false, how) $(var m; words; _trunk, _drafter) {
+            invoke(blk, m, words)
+        }
+    }
+}
+
+[test(description = "a stream a block drafter drafts for says what it says with none, greedy, drawn and under a penalty, over a window of keys that goes round, up to the end of its context", timeout = 60)]
+def test_qwen35_blocks_say_the_same(t : T?) {
+    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l)) $(var m; words) {
+        t |> success(m->info().speculates)
+        for (text, stand in [OVER_AND_OVER, STORY, CODE], [100l, 0l, 0l]) {
+            both_say(t, m, words, encode(words, text), 150l, SamplingParams(), "greedy", 1l, 8l, stand)
+        }
+        for (how in [SamplingParams(temp = 0.5), SamplingParams(temp = 0.7, min_p = 0.05, presence_penalty = 0.01)]) {
+            for (text in SURE) {
+                both_say(t, m, words, encode(words, text), 40l, how, "drawn", 1l, 8l, 0l)
+            }
+        }
+        var inscope tale <- encode(words, STORY)
+        var inscope over <- encode(words, OVER_AND_OVER)
+        for (n in [1l, 500l]) {
+            var inscope prompt <- [for (i in range64(n)); tale[i % long_length(tale)]]
+            prompt |> push_from(over)
+            var inscope plain <- alone(m, prompt, 250l, 1l)
+            var inscope rounds <- alone(m, prompt, 250l, 16l)
+            t |> equal(rounds.toks, plain.toks, "past {n} tokens")
+            t |> equal(rounds.why, plain.why)
+            t |> equal(long_length(rounds.toks), min(250l, m->info().ctx - long_length(prompt) + 1l))
+            t |> success(rounds.accepted > 40l, "past {n} tokens: {rounds.accepted} of {rounds.drafted} accepted")
+        }
+    }
+}
+
+[test(description = "streams read in one window go on through a block drafter one after another and in steps together, each as it does alone", timeout = 60)]
+def test_qwen35_blocks_and_neighbours(t : T?) {
+    with_block_drafter(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
+        var inscope prompts <- [for (text in [OVER_AND_OVER, STORY, DAYS, "The"]); encode(words, text)]
+        prompts[3] |> resize(1)
+        var inscope want <- [for (prompt in prompts); alone(m, prompt, 60l, 1l)]
+        opens_all(m, prompts)
+        var inscope said : array<array<int64>>
+        said |> resize(length(prompts))
+        var stood = 0l
+        for (turn in range(3)) {
+            for (own, i in said, count()) {
+                var inscope on <- says(m, int64(i), turn == 0 ? -1l : own |> back(), 12l, 16l)
+                own |> push_from(on.toks)
+                stood += i == 0 ? on.accepted : 0l
+            }
+            var inscope asks <- [for (own, i in said, count()); DecodeAsk(id = int64(i), feed = own |> back())]
+            var inscope answers : array<DecodeAnswer>
+            for (_ in range(5)) {
+                m->decode(asks, answers)
+                for (ask, ans, own in asks, answers, said) {
+                    own |> push_from(ans.toks)
+                    ask.feed = ans.toks |> back()
+                }
+            }
+        }
+        ends_all(m, prompts)
+        for (own, alone_, i in said, want, count()) {
+            t |> equal(own, [for (x, _i in alone_.toks, range64(long_length(own))); x], "stream {i}")
+        }
+        t |> success(stood >= 24l, "{stood} drafts of the first stood")
+    }
+}
+
+//! whether two streams' rings of a made drafter's one layer have the same first `rows` rows
+def private same_ring(var m : LlmModel?; one, other, rows : int64) : bool {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var own = unsafe(reinterpret<Qwen35Metal?>(m))
+        land(own.gpu.sent)
+        let a = own.ring_of(held(own.book, one))
+        let b = own.ring_of(held(own.book, other))
+        let values = own.block_drafter.ring_half()
+        let bytes = rows * kv_dim(own.block_drafter.shape) * 2l
+        unsafe {
+            return memcmp(host_at(a), host_at(b), bytes) == 0 && memcmp(host_at(a + values), host_at(b + values), bytes) == 0
+        }
+    } else {
+        return false
+    }
+}
+
+[test(description = "a conversation a block drafter drafted for is taken up by its next turn and by a stream that shares its opening with the drafts standing as before, and from the extra cache, which has none of the drafter's rows, with the same words", timeout = 60)]
+def test_qwen35_blocks_and_the_cache(t : T?) {
+    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l, extra_tokens = 1400l)) $(var m; words) {
+        var inscope opening <- encode(words, OVER_AND_OVER)
+        let common = long_length(opening)
+        var inscope want <- alone(m, opening, 80l, 1l)
+        m->cache_clear()
+        opens(m, 1l, opening, SamplingParams(), common - 2l)
+        var inscope said <- says(m, 1l, -1l, 40l, 16l)
+        t |> equal(opens(m, 2l, opening), common - 2l, "the shared rows")
+        t |> success(same_ring(m, 1l, 2l, common - 2l), "the drafter's rows of them")
+        var inscope other <- says(m, 2l, -1l, 40l, 16l)
+        t |> success(other.accepted >= 30l, "over a copied opening: {other.accepted} of {other.drafted} accepted")
+        var inscope rest <- says(m, 1l, said.toks |> back(), 40l, 16l)
+        said.toks |> push_from(rest.toks)
+        t |> equal(said.toks, want.toks, "the stream it was copied off")
+        m->end(1l, StreamEnd(keep = true, head = "first"))
+        m->end(2l, StreamEnd())
+        var inscope turn := opening
+        turn |> push_from(want.toks)
+        let fed = long_length(turn) - 1l
+        t |> equal(opens(m, 3l, turn), fed)
+        var inscope on <- says(m, 3l, -1l, 40l, 16l)
+        t |> success(on.accepted >= 30l, "the next turn: {on.accepted} of {on.drafted} accepted")
+        m->end(3l, StreamEnd(keep = true, head = "turn"))
+        for (id in [4l, 5l]) {
+            opens(m, id, [for (i in range64(600l)); 1000l + id * 100l + i % 50l])
+        }
+        for (id in [4l, 5l]) {
+            m->end(id, StreamEnd())
+        }
+        turn |> push_from(on.toks)
+        let far = m->cached_len(turn)
+        t |> equal(far, long_length(turn) - 1l, "out there with all that was fed")
+        t |> equal(opens(m, 6l, turn), far)
+        var inscope back_again <- says(m, 6l, -1l, 40l, 16l)
+        m->end(6l, StreamEnd())
+        var inscope want_back <- alone(m, turn, 40l, 1l)
+        t |> equal(back_again.toks, want_back.toks, "back from the extra cache")
+        t |> success(back_again.accepted >= 20l, "{back_again.accepted} of {back_again.drafted} accepted")
+    }
+}
+
+//! the length of the span of rows the block drafter has for stream `id`
+def private rows_seen(m : LlmModel?; id : int64) : int64 {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let own = unsafe(reinterpret<Qwen35Metal?>(m))
+        let seen = own.block_drafter.seen[held(own.book, id)]
+        return seen.to - seen.lo
+    } else {
+        return -1l
+    }
+}
+
+[test(description = "a prompt read part of the way, none of it within a block drafter's reach yet, leaves the drafter none of the rows the slot had from another conversation; read to its end it leaves a window of its own", timeout = 60)]
+def test_qwen35_blocks_cut_short(t : T?) {
+    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 1l)) $(var m; _words) {
+        opens(m, 1l, [for (i in range64(400l)); 1000l + i % 50l])
+        t |> equal(rows_seen(m, 1l), 256l, "the conversation before")
+        m->end(1l, StreamEnd())
+        var ask = StreamAsk(id = 2l, seed = 7)
+        ask.prompt <- [for (i in range64(650l)); 2000l + i % 50l]
+        t |> equal(m->begin(ask).cached, 0l)
+        for (rows, seen in [300l, 350l], [0l, 256l]) {
+            var inscope asks <- [PrefillAsk(id = 2l, rows = rows)]
+            m->prefill(asks)
+            t |> equal(rows_seen(m, 2l), seen, "{rows} more rows of a prompt of 650")
+        }
+        m->end(2l, StreamEnd())
+    }
+}
+
+//! the tokens the driver drafts behind `feed` where it read `wide`, the last `fed` rows of it in a step and those before in a window, the first at position `start`
+def private drafts_behind(var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        var own = unsafe(reinterpret<Qwen35Metal?>(m))
+        var d = own.block_drafter
+        let row = d.wide_dim()
+        let rows = long_length(wide) / row - fed
+        let ring = own.ring_of(0l)
+        d.seen[0] = DflashSeen(lo = start, to = start)
+        unsafe {
+            var halves = reinterpret<float16?>(host_at(d.window.wide.half))
+            for (i in range64(rows * row)) {
+                halves[i] = float16(wide[i])
+            }
+            memcpy(host_at(d.step.wide.f32), addr(wide[rows * row]), fed * row * 4l)
+        }
+        d.rope_into(0l, start, rows, false)
+        own.enc = open_pass(own.gpu, own.k)
+        var inscope read <- [DflashRun(ring = ring + 0ul, rows = rows, pos = start)]
+        d.keep_window(own.enc, read)
+        d.next_turn()
+        for (r in range64(fed)) {
+            d.rope_into(r, start + rows + r, 1l, true)
+        }
+        var inscope stepped <- [DflashRun(ring = ring + 0ul, rows = fed, pos = start + rows)]
+        d.keep_step(own.enc, stepped, fed)
+        d.next_turn()
+        d.draft(own.enc, 0l, ring, feed, start + rows + fed, n, own.table_in, own.table_out, own.h.tok)
+        await_pass(own.gpu)
+        let toks = unsafe(reinterpret<uint const?>(host_at(own.h.tok)))
+        return <- [for (r in range64(1l, n + 1l)); int64(unsafe(toks[r]))]
+    } else {
+        return <- array<int64>()
+    }
+}
+
+[test(description = "a block drafter with weights of every kind of its own drafts what the same math in plain floats does: two layers with fewer K/V heads than heads, keys in several pieces and in one, a ring that goes round, a window past one share, and planes out of an image", timeout = 60)]
+def test_qwen35_blocks_by_the_book(t : T?) {
+    var shape = made_shape(1024l, 0l, 1024l)
+    shape.layers = 2l
+    shape.kv_heads = 4l
+    with_made_drafter(t, HEADLESS, shape, 0l, true, LlmSettings(ctx = 2048l, streams = 1l)) $(var m; _words; trunk, drafter) {
+        var inscope model <- open_qwen35(trunk, false)
+        var inscope f <- open_dflash(drafter, model.shape)
+        t |> equal(f.why, "")
+        for (start, rows, fed in [0l, 1000l], [1100l, 60l], [3l, 1l]) {
+            var inscope wide <- [for (i in range64((rows + fed) * 2048l)); float(int(uint(i + start) * 2654435761u >> 25u) - 64) / 64.0]
+            var inscope want <- dflash_says(f, model, wide, start, draft_ids(model.shape), 1000l, 7l)
+            t |> equal(drafts_behind(m, wide, start, fed, 1000l, 7l), want, "{rows} rows from {start} on, then {fed}")
+        }
+    }
+}
+
+[test(description = "what a start bakes is named for the log: the model's image and its block drafter's, the one of the two that is missing, and with none missing the model's", timeout = 60)]
+def test_qwen35_blocks_images_named(t : T?) {
+    let k_quant = path_join(MODELS, HEADLESS_K)
+    if (find_index(homes_here(), "metal") < 0 || !stat(k_quant).is_valid) {
+        t |> skip("needs a home that runs a block drafter, and {HEADLESS_K} in {MODELS}")
+        return
+    }
+    var err = ""
+    let dir_ = create_temp_directory("block_images", err)
+    t |> equal(err, "")
+    let trunk = path_join(dir_, "trunk.gguf")
+    let drafter = path_join(dir_, "made.gguf")
+    let copied = copy_file(k_quant, trunk, true, err)
+    t |> success(copied, err)
+    var inscope f <- open_qwen35(trunk, false)
+    write_dflash(t, drafter, made_shape(f.shape.dim, f.shape.vocab), [0l], array<float>())
+    unmap(f.weights)
+    let how = LlmSettings(home = "metal", drafter = drafter)
+    let own = path_join(dir_, "trunk.qwen35-metal.dlim")
+    let its = path_join(dir_, "made.qwen35-dflash-metal.dlim")
+    var family = find_llm_family("qwen35")
+    t |> equal(family->image_name(trunk, how), "{own}, {its}")
+    with_job_que() {
+        setup_dasllama_jobque()
+        t |> equal(family->bake(trunk, how), "")
+    }
+    t |> success(stat(own).is_valid && stat(its).is_valid && family->image_ready(trunk, how), "a bake writes what was named")
+    t |> equal(family->image_name(trunk, how), own)
+    remove(its)
+    t |> equal(family->image_name(trunk, how), its)
+    let whole = path_join(MODELS, HEADLESS)
+    if (stat(whole).is_valid) {
+        t |> equal(family->image_name(whole, how), its, "a model read where it is mapped")
+    }
+    rmdir_rec(dir_)
+}
+
+[test(description = "a block drafter drafts as many as the settings say and is not loaded where they say none; one of another model's size is refused, and so is one on a home that runs none", timeout = 60)]
+def test_qwen35_blocks_asked_for(t : T?) {
+    for (drafts, most in [0l, 2l], [1l, 3l]) {
+        with_block_drafter(t, LlmSettings(ctx = 512l, streams = 1l, drafts = drafts)) $(var m; words) {
+            var inscope rounds <- alone(m, encode(words, OVER_AND_OVER), 40l, 16l)
+            t |> equal(rounds.most, most, "up to {drafts} drafts")
+            t |> equal(m->info().speculates, drafts > 0l)
+        }
+    }
+    let trunk = path_join(MODELS, HEADLESS)
+    return if (!stat(trunk).is_valid)
+    var err = ""
+    let dir_ = create_temp_directory("block_drafter", err)
+    let path = path_join(dir_, "small.gguf")
+    write_dflash(t, path, made_shape(256l, 64l), [0l], [for (_ in range(256)); 1.0])
+    var family = find_llm_family("qwen35")
+    let homes <- homes_here()
+    for (home in homes) {
+        let why = family->refuses(trunk, LlmSettings(home = home, drafter = path))
+        t |> success(find(why, home == "metal" ? "drafts for a model of 256" : "a block at a time") >= 0, "{home}: '{why}'")
+        t |> equal(family->refuses(trunk, LlmSettings(home = home, drafter = path, drafts = 0l)), "", "{home}: nothing to draft")
+    }
+    var inscope f <- open_qwen35(trunk, false)
+    let good = made_shape(f.shape.dim, f.shape.vocab)
+    var narrow = good
+    narrow.head = 64l
+    narrow.heads *= 2l
+    narrow.kv_heads *= 2l
+    for (shape, wrong, what in [narrow, good, good, good],
+            [MadeWrong(), MadeWrong(key = "attention.sliding_window", said = 100l), MadeWrong(key = "block_size", said = 16l), MadeWrong(key = "selector_top_k", said = 64l)],
+            ["a head of 64", "a window of 100", "a block of 16", "a selector of 64"]) {
+        break if (find_index(homes, "metal") < 0)
+        write_dflash(t, path, shape, [0l], [for (_ in range64(f.shape.dim)); 1.0], wrong)
+        let why = family->refuses(trunk, LlmSettings(home = "metal", drafter = path))
+        t |> success(find(why, what) >= 0, "{what}: '{why}'")
+    }
+    rmdir_rec(dir_)
 }

@@ -2627,7 +2627,7 @@ struct GkClampArgs {
     xoff : uint           //! the rows' base in x
     hoff : uint           //! the rows' base in the half plane or the copy
     rown : uint           //! the `STRIDED` stamp's row width (elements)
-    hxs : uint            //! ... and its half rows' stride: a row of `rown` lands every `hxs` elements
+    hxs : uint            //! ... and its landed rows' stride: a row of `rown` lands every `hxs` elements
 }
 
 //! rows clamped to [lo, hi] - in place, into `dst` (COPY: the clamp ahead of an f32 GEMM on Metal), or as halves into `outh` with
@@ -2638,7 +2638,7 @@ class template GkClampRows {
     @template_constant OUT16 : bool = false
     @template_constant COPY : bool = false
     @template_constant IN16 : bool = false     //!< the rows read as halves from `inh` in place of `x` (`COPY`: the f32 tile's feed off an f16 one)
-    @template_constant STRIDED : bool = false  //!< the half rows land `pa.hxs` apart (`OUT16`): a consumer that reads a row a thread wants them off a page multiple
+    @template_constant STRIDED : bool = false  //!< the rows land `pa.hxs` apart (`OUT16`, `COPY`): a consumer that reads a row a thread wants them off a page multiple, or each is a part of a wider row
     @ssbo @binding = 0 @role = "readwrite" @template_gate = "!IN16" x : array<float>
     @ssbo @binding = 1 @role = "write" @off = "hbase" @template_gate = OUT16 outh : array<float16>   //!< `hbase`: the Metal builder's bind offset, the base `pa.hoff` counts from
     @ssbo @binding = 2 @role = "write" @template_gate = COPY dst : array<float>
@@ -2659,7 +2659,10 @@ class template GkClampRows {
                     outh[pa.hoff + e] = half_sat(clamp(v, pa.lo, pa.hi))
                 }
             } else {
-                static_if (COPY) {
+                static_if (COPY && STRIDED) {
+                    let row = e / max(1u, pa.rown)
+                    dst[pa.hoff + row * pa.hxs + (e - row * pa.rown)] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
+                } static_elif (COPY) {
                     dst[pa.hoff + e] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same
                 } else {
                     x[pa.xoff + e] = min(max(v, pa.lo), pa.hi)   // nolint:STYLE019,LINT019 - the same

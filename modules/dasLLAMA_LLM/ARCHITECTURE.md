@@ -41,6 +41,14 @@ below know no family; they stand beside the families, not in the platform, while
   the stream's own draw from the row ahead of it is that token, so the reply is the one it gives with no drafts. What the
   deltanets read in a round waits on a tape, and the rows that were kept are folded into the state ahead of the next pass.
   Several streams take plain steps, which keep the head's own rows current for the one that is left alone.
+- **`qwen35/qwen35_dflash.das`** - a block drafter's file (DFlash2) mapped and read, what of it this family does not run, and
+  which of a stream's rows its window still holds. No device.
+- **`qwen35/qwen35_dflash_metal.das`** - the block drafter on Metal. Where a file of one is named it drafts a round in place of
+  the head: seven tokens in one pass, off the rows some of the model's layers left behind. A slot keeps the drafter's keys and
+  values of its last 2048 rows in a ring at its end. The pass that writes them is sent behind the one that made the rows, and
+  nothing waits for it. Of a prompt only the rows its end still reaches are kept. A conversation back from the extra cache has
+  an empty ring: it says the same, and its drafts stand less often until the ring fills. The drafter's weights are an image of
+  their own beside its file.
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the
@@ -68,6 +76,9 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35.das`** - the family the server finds by name: each call goes to the driver of the home the settings name.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
+- **`tests/_made_dflash.das`** - writes a block drafter's file for a model of any size: one that drafts the token the last rows
+  call for most, or one of hashed weights, beside which it has the drafts the same math in plain floats gives. The drafters
+  there are fit the 27B alone.
 
 ## Prefill ahead of decode {#prefill-first}
 

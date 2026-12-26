@@ -185,7 +185,7 @@ struct LlmSettings {
 class LlmFamily {
     def abstract name : string
     def abstract refuses(path : string; how : LlmSettings) : string      //! "" = it serves this file this way
-    def abstract image_name(path : string; how : LlmSettings) : string   //! blah.cuda.dlim, blah.cuda.hybrid.dlim
+    def abstract image_name(path : string; how : LlmSettings) : string   //! blah.cuda.dlim, blah.cuda.hybrid.dlim; a drafter's still to bake too, for the log
     def abstract image_ready(path : string; how : LlmSettings) : bool    //! it stands, and was baked for this box and settings
     def abstract bake(path : string; how : LlmSettings) : string         //! "" = done, else why not
     def abstract load(path : string; how : LlmSettings; var why : string&) : LlmModel?   //! serves a ready image, never bakes
