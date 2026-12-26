@@ -219,11 +219,16 @@ def land(var cbs : array<MetalCommandBuffer?>) {
     }
 }
 
-//! `n` floats
+//! `n` floats, a dispatch for each run the kernel's 32-bit count holds
 def copy_row(enc : MetalComputeEncoder?; k : MetalKit; from, to : MetalSpan; n : int64) {
     use_kernel(enc, k, "metal_copy_row")
-    bind(enc, 0, (from, to, uint(n)))
-    go(enc, 256l, n, 256l)
+    var done = 0l
+    while (done < n) {
+        let run = min(n - done, 1l << 30l)
+        bind(enc, 0, (from + uint64(done) * 4ul, to + uint64(done) * 4ul, uint(run)))
+        go(enc, 256l, run, 256l)
+        done += run
+    }
 }
 
 def box_picks : BoxPicks =>
