@@ -387,6 +387,7 @@ MACRO(DAS_APPLY_STRICT_WARNINGS _target)
             # The known punning sites are a separate cleanup; this lane guards uninitialized.
             target_compile_options(${_target} PRIVATE
                 $<$<COMPILE_LANGUAGE:CXX>:-Wno-overloaded-virtual;-Wno-array-bounds;-Wno-clobbered;-Wno-maybe-uninitialized;-Wno-stringop-overflow;-Wno-strict-aliasing>)
+            target_link_options(${_target} PRIVATE -Werror=odr)
         ENDIF()
     ENDIF()
 ENDMACRO()
