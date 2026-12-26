@@ -325,7 +325,7 @@ def private df_walk_gate(t : T?; var dev, queue; pf, nf : KqFmt; rank, vocab, k 
         var inscope b <- df_walk_binds(mc, dr, tok, hsel, top.ids, top.vals)
         t |> success(pf != KqFmt.q8 || b.q0[0] == 2u, "{tag}: a Q8_0 predecessor codebook sits two bytes off its four-aligned bind")
         let pid = mc |> out_words(nd + 1 + 4, DF_OUT_SENTINEL)
-        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(pf)), nfmt = uint(dflash_walk_fmt_code(nf)),
+        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(kq_walk_code(pf)), nfmt = uint(kq_walk_code(nf)),
             pq0 = b.q0[0], nq0 = b.q0[1])
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             invoke(kw.enc, enc, pso, mc.buf[b.tok], mc.buf[b.hsel], mc.buf[b.cid], mc.buf[b.cval], mc.buf[b.books[0]], mc.buf[b.books[0]],
@@ -377,7 +377,7 @@ def private df_walk_split_gate(t : T?; var dev, queue; pf, nf : KqFmt; rank, voc
         let pcnf = mc |> out_(nd * k, 0, 4)
         let pid = mc |> out_words(2 * nd + 1 + 4, DF_OUT_SENTINEL)
         let pid_plain = mc |> out_words(2 * nd + 1 + 4, DF_OUT_SENTINEL)
-        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(pf)), nfmt = uint(dflash_walk_fmt_code(nf)),
+        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(kq_walk_code(pf)), nfmt = uint(kq_walk_code(nf)),
             pq0 = b.q0[0], nq0 = b.q0[1], cbase = uint(nd + 1))
         var ca = DflashChaseArgs(nd = uint(nd), k = uint(k), cbase = uint(nd + 1), conf = 1u)
         var cp = DflashChaseArgs(nd = uint(nd), k = uint(k), cbase = uint(nd + 1))
@@ -438,7 +438,7 @@ def private df_walk_soft_gate(t : T?; var dev, queue; pf, nf : KqFmt; rank, voca
         let pid = mc |> out_words(nd + 1, DF_OUT_SENTINEL)
         let pq = mc |> out_(nd * k)
         let prng = mc |> in_plain([0u, 0u, 0u, 0u])
-        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(pf)), nfmt = uint(dflash_walk_fmt_code(nf)),
+        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(kq_walk_code(pf)), nfmt = uint(kq_walk_code(nf)),
             pq0 = b.q0[0], nq0 = b.q0[1], temp = temp)
         var picks_off = 0
         var q_err = 0.0
@@ -797,7 +797,7 @@ def private df_depth_gate(t : T?; var dev, queue; pf, nf : KqFmt; rank, vocab, k
         return if (!pso_ok(t, "{tag} walk", pso_w, err) || !pso_ok(t, "{tag} depth", pso_d, err))
         var inscope b <- df_walk_binds(mc, fx.dr, tok, fx.hsel, fx.top.ids, fx.top.vals)
         let pid = mc |> out_words(2 * nd + 1 + 4, DF_OUT_SENTINEL)
-        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(pf)), nfmt = uint(dflash_walk_fmt_code(nf)),
+        var ka = GkDflashWalkArgs(rank = uint(rank), k = uint(k), nd = uint(nd), pfmt = uint(kq_walk_code(pf)), nfmt = uint(kq_walk_code(nf)),
             pq0 = b.q0[0], nq0 = b.q0[1], cbase = uint(nd + 1))
         let ran = mc |> cell_record(t, tag) $(enc : MetalComputeEncoder?) {
             invoke(kw.enc, enc, pso_w, mc.buf[b.tok], mc.buf[b.hsel], mc.buf[b.cid], mc.buf[b.cval], mc.buf[b.books[0]], mc.buf[b.books[0]],

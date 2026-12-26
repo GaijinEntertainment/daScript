@@ -2331,8 +2331,8 @@ def df_walk_case(t : T?; var cp : auto(C); conf : bool = false) {
         let nsp = empty(nb.s) ? nqp : cp |> in_plain(nb.s)
         let words = 2 * nd + 1 + 4   // the anchor and the picks, their confidences (`cbase`), four slots past
         let idp = cp |> out_words(int64(words * 4), DF_OUT_SENTINEL)
-        var ka = GkDflashWalkArgs(rank = uint(lg.rank), k = uint(lg.k), nd = uint(nd), pfmt = uint(dflash_walk_fmt_code(lg.pf)),
-            nfmt = uint(dflash_walk_fmt_code(lg.nf)), pq0 = pb.q0, nq0 = nb.q0, cbase = uint(nd + 1))
+        var ka = GkDflashWalkArgs(rank = uint(lg.rank), k = uint(lg.k), nd = uint(nd), pfmt = uint(kq_walk_code(lg.pf)),
+            nfmt = uint(kq_walk_code(lg.nf)), pq0 = pb.q0, nq0 = nb.q0, cbase = uint(nd + 1))
         cp |> cell_launch(t, tag) $(var rl) {
             enc_dflash_walk_cls(rl, seats(fixed_array(tokp, hp, cidp, cvp, pqp, pqp, psp, psp, nqp, nqp, nsp, nsp, idp)), ka, 1l)
         }

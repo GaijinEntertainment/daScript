@@ -773,6 +773,21 @@ def kq_mmq_raced(f : KqFmt) : bool => f == KqFmt.q51 || f == KqFmt.q5032
 //! the leaves with a min term: their reduction folds sixteen blocks at a time, so a row is a multiple of 512
 def kq_mmq_min(f : KqFmt) : bool => f == KqFmt.k4 || f == KqFmt.q51
 
+//! the code the drafter's selector walk (`GkDflashWalk`) has for a codebook of format `f`, -1 = it reads none
+def kq_walk_code(f : KqFmt) : int {
+    return 0 if (f == KqFmt.q8)
+    return 4 if (f == KqFmt.k4)
+    return 5 if (f == KqFmt.k5)
+    return 6 if (f == KqFmt.k6)
+    return 9 if (f == KqFmt.nv4)
+    return -1
+}
+
+let KQ_WALK_RANK = 1024l    //!< the values of a codebook's row that walk stages at the most
+let KQ_WALK_PRODS = 4096l   //!< ... and the products of its candidates with one
+
+def kq_walk_fits(rank, k : int64) : bool => k >= 1l && rank <= KQ_WALK_RANK && rank * k <= KQ_WALK_PRODS
+
 //! a per-32 plane format (Q5_1, Q5_0, per-32 IQ4_NL and Q4_0, Q2_0, Q1_0, the affine members): its own plane pair, never a superblock bind
 def kq_dense_b32(fmt : KqFmt) : bool => (fmt == KqFmt.q51 || fmt == KqFmt.iq4nl32
     || fmt == KqFmt.q4032 || fmt == KqFmt.q5032 || fmt == KqFmt.q20 || fmt == KqFmt.q10 || kq_mlx_affine(fmt))
