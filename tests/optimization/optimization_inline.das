@@ -2313,6 +2313,130 @@ def test_sort_inline_under_jit(t : T?) {
     t |> equal(a[2], 1)
 }
 
+[inline]
+def limited(a : auto(TT); n : int) : int {
+    static_if (typeinfo is_numeric(a)) {
+        if (n < 0) {
+            return -1
+        }
+    }
+    return n * 10
+}
+
+[inline]
+def limited_by_local(a : auto(TT); n : int) : int {
+    static_if (typeinfo is_numeric(a)) {
+        let low = n - g_unroll
+        if (low < 0) {
+            return low
+        }
+    }
+    return n * 10
+}
+
+[inline]
+def limited_with_else(a : auto(TT); n : int) : int {
+    static_if (typeinfo is_numeric(a)) {
+        if (n < 0) {
+            return -1
+        } else {
+            g_count += n
+        }
+    }
+    return n * 10
+}
+
+[inline]
+def limited_after_effect(a : auto(TT); n : int) : int {
+    static_if (typeinfo is_numeric(a)) {
+        g_count += n
+        if (n < 0) {
+            return -1
+        }
+    }
+    return n * 10
+}
+
+[export]
+def target_static_guard(n : int) : int => limited(1, n)
+
+[export]
+def target_static_guard_after_effect(n : int) : int => limited_after_effect(1, n)
+
+[export]
+def target_static_guard_with_local(n : int) : int => limited_by_local(1, n)
+
+[export]
+def target_static_guard_with_else(n : int) : int => limited_with_else(1, n)
+
+[inline]
+def limited_with_finally(a : auto(TT); n : int) : int {
+    static_if (typeinfo is_numeric(type<TT>)) {
+        g_count += 1
+        if (n < 0) return -1
+    } finally {
+        g_count += 100
+    }
+    return n * 10
+}
+
+[export]
+def target_static_guard_with_finally(n : int) : int => limited_with_finally(1, n)
+
+[inline]
+def limited_empty_arms(a : auto(TT); n : int) : int {
+    static_if (typeinfo is_numeric(type<TT>)) {
+        if (n < -100) {
+        }
+    }
+    static_if (typeinfo is_string(type<TT>)) {
+        g_count += 1
+    } else {
+    }
+    if (n < 0) return -1
+    return n * 10
+}
+
+[export]
+def target_static_guard_empty_arms(n : int) : int => limited_empty_arms(1, n)
+
+[test(description = "a guard return that ends the block a static_if leaves splices with no flag, beside a block that is empty too; a block that declares a local, has a finally or whose if has an else keeps the flag; every one returns and writes what the call did")]
+def test_guard_return_in_static_if(t : T?) {
+    ast_gc_guard() {
+        for (name in ["target_static_guard", "target_static_guard_after_effect",
+                "target_static_guard_empty_arms"]) {
+            let b = body_of(t, name)
+            t |> success(!has(b, "limited"), "call is gone: {b}")
+            t |> success(!has(b, "_ret"), "no flag: {b}")
+        }
+        for (name in ["target_static_guard_with_local", "target_static_guard_with_else",
+                "target_static_guard_with_finally"]) {
+            let b = body_of(t, name)
+            t |> success(!has(b, "limited"), "call is gone: {b}")
+            t |> success(has(b, "_ret"), "the return rides the flag: {b}")
+        }
+    }
+    g_unroll = 1
+    g_count = 0
+    t |> equal(target_static_guard(-5), -1)
+    t |> equal(target_static_guard(5), 50)
+    t |> equal(target_static_guard_with_local(0), -1)
+    t |> equal(target_static_guard_with_local(5), 50)
+    t |> equal(g_count, 0)
+    t |> equal(target_static_guard_after_effect(-5), -1)
+    t |> equal(target_static_guard_after_effect(7), 70)
+    t |> equal(g_count, 2)
+    t |> equal(target_static_guard_with_else(-5), -1)
+    t |> equal(target_static_guard_with_else(6), 60)
+    t |> equal(g_count, 8)
+    t |> equal(target_static_guard_with_finally(-5), -1)
+    t |> equal(g_count, 109)
+    t |> equal(target_static_guard_with_finally(6), 60)
+    t |> equal(g_count, 210)
+    t |> equal(target_static_guard_empty_arms(-5), -1)
+    t |> equal(target_static_guard_empty_arms(6), 60)
+}
+
 def total_from_default(v : int; n : int = 4) : int {
     return sum_steps(v, 2) + sum_to(n)
 }
