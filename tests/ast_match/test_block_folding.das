@@ -1,6 +1,7 @@
 options gen2
 options indenting = 4
 options rtti
+options disable_forward    // test_nested_block_flattened pins a `let` read once
 
 require daslib/ast
 require daslib/rtti

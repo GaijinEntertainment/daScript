@@ -12,6 +12,7 @@ require _stackwalk_common
 // non-carrier control. [never_inline] keeps every hop a real call - what is under
 // test is the flag closure, not the inliner.
 
+[never_inline]
 def walk_only(var w : CollectingWalker?) {
     var pad = 1
     run_walk(w)

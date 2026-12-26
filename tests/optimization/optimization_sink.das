@@ -178,6 +178,18 @@ def target_forward_in_nodiscard_function(a : int) : int {
 }
 
 [export, never_inline]
+def target_forward_in_never_inline_function(a : int) : int {
+    let tripled = a * 3
+    return tripled + 1
+}
+
+[export, inline]
+def target_forward_in_inline_function(a : int) : int {
+    let tripled = a * 3
+    return tripled + 1
+}
+
+[export, sideeffects]
 def target_forward_keep_annotated(a : int) : int {
     let tripled = a * 3
     return tripled + 1
@@ -303,7 +315,7 @@ def test_sink_behavior(t : T?) {
     t |> equal(string_heap_bytes_allocated(), s0, "no message built for a passing check")
 }
 
-[test(description = "a pure local read once in the statement that follows it gives way to its initializer: under a plain statement, a `return`, an `if` condition, through a chain of two locals, and in a function that carries [hint]")]
+[test(description = "a pure local read once in the statement that follows it gives way to its initializer: under a plain statement, a `return`, an `if` condition, through a chain of two locals, and in a function that carries [hint], [nodiscard], [inline] or [never_inline]")]
 def test_forward_replaces(t : T?) {
     ast_gc_guard() {
         t |> run("a read in the next statement takes the initializer") @(t : T?) {
@@ -318,9 +330,11 @@ def test_forward_replaces(t : T?) {
             let b = body_of(t, "target_forward_condition")
             t |> success(find(b, "bigger") < 0, "forwarded: {b}")
         }
-        t |> run("a [hint] or [nodiscard] function forwards like a plain one") @(t : T?) {
+        t |> run("[hint], [nodiscard], [inline] and [never_inline] keep no local") @(t : T?) {
             let targets = ["target_forward_in_hint_function",
-                "target_forward_in_nodiscard_function"]
+                "target_forward_in_nodiscard_function",
+                "target_forward_in_inline_function",
+                "target_forward_in_never_inline_function"]
             for (name in targets) {
                 let b = body_of(t, name)
                 t |> success(find(b, "tripled") < 0, "{name} forwarded: {b}")
@@ -333,7 +347,7 @@ def test_forward_replaces(t : T?) {
     }
 }
 
-[test(description = "a local stays when it is read twice, when a call with an effect runs before the read, when the read is under `&&`, when its initializer may raise, when it is a struct copied out of a field, and in a function that carries an annotation")]
+[test(description = "a local stays when it is read twice, when a call with an effect runs before the read, when the read is under `&&`, when its initializer may raise, when it is a struct copied out of a field, and in a function that carries [sideeffects]")]
 def test_forward_keeps(t : T?) {
     ast_gc_guard() {
         t |> run("a local read twice stays") @(t : T?) {
@@ -382,6 +396,8 @@ def test_forward_behavior(t : T?) {
     t |> equal(target_forward_keep_annotated(2), 7)
     t |> equal(target_forward_in_hint_function(2), 7)
     t |> equal(target_forward_in_nodiscard_function(2), 7)
+    t |> equal(target_forward_in_inline_function(2), 7)
+    t |> equal(target_forward_in_never_inline_function(2), 7)
 }
 
 [test(description = "the optimizer needs as many rounds for 24 locals in front of an `if`, a 24-arm else-if ladder and 24 locals read once by a `return` as for four: the sink and the forward move a whole run in one round")]

@@ -1,5 +1,6 @@
 options gen2
 options rtti
+options disable_forward    // test_ast_print_let_var prints a `let` read once
 options no_aot
 options no_coverage
 options no_unused_function_arguments = false

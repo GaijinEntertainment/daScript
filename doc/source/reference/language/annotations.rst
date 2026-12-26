@@ -398,13 +398,15 @@ Optimization and AOT
     ``CodeOfPolicies::auto_inline_functions``) turns just that tier off, and
     ``options disable_auto_inline`` turns all best-effort splicing off.
 
-    A function that carries an annotation stays a call, and nothing splices into it,
-    because an annotation may change what a call means or read the body. Eight
+    A function that carries an annotation stays a call, and no plain call splices into it,
+    because an annotation may change what a call means or read the body. Some
     annotations do neither and are ignored here: ``[export]``, ``[unused_argument]``,
     ``[nodiscard]``, ``[deprecated]``, ``[no_lint]``, ``[arch]``, ``[marker]`` and
-    ``[tag_function]``. ``[hint]`` is compared: a plain call splices when both functions carry
-    the same flags, ``alwaysinline`` left out, and stays when a flag is on one side only. A call
-    that passes a block literal splices when the caller carries every flag of the callee.
+    ``[tag_function]``. ``[inline]`` and ``[never_inline]`` decide what happens to calls of the
+    function that carries them; other calls still splice into it. ``[hint]`` is compared: a
+    plain call splices when both functions carry the same flags, ``alwaysinline`` left out,
+    and stays when a flag is on one side only. A call that passes a block literal splices when
+    the caller carries every flag of the callee.
     For every one of these calls, a callee that divides integers needs the same
     ``unsafe_division_check`` as the caller, and one that reads a 3-component vector from
     memory the same ``vec3_ldu``.

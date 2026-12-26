@@ -363,6 +363,12 @@ def target_sideeffects_callee(a, b : int) : int => kept_call_sideeffects(a, b)
 [export, nodiscard]
 def target_shape_alone_caller(a : int) : int => small_mul(a, 3)
 
+[export, inline]
+def target_inline_caller(a : int) : int => small_mul(a, 4)
+
+[export, never_inline]
+def target_never_inline_caller(a : int) : int => small_mul(a, 5)
+
 [hint(unsafe_range_check)]
 def hinted_read(p : int const?; i : int) : int => unsafe(p[i]) * 3
 
@@ -1749,7 +1755,7 @@ def test_heap_literal_keeps_its_call(t : T?) {
     t |> equal(int3(got[0], got[1], got[2]), int3(5, 10, 6))
 }
 
-[test(description = "a callee or a caller whose only annotations are [nodiscard], [no_lint], [marker], [tag_function] or [arch] splices like a plain one, and a [sideeffects] callee stays a call")]
+[test(description = "a callee or a caller whose only annotations are [nodiscard], [no_lint], [marker], [tag_function] or [arch] splices like a plain one, a caller with [inline] or [never_inline] takes plain calls too, and a [sideeffects] callee stays a call")]
 def test_auto_inline_shape_alone_annotations(t : T?) {
     ast_gc_guard() {
         t |> run("annotated callees splice") @(t : T?) {
@@ -1768,10 +1774,17 @@ def test_auto_inline_shape_alone_annotations(t : T?) {
             let b = body_of(t, "target_shape_alone_caller")
             t |> success(!has(b, "small_mul("), "spliced: {b}")
         }
+        t |> run("[inline] or [never_inline] on the caller speaks about its own calls") @(t : T?) {
+            for (name in ["target_inline_caller", "target_never_inline_caller"]) {
+                let b = body_of(t, name)
+                t |> success(!has(b, "small_mul("), "{name} spliced: {b}")
+            }
+        }
     }
     t |> equal(target_shape_alone_callees(2, 3), 7 + 8 + 9 + 10 + 11)
     t |> equal(target_sideeffects_callee(2, 3), 13)
     t |> equal(target_shape_alone_caller(5), 15)
+    t |> equal(target_inline_caller(5) + target_never_inline_caller(5), 20 + 25)
 }
 
 def private lines_with(text, mark : string) : array<string> =>

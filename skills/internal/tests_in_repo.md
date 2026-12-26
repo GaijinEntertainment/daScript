@@ -100,11 +100,11 @@ Two more ways a structural anchor vanishes or hides, neither stopped by `[never_
   `for_each_function("")`, and drop the `(` from body-text checks on calls to it - the
   call site spells the mangled name too.
 
-**A probe of the loop unroll or the local forward sits on an anchor whose only annotation is
-`[export]`.** `[export]` keeps the anchor in the module in place of `[never_inline]`. An
-annotation that can change a call or have a macro read the body - `[never_inline]`, `[test]`
-and `[sideeffects]` among them - turns both rewrites off in that function; the ones that do
-neither are listed in `src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape`. The unroll copies the body once per pass of
+**The anchor of a loop-unroll or local-forward probe carries only annotations on the two lists in
+`src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape`.** Any other annotation - `[test]` and
+`[sideeffects]` among them - turns both rewrites off in that function. `[export]` and
+`[never_inline]` are both on a list, and `[export]` alone is enough to keep the anchor in the
+module. The unroll copies the body once per pass of
 a `for` over a constant range, an array literal of constants or a fixed array, when passes times
 body statements is at most `loop_unroll_cost` (8 by default). The forward takes a `let` whose
 initializer has no side effect and whose one read sits in the next statement, puts the initializer
