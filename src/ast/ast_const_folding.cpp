@@ -1452,7 +1452,8 @@ namespace das {
             if ( expr->type->isFoldable() && expr->subexpr->constexpression && expr->left->constexpression && expr->right->constexpression &&
                 foldableBuiltin(expr->func) ) {
                 return evalAndFold(expr);
-            } else if ( expr->type->isFoldable() && droppable(expr->subexpr) && expr->left->constexpression && expr->right->constexpression ) {
+            } else if ( expr->type->isFoldable() && !expr->subexpr->constexpression && droppable(expr->subexpr)
+                && expr->left->constexpression && expr->right->constexpression ) {
                 bool failed;
                 vec4f left = eval(expr->left, failed);
                 if ( failed ) return Visitor::visit(expr);
