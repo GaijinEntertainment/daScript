@@ -30,6 +30,8 @@ This document follows `ARCHITECTURE_COMMON.md` (repo root). Planned work is in `
 - `asm/jit_x64_link.das` - the simulate macro that compiles a program.
 - `asm/jit_x64_map.das`, `asm/jit_x64_unwind.das` - the dump map and the frame tables a C++
   exception walks (`UNWIND_INFO` under Windows, `.eh_frame` under Linux).
+- `asm/jit_x64_walk.das` - the rewrite of loops a file asks for with `options _optimize_loops`.
+  It works on the AST and needs nothing of the emitter.
 
 ## The data area {#data-area}
 
@@ -196,3 +198,50 @@ The interpreter's entry of such a function is a wrapper laid after it: it moves 
 from the array to where the native entry takes it, and writes a ymm result to the address it
 was given. A call of a function that did not compile lands on a thunk that does the reverse and
 hands the call to the interpreter.
+
+## Pointers that walk {#loop-walk}
+
+The emitter lowers an index where it stands: `p[y * A + x * B + C]` is its products and sums on
+every pass, and a loop that reads two such places spends most of its instructions on addresses.
+A file with `options _optimize_loops = true` has the innermost `for` loops of its functions
+rewritten: the memory is reached through a pointer of its own that starts at `p + y * A + C`
+and moves `B` elements after each pass. The option is off unless a file sets it, and it does not
+reach the modules that file requires. The rewrite is loaded with the driver and visible
+everywhere (`!inscope`), so a file names the option alone and compiles the same without dasAsm.
+
+The rewrite is an optimization macro, so it sees a function after inlining and builds typed nodes
+itself: nothing infers them again. It acts only when the JIT driver of the program is dasAsm.
+LLVM does the same work in its own passes, and the interpreter runs a walking pointer slower than
+an index, because it fuses `p[x]` into one node and each step is a node more.
+
+What makes an index readable without following the flow of data is the language: nothing but the
+`for` writes the variable of a range, and a `let` never changes. An index is a sum of products of
+constants, loop variables, `let`s, which are looked through, and variables the loop leaves alone;
+a product holds the loop's own variables once at most and no more than eight variables in all.
+The `let`s are worked out once a loop, in the order they stand, so one that reads another many
+times costs no more than one that reads it once. A variable is left alone when it is a constant,
+or a local or an argument, not a reference, that the loop only reads - its sources too, which run
+after a pointer has got its start - and whose address the compiler has not marked as taken; a
+global that can change is not. Pointer sums (`p + y * A + x`) are read the same way. Accesses
+whose indices differ by a constant below 2^20 elements share one pointer and keep the constant as
+an offset.
+
+Only the innermost loop walks: a pointer that also walked the outer loops costs a register for
+the whole nest and saves one address each time the inner loop starts. A loop with a `continue` or a
+finally section stays as it is, because the step is the last statement of the body. An index
+expression in an unsigned type stays too: it may wrap on purpose, and a pointer does not wrap
+with it. An `int` index is summed in 64 bits, so one that overflows 32 bits reaches other memory
+than it does without the option. `p[x]` is rewritten only in a function without null checks -
+`[unsafe_deref]` or `hint(unsafe_range_check)` - since a pointer that has moved off a null one no
+longer compares equal to null.
+
+The step `B` is a constant or a value the loop leaves alone. A constant is added as it is. Any
+other step is computed once in front of the loop, in bytes, and lives in a register of its own
+when the planner has one, so the pointer moves by one add either way.
+
+A pointer costs a register for the whole loop and its start in front of it, and a variable step
+one more. A loop of many passes earns that back, and a loop of one pass does not: the row-major
+kernels of dasLLAMA go over the tokens in their inner loop, one pass in a GEMV, and lose by it.
+That is why the option is a file's own. An access under a condition (`if`, `?:`, the right side
+of `&&`, `||`, `&&=`, `||=` and `??`) may not happen in a pass, or in any: it joins a pointer that
+walks for another access and never starts one.
