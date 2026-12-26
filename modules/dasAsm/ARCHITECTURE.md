@@ -176,7 +176,7 @@ of 16 bytes waits for a shorter store under it to leave the store queue.
 A compiled function has the interpreter's entry, which C++ calls with the context, an argument
 array of 16-byte slots and the address of a result built in memory. It also has a native entry,
 which compiled code alone calls, unless the program runs under the debugger or the function
-takes a vector of three small lanes by value.
+takes, and reads, a vector of three small lanes by value.
 
 At a native entry the context is in r12. A whole number, a pointer, a float as its bits and the
 address of a value that lives in memory take the general registers rdi, rsi, rdx, rcx, r8 and
