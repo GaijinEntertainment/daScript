@@ -3635,10 +3635,31 @@ namespace das {
                 reblockArm(expr->if_false);
                 return Visitor::visit(expr);
             }
+            static bool needsBraces ( ExprBlock * block ) {
+                if ( !block->finalList.empty() ) return true;
+                for ( auto & expr : block->list ) {
+                    if ( expr->rtti_isLet() ) return true;
+                }
+                return false;
+            }
+            // src/ast/ARCHITECTURE_INLINE_PASS.md#guard-return-in-a-block
+            static bool joinBareBlocks ( ExprBlock * block ) {
+                bool any = false;
+                for ( int i = int(block->list.size()) - 2; i>=0; i-- ) {
+                    if ( !block->list[i]->rtti_isBlock() ) continue;
+                    auto inner = static_cast<ExprBlock *>(block->list[i]);
+                    if ( needsBraces(inner) ) continue;
+                    auto statements = inner->list;
+                    block->list.erase(block->list.begin()+i);
+                    block->list.insert(block->list.begin()+i, statements.begin(), statements.end());
+                    any = true;
+                }
+                return any;
+            }
             virtual ExpressionPtr visit ( ExprBlock * block ) override {
                 if ( !block->finalList.empty() ) return Visitor::visit(block);
+                bool any = joinBareBlocks(block);
                 // tail-else synthesis, reversed order so one walk handles a whole batch
-                bool any = false;
                 for ( int i = int(block->list.size()) - 2; i>=0; i-- ) {
                     auto expr = block->list[i];
                     if ( !expr->rtti_isIfThenElse() ) continue;

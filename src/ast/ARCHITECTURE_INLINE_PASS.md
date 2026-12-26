@@ -106,3 +106,15 @@ arm before the budget counts it.
 It is the optimizer's constant folding (`ConstFolding`) on one function. That folding puts the value
 in place of a read of a constant global or local (`foldConstRead`); in `optimize` the removal of
 unused locals gets to such a local first. The folding runs where the best-effort inline tier runs.
+
+## A guard return in a block of its own {#guard-return-in-a-block}
+
+`canonicalizeReturns` gives a guard (`if (c) { return a }` with more statements behind it) an
+else that holds the rest of the body, so each return is the last thing its path does and a splice
+stores its value in place. A `static_if` leaves the arm it chose as a block, and a guard in that
+block has nothing behind it there: its return would have to set a generated flag that says the
+function has returned, and the rest of the body would run under a test of that flag.
+
+`joinBareBlocks` puts the statements of such a block into the block that holds it, and the guard
+is then one like any other. A block keeps its braces (`needsBraces`) when it declares a local,
+whose name would reach the outer block, or has a `finally`.
