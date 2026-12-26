@@ -1767,6 +1767,11 @@ class JitVisitor : JitVec {
     //! the interpreter's panic unless the function is [unsafe_deref]
     def pointer_at(expr : ExprAt const?) {
         let index = take_operand(expr.index)
+        let size = expr.subexpr._type.firstType.sizeOf
+        if (index.kind == LocKind.imm && fits32(index.imm) && fits32(index.imm * int64(size))) {
+            behind_pointer(expr, expr.subexpr, int(index.imm) * size, "index of a constant pointer")
+            return
+        }
         let base = take(expr.subexpr)
         let p = pool_reg(64, false)
         if (p == Reg.none || index.fp || index.bits < 32) {
@@ -1777,14 +1782,8 @@ class JitVisitor : JitVec {
         load(p, base)
         release(base)
         null_check(Loc(kind = LocKind.reg, reg = p), expr.at)
-        let size = expr.subexpr._type.firstType.sizeOf
-        var res = typed(Loc(kind = LocKind.ind, reg = p), expr._type)
-        if (index.kind == LocKind.imm) {
-            res.offset = int(index.imm) * size
-        } else {
-            index_into(p, index, size, -1, expr.at)
-        }
-        set_loc(expr, res)
+        index_into(p, index, size, -1, expr.at)
+        set_loc(expr, typed(Loc(kind = LocKind.ind, reg = p), expr._type))
     }
 
     //! a value of a table, found or inserted by the runtime: it answers
