@@ -104,19 +104,6 @@ Without the generated wrapper, a caller that is inferred again refuses the opera
 callee's `unsafe` covered. The wrapper carries its body's type and builds no node of its own in
 the interpreter, so it costs nothing at run time.
 
-## An `[inline]` call the pass leaves behind {#inline-unspliced-call}
-
-The patch pass runs in rounds until a round changes nothing. A splice, a lowering and a reported
-failure each end a site; a site none of them ended is collected again by the next round. So when
-a round changes nothing and reports nothing, every `[inline]` call still in a body is one the
-pass skipped without a reason. `reportUnsplicedCalls` turns each into a compile error, which is
-the contract of the annotation: a call splices, or the compile says why not.
-
-Four things are left alone, because their calls stay calls by rule: a caller or a callee in an
-`options never_inline` module, a build with `options disable_inline`, an initializer of a
-global variable or a structure field, which the lint pass reports on its own, and a call of a
-forwarding function a pass instrumented (`ARCHITECTURE_INLINE.md#inline-forwarding-body`).
-
 ## An argument read after a later argument's effect {#inline-argument-after-sibling}
 
 A substituted argument is evaluated where the body reads the parameter, which is after every
@@ -166,62 +153,6 @@ also uses). A clone keeps the destination first: inference rewrites every clone 
 type's into a copy or a call, and a handled type's clone is its own `simulateClone`, whose
 order the inliner cannot see. Compound assignments (`+=` and the rest) evaluate the destination
 first in every form, and are listed that way.
-
-## A function over the heuristic budget {#over-budget-log}
-
-The heuristic tier takes a plain call or an operator site when the callee is a candidate
-(`autoCandidateFn`: same module, not generated, not `[never_inline]`; the instance of a generic
-belongs to the module that called it) and its body
-fits the budget (`overBudgetReason` is empty): no loop, at most `auto_inline_cost`
-nodes, at most 512 bytes of locals. Two calls skip the budget: one to a private function
-referenced once, whose body moves, and one that passes a block literal, which the block tier
-plans. Any other candidate over the budget never becomes a site, so the
-decline lines of `log_optimization`, which are written per site, say nothing about it.
-`InlineCollect::logOverBudget` writes the missing line where the collector passes such a call:
-`AUTO-INLINE OVER BUDGET name at file:line:column: reason`, with the first of the three limits the body
-breaks, and the count for the two limits that have one. The reason is the one `budgetCache` keeps beside the verdict, not a new
-count: a splice or an unroll earlier in the round changes the body, and a fresh count could
-call a body that was refused small. The line is per function, not per call: the budget is a
-fact of the body, and a small helper has many callers. `AutoInlineCfg::overBudgetLogged` holds the functions
-already written for one round of the pass; a later round writes them again, as it does the
-decline lines. The `INLINE:` summary does not count these functions: its `declined` number is
-sites that were planned and then failed a safety check. One check is for a `static_assert` or a
-`concept_assert` that has not passed yet: a copy of the body would report its failure twice.
-
-## Unrolling a loop of known passes {#loop-unroll}
-
-The patch pass replaces a `for` loop with one copy of its body for each pass, when the passes are
-known at compile time and few. In the interpreter a short loop pays its setup and one loop node
-a pass; the copies pay neither, and a constant in place of the loop variable folds.
-
-`InlineCollect` plans every loop on the walk that plans the call sites, so the pass has no
-visitor of its own. `InlinePatch::unrollLoop` runs after the function's call sites are spliced,
-an inner loop ahead of the loop that holds it. A loop a splice brings in is planned by the next
-round.
-
-The loop has one source and one variable. `loopPassValues` gives the value of each pass:
-
-- a constant range, of any of the four range types - a typed constant a pass;
-- a stack array literal whose elements are all constants - the elements;
-- a fixed-array variable - `a[i]` with a constant index, a reference to the element.
-
-`loop_unroll_cost` (`CodeOfPolicies`, `options loop_unroll_cost`, 8 by default) is the largest
-product of passes and body statements, counted over every block of the body. So a body of one
-statement unrolls up to 8 passes and a body of two up to 4. A loop of one pass always unrolls,
-and a loop of no passes goes away. `for [unroll]` lifts the limit to 256 passes and
-`for [unroll_disable]` keeps the loop. The option at 0 turns the rewrite off, and it runs only
-where the best-effort inline tier runs: an optimized build with no debugger.
-
-The loop stays when its body has a `finally` or an annotation, or holds a `break` or `continue`
-of this loop, a `goto`, a label, `try`, `yield`, `assume`, a generator, or a lambda, a local
-function or a block literal that captures. A `break` of a loop inside the body does not keep
-it. With constants for values the loop also stays when the body writes the loop variable, takes
-its address or passes it by reference: a constant has no storage. A function whose shape a macro owns (`ARCHITECTURE_EFFECTS.md#macro-owned-shape`) and
-an instance of another module's generic keep their loops.
-
-Each pass is a clone of the body with its locals renamed under a prefix of its own and the loop
-variable substituted, built as a splice builds a callee body. The passes go into the block in
-place of the loop with no scope block around them; the renaming is what lets them share one.
 
 ## A literal argument that becomes the loop source {#inline-loop-source-argument}
 

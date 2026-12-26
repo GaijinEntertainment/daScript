@@ -785,7 +785,7 @@ namespace das {
             das_hash_set<Function *> * overBudgetLogged = nullptr;
         };
 
-        // src/ast/ARCHITECTURE_INLINE.md#over-budget-log
+        // src/ast/ARCHITECTURE_INLINE_PASS.md#over-budget-log
         string overBudgetReason ( Function * fn, const AutoInlineCfg & cfg ) {
             BodyCost bc = bodyCost(fn->body, true);
             if ( bc.hasLoop ) return "has a loop";      // a loop's runtime dwarfs the call overhead
@@ -927,7 +927,7 @@ namespace das {
             return true;
         }
 
-        // src/ast/ARCHITECTURE_INLINE.md#loop-unroll
+        // src/ast/ARCHITECTURE_INLINE_PASS.md#loop-unroll
         bool loopPassValues ( ExprFor * loop, uint64_t maxPasses, vector<ExpressionPtr> & values, bool & constantValues ) {
             if ( loop->sources.size()!=1 || loop->iteratorVariables.size()!=1 ) return false;
             Expression * src = loop->sources[0];
@@ -1043,7 +1043,7 @@ namespace das {
                 Visitor::preVisitBlockExpression(block, expr);
                 if ( !blockStack.empty() && blockStack.back().block==block ) blockStack.back().index++;
             }
-            // src/ast/ARCHITECTURE_INLINE.md#loop-unroll
+            // src/ast/ARCHITECTURE_INLINE_PASS.md#loop-unroll
             virtual ExpressionPtr visit ( ExprFor * expr ) override {
                 if ( cfg.unrollBudget>0 && !blockStack.empty() ) loops.push_back(PlannedLoop{expr, blockStack.back().block});
                 return Visitor::visit(expr);
@@ -1072,7 +1072,7 @@ namespace das {
                 }
                 sites.push_back(site);
             }
-            // src/ast/ARCHITECTURE_INLINE.md#over-budget-log
+            // src/ast/ARCHITECTURE_INLINE_PASS.md#over-budget-log
             void logOverBudget ( Function * fn ) {
                 if ( !logs || !cfg.overBudgetLogged || !cfg.budgetCache || !autoCandidateFn(fn, cfg) ) return;
                 auto verdict = cfg.budgetCache->find(fn);
@@ -2489,8 +2489,8 @@ namespace das {
                 || callerOnCallCycle(caller);               // recursive or recursive-ish
         }
 
-        // src/ast/ARCHITECTURE_INLINE.md#loop-unroll
         void InlinePatch::unrollLoop ( const PlannedLoop & site, int unrollBudget ) {
+        // src/ast/ARCHITECTURE_INLINE_PASS.md#loop-unroll
             auto loop = site.loop;
             auto & list = site.block->list;
             auto slot = find(list.begin(), list.end(), loop);
@@ -2590,7 +2590,7 @@ namespace das {
             changed |= changedBefore;
         }
 
-        // src/ast/ARCHITECTURE_INLINE.md#inline-unspliced-call
+        // src/ast/ARCHITECTURE_INLINE_PASS.md#inline-unspliced-call
         void InlinePatch::reportUnsplicedCalls ( Function * caller ) {
             if ( moduleNeverInlines(caller) ) return;
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
