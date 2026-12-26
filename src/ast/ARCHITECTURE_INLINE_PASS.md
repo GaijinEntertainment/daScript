@@ -65,6 +65,10 @@ and a loop of no passes goes away. `for [unroll]` lifts the limit to 256 passes 
 `for [unroll_disable]` keeps the loop. The option at 0 turns the rewrite off, and it runs only
 where the best-effort inline tier runs: an optimized build with no debugger.
 
+`for [unroll_full]` is a request to the backend, so by itself it lifts nothing here. Under
+`options loop_unroll_full` it counts as `[unroll]`. An option asks, and not a second hint written
+on the loop, because an emitter reads the hints: the SPIR-V emitter refuses a loop that has both.
+
 The loop stays when its body has a `finally` or an annotation, or holds a `break` or `continue`
 of this loop, a `goto`, a label, `try`, `yield`, `assume`, a generator, or a lambda, a local
 function or a block literal that captures. A `break` of a loop inside the body does not keep

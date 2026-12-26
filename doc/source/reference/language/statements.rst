@@ -313,9 +313,10 @@ A hint never changes what the loop computes; it tells the compiler how to build 
     }
 
 Only the JIT acts on a hint, and a hint name the JIT does not know is a compile error.
-There is one exception: ``unroll`` and ``unroll_disable`` also control the compile-time
-loop unroll in the interpreter, AOT and JIT alike (``dont_unroll`` does not; see
-``loop_unroll_cost`` in :ref:`Options <options>`).
+There is one exception: ``unroll``, ``unroll_disable`` and, under
+``options loop_unroll_full``, ``unroll_full`` also control the compile-time loop unroll in the
+interpreter, AOT and JIT alike (``dont_unroll`` does not; see ``loop_unroll_cost`` and
+``loop_unroll_full`` in :ref:`Options <options>`).
 
 .. list-table::
    :header-rows: 1
