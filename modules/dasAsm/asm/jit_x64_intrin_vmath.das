@@ -126,7 +126,7 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.orps, h, 0x3f000000u)
     a |> sse(Sse.addps, Reg.xmm0, h)
     a |> sse(Sse.cvttps2dq, q, Reg.xmm0)
-    if (f.prog.vecmath_sse >= 4) {
+    if (f.prog.vecmath_fma) {
         a |> roundps(Reg.xmm0, Reg.xmm0, 11)
     } else {
         a |> sse(Sse.cvtdq2ps, Reg.xmm0, q)
