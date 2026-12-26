@@ -912,6 +912,81 @@ def reports(t : T?; gate_output, finding : string) {
 def llvm_toy_pin(emitter_text : string) : string =>
     "0x{fnv1a(emitter_text, fnv1a("llvm_toy.das\n", FNV1A_SEED)):x}ul"
 
+let private TOY_MAKER = "src/builtin/module_toy.cpp"
+let private TOY_HEADER = "include/daScript/toy.h"
+
+def private toy_maker(names, bind : string) : string => (
+    "namespace das \{\n    TypeDeclPtr makeToyFlags() \{\n" +
+    "        auto ft = new TypeDecl(Type::tBitfield);\n        ft->argNames = \{ {names} \};\n" +
+    "        return ft;\n    \}\n    void bind() \{ {bind} \}\n\}\n")
+
+def private toy_header(second_bit : string) : string => (
+    "namespace das \{\n    struct Toy \{\n        union \{\n            struct \{\n" +
+    "                bool one : 1;\n{second_bit}" +
+    "                bool three : 1;\n            \};\n            uint32_t toyFlags = 0;\n" +
+    "        \};\n    \};\n\}\n")
+
+[test(description = "the src/builtin gate is green on a flag list in the order of its C++ bits and red on a missing name, an extra name, a C++ bit in the middle that the list leaves out, a bool or not, or that is padding, a bound list the gate cannot read, a bind to a field with no bits, a list no bind ties to C++ and a tree with no list", timeout = 1200)]
+def test_builtin_gate_flag_names(t : T?) {
+    let tree = getcwd()
+    let fixture = repo_fixture(t, "src/builtin/REVIEW.das", "review_builtin")
+    if (empty(fixture)) return
+    var err : string
+    t |> success(mkdir_rec(path_join(fixture, "src/builtin")), "fixture folder created")
+    for (file in ["REVIEW.das", "review_nttp.das"]) {
+        let rel = path_join("src/builtin", file)
+        t |> success(copy_file(path_join(tree, rel), path_join(fixture, rel), true, err),
+            "copied the real {file}")
+    }
+    let gate = path_join(fixture, "src/builtin/REVIEW.das")
+    let bind = "addFieldEx(offsetof(Toy, toyFlags), makeToyFlags());"
+    let names = "\"one\", \"two\", \"three\""
+    let bits = toy_header("                bool two : 1;\n")
+    write_at(t, fixture, TOY_HEADER, bits)
+    write_at(t, fixture, TOY_MAKER, toy_maker(names, bind))
+    let git_ok = (run_in(fixture, ["git", "init", "-q"]).rc == 0
+        && run_in(fixture, ["git", "add", "-A"]).rc == 0)
+    if (!git_ok) {
+        t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
+        t |> skip("git cannot make a repository here")
+        return
+    }
+    let green = spawn_at(fixture, [gate])
+    t |> equal(0, green.rc, "a list in bit order is green: {green.out}")
+
+    let wide = toy_header("                bool two : 1; uint32_t newBit : 1;\n")
+    let padded = toy_header("                bool : 1;\n                bool two : 1;\n")
+    let unread = replace(toy_maker(names, bind), "Ptr makeToyFlags()", "Ptr makeToyFlags ()")
+    let elsewhere = "addFieldEx(offsetof(Toy, noSuchField), makeToyFlags());"
+    let plants <- [
+        (bits, toy_maker("\"one\", \"three\"", bind),
+            "{TOY_MAKER}:2: makeToyFlags calls bit 1 of Toy.toyFlags \"three\", and C++ calls"),
+        (bits, toy_maker("{names}, \"four\"", bind),
+            "makeToyFlags calls bit 3 of Toy.toyFlags \"four\", and C++ has no such bit"),
+        (wide, toy_maker(names, bind),
+            "makeToyFlags calls bit 2 of Toy.toyFlags \"three\", and C++ calls it newBit"),
+        (padded, toy_maker(names, bind),
+            "makeToyFlags calls bit 1 of Toy.toyFlags \"two\", and C++ calls it (unnamed)"),
+        (bits, unread,
+            "makeToyFlags is bound to Toy.toyFlags, and its flag names cannot be read"),
+        (bits, toy_maker(names, elsewhere),
+            "makeToyFlags names the bits of Toy.noSuchField, and include/daScript has no such"),
+        (bits, toy_maker(names, ""),
+            "makeToyFlags lists flag names, and no `offsetof(Type, field), makeToyFlags()` bind"),
+        (bits, "namespace das \{\}\n", "the flag-name check compared nothing")
+    ]
+    for ((header, maker, want) in plants) {
+        write_at(t, fixture, TOY_HEADER, header)
+        write_at(t, fixture, TOY_MAKER, maker)
+        let red = spawn_at(fixture, [gate])
+        t |> equal(1, red.rc, "red: {want}")
+        t |> success(find(red.out, want) >= 0, "{want}: {red.out}")
+        t |> success(find(red.out, "REVIEW.das src/builtin: 1 finding(s)") >= 0,
+            "no other finding: {red.out}")
+    }
+    t |> success(rmdir_rec_result(fixture) is value, "fixture removed")
+}
+
 def make_llvm_fixture(t : T?; tree, root : string) {
     write_at(t, root, "modules/dasLLVM/daslib/llvm_toy.das", LLVM_TOY_EMITTER)
     write_at(t, root, LLVM_HASH_FILE,
