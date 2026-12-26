@@ -3062,20 +3062,6 @@ def read_none() : int => g_seven
 [export, sideeffects]
 def read_and_spill(n : int) : int => read_leaf(n) + read_none()
 
-//! how many moves of 32 or 64 bits from a register of `from` into one
-//! of `to` the code `name` compiles to holds; a register is its
-//! number, r8 is 8
-def private moves_between(t : T?; name : string; from, to : array<int>) : int {
-    return places_in(t, name, host_features(), false) $(code : array<uint8>; at : int) {
-        let rex = uint(code[at - 1])
-        let modrm = uint(code[at + 1])
-        return false if (code[at] != 0x89u8 || (rex & 0xf0u) != 0x40u || modrm < 0xc0u)
-        let source = int(((rex & 4u) << 1u) | ((modrm >> 3u) & 7u))
-        let target = int(((rex & 1u) << 3u) | (modrm & 7u))
-        return from |> has_value(source) && to |> has_value(target)
-    }
-}
-
 //! moves of a call's result, rax, into r8
 def private result_moves_of(t : T?; name : string) : int =>
     moves_between(t, name, [0], [8])

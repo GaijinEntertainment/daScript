@@ -834,9 +834,11 @@ class JitVisitor : JitVec {
 
     //! the place `offset` bytes into what the pointer `ptr` points at, as
     //! the value of `expr`; the pointer is compared with null first
-    //! unless the function is [unsafe_deref]
+    //! unless the function is [unsafe_deref]. A pointer that lives in a
+    //! register is followed from there: only a statement of its own
+    //! changes a pointer, and the place is used before the next one
     def behind_pointer(expr, ptr : Expression const?; offset : int; why : string) {
-        var p = take(ptr)
+        var p = take_operand(ptr)
         if (p.kind == LocKind.place || p.kind == LocKind.imm) {
             //! a constant pointer - the bytes of a string, a fixed address -
             //! goes into a register and is a pointer like any other

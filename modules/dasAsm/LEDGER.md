@@ -41,12 +41,11 @@ is refuted.
   interpreter's entry alone and every argument of a call of it goes through the outgoing array
   (`lay_native`, `asm/jit_x64_frame.das`). The change: its 16 bytes in an xmm register.
 
-- **A read of a pointer that lives in a register is copied before it is followed.** `p.field`
-  and `*p` on a variable in a register move it to a pool register first and address through
-  the copy (`take_ref`, `asm/jit_x64_frame.das`), and so does every read of a reference, of a
-  parameter passed by its address and of the variable of a loop over an array (`home_use`).
-  The change: the place behind such a pointer is addressed through the variable's own
-  register.
+- **A read of a reference that lives in a register is copied before it is followed.** A
+  reference, a parameter passed by its address and the variable of a loop over an array move
+  to a pool register first and are addressed through the copy (`home_use`,
+  `asm/jit_x64_frame.das`). The change: the place is addressed through the variable's own
+  register, as the place behind a pointer is (`behind_pointer`, `asm/jit_x64.das`).
 
 - **The end of a loop over an array is kept in the frame.** The address one past the last
   element is computed once and compared from a slot each round (`array_source`,
