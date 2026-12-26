@@ -36,7 +36,7 @@ def lay_image(f : WeightFile) : ImageLayout {
         at.shard = 0
         at.off = lay.bytes
         if (is_baked(p)) {
-            let b = metal_plane_bytes(p.fmt, p.values)
+            let b = metal_plane_bytes(p.fmt, p.values, p.book)
             at.scales = image_line(at.off + uint64(b.quants))
             lay.bytes = at.scales + uint64(b.scales)
         } else {
@@ -63,7 +63,7 @@ def bake_image(f : WeightFile; source : string; kind : ImageKind) : string {
             break if (w.failed)
             let from = plane_blocks(f, p, room)
             if (is_baked(p)) {
-                bake_metal_plane(p.fmt, from, p.values, quants, scales)
+                bake_metal_plane(p.fmt, from, p.values, quants, scales, p.book)
                 put_at(w, to.off, quants)
                 put_at(w, to.scales, scales)
             } else {

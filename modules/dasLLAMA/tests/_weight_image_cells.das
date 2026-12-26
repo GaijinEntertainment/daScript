@@ -26,7 +26,7 @@ def private put_file(path : string; bytes : array<uint8>) {
 
 def private random_bytes(n : int64; salt : uint) : array<uint8> => <- [for (i in range64(n)); uint8(((uint(i) + salt) * 2654435761u) >> 23u & 255u)]
 
-//! a norm row and a plane of each format mapped from `path`, a norm row and a plane in floats from `more`
+//! a norm row, a plane of each format and the first of them once more as a codebook mapped from `path`, a norm row and a plane in floats from `more`
 def private open_planes(path : string; more : string) : WeightFile {
     var f = WeightFile()
     f.shards |> reserve(2)
@@ -35,7 +35,7 @@ def private open_planes(path : string; more : string) : WeightFile {
         var base = unsafe(fmap_open(p, unsafe(addr(bytes))))
         f.shards |> push(MappedShard(base = base, bytes = bytes))
     }
-    f.planes |> reserve(6)
+    f.planes |> reserve(7)
     f.planes |> push(FilePlane(norm = true, values = 100l, n = 100l, off = 32ul))
     var at = 432ul
     for (fmt in [KqFmt.k4, KqFmt.q8, KqFmt.k6]) {
@@ -43,7 +43,8 @@ def private open_planes(path : string; more : string) : WeightFile {
         at += uint64(kq_disk_bytes(fmt, WEIGHTS))
     }
     f.planes |> push_from([FilePlane(norm = true, values = 100l, n = 100l, shard = 1, off = 64ul),
-        FilePlane(fmt = KqFmt.q8, floats = GGML_TYPE_BF16, values = WEIGHTS, n = 1024l, shard = 1, off = 512ul)])
+        FilePlane(fmt = KqFmt.q8, floats = GGML_TYPE_BF16, values = WEIGHTS, n = 1024l, shard = 1, off = 512ul),
+        FilePlane(fmt = KqFmt.k4, values = WEIGHTS, n = 1024l, off = 432ul, book = true)])
     return <- f
 }
 
@@ -76,6 +77,10 @@ def private planes_on_device(t : T?; k : MetalKit; f : WeightFile) {
     var inscope alone = MetalWeights()
     t |> equal(map_weights(alone, k.dev, one), "")
     t |> equal(alone.bytes, (stored_bytes(one.planes[0]) + 16383ul) / 16384ul * 16384ul, "nothing past the last plane")
+    let had = length(w.planes)
+    t |> equal(map_weights(w, k.dev, one), "")
+    t |> equal(length(w.planes), had + 1, "a second file's planes behind the first's")
+    t |> success(norm_at(w, had).buf == w.bufs[1] && norm_at(w, 0).buf == w.bufs[0], "each in a buffer of its own file")
     one.shards |> clear()     // the file closes it
     t |> equal(formats_of(f), [KqFmt.q8, KqFmt.k4, KqFmt.k6])
     t |> equal(refuse_planes(f), "")
@@ -98,12 +103,15 @@ def private parts_on_device(t : T?; k : MetalKit; f : WeightFile) {
 
 def private planes_refused(t : T?) {
     for (p, want in [FilePlane(fmt = KqFmt.mx4, values = WEIGHTS, n = 1024l), FilePlane(fmt = KqFmt.nv4, values = WEIGHTS, n = 1024l, scale = 2.0),
-            FilePlane(values = 576l * 64l, n = 576l), FilePlane(values = 256l * 32l, n = 256l)],
-            ["no Metal kernels multiply", "scales of their own", "multiplies 64 rows of 576", "multiplies 32 rows of 256"]) {
+            FilePlane(values = 576l * 64l, n = 576l), FilePlane(values = 256l * 32l, n = 256l), FilePlane(fmt = KqFmt.k4, values = WEIGHTS, n = 1024l, scale = 2.0, book = true)],
+            ["no Metal kernels multiply", "scales of their own", "multiplies 64 rows of 576", "multiplies 32 rows of 256", "scales of their own"]) {
         var inscope f = WeightFile()
         f.planes |> push(p)
         t |> success(find(refuse_planes(f), want) >= 0, "'{refuse_planes(f)}'")
     }
+    var inscope book = WeightFile()
+    book.planes |> push(FilePlane(values = 256l * 32l, n = 256l, book = true))
+    t |> equal(refuse_planes(book), "", "a codebook is not multiplied")
 }
 
 def buffer_lines(t : T?) {
@@ -116,6 +124,21 @@ def buffer_lines(t : T?) {
     count.at = 0ul
     take(count, 1ul)
     t |> equal(count.top, 6400ul, "the most it ever held")
+}
+
+//! `p` of the image against its blocks at `disk` baked on their own; a codebook's scales are as the reader leaves them
+def private baked_plane(t : T?; f : WeightFile; p : FilePlane; disk : uint8 const?) {
+    var inscope quants, scales : array<uint8>
+    bake_metal_plane(p.fmt, disk, p.values, quants, scales, p.book)
+    if (p.book) {
+        let units = kq_group_elems(p.fmt)
+        var inscope as_read <- [for (_ in range64(kq_sbytes(p.fmt, p.values / kq_unit(p.fmt)))); 0u8]
+        kq_transcode_units(p.fmt, disk, unsafe(addr(quants[0])), unsafe(addr(as_read[0])), 0l, p.values / units, kq_disk_bytes(p.fmt, units),
+            kq_qsb(p.fmt) * kq_sgroup(p.fmt), kq_sbytes(p.fmt, kq_sgroup(p.fmt)))
+        t |> equal(scales, as_read, "a codebook's scales")
+    }
+    same_bytes(t, f, p.off, quants, 0l, long_length(quants), "{p.fmt} quants")
+    same_bytes(t, f, p.scales, scales, 0l, long_length(scales), "{p.fmt} scales")
 }
 
 //! what is under an image's name and is no image of the file: one of the file that was there before, one cut short, any other file
@@ -199,10 +222,7 @@ def image_round(t : T?) {
         } elif (p.norm || p.fmt == KqFmt.q8) {
             same_bytes(t, f, p.off, disk, int64(was.off), p.norm ? p.values * 4l : kq_disk_bytes(p.fmt, p.values), "a plane kept as it was")
         } else {
-            var inscope quants, scales : array<uint8>
-            bake_metal_plane(p.fmt, unsafe(addr<uint8 const?>(disk[int64(was.off)])), p.values, quants, scales)
-            same_bytes(t, f, p.off, quants, 0l, long_length(quants), "{p.fmt} quants")
-            same_bytes(t, f, p.scales, scales, 0l, long_length(scales), "{p.fmt} scales")
+            baked_plane(t, f, p, unsafe(addr<uint8 const?>(disk[int64(was.off)])))
         }
     }
     if (device) {

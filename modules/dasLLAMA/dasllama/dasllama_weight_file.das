@@ -30,6 +30,7 @@ struct FilePlane {
     scales : uint64             //!< an image alone keeps them apart
     floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, the file itself is not served; -1 = in `fmt`
     scale : float = 1.0         //!< the tensor's own factor over all of its values; a home that has no place for one refuses the file
+    book : bool                 //!< a codebook, whose rows are looked up and never multiplied: an image keeps its scales as the file's reader leaves them
 }
 
 //! the bytes of a plane as a weight file has it
