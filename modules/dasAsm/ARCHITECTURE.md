@@ -32,6 +32,8 @@ This document follows `ARCHITECTURE_COMMON.md` (repo root). Planned work is in `
   exception walks (`UNWIND_INFO` under Windows, `.eh_frame` under Linux).
 - `asm/jit_x64_walk.das` - the rewrite of loops a file asks for with `options _optimize_loops`.
   It works on the AST and needs nothing of the emitter.
+- `asm/jit_x64_hints.das` - the hints for LLVM turned into ones the compiler's own passes read,
+  and `compiled_by_asm_jit`, which tells whether dasAsm compiles a program.
 
 ## The data area {#data-area}
 
@@ -245,3 +247,26 @@ kernels of dasLLAMA go over the tokens in their inner loop, one pass in a GEMV, 
 That is why the option is a file's own. An access under a condition (`if`, `?:`, the right side
 of `&&`, `||`, `&&=`, `||=` and `??`) may not happen in a pass, or in any: it joins a pointer that
 walks for another access and never starts one.
+
+## Hints written for LLVM {#llvm-hints}
+
+A kernel written for the LLVM JIT relies on LLVM to inline and unroll it: small functions carry
+`hint(alwaysinline)` and loops of known passes `[unroll_full]`. dasAsm has no optimizer behind its
+emitter. If nothing reads the hint, the kernel keeps the call, or keeps the loop with its counter,
+compare and branch. An infer macro hands both to the compiler's own passes, which run after it: the
+function gets the flag of `[try_inline]`, and the program gets `options loop_unroll_full` unless it
+sets that option itself. The loop keeps the hints its author wrote and gets no other, because the
+emitters of GPU kernels read them: the SPIR-V emitter refuses `[unroll]` beside `[unroll_full]`.
+
+It acts only when the JIT driver of the program is dasAsm. LLVM knows the costs of the target and
+decides better when the tree is not unrolled yet. The function gets the flag of `[try_inline]` and
+not of `[inline]`, because a hint is a request: a call that cannot be spliced stays a call and is
+no error. `[inline]` and `[never_inline]` on the same function win over the hint.
+
+A loop in a stamped kernel keeps its counter, also one that came with a spliced helper:
+`[llvm_code]` and the other annotations that own the shape of a function switch the unroller off
+in it. An instance of another module's generic keeps its loops as well.
+
+The flag stays on the function. A shared module is compiled once a process, so a program that
+takes it later under another driver takes the flag too, and the loops already unrolled. Both change
+the speed of its code and not its results.

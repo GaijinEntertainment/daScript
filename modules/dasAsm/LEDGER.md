@@ -100,10 +100,16 @@ is refuted.
   native code kept between processes.
 
 - **`-jit` picks this JIT only where the build has no LLVM.** A `[tune]` template stamps here
-  for the features this JIT encodes, AVX2 at most, and its always-inline helpers stay calls,
-  so a stamped kernel runs far slower than the LLVM JIT's (`tune_asm_jit`, `daslib/tune.das`,
-  repo root). The change: the helpers of a stamped kernel spliced into it, and the encodings
-  above AVX2.
+  for the features this JIT encodes, AVX2 at most (`tune_asm_jit`, `daslib/tune.das`, repo root),
+  and a stamped kernel runs several times slower than the LLVM JIT's at the same features. The
+  change: the encodings above AVX2, and shorter code for what the emitter gets.
+
+- **An `[unroll_full]` loop in a stamped kernel keeps its counter** (`ARCHITECTURE.md#llvm-hints`),
+  also one that came with a spliced helper. The unroller leaves a function whose shape a macro owns
+  as written, because the GPU backends read `[unroll]` there. The change: a way for this JIT to say
+  that nothing reads the body of a stamped kernel but itself. The unrolling alone is not a gain
+  everywhere: of 110 rows of the kernel bench 38 get faster, by up to 80%, and 32 slower, by up
+  to 58%.
 
 - **A 64-byte wide vector lives in memory.** A vector of 32 bytes is a value in a ymm register
   (`ARCHITECTURE.md#wide-values`); one of 64 bytes is a place, worked 32 bytes a step. The

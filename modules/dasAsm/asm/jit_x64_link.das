@@ -9,6 +9,7 @@ require asm/asm_x64
 require asm/jit_x64
 require asm/jit_x64_blob
 require asm/jit_x64_walk
+require asm/jit_x64_hints
 require daslib/ast_boost
 require daslib/clargs
 require daslib/rtti

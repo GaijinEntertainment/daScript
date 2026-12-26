@@ -550,7 +550,8 @@ Markers and Hints
       called here is read as this function says.
 
     The JIT also reads ``alwaysinline``, ``noinline``, ``optnone``, ``hot``, ``cold`` and the
-    other LLVM attribute keys spelled in ``modules/dasLLVM/daslib/llvm_jit.das``.
+    other LLVM attribute keys spelled in ``modules/dasLLVM/daslib/llvm_jit.das``. Under the
+    dasAsm JIT ``alwaysinline`` works as ``[try_inline]`` does.
 
 ``[marker]``
     A generic function marker annotation. Does not change behavior.

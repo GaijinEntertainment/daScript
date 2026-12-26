@@ -9,13 +9,12 @@ module jit_x64_walk shared private !inscope
 //! memory reached at an index linear in the loop variable is reached
 //! through a pointer that moves by the same step each pass.
 
+require asm/jit_x64_hints
 require daslib/ast
 require daslib/ast_boost
 require daslib/rtti
 require math
 require strings
-
-let private ASM_JIT_DRIVER = "just_in_time_x64_asm"
 
 //! `times * factors`, and times the pass number when `has_pass`
 struct private Term {
@@ -697,7 +696,7 @@ class private WalkLoops : AstVisitor {
 class private WalkLoopsMacro : AstPassMacro {
     def override apply(prog : ProgramPtr; mod : Module?) : bool {
         let asked = (prog._options |> find_arg("_optimize_loops")) ?as tBool ?? false
-        return false if (!asked || get_jit_driver(prog) != ASM_JIT_DRIVER)
+        return false if (!asked || !compiled_by_asm_jit(prog))
         var v = new WalkLoops()
         v.builtin = find_module(prog, "$")
         make_visitor(*v) $(adapter) {
