@@ -369,6 +369,9 @@ def target_inline_caller(a : int) : int => small_mul(a, 4)
 [export, never_inline]
 def target_never_inline_caller(a : int) : int => small_mul(a, 5)
 
+[export, try_inline]
+def target_try_inline_caller(a : int) : int => small_mul(a, 6)
+
 [hint(unsafe_range_check)]
 def hinted_read(p : int const?; i : int) : int => unsafe(p[i]) * 3
 
@@ -1828,6 +1831,44 @@ def test_auto_inline_log(t : T?) {
     }
 }
 
+[test(description = "a plain call splices into a function that carries [try_inline]")]
+def test_plain_call_in_try_inline_caller(t : T?) {
+    ast_gc_guard() {
+        let b = body_of(t, "target_try_inline_caller")
+        t |> success(!has(b, "small_mul("), "spliced: {b}")
+    }
+    t |> equal(target_try_inline_caller(5), 30)
+}
+
+[test(description = "under log_optimization each [try_inline] call that stays has a line with the reason - which of [unsafe_deref], hint(unsafe_range_check), hint(unsafe_division_check), hint(vec3_ldu) and the aliasing hints is on one side only and on which, a caller that can collect the heap, a callee of a never_inline module - with auto_inline_functions and loop_unroll_cost off too; a hint that asks for speed on one side stops no splice")]
+def test_try_inline_log(t : T?) {
+    let compiled = compile_issues(
+        "{get_das_root()}/tests/optimization/_try_inline_log_fixture.das")
+    t |> success(compiled.ok, "the fixture did not compile: {compiled.issues}")
+    let log = compiled.issues
+    for (reason in ["deref_in_callee: [unsafe_deref] is on the callee only",
+            "deref_in_caller: [unsafe_deref] is on the caller only",
+            "range_in_callee: hint(unsafe_range_check) is on the callee only",
+            "range_in_caller: hint(unsafe_range_check) is on the caller only",
+            "division_in_callee: hint(unsafe_division_check) is on the callee only",
+            "division_in_caller: hint(unsafe_division_check) is on the caller only",
+            "wide_in_caller: hint(vec3_ldu) is on the caller only",
+            "exact_in_callee: hint(vec3_ldu = false) is on the callee only",
+            "alias_in_callee: hint(no_strict_aliasing) is on the callee only",
+            "alias_in_caller: hint(strict_aliasing) is on the caller only",
+            "beside_collection: the caller can collect the heap"]) {
+        var inscope declined <- lines_with(log, ": {reason}")
+        t |> success(!empty(declined), "{reason}: {log}")
+        for (line in declined) {
+            t |> success(starts_with(line, "AUTO-INLINE DECLINED at "), line)
+        }
+    }
+    t |> success(!empty(lines_with(log, "declined in_never_inline_module - ")),
+        "a never_inline module: {log}")
+    t |> success(!empty(lines_with(log, "AUTO-INLINE hot_callee into plain_caller ")),
+        "spliced: {log}")
+}
+
 def private moved_once(n : int) : int {
     var total = n
     for (i in range(n)) {
@@ -1925,5 +1966,23 @@ def test_unreferenced_instances_option(t : T?) {
                 t |> equal(left, count, "'{settings}'")
             }
         }
+    }
+}
+
+def private nested_beside_finally_source(settings : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n{settings}[try_inline]\ndef mixed(a : int) : int \{\n")
+        w |> write("    var x = a * 3\n    x ^= x >> 2\n    return x * a\n\}\n")
+        w |> write("[export]\ndef heavy(a : int) : int \{\n    var cells : int[2000]\n")
+        w |> write("    cells[a & 1023] = a\n    var r = mixed(mixed(a))\n")
+        w |> write("    return r + cells[a & 511]\n\} finally \{\n    print(\"left\")\n\}\n")
+    }
+}
+
+[test(description = "a caller with a frame too big for the automatic tier takes the same [try_inline] calls beside a finally whether log_optimization is on or off: both of two nested calls splice")]
+def test_log_changes_no_splice(t : T?) {
+    for (settings in ["", "options log_optimization\n"]) {
+        let b = compiled_body_of(t, "nested", nested_beside_finally_source(settings), "heavy")
+        t |> success(!has(b, "mixed("), "'{settings}' leaves a call: {b}")
     }
 }

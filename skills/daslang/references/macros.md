@@ -241,12 +241,14 @@ existing list, never its own line.
 `[unsafe_deref]`, `[unsafe_operation]` (callers need `unsafe`), `[unsafe_outside_of_for]`.
 Diagnostics: `[unused_argument(x, y)]`, `[nodiscard]`, `[deprecated(message=...)]`, `[no_lint]`,
 `[sideeffects]`. Generics: `[generic]`, `[expect_ref]`, `[expect_dim]`, `[expect_any_vector]`,
-`[local_only(arg=true)]`. Codegen: `[inline]`, `[never_inline]`, `[no_aot]`, `[no_jit]`, `[jit]`,
-`[hybrid]`, `[alias_cmres]`, `[never_alias_cmres]`, `[pinvoke]`, `[type_function]`. Macro
-plumbing: `[_macro]`, `[macro_function]` (exists only in the macro context), plus `[macro]` and
-`[tag_function(t)]` from `daslib/ast_boost`. Inert carrier: `[marker]`.
-`[hint(unsafe_range_check)]` drops a function's bounds and null checks on every tier; the rest of
-`[hint(...)]` is inert to the interpreter and AOT, and the LLVM tiers read its arguments as
+`[local_only(arg=true)]`. Codegen: `[inline]`, `[try_inline]`, `[never_inline]`,
+`[never_fast_math]`, `[no_aot]`, `[no_jit]`, `[jit]`, `[hybrid]`, `[alias_cmres]`,
+`[never_alias_cmres]`, `[pinvoke]`, `[type_function]`. Macro plumbing: `[_macro]`,
+`[macro_function]` (exists only in the macro context), plus `[macro]` and `[tag_function(t)]` from
+`daslib/ast_boost`. Inert carrier: `[marker]`.
+`[hint(unsafe_range_check)]` drops a function's bounds and null checks on every tier. The inliner
+keeps every call of a `[hint(noinline)]` function and compares the flags of caller and callee; the
+rest of `[hint(...)]` is inert to the interpreter and AOT, and the LLVM tiers read its arguments as
 function attributes (`noinline`, `alwaysinline`, `noalias = p`, ...; the alias hints are in
 `memory.md`, *The const model*).
 

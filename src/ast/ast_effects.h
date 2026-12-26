@@ -5,6 +5,7 @@
 namespace das {
     bool nodeRaises ( Expression * expr );
     bool callRaises ( Function * fn );
+    bool isCheckedAccess ( const Expression * expr );
     bool isCheckedDivision ( const Expression * expr );
     bool isVec3InMemory ( const Expression * expr );
     bool constEquals ( Expression * e, double v );
@@ -18,7 +19,7 @@ namespace das {
     Expression * peelCasts ( Expression * expr );
     bool isMovableTemporary ( Expression * init );
     bool isTemporaryElement ( Expression * init, bool throughCasts = false );
-    const Annotation * macroAnnotation ( const Function * fn );
+    const Annotation * macroAnnotation ( const Function * fn, bool ignoreUnsafeDeref );
     bool hasMacroOwnedShape ( const Function * fn );
     bool hasHint ( const Function * fn, const string & name );
     enum class HintState { unset, off, on };

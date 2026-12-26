@@ -6,6 +6,13 @@
 
 namespace das {
 
+    bool isCheckedAccess ( const Expression * expr ) {
+        if ( expr->rtti_isAt() || expr->rtti_isPtr2Ref() ) return true;
+        if ( !expr->rtti_isField() ) return false;
+        auto object = static_cast<const ExprField *>(expr)->value;
+        return object->type && object->type->isPointer();
+    }
+
     bool isCheckedDivision ( const Expression * expr ) {
         if ( !expr->rtti_isOp2() ) return false;
         auto op2 = static_cast<const ExprOp2 *>(expr);
@@ -30,17 +37,10 @@ namespace das {
 
     bool nodeRaises ( Expression * expr ) {
         if ( expr->rtti_isAsVariant() || expr->rtti_isInvoke() || expr->rtti_isAssert() ) return true;
-        if ( expr->rtti_isAt() ) {
-            return !static_cast<ExprAt *>(expr)->noBoundCheck;
-        }
-        if ( expr->rtti_isPtr2Ref() ) {
-            return !static_cast<ExprPtr2Ref *>(expr)->unsafeDeref;
-        }
-        if ( expr->rtti_isField() ) {
-            auto field = static_cast<ExprField *>(expr);
-            return !field->unsafeDeref && field->value->type && field->value->type->isPointer();
-        }
-        return false;
+        if ( !isCheckedAccess(expr) ) return false;
+        if ( expr->rtti_isAt() ) return !static_cast<ExprAt *>(expr)->noBoundCheck;
+        if ( expr->rtti_isPtr2Ref() ) return !static_cast<ExprPtr2Ref *>(expr)->unsafeDeref;
+        return !static_cast<ExprField *>(expr)->unsafeDeref;
     }
 
     // src/ast/ARCHITECTURE_INLINE_PASS.md#unreferenced-instances
@@ -84,28 +84,30 @@ namespace das {
     static bool leavesShapeAlone ( const string & name ) {
         return name=="export" || name=="unused_argument" || name=="tag_function" || name=="nodiscard"
             || name=="deprecated" || name=="no_lint" || name=="arch" || name=="marker"
+            || name=="try_inline"
             || name=="inline" || name=="never_inline";
     }
 
-    static const Annotation * annotationOutside ( const Function * fn, bool ignoreJit ) {
+    static const Annotation * annotationOutside ( const Function * fn, bool ignoreJit, bool ignoreUnsafeDeref ) {
         for ( auto & ann : fn->annotations ) {
             if ( !ann->annotation ) continue;
             auto & name = ann->annotation->name;
             if ( leavesShapeAlone(name) ) continue;
             if ( name=="hint" || (ignoreJit && name=="jit") ) continue;
+            if ( ignoreUnsafeDeref && name=="unsafe_deref" ) continue;
             return &*ann->annotation;
         }
         return nullptr;
     }
 
-    const Annotation * macroAnnotation ( const Function * fn ) {
-        return annotationOutside(fn, false);
+    const Annotation * macroAnnotation ( const Function * fn, bool ignoreUnsafeDeref ) {
+        return annotationOutside(fn, false, ignoreUnsafeDeref);
     }
 
     // src/ast/ARCHITECTURE_EFFECTS.md#macro-owned-shape
     bool hasMacroOwnedShape ( const Function * fn ) {
         if ( fn->generated && !fn->lambda && !fn->localFunction ) return true;
-        return annotationOutside(fn, true)!=nullptr;
+        return annotationOutside(fn, true, false)!=nullptr;
     }
 
     Expression * peelCasts ( Expression * expr ) {

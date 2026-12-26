@@ -184,7 +184,7 @@ def test_bare_assert_names_its_own_construct(t : T?) {
 
 
 
-[test(timeout = 1200, description = "[inline] contract violations such as taking the address of an inline function, recursion, use in initializers and conflicting never_inline are each reported with their own message")]
+[test(timeout = 1200, description = "[inline] contract violations such as taking the address of an inline function, recursion and use in initializers, and each pair of [inline], [try_inline], [never_inline] and [never_fast_math] that conflict, are reported with their own message")]
 def test_inline_contract_errors(t : T?) {
     t |> run("taking the address of an [inline] function") @(t : T?) {
         t |> expect_issue("_inline_addr.das",
@@ -214,11 +214,24 @@ def test_inline_contract_errors(t : T?) {
         t |> expect_issue("_inline_never_inline_conflict.das",
             "[never_inline] conflicts with [inline]")
     }
+    t |> run("[try_inline] beside an annotation that says otherwise, either order") @(t : T?) {
+        let fixture = "{get_das_root()}/tests/typer_errors/_try_inline_conflicts.das"
+        let conflicts = compile_issues(fixture)
+        for (message, count in [
+                "[inline] conflicts with [try_inline], [never_inline] or [never_fast_math]",
+                "[try_inline] conflicts with [inline], [never_inline] or [never_fast_math]",
+                "[never_inline] conflicts with [inline] or [try_inline]",
+                "[never_fast_math] conflicts with [inline] or [try_inline]"], [1, 3, 1, 1]) {
+            let without = replace(conflicts.issues, message, "")
+            let found = (length(conflicts.issues) - length(without)) / length(message)
+            t |> equal(found, count, message)
+        }
+    }
     t |> run("[inline] combined with [never_fast_math], either order") @(t : T?) {
         t |> expect_issue("_inline_never_fast_math_conflict.das",
             "[never_fast_math] conflicts with [inline]")
         t |> expect_issue("_never_fast_math_inline_conflict.das",
-            "[inline] conflicts with [never_inline] or [never_fast_math]")
+            "[inline] conflicts with [try_inline], [never_inline] or [never_fast_math]")
     }
     t |> run("early return with a tail inside a finally-carrying block") @(t : T?) {
         t |> expect_issue("_inline_finally_hazard.das",

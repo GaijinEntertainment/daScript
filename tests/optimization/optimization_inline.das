@@ -2437,6 +2437,218 @@ def test_guard_return_in_static_if(t : T?) {
     t |> equal(target_static_guard_empty_arms(6), 60)
 }
 
+[try_inline]
+def try_total(n : int) : int {
+    var total = g_unroll
+    for (i in range(n)) {
+        total += i * i
+    }
+    return total
+}
+
+[try_inline]
+def try_scaled(a : auto(TT); n : int) : TT {
+    var total = a
+    for (i in range(n)) {
+        total += TT(i)
+    }
+    return total
+}
+
+[try_inline]
+def try_factorial(n : int) : int => n < 2 ? 1 : n * try_factorial(n - 1)
+
+[try_inline, hint(noinline)]
+def try_kept_by_hint(n : int) : int => n + g_unroll
+
+[try_inline]
+def try_unsafe(n : int) : int {
+    var m = n
+    var p = unsafe(addr(m))
+    (*p)++
+    return m
+}
+
+[try_inline, unsafe_operation]
+def try_operation(n : int) : int => n + g_unroll
+
+[try_inline]
+def try_read(p : int const?) : int => *p
+
+[try_inline, unsafe_deref]
+def try_unchecked(p : int const?) : int => *p
+
+[try_inline, unsafe_deref]
+def try_no_access(n : int) : int {
+    var total = n
+    for (i in range(n)) {
+        total += i
+    }
+    return total
+}
+
+[try_inline]
+def try_ranged(a : array<int>; i : int) : int => a[i]
+
+[try_inline, hint(unsafe_range_check)]
+def try_unranged(a : array<int>; i : int) : int => a[i]
+
+struct TryCell {
+    value : int
+}
+
+[try_inline, unsafe_deref]
+def try_field(p : TryCell const?) : int => p.value
+
+[try_inline]
+def try_divide(a, b : int) : int => a / b
+
+[try_inline, hint(unsafe_division_check)]
+def try_divide_unchecked(a, b : int) : int => a / b
+
+[try_inline]
+def try_remainder(a, b : int64) : int64 {
+    var r = a
+    r %= b
+    return r
+}
+
+[try_inline]
+def try_divide_by_literals(n : int) : int => n / 4 + n % 3
+
+[try_inline]
+def try_divide_by_minus_one(n : int) : int => n / -1
+
+[try_inline]
+def try_divide_floats(a, b : float) : float => a / b
+
+[export, hint(unsafe_division_check)]
+def target_try_division_free(n : int; x : float) : int =>
+    try_divide_by_literals(n) + try_total(n) + int(try_divide_floats(x, 2.))
+
+[export, hint(unsafe_division_check)]
+def target_try_same_division_hint(a, b : int) : int => try_divide_unchecked(a, b)
+
+[export, hint(unsafe_division_check)]
+def target_try_keep_divide(a, b : int) : int => try_divide(a, b)
+
+[export, hint(unsafe_division_check)]
+def target_try_keep_remainder(a, b : int64) : int64 => try_remainder(a, b)
+
+[export, hint(unsafe_division_check)]
+def target_try_keep_minus_one(n : int) : int => try_divide_by_minus_one(n)
+
+[export]
+def target_try_keep_division_hint(a, b : int) : int => try_divide_unchecked(a, b)
+
+[try_inline]
+def try_exact(p : float3 const&) : float3 => p * 2.
+
+[try_inline, hint(vec3_ldu = false)]
+def try_exact_said(p : float3 const&) : float3 => p * 2.
+
+[try_inline, hint(vec3_ldu)]
+def try_wide(p : float3 const&) : float3 => p * 2.
+
+[try_inline]
+def try_by_value(a, b : float3) : float3 {
+    var sum = a
+    sum += b
+    return sum.zyx
+}
+
+[try_inline]
+def try_sum_points(ps : array<float3>) : float3 {
+    var sum = float3(0.)
+    for (p in ps) {
+        sum += p
+    }
+    return sum
+}
+
+[try_inline]
+def try_point_or_zero(p : TryPoint const?) : float3 => p?.at ?? float3(0.)
+
+var g_try_point = float3(1., 2., 3.)
+
+[try_inline]
+def try_global_point() : float3 => g_try_point * 2.
+
+[export, hint(vec3_ldu)]
+def target_try_same_wide(p : float3 const&) : float3 => try_wide(p) + try_by_value(p, p)
+
+[export, hint(vec3_ldu)]
+def target_try_keep_exact(p : float3 const&) : float3 => try_exact(p) + try_exact_said(p)
+
+[export, hint(vec3_ldu)]
+def target_try_keep_exact_reads(ps : array<float3>; p : TryPoint?) : float3 =>
+    try_sum_points(ps) + try_point_or_zero(p) + try_global_point()
+
+[export, hint(vec3_ldu)]
+def target_try_keep_other_module_reads(p : TryPoint; s : TryShape; ps : array<float3>;
+                                       q : float4) : float3 {
+    let first = try_point_field(p) + try_point_element(ps)
+    return first + try_point_variant(s) + try_point_swizzle(q)
+}
+
+[export]
+def target_try_keep_exact_said(p : float3 const&) : float3 => try_exact_said(p)
+
+[export]
+def target_try_loop(n : int) : int => try_total(n)
+
+[export, sideeffects]
+def target_try_in_annotated_caller(n : int) : int => try_total(n)
+
+var g_try_address : function<(n : int) : int>
+
+[export]
+def target_try_address(n : int) : int {
+    g_try_address = @@try_total
+    return try_total(n)
+}
+
+[export]
+def target_try_generic(n : int) : int => try_scaled(n, n)
+
+[export]
+def target_try_other_module(n : int) : int => try_biased_total(n)
+
+[export]
+def target_try_same_checks(p : int?; b : array<int>) : int => try_read(p) + try_ranged(b, 0)
+
+[export, unsafe_deref]
+def target_try_same_unsafe_deref(p : int?; q : TryCell?) : int => try_unchecked(p) + try_field(q)
+
+[export, hint(unsafe_range_check)]
+def target_try_same_range_hint(b : array<int>) : int => try_unranged(b, 0)
+
+[export]
+def target_try_no_access(n : int) : int => try_no_access(n)
+
+[try_inline]
+def try_guarded_total(n : int) : int {
+    if (n < 0) return -1
+    var total = g_unroll
+    for (i in range(n)) {
+        total += i
+    }
+    return total
+}
+
+[export]
+def target_try_guard_return(n : int) : int => try_guarded_total(n)
+
+[try_inline]
+def try_block_over_budget(n : int; blk : block<(v : int) : int>) : int {
+    return (invoke(blk, n) + n * 3 + n / 3 + n % 3 + (n << 1) + (n >> 1) + n * 5 + n / 5
+        + n % 5 + (n << 2) + (n >> 2) + n * 7 + n / 7 + n % 7 + (n << 3) + (n >> 3)
+        + n * 9 + n / 9 + n % 9 + (n << 4) + (n >> 4) + n * 11 + n / 11 + n % 11)
+}
+
+[export]
+def target_try_block_over_budget(n : int) : int => try_block_over_budget(n) $(v) => v + g_unroll
+
 def total_from_default(v : int; n : int = 4) : int {
     return sum_steps(v, 2) + sum_to(n)
 }
@@ -2453,6 +2665,185 @@ def sum_to(n : int) : int {
 [export]
 def target_fold_keep_defaulted_parameter() : int => total_from_default(1, 7)
 
+[export, unsafe_deref]
+def target_try_no_access_in_unsafe_deref(n : int) : int => try_total(n)
+
+[export]
+def target_try_keep_recursive(n : int) : int => try_factorial(n)
+
+[export]
+def target_try_keep_noinline(n : int) : int => try_kept_by_hint(n)
+
+[export]
+def target_try_unsafe_body(n : int) : int => try_unsafe(n)
+
+[export]
+def target_try_keep_operation(n : int) : int => unsafe(try_operation(n))
+
+[export]
+def target_try_keep_dispatch(n : int) : int => try_dispatched(n)
+
+[export]
+def target_try_keep_unsafe_deref(p : int?; q : TryCell?) : int => try_unchecked(p) + try_field(q)
+
+[export, unsafe_deref]
+def target_try_keep_checked_deref(p : int?) : int => try_read(p)
+
+[try_inline, unsafe_deref]
+def try_read_at_unsafe(b : array<int>) : int => b[1]
+
+[export, hint(unsafe_range_check)]
+def target_try_keep_range_check(b : array<int>) : int => try_read_at_unsafe(b)
+
+[export]
+def target_try_keep_range_hint(b : array<int>) : int => try_unranged(b, 0)
+
+[export, hint(unsafe_range_check)]
+def target_try_keep_checked(b : array<int>) : int => try_ranged(b, 0)
+
+[test(description = "a call of a [try_inline] function splices with no budget - over a loop, from another module, as the instance of a generic, with an unsafe expression in its body, with a guard return beside the loop, taking a block literal, into a caller that carries [sideeffects], beside an @@ of the function - and stays a call, with no error, when the function is recursive, has hint(noinline), is an [unsafe_operation] or dispatches with _:: from another module")]
+def test_try_inline(t : T?) {
+    ast_gc_guard() {
+        for (name, callee in ["target_try_loop", "target_try_generic", "target_try_other_module",
+                "target_try_in_annotated_caller"],
+                ["try_total", "try_scaled", "try_biased_total", "try_total"]) {
+            let b = body_of(t, name)
+            t |> success(!has(b, callee), "{callee} spliced: {b}")
+            t |> success(has_loop(b), "with its loop: {b}")
+        }
+        let guarded = body_of(t, "target_try_guard_return")
+        t |> success(!has(guarded, "try_guarded_total(") && !has(guarded, "_ret"),
+            "no flag: {guarded}")
+        let passed = body_of(t, "target_try_block_over_budget")
+        t |> success(!has(passed, "try_block_over_budget("), "takes a block: {passed}")
+        let addressed = body_of(t, "target_try_address")
+        t |> success(has(addressed, "@@") && !has(addressed, "try_total(n)"),
+            "beside @@: {addressed}")
+        let unsafe_body = body_of(t, "target_try_unsafe_body")
+        t |> success(!has(unsafe_body, "try_unsafe("), "spliced: {unsafe_body}")
+        for (name, callee in ["target_try_keep_recursive", "target_try_keep_noinline",
+                "target_try_keep_operation", "target_try_keep_dispatch"],
+                ["try_factorial(", "try_kept_by_hint(", "try_operation(", "try_dispatched("]) {
+            let b = body_of(t, name)
+            t |> success(has(b, callee), "{callee} stays a call: {b}")
+        }
+    }
+    g_unroll = 1
+    t |> equal(target_try_loop(4), 1 + 14)
+    t |> equal(target_try_in_annotated_caller(4), 1 + 14)
+    t |> equal(target_try_address(4), 1 + 14)
+    t |> equal(invoke(g_try_address, 4), 1 + 14)
+    t |> equal(target_try_generic(4), 4 + 6)
+    t |> equal(target_try_other_module(4), 7 + 14)
+    t |> equal(target_try_keep_recursive(5), 120)
+    t |> equal(target_try_keep_noinline(5), 6)
+    t |> equal(target_try_unsafe_body(5), 6)
+    t |> equal(target_try_keep_operation(5), 6)
+    t |> equal(target_try_keep_dispatch(5), 5 + 7 + 1)
+    t |> equal(target_try_guard_return(-3), -1)
+    t |> equal(target_try_guard_return(4), 1 + 6)
+    t |> equal(target_try_block_over_budget(0), 1)
+}
+
+[test(description = "a [try_inline] function that indexes, or reads through a pointer, splices into a caller with the same [unsafe_deref] and the same hint(unsafe_range_check), a pointer to a mutable value passed for one to a constant included, and stays a call in a caller that differs, so no access gains or loses a check; one with no such access splices either way")]
+def test_try_inline_keeps_checks(t : T?) {
+    ast_gc_guard() {
+        for (name in ["target_try_same_checks", "target_try_same_unsafe_deref",
+                "target_try_same_range_hint", "target_try_no_access",
+                "target_try_no_access_in_unsafe_deref"]) {
+            let b = body_of(t, name)
+            t |> success(!has(b, "try_"), "{name}, every call spliced: {b}")
+        }
+        let unchecked = body_of(t, "target_try_keep_unsafe_deref")
+        t |> success(has(unchecked, "try_unchecked("), "a dereference: {unchecked}")
+        t |> success(has(unchecked, "try_field("), "a field through a pointer: {unchecked}")
+        let checked = body_of(t, "target_try_keep_checked_deref")
+        t |> success(has(checked, "try_read("), "the caller drops the check: {checked}")
+        let bounded = body_of(t, "target_try_keep_range_check")
+        t |> success(has(bounded, "try_read_at_unsafe("),
+            "only the caller drops range checks: {bounded}")
+        let unranged = body_of(t, "target_try_keep_range_hint")
+        t |> success(has(unranged, "try_unranged("), "the callee has the hint: {unranged}")
+        let ranged = body_of(t, "target_try_keep_checked")
+        t |> success(has(ranged, "try_ranged("), "the caller has the hint: {ranged}")
+    }
+    let b <- [40, 2]
+    var two = 2
+    var cell = TryCell(value = 5)
+    unsafe {
+        let p = addr(two)
+        let q = addr(cell)
+        t |> equal(target_try_same_checks(p, b), 42)
+        t |> equal(target_try_same_unsafe_deref(p, q), 7)
+        t |> equal(target_try_keep_unsafe_deref(p, q), 7)
+        t |> equal(target_try_keep_checked_deref(p), 2)
+        t |> equal(target_try_keep_range_check([1, 2]), 2)
+    }
+    t |> equal(target_try_same_range_hint(b), 40)
+    t |> equal(target_try_no_access(4), 10)
+    t |> equal(target_try_no_access_in_unsafe_deref(4), g_unroll + 14)
+    t |> equal(target_try_keep_range_hint(b), 40)
+    t |> equal(target_try_keep_checked(b), 40)
+}
+
+def private check_kept(t : T?; caller : string; calls : array<string>) {
+    let b = body_of(t, caller)
+    for (name in calls) {
+        t |> success(has(b, "{name}("), "{name} stays a call in {caller}: {b}")
+    }
+}
+
+[test(description = "a [try_inline] function with a checked division stays a call when hint(unsafe_division_check) is on one side only, and the division still panics; it splices when both sides have the hint, when each divisor is a literal other than 0 and -1, and when it divides floats")]
+def test_try_inline_keeps_division_checks(t : T?) {
+    ast_gc_guard() {
+        for (name in ["target_try_division_free", "target_try_same_division_hint"]) {
+            let b = body_of(t, name)
+            t |> success(!has(b, "try_"), "{name}, every call spliced: {b}")
+        }
+        t |> check_kept("target_try_keep_divide", ["try_divide"])
+        t |> check_kept("target_try_keep_remainder", ["try_remainder"])
+        t |> check_kept("target_try_keep_minus_one", ["try_divide_by_minus_one"])
+        t |> check_kept("target_try_keep_division_hint", ["try_divide_unchecked"])
+    }
+    t |> equal(target_try_division_free(4, 6.), 1 + 1 + g_unroll + 14 + 3)
+    t |> equal(target_try_same_division_hint(42, 6), 7)
+    t |> equal(target_try_keep_remainder(42l, 5l), 2l)
+    t |> equal(target_try_keep_minus_one(5), -5)
+    t |> equal(target_try_keep_division_hint(42, 6), 7)
+    for (a, b in fixed_array(INT_MIN, 1), fixed_array(-1, 0)) {
+        var panicked = false
+        try {
+            feint("{target_try_keep_divide(a, b)}")
+        } recover {
+            panicked = true
+        }
+        t |> success(panicked, "{a} / {b} still panics")
+    }
+}
+
+[test(description = "a [try_inline] function that reads a float3 from memory - through a reference, in a loop over an array, through a pointer, from a global, and in another module as a field, an element, a variant and a swizzle - stays a call when hint(vec3_ldu) is on, off or absent on one side and not on the other; it splices when both say the same")]
+def test_try_inline_keeps_vec3_reads(t : T?) {
+    ast_gc_guard() {
+        let b = body_of(t, "target_try_same_wide")
+        t |> success(!has(b, "try_"), "every call spliced: {b}")
+        t |> check_kept("target_try_keep_exact", ["try_exact", "try_exact_said"])
+        t |> check_kept("target_try_keep_exact_reads", ["try_sum_points", "try_point_or_zero",
+            "try_global_point"])
+        t |> check_kept("target_try_keep_other_module_reads", ["try_point_field",
+            "try_point_element", "try_point_variant", "try_point_swizzle"])
+        t |> check_kept("target_try_keep_exact_said", ["try_exact_said"])
+    }
+    let p = float3(1., 2., 3.)
+    var point = TryPoint(at = p)
+    t |> equal(target_try_same_wide(p), float3(2., 4., 6.) + float3(6., 4., 2.))
+    t |> equal(target_try_keep_exact(p), float3(4., 8., 12.))
+    t |> equal(target_try_keep_exact_said(p), float3(2., 4., 6.))
+    t |> equal(target_try_keep_exact_reads([p, p], unsafe(addr(point))), p * 5.)
+    let shape = TryShape(at = p)
+    let wide = float4(1., 2., 3., 4.)
+    t |> equal(target_try_keep_other_module_reads(point, shape, [p], wide), p * 4. + float3(28.))
+}
+
 [test(description = "with the optimizer off an [inline] call splices, and the ternary it leaves on a constant condition stays")]
 def test_no_fold_after_splice_unoptimized(t : T?) {
     let source = build_string() $(w) {
@@ -2463,4 +2854,29 @@ def test_no_fold_after_splice_unoptimized(t : T?) {
     }
     let as_written = compiled_body_of(t, "splice_unoptimized", source, "target")
     t |> success(!has(as_written, "rows_for(") && has(as_written, "?"), "not folded: {as_written}")
+}
+
+def private try_source(settings : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n{settings}var g_from = 1\n")
+        w |> write("[try_inline]\ndef try_sum(n : int) : int \{\n    var total = g_from\n")
+        w |> write("    for (i in range(n)) \{\n        total += i\n    \}\n")
+        w |> write("    return total\n\}\n[export]\ndef target(n : int) : int => try_sum(n)\n")
+        w |> write("[export]\ndef main \{\n    g_from ++\n")
+        w |> write("    print(\"\{target(g_from)\}\\n\")\n\}\n")
+    }
+}
+
+[test(description = "[try_inline] splices with auto_inline_functions off, and leaves the call with disable_auto_inline or never_inline on")]
+def test_try_inline_options(t : T?) {
+    let splicing_options = ["", "options auto_inline_functions = false\n"]
+    for (i, settings in count(), splicing_options) {
+        let b = compiled_body_of(t, "try_on_{i}", try_source(settings), "target")
+        t |> success(!has(b, "try_sum("), "spliced under '{settings}': {b}")
+    }
+    let keeping_options = ["options disable_auto_inline\n", "options never_inline\n"]
+    for (i, settings in count(), keeping_options) {
+        let b = compiled_body_of(t, "try_off_{i}", try_source(settings), "target")
+        t |> success(has(b, "try_sum("), "a call under '{settings}': {b}")
+    }
 }

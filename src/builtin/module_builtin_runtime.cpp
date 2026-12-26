@@ -250,11 +250,24 @@ namespace das
     struct InlineFunctionAnnotation : MarkFunctionAnnotation {
         InlineFunctionAnnotation() : MarkFunctionAnnotation("inline") { }
         virtual bool apply(const FunctionPtr & func, ModuleGroup &, AnnotationArgumentList &, string & err) override {
-            if ( func->neverInline ) {
-                err = "[inline] conflicts with [never_inline] or [never_fast_math]";
+            if ( func->neverInline || func->tryInline ) {
+                err = "[inline] conflicts with [try_inline], [never_inline] or [never_fast_math]";
                 return false;
             }
             func->mustInline = true;
+            return true;
+        };
+    };
+
+    // src/ast/ARCHITECTURE_INLINE_PASS.md#try-inline
+    struct TryInlineFunctionAnnotation : MarkFunctionAnnotation {
+        TryInlineFunctionAnnotation() : MarkFunctionAnnotation("try_inline") { }
+        virtual bool apply(const FunctionPtr & func, ModuleGroup &, AnnotationArgumentList &, string & err) override {
+            if ( func->mustInline || func->neverInline ) {
+                err = "[try_inline] conflicts with [inline], [never_inline] or [never_fast_math]";
+                return false;
+            }
+            func->tryInline = true;
             return true;
         };
     };
@@ -263,8 +276,8 @@ namespace das
     struct NeverInlineFunctionAnnotation : MarkFunctionAnnotation {
         NeverInlineFunctionAnnotation() : MarkFunctionAnnotation("never_inline") { }
         virtual bool apply(const FunctionPtr & func, ModuleGroup &, AnnotationArgumentList &, string & err) override {
-            if ( func->mustInline ) {
-                err = "[never_inline] conflicts with [inline]";
+            if ( func->mustInline || func->tryInline ) {
+                err = "[never_inline] conflicts with [inline] or [try_inline]";
                 return false;
             }
             func->neverInline = true;
@@ -280,8 +293,8 @@ namespace das
     struct NeverFastMathFunctionAnnotation : MarkFunctionAnnotation {
         NeverFastMathFunctionAnnotation() : MarkFunctionAnnotation("never_fast_math") { }
         virtual bool apply(const FunctionPtr & func, ModuleGroup &, AnnotationArgumentList &, string & err) override {
-            if ( func->mustInline ) {
-                err = "[never_fast_math] conflicts with [inline] - a splice moves the arithmetic into a caller the LLVM tiers stamp";
+            if ( func->mustInline || func->tryInline ) {
+                err = "[never_fast_math] conflicts with [inline] or [try_inline] - a splice moves the arithmetic into a caller the LLVM tiers stamp";
                 return false;
             }
             func->neverInline = true;
@@ -2315,6 +2328,7 @@ namespace das
         addAnnotation(new RequestJitFunctionAnnotation());
         addAnnotation(new RequestNoJitFunctionAnnotation());
         addAnnotation(new InlineFunctionAnnotation());
+        addAnnotation(new TryInlineFunctionAnnotation());
         addAnnotation(new NeverInlineFunctionAnnotation());
         addAnnotation(new NeverFastMathFunctionAnnotation());
         addAnnotation(new RequestNoDiscardFunctionAnnotation());

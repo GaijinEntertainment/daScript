@@ -206,7 +206,7 @@ namespace das {
         ft->alias = "MoreFunctionFlags2";
         ft->argNames = {
             "localFunction", "tempStringResult", "mayQueueTempString", "needCallerStackFrame",
-            "nttp", "unsafeGenerator", "noReturn", "needRtti", "nestsCompile", "noCaptureString"
+            "nttp", "unsafeGenerator", "noReturn", "needRtti", "nestsCompile", "noCaptureString", "tryInline"
         };
         return ft;
     }

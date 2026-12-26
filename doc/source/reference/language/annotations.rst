@@ -392,8 +392,9 @@ Optimization and AOT
     so a small generic helper splices like any other function. The heuristic tier never
     crosses modules: a transplanted body is
     not context-free by language design (``_::`` dispatch and generic-operator
-    resolution consult the calling module), so cross-module inlining stays the
-    author's explicit ``[inline]`` contract. The plain-call tier is on by default;
+    resolution consult the calling module), so a function is inlined
+    across modules only when its author marks it ``[inline]`` or ``[try_inline]``.
+    The plain-call tier is on by default;
     ``options auto_inline_functions = false`` (or the host-side
     ``CodeOfPolicies::auto_inline_functions``) turns just that tier off, and
     ``options disable_auto_inline`` turns all best-effort splicing off.
@@ -414,10 +415,41 @@ Optimization and AOT
     for each call the heuristic passed on, and one line for each function it found over the budget:
     ``AUTO-INLINE OVER BUDGET name at file:line:column: 71 nodes, budget 64 (auto_inline_cost)``.
 
+``[try_inline]``
+    Splices the function body into its call sites where that can be done, and leaves the
+    call where it cannot. It is ``[inline]`` without the contract: a function shape or a call
+    site the inliner refuses is not an error, and ``@@`` and recursion are allowed.
+    There is no size budget, a loop in the body does not matter, and the function may be in
+    another module. For example:
+
+    .. code-block:: das
+
+        [try_inline]
+        def sum_of(a : array<int>; n : int) : int {
+            var total = 0
+            for (i in range(n)) {
+                total += a[i]
+            }
+            return total
+        }
+
+    A function that indexes, or reads through a pointer, splices only into a caller with the
+    same ``[unsafe_deref]`` and the same ``hint(unsafe_range_check)``, so no access gains or
+    loses its check. The same goes for ``hint(unsafe_division_check)`` when the function divides
+    integers, and for ``hint(vec3_ldu)`` when it reads a 3-component vector from memory.
+    ``hint(strict_aliasing)`` and ``hint(no_strict_aliasing)`` must be the same
+    on both too. ``hint(noinline)`` on the function keeps every call. ``options
+    disable_auto_inline`` turns the splicing off, ``options auto_inline_functions = false``
+    does not, and ``options log_optimization`` prints a line with the reason for each call the
+    inliner tried and left. Like ``[inline]``, it does not keep other calls from being spliced
+    into the function that carries it. Combining it with ``[inline]``, ``[never_inline]`` or
+    ``[never_fast_math]`` is a compile-time error.
+
 ``[never_inline]``
     Keeps the function out of best-effort (automatic) inlining - block-literal call-site
     splicing and the heuristic ``auto_inline_functions`` tier both skip it. Combining it
-    with ``[inline]`` is a compile-time error: the two contracts are contradictory.
+    with ``[inline]`` or ``[try_inline]`` is a compile-time error: the contracts are
+    contradictory.
     On a block literal (``$ [never_inline] (args) { ... }``) it keeps that block from
     invoke-block inlining. Module-wide, ``options never_inline`` takes the whole module
     out of the game: the pass skips its bodies (instances of its generics included,
@@ -431,7 +463,7 @@ Optimization and AOT
     without the ``reassoc``, ``nsz`` and ``contract`` flags every other function gets. The
     flags stay off after LLVM inlines the function into a caller; the annotation implies
     ``[never_inline]``, since daslang's own inliner would move the arithmetic into the caller
-    first, and combining it with ``[inline]`` is a compile-time error. It is meant for a
+    first, and combining it with ``[inline]`` or ``[try_inline]`` is a compile-time error. It is meant for a
     recurrence whose feedback gain is above one, such as an IIR filter tick: fast-math lets the
     optimizer keep two copies of the filter state that round differently, and the recurrence
     amplifies the gap between them every step. The interpreter never reassociates, and C++ AOT

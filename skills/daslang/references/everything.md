@@ -235,6 +235,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `no_jit` - Prevents JIT compilation for the annotated function, forcing it to run in interpreted mode.
 - `hint` - Provides optimization hints to the compiler for the annotated function via annotation arguments.
 - `_macro` - Marks a function to be executed during the macro compilation pass, similar to `[init]` but running at macro time.
+- `try_inline` - Splices the function body into its call sites where that can be done, and leaves the call where it cannot.
 - `unsafe_when_not_clone_array` - Marks a function as unsafe to call outside of an array `clone` operation, restricting its usage context.
 - `unsafe_deref` - Removes the null checks of the dereferences in the function; `hint(unsafe_range_check)` removes those and the bounds checks.
 - `never_fast_math` - Keeps the function's floating-point arithmetic, and that of the block literals written in its body, exact under options fast_math: the LLVM tiers (JIT, LLVM-AOT, -exe) emit it without the reassoc, nsz and contract flags every other function gets.
