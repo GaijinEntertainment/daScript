@@ -63,8 +63,8 @@ below know no family; they stand beside the families, not in the platform, while
   otherwise than those of several, a round's among them, so a reply with drafts can part from the one without where two
   tokens all but tie.
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
-  stream keeps and where a deltanet's numbers lie, the plan, how many of a block drafter's drafts a round scores, and what a
-  file must be. No device and no launch.
+  stream keeps and where a deltanet's numbers lie, the plan, which of a prompt's rows a block drafter keeps, how many of its
+  drafts a round scores, and what a file must be. No device and no launch.
 - **`qwen35/qwen35_vulkan.das`** - Qwen3.5 on a Vulkan card, laid out as on CUDA. A window is recorded as it comes and sent
   in a few commands, so the card starts on the first layers while the host records the rest; on a card that shares the host's
   memory a full window's command is one layer, short enough for its watchdog. A decode step is recorded once for each shape

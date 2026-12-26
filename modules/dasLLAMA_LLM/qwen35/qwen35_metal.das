@@ -2063,7 +2063,7 @@ def private open_block_drafter(var m : Qwen35Metal; how : LlmSettings) : string 
     return f.why if (!empty(f.why) || empty(f.path))
     let why = serve_dflash(f)
     return why if (!empty(why))
-    m.drafts = min(how.drafts < 0l ? f.shape.rows : how.drafts, f.shape.rows - 1l)
+    m.drafts = drafts_of(f.shape, how)
     m.depth = DraftDepth(worth = BLOCK_WORTH, next = m.drafts)
     m.block_drafter = new Qwen35DflashMetal(shape = f.shape, k = unsafe(addr(m.k)), box = m.box, likely = m.likely)
     m.block_drafter.file <- f

@@ -26,7 +26,6 @@ require math
 
 let private IMAGE = ImageKind(family = "qwen35-dflash", home = "metal", version = 1ul)      //!< the version goes up with the order the file's planes are taken in
 let private HEAD = 128l                 //! the width of an attention head the block's kernel has
-let private TAKE = 1.0 / 16.0           //! a window's rows are kept as halves: this much smaller they fit, and the norm past the join undoes it
 
 let private KEEP = 1024l                //! the rows of a window made into keys and values at a time
 let private TURNS = 3l                  //! the passes in flight at once: the one waited for, the one sent ahead of it, and what a pass before them still keeps
@@ -232,7 +231,7 @@ class Qwen35DflashMetal {
         use_kernel(enc, *k, half ? "metal_dflash_take_half" : "metal_dflash_take")
         bind(enc, 0, x)
         bind(enc, half ? 1 : 2, half ? window.wide.half + uint64(to) * 2ul : step.wide.f32 + uint64(to) * 4ul)
-        bind_value(enc, half ? 2 : 3, dflash_take_args(rows, shape.dim, wide_dim(file), half ? TAKE : 1.0))
+        bind_value(enc, half ? 2 : 3, dflash_take_args(rows, shape.dim, wide_dim(file), half ? DFLASH_HALF_SCALE : 1.0))
         go(enc, 64l, rows * shape.dim / 4l, 64l)
     }
 

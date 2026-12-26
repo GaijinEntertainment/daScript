@@ -499,23 +499,10 @@ class Qwen35Vulkan : LlmModel {
     //! the drafting head has no row for a stream's first token: nothing is before it
     def const first_of(g : Segment) : int64 => g.start == 0l ? 1l : 0l
 
-    //! The rows of this pass a block drafter keeps: one run a segment at the most, packed one after another on their way into the rings.
-    //! Each stream's `seen` goes on to its segment
+    //! the rows of this pass a block drafter keeps
     def start_runs : array<DflashRows> {
-        var runs : array<DflashRows>
-        return <- runs if (block_drafter == null)
-        runs |> reserve(length(segs))
-        var row = 0l
-        for (g in segs) {
-            go_on(block_drafter.seen[g.slot], g.start, block_drafter.shape.window)      // with no run too: rows the slot has of another conversation are void
-            let rows = rows_in_reach(block_drafter.shape, long_length(book.slots[g.slot].ask.prompt), g.start, g.rows)
-            if (rows > 0l) {
-                let skip = g.rows - rows
-                runs |> push(DflashRows(slot = g.slot, row0 = row, rows = rows, pos = g.start + skip, from = g.row0 + skip))
-                row += rows
-            }
-        }
-        return <- runs
+        return <- array<DflashRows>() if (block_drafter == null)
+        return <- runs_to_keep(segs, book, block_drafter.seen, block_drafter.shape)
     }
 
     //! ... past layer `l`, where the drafter reads it
@@ -560,7 +547,7 @@ class Qwen35Vulkan : LlmModel {
             window_take(l, runs, keeps)
         }
         let whole = head || (!empty(runs) && part_of(block_drafter.file, last) >= 0l)
-        if (whole) {                // what drafts reads the last layer too, past the rows that end a prompt
+        if (whole) {                // the head, or a drafter that reads the last layer, takes every row of it, not only those that end a prompt
             window_attention(last, run)
             rest(last, w, run, out_norm, VulForms.floats, w.normed)
             window_take(last, runs, keeps)
@@ -1748,7 +1735,8 @@ def private slow_paths(m : Qwen35Vulkan) : array<string> {
 def private open_file(path : string; how : LlmSettings; words : bool) : Qwen35File =>
     <- open_to_draft(path, without_dflash(how), words, true) $(f) => refuse_qwen35_card(f, "Vulkan")
 
-def private refuse_file(f : Qwen35File; how : LlmSettings) : string => empty(f.why) ? refuse_headless(f, without_dflash(how)) : f.why
+//! ... and the block drafter the settings name
+def private open_drafter(how : LlmSettings; trunk : Qwen35Shape) : DflashFile => <- open_dflash_card(how, trunk, "Vulkan")
 
 def private image_of(f : Qwen35File) : ImageKind {
     var kind = IMAGE
@@ -1758,9 +1746,9 @@ def private image_of(f : Qwen35File) : ImageKind {
 
 def refuses_qwen35_vulkan(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
-    let why = refuse_file(file, how)
+    let why = refuse_opened(file, how)
     return why if (!empty(why))
-    var inscope drafter <- open_dflash_vulkan(how, file.shape)
+    var inscope drafter <- open_drafter(how, file.shape)
     return drafter.why
 }
 
@@ -1769,7 +1757,7 @@ def qwen35_vulkan_image(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
     return "" if (!empty(file.why))
     let own = image_path(path, image_of(file))
-    var inscope drafter <- open_dflash_vulkan(how, file.shape)
+    var inscope drafter <- open_drafter(how, file.shape)
     return own if (!empty(drafter.why) || dflash_image_ready(drafter))
     return dev_image_stands(file.weights, path, image_of(file)) ? dflash_image(drafter) : "{own}, {dflash_image(drafter)}"
 }
@@ -1777,15 +1765,15 @@ def qwen35_vulkan_image(path : string; how : LlmSettings) : string {
 def qwen35_vulkan_image_ready(path : string; how : LlmSettings) : bool {
     var inscope file <- open_file(path, how, false)
     return false if (!empty(file.why) || !dev_image_stands(file.weights, path, image_of(file)))
-    var inscope drafter <- open_dflash_vulkan(how, file.shape)
+    var inscope drafter <- open_drafter(how, file.shape)
     return empty(drafter.why) && dflash_image_ready(drafter)
 }
 
 def bake_qwen35_vulkan(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
-    let why = refuse_file(file, how)
+    let why = refuse_opened(file, how)
     return why if (!empty(why))
-    var inscope drafter <- open_dflash_vulkan(how, file.shape)
+    var inscope drafter <- open_drafter(how, file.shape)
     return drafter.why if (!empty(drafter.why))
     if (!dev_image_stands(file.weights, path, image_of(file))) {
         let failed = bake_dev_image(file.weights, path, image_of(file))
@@ -1796,11 +1784,11 @@ def bake_qwen35_vulkan(path : string; how : LlmSettings) : string {
 
 //! the DFlash file the settings name, in place of the model's own drafting head; "" with none too
 def private open_block_drafter(var m : Qwen35Vulkan; how : LlmSettings) : string {
-    var inscope f <- open_dflash_vulkan(how, m.shape)
+    var inscope f <- open_drafter(how, m.shape)
     return f.why if (!empty(f.why) || empty(f.path))
     let why = serve_dflash(f)
     return why if (!empty(why))
-    m.drafts = min(how.drafts < 0l ? f.shape.rows : how.drafts, f.shape.rows - 1l)
+    m.drafts = drafts_of(f.shape, how)
     m.depth.next = m.drafts
     m.head = false
     m.block_drafter = new Qwen35DflashVulkan(shape = f.shape)
@@ -1811,7 +1799,7 @@ def private open_block_drafter(var m : Qwen35Vulkan; how : LlmSettings) : string
 //! the file at `path` served from this box's card; null = `why` says what keeps it from it
 def load_qwen35_vulkan(path : string; how : LlmSettings; var why : string&) : Qwen35Vulkan? {
     var file <- open_file(path, how, true)
-    why = refuse_file(file, how)
+    why = refuse_opened(file, how)
     let drafts = drafts_of(file.shape, how)
     var m = new Qwen35Vulkan(shape = file.shape, drafts = drafts, head = drafts > 0l, depth = DraftDepth(worth = WORTH, next = drafts))
     m.file <- file
