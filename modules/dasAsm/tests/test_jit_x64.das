@@ -1441,6 +1441,27 @@ def mark_fn_is_none(_a, _b, _c, _d, _e, _f, _g : int; fn : MarkFn) : bool => fn 
 [export, sideeffects]
 def mark_fn_passed() : bool => mark_fn_is_none(1, 2, 3, 4, 5, 6, 7, default<MarkFn>)
 
+//! six parameters take the registers; the flag, the number and the
+//! pointer after them come on the stack, and the calls leave the
+//! three no register to live in
+[export, sideeffects]
+def late_params(a, b, c, d, e, f : int; flag : bool; g : int; p : int const?) : int {
+    var res = 0
+    for (i in range(a)) {
+        res += mark_twice(b + i) * c - mark_twice(d) * e + f
+        res += (flag ? mark_twice(g) : g) + unsafe(p[i])
+    }
+    return res
+}
+
+[export, sideeffects]
+def late_params_passed(n : int) : int {
+    let cells = fixed_array(5, 7, 11)
+    let p = unsafe(addr(cells[0]))
+    return (late_params(3, n, 2, 4, 5, 6, true, 9, p) * 1000
+        + late_params(2, n, 3, 5, 7, 1, false, -8, p))
+}
+
 [export, sideeffects]
 def mark_fn_or_none(name : string) : int {
     g_mark_fn = g_mark_fns?[name] ?? MarkFn()
@@ -2754,6 +2775,40 @@ def test_tail(t : T?) {
         remove_jit(@@guarded_rem)
         remove_jit(@@mark_fn_or_none)
         remove_jit(@@mark_fn_passed)
+    }
+}
+
+//! how many reads of 8 bytes into rax the code `name` compiles to
+//! makes above its frame, where the caller left the parameters past
+//! the registers, and through r11, the wrapper's argument array
+def private whole_params_read(t : T?; name : string) : int {
+    return places_in(t, name, host_features(), false) $(code : array<uint8>; at : int) {
+        return false if (code[at] != 0x8bu8 || at + 2 >= length(code))
+        let rex = code[at - 1]
+        let modrm = code[at + 1]
+        return ((rex == 0x48u8 && modrm == 0x45u8 && uint(code[at + 2]) - 0x10u < 0x70u)
+            || (rex == 0x49u8 && (modrm == 0x43u8 || modrm == 0x83u8)))
+    }
+}
+
+[test(description = "a parameter past the registers is read at the width the caller wrote it: of a bool, an int and a pointer that come on the stack the pointer alone is read as 8 bytes, by the function and by the wrapper the interpreter calls; the answers are the interpreter's, called from native code and from outside")]
+def test_params_on_the_stack(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    t |> equal(whole_params_read(t, "late_params"), 2, "the pointer alone, in both entries")
+    let cells = fixed_array(5, 7, 11)
+    let p = unsafe(addr(cells[0]))
+    let want = late_params_passed(g_seven)
+    let want_one = late_params(3, g_seven, 2, 4, 5, 6, true, -9, p)
+    jit_these(t, ["mark_twice", "late_params", "late_params_passed"])
+    t |> equal(late_params_passed(g_seven), want)
+    t |> equal(late_params(3, g_seven, 2, 4, 5, 6, true, -9, p), want_one)
+    unsafe {
+        remove_jit(@@mark_twice)
+        remove_jit(@@late_params)
+        remove_jit(@@late_params_passed)
     }
 }
 

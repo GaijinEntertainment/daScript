@@ -5693,8 +5693,7 @@ def array_to_native(var prog : JitProgram; params : array<NativeParam>; base, ou
             prog.a |> sse(Sse.movups, x, at)
             prog.a |> sse_store(Sse.movups, to, x)
         } elif (p.reg == Reg.none) {
-            prog.a |> mov(Reg.rax, at)
-            prog.a |> mov(to, Reg.rax)
+            move_param(prog, p, to, at)
         } elif (p.copied != 0) {
             prog.a |> lea(p.reg, at)
         } elif (p.way == ParamWay.vector) {

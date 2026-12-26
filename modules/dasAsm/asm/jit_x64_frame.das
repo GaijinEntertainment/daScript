@@ -1333,11 +1333,18 @@ def param_to_slot(var prog : JitProgram; p : NativeParam; slot, stacked : Mem) {
         }
         prog.a |> sse_store(Sse.movups, slot, x)
     } elif (p.reg == Reg.none) {
-        prog.a |> mov(Reg.rax, stacked)
-        prog.a |> mov(slot, Reg.rax)
+        move_param(prog, p, slot, stacked)
     } else {
         prog.a |> mov(slot, p.reg)
     }
+}
+
+//! the parameter `p`, of 64 bits or fewer, moved from `from` to `to`
+//! through rax. It is read at its own width: a read wider than the
+//! write that left it there waits until that write is in the cache
+def move_param(var prog : JitProgram; p : NativeParam; to, from : Mem) {
+    prog.a |> mov(gp(p.bits, 0), sized(from, p.bits))
+    prog.a |> mov(to, Reg.rax)
 }
 
 struct Lanes {
