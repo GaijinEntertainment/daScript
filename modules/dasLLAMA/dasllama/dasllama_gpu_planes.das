@@ -55,11 +55,17 @@ def dev_serves(f : KqFmt) : bool => f != KqFmt.mx4 && !kq_mlx_affine(f)
 
 def dev_formats : array<KqFmt> => <- [for (slot in range(KQ_FMT_COUNT)); kq_fmt_of_slot(slot); where dev_serves(kq_fmt_of_slot(slot))]
 
-//! "" = the kernels of `home` multiply every weight of the file: its format, and rows of whole groups of its blocks, or of whole
-//! `unit`s of values where that is more. No card is asked, so a file is refused before its image is baked
+//! "" = the kernels of `home` multiply every weight of the file, by its format and by rows of whole groups of its blocks, or of whole
+//! `unit`s of values where that is more, and look rows up in every codebook. No card is asked, so a file is refused before its image
+//! is baked
 def refuse_dev_planes(f : WeightFile; home : string; unit : int64 = 1l) : string {
     for (p in f.planes) {
         continue if (p.norm)
+        if (p.book) {
+            if (kq_walk_code(p.fmt) < 0) return "no {home} kernel looks rows up in a codebook of {p.fmt} weights"
+            if (p.scale != 1.0) return "a codebook of {p.fmt} weights has a scale of its own beside it"
+            continue
+        }
         if (!dev_serves(p.fmt)) return "no {home} kernels multiply {p.fmt} weights"
         let whole = max(unit, kq_group_elems(p.fmt))
         if (p.n % whole != 0l) return "no {home} kernel multiplies rows of {p.n} values by {p.fmt} weights: they go by whole {whole}s"
@@ -118,6 +124,51 @@ def lay_dev_planes(sizes : array<PlaneSize>; most : uint64) : DevLayout {
     return <- lay
 }
 
+//! `groups` groups of a GGUF tensor's blocks into quants and scales, on the job threads where there are any; `from`, `q` and `s` = the
+//! bytes of a group in each of the three
+[mint_only(description = "this converts a GGUF tensor's blocks into a discrete card's quants and scales")]
+def private transcode_groups(f : KqFmt; disk : uint8 const?; var quants, scales : uint8?; groups, from, q, s : int64) {
+    let piece = 1024l
+    let pieces = int((groups + piece - 1l) / piece)
+    maybe_parallel_for(0, pieces, is_job_que_available() ? min(pieces, 64) : 1) $(p0, p1) {
+        unsafe {
+            let u0 = int64(p0) * piece
+            let u1 = min(int64(p1) * piece, groups)
+            if (f == KqFmt.q8) {
+                for (u in range64(u0, u1)) {
+                    memcpy(scales + u * s, disk + u * from, s)
+                    memcpy(quants + u * q, disk + u * from + s, q)
+                }
+            } else {
+                kq_transcode_units(f, disk, quants, scales, u0, u1, from, q, s)
+            }
+        }
+    }
+}
+
+//! the bytes of a codebook of `values`: a Q8_0 one is its file's blocks, each with its own scale, and any other the quants and the scales its
+//! reader leaves
+def dev_book_bytes(f : KqFmt; values : int64) : tuple<q : int64; s : int64> {
+    return (q = kq_disk_bytes(f, values), s = 0l) if (f == KqFmt.q8)
+    return (q = values / kq_unit(f) * kq_qsb(f), s = kq_sbytes(f, values / kq_unit(f)))
+}
+
+//! a codebook's blocks at `disk` as the kernels look rows up in them
+[mint_only(description = "this converts a GGUF tensor's blocks into a discrete card's codebook")]
+def bake_dev_book(f : KqFmt; disk : uint8 const?; values : int64; @exact_size var quants : array<uint8>; @exact_size var scales : array<uint8>) {
+    let bytes = dev_book_bytes(f, values)
+    quants |> reserve_resize(bytes.q)
+    scales |> reserve_resize(bytes.s)
+    unsafe {
+        if (f == KqFmt.q8) {
+            memcpy(addr(quants[0]), disk, bytes.q)
+        } else {
+            transcode_groups(f, disk, addr(quants[0]), addr(scales[0]), values / kq_group_elems(f), kq_disk_bytes(f, kq_group_elems(f)), kq_qsb(f) * kq_sgroup(f),
+                kq_sbytes(f, kq_sgroup(f)))
+        }
+    }
+}
+
 //! a GGUF tensor's blocks at `disk`, `d` rows of `n` values, as the card reads them, on the job threads where there are any. `scale`
 //! is the file's own factor for the whole tensor: an NVFP4 plane alone has a place for one
 [mint_only(description = "this converts a GGUF tensor's blocks into a discrete card's weight plane")]
@@ -141,22 +192,7 @@ def bake_dev_plane(f : KqFmt; disk : uint8 const?; d, n : int64; @exact_size var
     unsafe {
         var qp = sb ? addr(file_quants[0]) : addr(quants[0])
         var sp = sb ? addr(file_scales[0]) : addr(scales[0])
-        let piece = 1024l
-        let pieces = int((units + piece - 1l) / piece)
-        maybe_parallel_for(0, pieces, is_job_que_available() ? min(pieces, 64) : 1) $(p0, p1) {
-            unsafe {
-                let u0 = int64(p0) * piece
-                let u1 = min(int64(p1) * piece, units)
-                if (f == KqFmt.q8) {
-                    for (u in range64(u0, u1)) {
-                        memcpy(sp + u * s, disk + u * from, s)
-                        memcpy(qp + u * q, disk + u * from + s, q)
-                    }
-                } else {
-                    kq_transcode_units(f, disk, qp, sp, u0, u1, from, q, s)
-                }
-            }
-        }
+        transcode_groups(f, disk, qp, sp, units, from, q, s)
         if (sb) {
             let factor <- [float_bits_to_uint(scale)]
             kq_gather_rows_dev(f, addr<uint8 const?>(file_quants[0]), addr<uint8 const?>(file_scales[0]), n, d, d, quants, scales, 0l, 0l, factor)
@@ -250,10 +286,10 @@ def join_dev_planes(planes : array<DevPlane>) : DevJoin {
 let private VERSION = 1ul           //!< bumped with any change to where a plane goes, or to a baked plane's bytes
 
 //! the image `f`'s planes are served from: past its head it is the card memory they stand in, byte for byte, slabs of weights and
-//! then the floats. The planes `f` has `apart` come after all of it, laid out alike: without them the rest stands where it stood
+//! then the floats and codebooks. The planes `f` has `apart` come after all of it, laid out alike: without them the rest stands where it stood
 struct DevImage {
     file : ImageLayout
-    slabs : array<uint64>           //!< where each starts in card memory, those of floats among them
+    slabs : array<uint64>           //!< where each starts in card memory, those of floats and codebooks among them
     bytes : uint64                  //!< of card memory
 }
 
@@ -268,9 +304,11 @@ def lay_dev_image(f : WeightFile; most : uint64) : DevImage {
     return <- lay
 }
 
+def private multiplied(p : FilePlane) : bool => !p.norm && !p.book
+
 def private lay_part(var lay : DevImage; f : WeightFile; part : range64; most : uint64) {
     let start = lay.file.bytes
-    var inscope at <- lay_dev_planes([for (i in part); (fmt = f.planes[i].fmt, d = f.planes[i].values / f.planes[i].n, n = f.planes[i].n); where !f.planes[i].norm], most)
+    var inscope at <- lay_dev_planes([for (i in part); (fmt = f.planes[i].fmt, d = f.planes[i].values / f.planes[i].n, n = f.planes[i].n); where multiplied(f.planes[i])], most)
     lay.slabs |> reserve(long_length(lay.slabs) + long_length(at.slabs) + 1l)
     if (at.bytes > 0ul) {
         for (slab in at.slabs) {
@@ -287,6 +325,11 @@ def private lay_part(var lay : DevImage; f : WeightFile; part : range64; most : 
         if (to.norm) {
             to.off = lay.file.bytes
             lay.file.bytes = image_line(lay.file.bytes + uint64(to.values) * 4ul)
+        } elif (to.book) {
+            let bytes = dev_book_bytes(to.fmt, to.values)
+            to.off = lay.file.bytes
+            to.scales = bytes.s == 0l ? to.off : image_line(to.off + uint64(bytes.q))
+            lay.file.bytes = image_line(to.scales + uint64(bytes.s == 0l ? bytes.q : bytes.s))
         } else {
             to.off = start + at.planes[nth].quants
             to.scales = start + at.planes[nth].scales
@@ -317,6 +360,10 @@ def bake_dev_image(f : WeightFile; source : string; kind : ImageKind) : string {
             let from = plane_blocks(f, p, room)
             if (p.norm) {
                 put_at(w, to.off, unsafe(temp_array(from, p.values * 4l, type<uint8>)))
+            } elif (p.book) {
+                bake_dev_book(p.fmt, from, p.values, quants, scales)
+                put_at(w, to.off, quants)
+                put_at(w, to.scales, scales) if (!empty(scales))
             } else {
                 bake_dev_plane(p.fmt, from, p.values / p.n, p.n, quants, scales, p.scale)
                 put_at(w, to.off, quants)

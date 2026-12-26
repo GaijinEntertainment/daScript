@@ -28,7 +28,7 @@ def private planes_on_card(t : T?; f : WeightFile; want : array<array<uint8>>) {
         let w = cud_plane_at(f, card, i)
         var inscope quants <- buf_download(p.norm ? cud_norm_at(f, card, i) : w.quants, length(want[i * 2]), type<uint8>)
         t |> equal(mismatch_exact(quants, want[i * 2]), 0, "plane {i} on the card")
-        if (!p.norm) {
+        if (has_scales(p)) {
             t |> equal(w.d * w.n, p.values)
             var inscope scales <- buf_download(w.scales, length(want[i * 2 + 1]), type<uint8>)
             t |> equal(mismatch_exact(scales, want[i * 2 + 1]), 0, "plane {i}'s scales on the card")
