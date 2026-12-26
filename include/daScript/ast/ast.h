@@ -1726,6 +1726,7 @@ namespace das
         void markFoldingSymbolUse(const vector<Function *> & needRun, TextWriter * logs = nullptr);
         void markFunctionDependencies(Function * fun);
         void removeUnusedSymbols();
+        void removeUnreferencedInstances();
         void clearSymbolUse();
         void dumpSymbolUse(TextWriter & logs);
         void allocateStack(TextWriter & logs, bool permanent, bool everything);
