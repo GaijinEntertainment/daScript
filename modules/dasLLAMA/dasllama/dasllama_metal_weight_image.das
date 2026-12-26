@@ -73,6 +73,9 @@ def bake_image(f : WeightFile; source : string; kind : ImageKind) : string {
     }
 }
 
+//! nothing to bake for `f`: it is served from the file itself, or its image stands
+def image_ready(f : WeightFile; source : string; kind : ImageKind) : bool => !needs_image(f) || image_stands(f, source, kind)
+
 //! `f`'s planes where its image has them, the GGUF let go
 def serve_image(var f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_image(f)

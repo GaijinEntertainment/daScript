@@ -131,9 +131,6 @@ struct private LayerPlans {
     down : array<MulPlan>
 }
 
-//! the threads that norm a step's row of `n` values
-def private norm_threads(n : int64) : int64 => n > ADD_RMS_MAX_DIM ? 1024l : 256l
-
 //! the widest row the fused kernels read
 def private widest(s : LlamaShape) : int64 => max(s.dim, q_dim(s))
 
@@ -1175,7 +1172,7 @@ class LlamaFamily : LlmFamily {
 
     def override image_ready(path : string; how : LlmSettings) : bool {
         var inscope file <- open_llama(path, false)
-        return empty(file.why) && (!needs_image(file.weights) || image_stands(file.weights, path, IMAGE))
+        return empty(file.why) && image_ready(file.weights, path, IMAGE)
     }
 
     def override bake(path : string; how : LlmSettings) : string {
