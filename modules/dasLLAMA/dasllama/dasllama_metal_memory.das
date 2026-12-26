@@ -54,17 +54,19 @@ def host_at(s : MetalSpan) : float? {
 //! the formats a file's weights are stored in
 def formats_of(f : WeightFile) : array<KqFmt> => <- [for (x in metal_formats()); x; where any(f.planes) $(p) => !p.norm && p.fmt == x]
 
-//! "" = there are kernels for every plane of the file: its format, its size, and no scale beside it
+//! "" = there are kernels for every plane the file multiplies by: its format, its size, and no scale beside it. Of a codebook only the scale
+//! is looked at: whoever walks it answers for its format
 def refuse_planes(f : WeightFile) : string {
     for (p in f.planes) {
-        return "no Metal kernels multiply {format_name(p.fmt)} weights" if (!p.norm && !metal_serves(p.fmt))
+        continue if (p.norm || (p.book && p.scale == 1.0))
+        return "no Metal kernels multiply {format_name(p.fmt)} weights" if (!metal_serves(p.fmt))
         return "the weights have scales of their own beside them, which this home's planes have no place for" if (p.scale != 1.0)
-        return "no Metal kernel multiplies {p.values / p.n} rows of {p.n} weights" if (!p.norm && !metal_takes(p.values / p.n, p.n))
+        return "no Metal kernel multiplies {p.values / p.n} rows of {p.n} weights" if (!metal_takes(p.values / p.n, p.n))
     }
     return ""
 }
 
-//! a file's planes as the kernels bind them, over its mapped pages: the file outlives them
+//! a file's planes as the kernels bind them, over its mapped pages: the file outlives them. A second file's planes go behind the first's
 struct MetalWeights {
     @do_not_delete bufs : array<MetalBuffer?>
     planes : array<MetalPlane>      //!< `WeightFile.planes`, each; a norm's is its `w` alone
@@ -82,7 +84,7 @@ def finalize(var w : MetalWeights) {
 let private PAGE = 16384ul
 
 def private end_of(p : FilePlane) : uint64 =>
-    p.scales > 0ul ? p.scales + uint64(metal_plane_bytes(p.fmt, p.values).scales) : p.off + stored_bytes(p)
+    p.scales > 0ul ? p.scales + uint64(metal_plane_bytes(p.fmt, p.values, p.book).scales) : p.off + stored_bytes(p)
 
 //! the pages of each shard its planes lie in, from the first to the last: what a file holds around them nobody reads
 def private pages_of(f : WeightFile) : array<tuple<first : uint64; end : uint64>> {
@@ -99,10 +101,11 @@ def private pages_of(f : WeightFile) : array<tuple<first : uint64; end : uint64>
     return <- pages
 }
 
-//! "" = every plane of `f` is one of `w`
+//! "" = every plane of `f` is one of `w`, behind those it had
 def map_weights(var w : MetalWeights; dev : MetalDevice?; f : WeightFile) : string {
     let used <- pages_of(f)
-    w.bufs |> reserve(length(f.shards))
+    let had = length(w.bufs)
+    w.bufs |> reserve(had + length(f.shards))
     for (s, at in f.shards, used) {
         let bytes = at.end - at.first
         return "a weight file of {int64(s.bytes)} bytes is past this GPU's largest buffer" if (bytes > metal_max_buffer_length(dev))
@@ -115,12 +118,18 @@ def map_weights(var w : MetalWeights; dev : MetalDevice?; f : WeightFile) : stri
         w.bufs |> push(buf)
         w.bytes += bytes
     }
-    w.planes |> reserve(length(f.planes))
+    w.planes |> reserve(length(w.planes) + length(f.planes))
     for (p in f.planes) {
         let from = used[p.shard].first
-        var at = MetalSpan(buf = w.bufs[p.shard], off = p.off - from)
-        let scales = MetalSpan(buf = w.bufs[p.shard], off = p.scales > 0ul ? p.scales - from : 0ul)
-        w.planes |> push(p.norm ? MetalPlane(w = at) : metal_plane(p.fmt, at, scales, p.values))
+        var at = MetalSpan(buf = w.bufs[had + p.shard], off = p.off - from)
+        var scales = MetalSpan(buf = w.bufs[had + p.shard], off = p.scales > 0ul ? p.scales - from : 0ul)
+        if (p.norm) {
+            w.planes |> push(MetalPlane(w = at))
+        } elif (p.book) {
+            w.planes |> push(MetalPlane(fmt = p.fmt, w = at + 0ul, strips = p.scales > 0ul ? scales + 0ul : at + 0ul))      // a block of its own has its scale in it
+        } else {
+            w.planes |> push(metal_plane(p.fmt, at, scales, p.values))
+        }
     }
     return ""
 }

@@ -296,19 +296,21 @@ def metal_plane(f : KqFmt; w, scales : MetalSpan; weights : int64) : MetalPlane 
 //! the kernels bind the format's GGUF blocks as they lie: a plane of it is served from the mapped file, and `bake_metal_plane` has none
 def metal_reads_disk(f : KqFmt) : bool => f == KqFmt.q8
 
-//! the bytes of a baked plane of `weights` values: its quants, and its scales in their Metal form
-def metal_plane_bytes(f : KqFmt; weights : int64) : tuple<quants : int64; scales : int64> =>
-    (quants = weights / kq_unit(f) * kq_qsb(f), scales = metal_kq_scale_form_bytes(f, kq_sbytes(f, weights / kq_unit(f))))
+//! the bytes of a baked plane of `weights` values: its quants, and its scales in their Metal form, a `book`'s as they are read
+def metal_plane_bytes(f : KqFmt; weights : int64; book : bool = false) : tuple<quants : int64; scales : int64> {
+    let scales = kq_sbytes(f, weights / kq_unit(f))
+    return (quants = weights / kq_unit(f) * kq_qsb(f), scales = book ? scales : metal_kq_scale_form_bytes(f, scales))
+}
 
 //! a GGUF tensor's blocks at `disk` into the plane the kernels bind, on the job threads where there are any
 [mint_only(description = "this converts a GGUF tensor's blocks into a Metal weight plane")]
-def bake_metal_plane(f : KqFmt; disk : uint8 const?; weights : int64; var quants, scales : array<uint8>) {
+def bake_metal_plane(f : KqFmt; disk : uint8 const?; weights : int64; var quants, scales : array<uint8>; book : bool = false) {
     let units = weights / kq_group_elems(f)
-    let bytes = metal_plane_bytes(f, weights)
+    let bytes = metal_plane_bytes(f, weights, book)
     let from = kq_disk_bytes(f, kq_group_elems(f))
     let q = kq_qsb(f) * kq_sgroup(f)
     let s = kq_sbytes(f, kq_sgroup(f))
-    let moves = metal_kq_scale_form_of(f) != KqScaleForm.kept
+    let moves = !book && metal_kq_scale_form_of(f) != KqScaleForm.kept
     quants |> reserve_resize(bytes.quants)
     scales |> reserve_resize(bytes.scales)
     var inscope rows : array<uint8>
