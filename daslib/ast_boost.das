@@ -1139,6 +1139,25 @@ def add_annotation_argument(var arguments : AnnotationArgumentList; ann : rtti::
     return argIdx
 }
 
+def is_hint_on(arg : AnnotationArgument) : bool {
+    //! True for a flag of `[hint]` that is on: `hint(hot)` is,
+    //! `hint(hot = false)` is not.
+    return arg.basicType == Type.tBool && arg.bValue
+}
+
+def has_hint_flag(annotations : AnnotationList; flag : string) : bool {
+    //! True when a `[hint]` among a function's `annotations` turns
+    //! `flag` on.
+    for (ann in annotations) {
+        if (ann.annotation.name == "hint") {
+            for (arg in ann.arguments) {
+                if (arg.name == flag && is_hint_on(arg)) return true
+            }
+        }
+    }
+    return false
+}
+
 def append_loop_flag(var loop : ExprFor?; name : string) : int {
     //! Adds a name-only per-loop hint flag (e.g. "vectorize", "unroll", "unroll_full"),
     //! byte-identical to what the parser emits for a bare `for [name] (...)`.
