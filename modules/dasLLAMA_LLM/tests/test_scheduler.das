@@ -573,6 +573,17 @@ def test_scheduler_fake_picture(t : T?) {
     delete prompt
 }
 
+[test(description = "a span's picture is refused, with the reason, on a grid that is not the model's for its size or has no rows, in another length than the grid's, and with pixels short or over; one with no pixels goes by its own grid")]
+def test_refuse_picture(t : T?) {
+    for (pixels, grid, n, want in [1800, 1800, 1800, 1797, 1803, 0, 0, 0, 0], [int2(3, 2), int2(64, 64), int2(3, 2), int2(3, 2), int2(3, 2), int2(64, 64), int2(0, 0), int2(-3, -2), int2(3, 2)],
+            [6l, 4096l, 7l, 6l, 6l, 4096l, 0l, 6l, 5l], ["", "takes it on 3,2", "a 7-row picture", "of 1797 bytes", "of 1803 bytes", "", "a 0-row picture", "a 6-row picture", "a 5-row picture"]) {
+        var span = MediaSpan(n = n, grid = grid, non_causal = true, picture <- VisionImage(width = 30, height = 20))
+        span.picture.rgb <- [for (_ in range(pixels)); 0u8]
+        let why = refuse_picture(span, int2(3, 2))
+        t |> success(empty(want) ? empty(why) : find(why, want) >= 0, "{n} rows on {grid}, {pixels} bytes: '{why}'")
+    }
+}
+
 [test(description = "A model that says a whole prompt is in place, leaving no window to sample from, loses that request alone: it ends with the reason, the model is told, and a sound model's request is served")]
 def test_scheduler_fake_whole_prompt_cached(t : T?) {
     for (broken in [true, false]) {

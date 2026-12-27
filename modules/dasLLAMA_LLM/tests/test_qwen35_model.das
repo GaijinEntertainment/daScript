@@ -741,6 +741,9 @@ def test_qwen35_pictures(t : T?) {
         var sound <- ask_of_picture(m, 5l, words, colours[0], colours[0], none)
         sound.spans[0].non_causal = false
         t |> success(find(m->begin(sound).why, "no audio") >= 0, "a span of sound")
+        var wide <- ask_of_picture(m, 6l, words, colours[0], colours[0], none)
+        wide.spans[0].grid = int2(128, 128)
+        t |> success(find(m->begin(wide).why, "the model takes it on 10,8") >= 0, "more rows than the tower has room for")
         m->drop_all()
     }
     with_qwen35(t, EIGHT, ["metal"]) $(var m) {

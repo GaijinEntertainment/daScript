@@ -278,12 +278,9 @@ def private check_spans(sch : Scheduler; req : PendingReq) {
             panic("dasllama_scheduler: media span [{sp.at}, {sp.at + sp.n}) does not stand on position ids (stream {req.id})")
         }
         if (sp.non_causal && seeing) {
-            let grid = empty(sp.picture.rgb) ? sp.grid : sch.model->picture_grid(int64(sp.picture.width), int64(sp.picture.height))
-            if (sp.grid != grid || rows_of(grid) != sp.n) {
-                panic("dasllama_scheduler: a {sp.n}-row picture on a grid of {sp.grid}, and the model takes it on {grid} (stream {req.id})")
-            }
-            if (!empty(sp.picture.rgb) && long_length(sp.picture.rgb) != int64(sp.picture.width) * int64(sp.picture.height) * 3l) {
-                panic("dasllama_scheduler: a {sp.picture.width}x{sp.picture.height} picture of {long_length(sp.picture.rgb)} bytes (stream {req.id})")
+            let why = refuse_picture(sp, sch.model->picture_grid(int64(sp.picture.width), int64(sp.picture.height)))
+            if (!empty(why)) {
+                panic("dasllama_scheduler: {why} (stream {req.id})")
             }
             floor = sp.at + sp.n
             continue
