@@ -68,6 +68,10 @@ below know no family; they stand beside the families, not in the platform, while
   a picture into its patches and lays them in the order of the tower's rows, so a layer takes them in slices no longer than a
   prompt's window, each slice over the whole picture. A picture is several commands, each short enough for the watchdog of a
   card that shares the host's memory. When a picture is encoded, and where its work and its rows lie, is as on Metal.
+- **`qwen35/qwen35_tower_cuda.das`** - the tower on an NVIDIA card, off an image of Q8_0 weights beside its file. The host cuts
+  and orders the patches as for a Vulkan card. The slices are twice a prompt's window, since a short last slice leaves the
+  card's cores idle, so the tower has multiply tables of its own. When a picture is encoded, and where its work and its rows
+  lie, is as on Metal.
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the

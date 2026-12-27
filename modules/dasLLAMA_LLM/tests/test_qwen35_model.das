@@ -822,6 +822,93 @@ def private with_vulkan(t : T?; blk : block<(path : string) : void>) {
     t |> skip("needs a Vulkan card and {path}")
 }
 
+//! `blk` with a model and its tower on an NVIDIA card, where the box has them and the files
+def private with_cuda_tower(t : T?; blk : block<(path : string; how : LlmSettings) : void>) {
+    let path = path_join(MODELS, FILES[0])
+    let how = LlmSettings(home = "cuda", ctx = 512l, streams = 1l, tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf"), picture_cap = 256l)
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (stat(path).is_valid && stat(how.tower).is_valid && cud_init()) {
+            with_job_que() {
+                setup_dasllama_jobque()
+                if (!qwen35_cuda_image_ready(path, how)) {
+                    t |> equal(bake_qwen35_cuda(path, how), "", "{path} is baked")
+                }
+                invoke(blk, path, how)
+            }
+            return
+        }
+    }
+    t |> skip("needs an NVIDIA card, {path} and {how.tower}")
+}
+
+[test(description = "a deleted model and its tower leave nothing on an NVIDIA card, however often they are loaded", timeout = 120)]
+def test_qwen35_cuda_reloads(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        with_cuda_tower(t) $(path, how) {
+            var free = 0l
+            for (i in range(4)) {
+                var why = ""
+                var m = load_qwen35_cuda(path, how, why)
+                t |> equal(why, "", "load {i}")
+                unsafe {
+                    delete m
+                }
+                free = i == 0 ? int64(cuda_device_free_memory()) : free         // the first one's kernels stay
+            }
+            t |> success(free - int64(cuda_device_free_memory()) < 64l << 20l, "three more loads keep less than 64 MB of the card")
+        }
+    } else {
+        t |> skip("built without CUDA")
+    }
+}
+
+[test(description = "a prompt cut inside a picture goes on from the picture's next row on an NVIDIA card: each window's rows are the tower's own, bit for bit", timeout = 60)]
+def test_qwen35_cuda_cut_picture(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        with_cuda_tower(t) $(path, how) {
+            var why = ""
+            var m = load_qwen35_cuda(path, how, why)
+            t |> equal(why, "")
+            return if (m == null)
+            let none : array<int64>
+            var ask <- ask_of_picture(m, 1l, *(m->text()->words()), uint3(230u, 20u, 20u), uint3(20u, 200u, 40u), none)
+            ask.spans[0].picture <- made_picture(320, 256)
+            let rows = long_length(ask.prompt)
+            let first = ask.spans[0].at
+            let dim = m.shape.dim
+            t |> equal(m->begin(ask).state, BeginState.ok)
+            var laid, made : array<float>
+            var checked, at = 0l
+            while (at < rows) {
+                let n = min(33l, rows - at)
+                var inscope asks <- [PrefillAsk(id = 1l, rows = n)]
+                m->prefill(asks)
+                for (r in m.seen_at) {
+                    laid |> resize((r.y - r.x) * dim)
+                    made |> resize((r.y - r.x) * dim)
+                    unsafe {
+                        t |> success(cuda_memcpy_dtoh(addr<void?>(laid[0]), m.seen + uint64(r.x * dim) * 4ul, uint64(long_length(laid)) * 4ul, m.s)
+                            && cuda_memcpy_dtoh(addr<void?>(made[0]), m.tower.made + uint64((at + r.x - first) * dim) * 4ul, uint64(long_length(made)) * 4ul, m.s) && cud_sync())
+                    }
+                    var off = 0
+                    for (a, b in laid, made) {
+                        off += a == b ? 0 : 1
+                    }
+                    t |> equal(off, 0, "rows {at + r.x} on")
+                    checked += r.y - r.x
+                }
+                at += n
+            }
+            t |> equal(checked, 80l, "every row of the picture was looked at")
+            unsafe {
+                delete m
+            }
+        }
+    } else {
+        t |> skip("built without CUDA")
+    }
+}
+
 [test(description = "a deleted model leaves nothing on the card, however often it is loaded", timeout = 120)]
 def test_qwen35_vulkan_reloads(t : T?) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -879,6 +966,7 @@ def test_qwen35_far_rows(t : T?) {
         m.attentions = long_length(m.file.layers)
         m.plan.ctx = 262144l
         m.plan.streams = 10l
+        m.book.slots |> resize(10)
         m.image |> resize(10)
         m.cossin |> resize(64)
         var inscope desk : array<uint>
