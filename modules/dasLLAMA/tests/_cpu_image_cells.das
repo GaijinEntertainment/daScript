@@ -40,7 +40,7 @@ def private planes_served(t : T?; box : CpuBox; served, file : WeightFile) {
         if (p.norm) {
             var inscope floats <- bytes_at(served, at.off, p.values * 4l)
             same(t, floats, disk, "the norm at {at.off}")
-            t |> equal(unsafe(cpu_floats_at(served, i)[3]), float_at(floats, 3l))
+            t |> equal(unsafe(f32_at(served, i)[3]), float_at(floats, 3l))
         } else {
             var inscope @exact_size quants : array<uint8>
             var inscope @exact_size scales : array<uint8>

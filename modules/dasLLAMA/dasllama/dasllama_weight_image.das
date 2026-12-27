@@ -138,13 +138,42 @@ def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8
     return unsafe(addr<uint8 const?>(room[0]))
 }
 
+//! ... of a `wide` plane of weights: half floats, the rows and the values of a row its zeros make whole
+[mint_only(description = "this converts a plane a file has in floats into half floats")]
+def plane_halves(f : WeightFile; p : FilePlane; @exact_size var room : array<uint8>) : uint8 const? {
+    let rows = p.values / p.n
+    let n = wide_of(p.n)
+    if (stored_values(p) != p.values) {
+        room |> clear()         // what the resize adds to nothing is zeros
+    }
+    room |> reserve_resize(int64(stored_bytes(p)))
+    var inscope @exact_size floats : array<float>
+    unsafe {
+        let from = reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off)
+        var halves = addr<uint16?>(room[0])
+        for (r in range64(rows)) {
+            if (p.floats == GGML_TYPE_F16) {
+                memcpy(halves + r * n, from + r * p.n * 2l, p.n * 2l)
+            } else {
+                plane_floats(f, p, r * p.n, p.n, floats)
+                cvt_f32_to_f16(halves + r * n, addr(floats[0]), p.n)
+            }
+        }
+        return addr<uint8 const?>(room[0])
+    }
+}
+
 //! writes the image of `lay` beside `source`, its planes by `planes`; "" = it stands, else why not
 def write_image(lay : ImageLayout; source : string; kind : ImageKind; planes : block<(var w : ImageWriter) : void>) : string {
     let path = image_path(source, kind)
     let part = "{path}.part"
-    var floats = 0
+    var floats, halves = 0
     for (p in lay.planes) {
-        floats += p.floats >= 0 ? 1 : 0
+        floats += p.floats >= 0 && !p.wide ? 1 : 0
+        halves += p.wide && p.floats >= 0 && p.floats != GGML_TYPE_F16 ? 1 : 0
+    }
+    if (halves > 0) {
+        to_log(LOG_INFO, "{base_name(source)}: {halves} of its weight tensors are floats of another sort, and are served as half floats\n")
     }
     if (floats > 0) {
         to_log(LOG_WARNING, "{base_name(source)}: {floats} of its weight tensors are floats, and are served as Q8_0\n")

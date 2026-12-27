@@ -10,7 +10,8 @@ require dasllama/dasllama_kqformat
 require daslib/strings_boost
 require ?das_metal _metal_mul_cells
 
-// The multiply picker's answers cover every row once, whatever the shape; `_metal_mul_cells.das` runs each form it names.
+// The multiply picker's answers cover every row once, whatever the shape; `_metal_mul_cells.das` runs each form it names,
+// on a build with Metal and a GPU that has a matrix unit alone.
 
 let private Q8_HAS = MulHas.unpack | MulHas.matrix8
 
@@ -102,6 +103,15 @@ def test_passes(t : T?) {
 def test_q8_forms(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         run_q8_forms(t)
+    } else {
+        t->skip("a build with no Metal")
+    }
+}
+
+[test(description = "Weights that are half floats already are multiplied as they lie, in rows of any 64s, two planes side by side over one x")]
+def test_half_forms(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        run_half_forms(t)
     } else {
         t->skip("a build with no Metal")
     }

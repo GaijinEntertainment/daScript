@@ -9,6 +9,7 @@ require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat public
 require daslib/array_boost   // nolint:STYLE030 - temp_array, a generic the rule does not count
 require daslib/fio
+require daslib/math_boost
 require daslib/rtti   // this_context
 require daslib/strings_boost
 
@@ -28,13 +29,25 @@ struct FilePlane {
     shard : int
     off : uint64
     scales : uint64             //!< an image alone keeps them apart
-    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, the file itself is not served; -1 = in `fmt`
+    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, or as half floats where the plane is `wide`; the file itself is not served; -1 = in `fmt`
     scale : float = 1.0         //!< the tensor's own factor over all of its values; a home that has no place for one refuses the file
     book : bool                 //!< a codebook, whose rows are looked up and never multiplied: an image keeps its scales as the file's reader leaves them
+    wide : bool                 //!< an image has its rows, and the values of a row, up to a multiple of `WIDE` with zeros, and its weights as half floats
 }
 
-//! the bytes of a plane as a weight file has it
-def stored_bytes(p : FilePlane) : uint64 => p.norm ? uint64(p.values) * 4ul : uint64(kq_disk_bytes(p.fmt, p.values))
+let WIDE = 64l                  //!< what the kernels over half floats take whole
+
+def wide_of(n : int64) : int64 => round_up(n, WIDE)
+
+//! the weights of a plane as an image has them: half floats, which nothing has to unpack
+def is_half(p : FilePlane) : bool => p.wide && !p.norm
+
+//! the values of a plane as an image has it
+def stored_values(p : FilePlane) : int64 => !p.wide ? p.values : p.norm ? p.values / p.n * wide_of(p.n) : wide_of(p.values / p.n) * wide_of(p.n)
+
+//! the bytes of a plane as a weight file has it, and of a `wide` one as an image does
+def stored_bytes(p : FilePlane) : uint64 =>
+    p.norm ? uint64(stored_values(p)) * 4ul : p.wide ? uint64(stored_values(p)) * 2ul : uint64(kq_disk_bytes(p.fmt, p.values))
 
 struct MappedShard {
     @do_not_delete base : void?
@@ -109,14 +122,21 @@ def private own_scale(f : WeightFile; var r : PlaneReader; name : string) : floa
     return v
 }
 
-//! tensor `name`, `d` rows of `n` values, as the next of `f.planes`; its place there
-def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm : bool = false) : int {
+//! where tensor `name` is among the file's, read from here on; -1 = the file is refused, it has none
+def private take(var r : PlaneReader; name : string) : int {
     let i = gguf_find_tensor(r.meta, name)
     if (i < 0) {
         refuse(r, "the file has no {name}")
-        return 0
+        return i
     }
     r.taken |> insert(name)
+    return i
+}
+
+//! tensor `name`, `d` rows of `n` values, as the next of `f.planes`; its place there
+def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm : bool = false) : int {
+    let i = take(r, name)
+    return 0 if (i < 0)
     let t & = unsafe(r.meta.tensors[i])
     var fmt = KqFmt.q8
     let floats = !norm && ggml_float_type(t.ggml_type)
@@ -137,6 +157,28 @@ def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; 
     return length(f.planes) - 1
 }
 
+def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm : bool) : int {
+    let i = take(r, name)
+    return 0 if (i < 0)
+    let t & = unsafe(r.meta.tensors[i])
+    if (t.n_elem != d * n || (!norm && (length(t.dims) < 2 || t.dims[length(t.dims) - 1] != d))) {
+        refuse(r, "{name} is not {n} by {d}")
+    } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !ggml_float_type(t.ggml_type)) {
+        refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and this family reads {norm ? "F32" : "floats"} there")
+    } elif (!lies_in_shard(f, r.meta, t)) {
+        refuse(r, "the file is cut short: {name} runs past its end")
+    }
+    f.planes |> push(FilePlane(norm = norm, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset),
+        floats = norm ? -1 : t.ggml_type, wide = true))
+    return length(f.planes) - 1
+}
+
+//! tensor `name`, `d` rows of `n` floats of any sort whatever its own inner dimensions are, as the next of `f.planes`: `wide` weights
+def wide_plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64) : int => wide(f, r, name, d, n, false)
+
+//! ... and `n` F32 values, a `wide` norm
+def wide_row(var f : WeightFile; var r : PlaneReader; name : string; n : int64) : int => wide(f, r, name, 1l, n, true)
+
 //! the bytes `values` of plane `p` take in the file
 def disk_bytes(p : FilePlane; values : int64) : uint64 =>
     uint64(p.norm ? values * 4l : p.floats >= 0 ? ggml_type_bytes(p.floats, values) : kq_disk_bytes(p.fmt, values))
@@ -152,12 +194,20 @@ def refuse_leftovers(var r : PlaneReader; leave : block<(name : string) : bool>)
 }
 
 //! the values of an F32 plane, where they are mapped
-def f32_values(f : WeightFile; plane : int) : array<float> {
+def f32_at(f : WeightFile; plane : int) : float const? {
     let p = f.planes[plane]
-    var out : array<float>
-    out |> resize(p.values)
     unsafe {
-        memcpy(addr(out[0]), reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off), p.values * 4l)
+        return reinterpret<float const?>(reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off))
+    }
+}
+
+//! ... a copy of them
+def f32_values(f : WeightFile; plane : int) : array<float> {
+    let values = f.planes[plane].values
+    var out : array<float>
+    out |> resize(values)
+    unsafe {
+        memcpy(addr(out[0]), f32_at(f, plane), values * 4l)
     }
     return <- out
 }
