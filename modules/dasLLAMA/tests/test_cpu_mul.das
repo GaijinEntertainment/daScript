@@ -182,6 +182,11 @@ def test_cpu_image(t : T?) {
     cpu_image_round(t)
 }
 
+[test(description = "a plane and a norm an image makes whole, more than is read at once, stand in a CPU image as those a file has whole, and so does a plane that stays in floats")]
+def test_cpu_image_made_whole(t : T?) {
+    cpu_image_made_whole(t)
+}
+
 [test(description = "where a box has slow cores a step runs without them and a prompt's window wakes them again")]
 def test_cpu_pass(t : T?) {
     let was = get_phase_decode_workers()

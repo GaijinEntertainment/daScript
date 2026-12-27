@@ -29,10 +29,10 @@ def cpu_image_kind(family : string; version : uint64) : ImageKind => ImageKind(f
 //! "" = this box's kernels multiply every weight of the file: its format, and rows of whole groups of its blocks
 def refuse_cpu_planes(f : WeightFile) : string {
     for (p in f.planes) {
-        continue if (p.norm)
+        continue if (p.norm || p.exact)
         if (!cpu_serves(p.fmt)) return "{p.fmt} weights are not served on the CPU"
         let whole = kq_group_elems(p.fmt)
-        if (p.n % whole != 0l) return "no CPU kernel multiplies rows of {p.n} values by {p.fmt} weights: they go by whole {whole}s"
+        if (stored_row(p) % whole != 0l) return "no CPU kernel multiplies rows of {p.n} values by {p.fmt} weights: they go by whole {whole}s"
     }
     return ""
 }
@@ -41,13 +41,13 @@ def private lay_cpu_image(box : CpuBox; f : WeightFile) : ImageLayout {
     var lay = ImageLayout(version = fnv1a("{VERSION} {PACK_VERSION}", layout_stamp(box)), bytes = IMAGE_HEAD)
     lay.planes |> reserve(length(f.planes))
     for (p in f.planes) {
-        var at = p
+        var at = as_stored(p)
         at.shard = 0
         at.off = lay.bytes
-        if (p.norm) {
-            lay.bytes = image_line(lay.bytes + uint64(p.values) * 4ul)
+        if (p.norm || p.exact) {
+            lay.bytes = image_line(lay.bytes + uint64(at.values) * 4ul)
         } else {
-            let b = cpu_plane_bytes(box, p.fmt, p.values)
+            let b = cpu_plane_bytes(box, p.fmt, at.values)
             at.scales = image_line(at.off + uint64(b.quants))
             lay.bytes = image_line(at.scales + uint64(b.scales))
         }
@@ -76,9 +76,17 @@ def bake_cpu_image(box : CpuBox; f : WeightFile; source : string; kind : ImageKi
                 put_at(w, to.off, unsafe(temp_array(plane_blocks(f, p, room), p.values * 4l, type<uint8>)))
                 continue
             }
+            let n = to.n
+            if (p.exact) {
+                plane_rows(f, p, 0l, to.values / n, wide)
+                unsafe {
+                    put_at(w, to.off, temp_array(addr<uint8 const?>(wide[0]), to.values * 4l, type<uint8>))
+                }
+                continue
+            }
             if (p.floats >= 0) {
-                bake_cpu_floats(box, p.values / p.n, p.n, FLOATS_AT_ONCE, quants, scales) $(at, count) {
-                    plane_floats(f, p, at, count, wide)
+                bake_cpu_floats(box, to.values / n, n, max(FLOATS_AT_ONCE / n, 1l) * n, quants, scales) $(at, count) {
+                    plane_rows(f, p, at / n, count / n, wide)
                     return unsafe(addr<float const?>(wide[0]))
                 }
             } else {
