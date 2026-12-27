@@ -338,11 +338,11 @@ def layernorm(var o : float?; x, w, b : float const?; size : int64; eps : float)
 }
 
 //! Threaded per-position layernorm over token-major rows (rms_batch's shape, LN math), the
-//! weight and bias at `wp` / `bp`; `out` may be `src`, and a single row runs inline.
-def layernorm_batch_at(var out : array<float>; src : array<float>; wp, bp : float const?; dim, npos : int64; eps : float) {
+//! weight and bias at `wp` / `bp`; `src`'s rows are read from row `r0` on, `out` may be `src` where that is 0, and a single row runs inline.
+def layernorm_batch_at(var out : array<float>; src : array<float>; wp, bp : float const?; dim, npos : int64; eps : float; r0 : int64 = 0l) {
     unsafe {
         var op = addr(out[0])
-        let ip = addr<float const?>(src[0])
+        let ip = addr<float const?>(src[r0 * dim])
         maybe_parallel_for(0, int(npos), min(int(npos), get_dispatch_lanes())) $(rb, re) {
             unsafe {
                 for (p in range(rb, re)) {

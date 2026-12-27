@@ -17,8 +17,11 @@ require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
 require qwen35/qwen35_file
+require qwen35/qwen35_tower
+require qwen35/qwen35_tower_cpu
 require daslib/fio
 require daslib/linq
+require daslib/strings_boost
 require jobque
 require math
 
@@ -65,7 +68,8 @@ struct private Segment {
 
 //! what a pass works in: `WINDOW` rows of each, but for the logits, the head sums, the taps and the chunks
 struct private Scratch {
-    @exact_size pos : array<int64>
+    @exact_size cosines : array<float>              //! the rope's rows of the pass
+    @exact_size sines : array<float>
     @exact_size toks : array<int64>
     @exact_size x : array<float>
     @exact_size y : array<float>
@@ -112,8 +116,10 @@ class Qwen35Cpu : LlmModel {
     dn : DnShape
     @exact_size kv : array<array<uint8>>            //! each attention's keys, then each one's values: slot after slot, then the extra cache's rows
     @exact_size states : array<float>   //! a place: every deltanet's state, then the rows its convolution reaches back to
-    cosines : array<float>
+    cosines : array<float>              //! the rope, a row a place
     sines : array<float>
+    tower : Qwen35TowerCpu?             //! what makes a picture into rows; null = the model takes none
+    shown : int64                       //! the first prompt entry of the picture whose rows `tower.made` has; 0 = none
     segs : array<Segment>
     s : Scratch = Scratch()
 
@@ -127,10 +133,16 @@ class Qwen35Cpu : LlmModel {
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
 
+    def const picture_most : int64 => tower == null ? 0l : min(tower.cap, plan.ctx / 2l)
+    def override const picture_grid(width, height : int64) : int2 => qwen35_tower::picture_grid(width, height, picture_most())
+
     def override begin(var ask : StreamAsk) : BeginAnswer {
-        return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
+        let had = empty(ask.spans) || ask.no_cache ? 0l : best_opening(book, ask.prompt).rows
+        let taken = admit_pictures(ask.spans, picture_most(), had)
+        return taken if (taken.state != BeginState.ok)
         var inscope start <- begin_stream(book, ask)
         if (start.answer.state == BeginState.ok) {
+            drop_cached_pixels(book.slots[start.slot].ask.spans, start.from.rows)
             take_opening(start)
         }
         return start.answer
@@ -273,15 +285,10 @@ class Qwen35Cpu : LlmModel {
     //! the rows of `segs`, their tokens in `s.toks`, through the model: their K and V rows and states in place, and the logits of the
     //! rows that end a segment whose end is asked for in its slot
     def run(rows : int64) {
-        cpu_pass(rows)
         for (g in segs) {
-            for (j in range64(g.rows)) {
-                s.pos[g.row0 + j] = g.start + j
-            }
+            lay_rows(g)
         }
-        unsafe {
-            cpu_plane_rows(table_in, addr<int64 const?>(s.toks[0]), rows, addr(s.x[0]))
-        }
+        cpu_pass(rows)          // behind the rows: a picture is encoded in a pass of its own
         var left = rows
         var ends_alone = false
         for (l in range64(shape.layers)) {
@@ -315,6 +322,47 @@ class Qwen35Cpu : LlmModel {
         }
     }
 
+    //! a segment's rows into x, its tokens' off the table and its pictures', and the rope's rows of where they stand
+    def lay_rows(g : Segment) {
+        let half = shape.rope / 2l
+        var st & = unsafe(book.slots[g.slot])
+        each_run(st.ask.spans, g.start, g.rows) $(span, at, n) {
+            let row = g.row0 + at - g.start
+            if (span >= 0l) {
+                lay_picture(st, span, at, n, row)
+                return
+            }
+            let place = text_place(st.ask.spans, at) * half
+            unsafe {
+                cpu_plane_rows(table_in, addr<int64 const?>(s.toks[row]), n, addr(s.x[row * shape.dim]))
+                copy_floats(addr(s.cosines[row * half]), addr<float const?>(cosines[place]), n * half)
+                copy_floats(addr(s.sines[row * half]), addr<float const?>(sines[place]), n * half)
+            }
+        }
+    }
+
+    //! Rows `at .. at + n` of a prompt, a picture's, into rows `row ..` of the pass, the picture encoded first unless `tower.made` has it
+    def lay_picture(var st : Slot; span, at, n, row : int64) {
+        var p & = unsafe(st.ask.spans[span])
+        let half = shape.rope / 2l
+        if (shown != st.ask.prompt[p.at]) {
+            shown = 0l
+            tower->encode(p.picture, p.grid)
+            shown = st.ask.prompt[p.at]
+        }
+        let place = text_place(st.ask.spans, p.at)
+        unsafe {
+            copy_floats(addr(s.x[row * shape.dim]), addr<float const?>(tower.made[(at - p.at) * shape.dim]), n * shape.dim)
+            for (i in range64(n)) {
+                picture_rope(addr(s.cosines[(row + i) * half]), addr(s.sines[(row + i) * half]), addr<float const?>(cosines[0]), addr<float const?>(sines[0]), half, half, place, p.grid,
+                    at + i - p.at)
+            }
+        }
+        if (at + n == p.at + p.n) {
+            delete p.picture
+        }
+    }
+
     def const plane(i : int) : CpuPlane => cpu_plane_at(box, file.weights, i)
     def const floats(i : int) : float const? => f32_at(file.weights, i)
 
@@ -333,8 +381,8 @@ class Qwen35Cpu : LlmModel {
             cpu_mul(y.q, s.rows_in, addr(s.qkv[0]))
             cpu_mul(y.k, s.rows_in, addr(s.k[0]))
             cpu_mul(y.v, s.rows_in, addr(s.v[0]))
-            var at = HeadRows(gated = addr<float const?>(s.qkv[0]), q = addr(s.q[0]), gates = addr(s.z[0]), k = addr(s.k[0]), pos = addr<int64 const?>(s.pos[0]),
-                cosines = addr<float const?>(cosines[0]), sines = addr<float const?>(sines[0]), q_norm = y.q_norm, k_norm = y.k_norm)
+            var at = HeadRows(gated = addr<float const?>(s.qkv[0]), q = addr(s.q[0]), gates = addr(s.z[0]), k = addr(s.k[0]),
+                cosines = addr<float const?>(s.cosines[0]), sines = addr<float const?>(s.sines[0]), q_norm = y.q_norm, k_norm = y.k_norm)
             head_rows(shape, at, rows)
             for (g in segs) {
                 put_kv(attn, keys_of(g.slot, y.nth), values_of(g.slot, y.nth), g.start, g.rows, addr<float const?>(s.k[g.row0 * kv_dim(shape)]),
@@ -519,6 +567,7 @@ class Qwen35Cpu : LlmModel {
         delete s
         unsafe {
             delete said
+            delete tower
         }
     }
 }
@@ -538,14 +587,13 @@ struct private HeadRows {
     @do_not_delete q : float?
     @do_not_delete gates : float?
     @do_not_delete k : float?
-    @do_not_delete pos : int64 const?
     @do_not_delete cosines : float const?
     @do_not_delete sines : float const?
     @do_not_delete q_norm : float const?
     @do_not_delete k_norm : float const?
 }
 
-//! a row of `gated` is each head's q, then its gates: the two apart, q and k normed a head at a time and turned to their row's position
+//! a row of `gated` is each head's q, then its gates: the two apart, q and k normed a head at a time and turned by their row of the rope
 def private head_rows(shape : Qwen35Shape; var at : HeadRows; rows : int64) {
     unsafe {
         let sp = addr(shape)
@@ -567,8 +615,8 @@ def private head_rows(shape : Qwen35Shape; var at : HeadRows; rows : int64) {
                     for (h in range64(sp.kv_heads)) {
                         rmsnorm(k + h * w, k + h * w, ap.k_norm, w, sp.eps)
                     }
-                    let c = ap.cosines + ap.pos[r] * half
-                    let s = ap.sines + ap.pos[r] * half
+                    let c = ap.cosines + r * half
+                    let s = ap.sines + r * half
                     rope_scaled_neox_tab_part(q, w, sp.rope, qd, c, s)
                     rope_scaled_neox_tab_part(k, w, sp.rope, kvd, c, s)
                 }
@@ -641,7 +689,8 @@ def private lay_scratch(var m : Qwen35Cpu) {
     s.rows_att <- cpu_rows(qd, WINDOW, att)
     s.rows_delta <- cpu_rows(di, WINDOW, delta)
     s.rows_hidden <- cpu_rows(c.ffn, WINDOW, hidden)
-    s.pos |> reserve_resize(WINDOW)
+    s.cosines |> reserve_resize(WINDOW * c.rope / 2l)
+    s.sines |> reserve_resize(WINDOW * c.rope / 2l)
     s.toks |> reserve_resize(WINDOW)
     s.x |> reserve_resize(WINDOW * c.dim)
     s.y |> reserve_resize(WINDOW * c.dim)
@@ -666,6 +715,9 @@ def private lay_scratch(var m : Qwen35Cpu) {
     m.segs |> reserve(STREAMS_A_PASS)
 }
 
+def private tower_mb(m : Qwen35Cpu) : string =>
+    m.tower == null ? "" : "the tower {int64(file_bytes(m.tower.file.weights) >> 20ul)} beside {m.tower->room_bytes() >> 20l} taken for a picture, "
+
 //! the memory plan, then the layers, the scratch, the K/V rows and the states under it; "" = done, else why the model is refused
 def private settle(var m : Qwen35Cpu; how : LlmSettings) : string {
     if (!is_job_que_available() && !get_single_thread_()) return "the job threads are not up, and what a pass works in is sized by their number: load the model inside with_dasllama_jobque"
@@ -682,9 +734,10 @@ def private settle(var m : Qwen35Cpu; how : LlmSettings) : string {
     if (free == 0ul && how.ctx <= 0l) return "this system does not say how much memory is free: name a context length"
     let room = free == 0ul ? 0xFFFFFFFFFFFFFFFFul : free / 4ul * 3ul          // the rest is the system's, and the programs' beside this one
     let image = file_bytes(m.file.weights)
+    let tower_bytes = m.tower == null ? 0ul : file_bytes(m.tower.file.weights)         // what a picture is worked in is made already: it is not in `free`
     let once = uint64(int64(get_dispatch_slot_bound()) + c.rope) * 4ul        // a lane's scores, and the rope's row
     m.plan = plan_memory(
-        MemCosts(max_ctx = c.max_ctx, token = 2ul * uint64(attentions * row), stream = place, checkpoint = place, gpu_fixed = image, host_token = once),
+        MemCosts(max_ctx = c.max_ctx, token = 2ul * uint64(attentions * row), stream = place, checkpoint = place, gpu_fixed = image + tower_bytes, host_token = once),
         mem_ask(how),
         MemBox(gpu = room, host = room, one_memory = true))
     if (!empty(m.plan.why)) return m.plan.why
@@ -697,7 +750,19 @@ def private settle(var m : Qwen35Cpu; how : LlmSettings) : string {
     m.states |> reserve_resize(state_places(p) * place_floats(c, m.file))
     m.s.attn <- cpu_attn_room(m.attn, STREAMS_A_PASS, p.ctx)
     rope_rows(m.file, p.ctx, m.cosines, m.sines)
-    to_log(LOG_INFO, "qwen35 on cpu: {int64(p.gpu_bytes + p.host_bytes) >> 20l} MB{there}: weights {int64(image >> 20ul)}, {p.streams} streams of {p.ctx} tokens and {p.checkpoints} checkpoints, extra cache of {p.extra_tokens} tokens and {p.extra_checkpoints} states\n")
+    to_log(LOG_INFO, "qwen35 on cpu: {int64(p.gpu_bytes + p.host_bytes) >> 20l} MB{there}: weights {int64(image >> 20ul)}, {tower_mb(m)}{p.streams} streams of {p.ctx} tokens and {p.checkpoints} checkpoints, extra cache of {p.extra_tokens} tokens and {p.extra_checkpoints} states\n")
+    return ""
+}
+
+//! the tower of the file the settings name; "" with none too
+def private open_tower(var m : Qwen35Cpu; how : LlmSettings) : string {
+    var inscope f <- open_tower_cpu(how, m.shape)
+    return f.why if (!empty(f.why) || empty(f.path))
+    let why = serve_tower(m.box, f)
+    return why if (!empty(why))
+    m.tower = new Qwen35TowerCpu(shape = f.shape, cap = cap_of(how))
+    m.tower.file <- f
+    m.tower->lay(m.box)
     return ""
 }
 
@@ -742,22 +807,51 @@ def private refuse_file(f : Qwen35File) : string {
 
 def private image_kind : ImageKind => cpu_image_kind("qwen35", IMAGE_VERSION)
 
-def refuses_qwen35_cpu(path : string) : string {
-    var inscope file <- open_split(path, false)
-    return refuse_file(file)
-}
-
-def qwen35_cpu_image(path : string) : string => image_path(path, image_kind())
-
-def qwen35_cpu_image_ready(path : string) : bool {
-    var inscope file <- open_split(path, false)
-    return empty(file.why) && cpu_image_stands(cpu_box(), file.weights, path, image_kind())
-}
-
-def bake_qwen35_cpu(path : string) : string {
+def refuses_qwen35_cpu(path : string; how : LlmSettings) : string {
     var inscope file <- open_split(path, false)
     let why = refuse_file(file)
-    return empty(why) ? bake_cpu_image(cpu_box(), file.weights, path, image_kind()) : why
+    return why if (!empty(why))
+    var inscope tower <- open_tower_cpu(how, file.shape)
+    return tower.why
+}
+
+//! the images still to bake, or the model's where all of them stand
+def qwen35_cpu_image(path : string; how : LlmSettings) : string {
+    var inscope file <- open_split(path, false)
+    return "" if (!empty(file.why))
+    let box = cpu_box()
+    let own = image_path(path, image_kind())
+    var inscope tower <- open_tower_cpu(how, file.shape)
+    var missing : array<string>
+    if (!cpu_image_stands(box, file.weights, path, image_kind())) {
+        missing |> push(own)
+    }
+    if (empty(tower.why) && !tower_image_ready(box, tower)) {
+        missing |> push(tower_image(tower))
+    }
+    return empty(missing) ? own : join(missing, ", ")
+}
+
+def qwen35_cpu_image_ready(path : string; how : LlmSettings) : bool {
+    var inscope file <- open_split(path, false)
+    let box = cpu_box()
+    return false if (!empty(file.why) || !cpu_image_stands(box, file.weights, path, image_kind()))
+    var inscope tower <- open_tower_cpu(how, file.shape)
+    return empty(tower.why) && tower_image_ready(box, tower)
+}
+
+def bake_qwen35_cpu(path : string; how : LlmSettings) : string {
+    var inscope file <- open_split(path, false)
+    let why = refuse_file(file)
+    return why if (!empty(why))
+    var inscope tower <- open_tower_cpu(how, file.shape)
+    return tower.why if (!empty(tower.why))
+    let box = cpu_box()
+    if (!cpu_image_stands(box, file.weights, path, image_kind())) {
+        let failed = bake_cpu_image(box, file.weights, path, image_kind())
+        return failed if (!empty(failed))
+    }
+    return bake_tower(box, tower)
 }
 
 //! the file at `path` served from this box's CPU; null = `why` says what keeps it from it
@@ -771,6 +865,9 @@ def load_qwen35_cpu(path : string; how : LlmSettings; var why : string&) : Qwen3
     }
     var m = new Qwen35Cpu(shape = file.shape, box = box)
     m.file <- file
+    if (empty(why)) {
+        why = open_tower(*m, how)
+    }
     if (empty(why)) {
         why = settle(*m, how)
     }

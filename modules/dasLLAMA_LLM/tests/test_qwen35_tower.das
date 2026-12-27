@@ -8,6 +8,9 @@ require dasllama_llm/dasllama_llm
 require qwen35/qwen35_card
 require qwen35/qwen35_file
 require qwen35/qwen35_tower
+require qwen35/qwen35_tower_cpu
+require dasllama/dasllama_common   // the box profile
+require dasllama/dasllama_cpu_mul
 require _made_tower
 require ?cuda dasllama/dasllama_cuda_common
 require ?cuda dasllama/dasllama_cuda_mul
@@ -33,6 +36,22 @@ def private in_a_folder(t : T?; body : block<(path : string) : void>) {
     t |> equal(err, "")
     body |> invoke(path_join(dir_, "made_mmproj.gguf"))
     rmdir_rec(dir_)
+}
+
+//! `blk` with the file of each shape every home is asked, and of `more`; `large` = the shape to ask the larger pictures of
+def private each_made_tower(t : T?; more : array<TowerShape>; blk : block<(path : string; s : TowerShape; large : bool) : void>) {
+    var inscope shapes <- [made_tower_shape(128l, 2l, 200l, 192l), made_tower_shape(320l, 4l, 320l, 128l), made_tower_shape(128l, 2l, 64l, 192l)]
+    shapes |> push_from(more)
+    for (s, i in shapes, count()) {
+        in_a_folder(t) $(path) {
+            write_tower(t, path, s)
+            invoke(blk, path, s, i == 1)
+        }
+    }
+}
+
+def private each_made_tower(t : T?; blk : block<(path : string; s : TowerShape; large : bool) : void>) {
+    each_made_tower(t, array<TowerShape>(), blk)
 }
 
 [test(description = "a tower's file reads as its shape and its layers, and is refused by name where it is of another kind, sees for another model, has a tensor too few, too many or of a type not read here, or is cut short")]
@@ -216,15 +235,49 @@ def test_tower_refusals(t : T?) {
 def test_tower_metal_rows(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         with_dasllama_jobque() {
-            for (s, large in [made_tower_shape(128l, 2l, 200l, 192l), made_tower_shape(320l, 4l, 320l, 128l), made_tower_shape(128l, 2l, 64l, 192l)], [false, true, false]) {
-                in_a_folder(t) $(path) {
-                    write_tower(t, path, s)
-                    run_metal_tower(t, path, s, large)
-                }
+            each_made_tower(t) $(path; s; large) {
+                run_metal_tower(t, path, s, large)
             }
         }
     } else {
         t |> skip("a build with no Metal")
+    }
+}
+
+//! the made tower on the CPU against the same math in floats
+def private run_cpu_tower(t : T?; path : string; s : TowerShape; large : bool) {
+    let how = LlmSettings(home = "cpu", tower = path, picture_cap = 512l)
+    let trunk = Qwen35Shape(dim = s.out, rope = 64l)
+    let box = cpu_box()
+    var inscope own <- open_tower(path, trunk)
+    var inscope f <- open_tower_cpu(how, trunk)
+    t |> equal(f.why, "")
+    t |> success(!qwen35_tower_cpu::tower_image_ready(box, f), "nothing baked yet")
+    t |> equal(qwen35_tower_cpu::bake_tower(box, f), "", "baked")
+    t |> success(qwen35_tower_cpu::tower_image_ready(box, f), "its image stands")
+    t |> equal(qwen35_tower_cpu::serve_tower(box, f), "", "served")
+    var tower = new Qwen35TowerCpu(shape = f.shape, cap = cap_of(how), slice = 256l)
+    tower.file <- f
+    tower->lay(box)
+    let room = tower->room_bytes()
+    check_pictures(t, own, tower.cap, large) $(picture : VisionImage; grid : int2) : float const? {
+        tower->encode(picture, grid)
+        t |> equal(tower->room_bytes(), room, "a picture works in what the load made")
+        return unsafe(addr(tower.made[0]))
+    }
+    unmap(own.weights)
+    unsafe {
+        delete tower
+    }
+}
+
+[test(description = "on the CPU a picture's rows are those plain floats make of the same file, for heads of two widths, a feed-forward narrower than a row and one of no whole blocks, small pictures, larger ones, and one that is no whole blocks", timeout = 120)]
+def test_tower_cpu_rows(t : T?) {
+    with_dasllama_jobque() {
+        apply_box_profile_runtime()
+        each_made_tower(t) $(path; s; large) {
+            run_cpu_tower(t, path, s, large)
+        }
     }
 }
 
@@ -275,11 +328,8 @@ def test_tower_cuda_rows(t : T?) {
             return
         }
         with_dasllama_jobque() {
-            for (s, large in [made_tower_shape(128l, 2l, 200l, 192l), made_tower_shape(320l, 4l, 320l, 128l), made_tower_shape(128l, 2l, 64l, 192l), made_tower_shape(256l, 4l, 512l, 256l)], [false, true, false, false]) {
-                in_a_folder(t) $(path) {
-                    write_tower(t, path, s)
-                    run_cuda_tower(t, path, s, large)
-                }
+            each_made_tower(t, [made_tower_shape(256l, 4l, 512l, 256l)]) $(path; s; large) {
+                run_cuda_tower(t, path, s, large)
             }
         }
     } else {
@@ -358,11 +408,8 @@ def private run_vulkan_tower(t : T?; path : string; s : TowerShape; large : bool
 def test_tower_vulkan_rows(t : T?) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         with_dasllama_jobque() {
-            for (s, large in [made_tower_shape(128l, 2l, 200l, 192l), made_tower_shape(320l, 4l, 320l, 128l), made_tower_shape(128l, 2l, 64l, 192l)], [false, true, false]) {
-                in_a_folder(t) $(path) {
-                    write_tower(t, path, s)
-                    run_vulkan_tower(t, path, s, large)
-                }
+            each_made_tower(t) $(path; s; large) {
+                run_vulkan_tower(t, path, s, large)
             }
         }
     } else {

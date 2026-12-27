@@ -137,8 +137,8 @@ def open_tower(path : string; trunk : Qwen35Shape) : TowerFile {
         }
         if (empty(r.why)) {
             let wide = BLOCK * BLOCK * s.dim
-            f.first = wide_plane(f.weights, r, "v.patch_embd.weight", s.dim, PATCH_FLOATS)
-            f.second = wide_plane(f.weights, r, "v.patch_embd.weight.1", s.dim, PATCH_FLOATS)
+            f.first = exact_plane(f.weights, r, "v.patch_embd.weight", s.dim, PATCH_FLOATS)
+            f.second = exact_plane(f.weights, r, "v.patch_embd.weight.1", s.dim, PATCH_FLOATS)
             f.patch_bias = wide_row(f.weights, r, "v.patch_embd.bias", s.dim)
             f.places = wide_row(f.weights, r, "v.position_embd.weight", s.places_a_side * s.places_a_side * s.dim)
             f.layers |> reserve(s.layers)

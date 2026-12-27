@@ -72,6 +72,10 @@ below know no family; they stand beside the families, not in the platform, while
   and orders the patches as for a Vulkan card. The slices are twice a prompt's window, since a short last slice leaves the
   card's cores idle, so the tower has multiply tables of its own. When a picture is encoded, and where its work and its rows
   lie, is as on Metal.
+- **`qwen35/qwen35_tower_cpu.das`** - the tower on the CPU, off an image beside its file: Q8_0 weights, but for the two planes
+  that take the pixels in, whose accuracy 8 bits would cost, and which stay floats. A layer's attention is one fork of the job
+  threads over the whole picture, and the rest of the layer goes in slices. When a picture is encoded is as on Metal; the room
+  for the largest one is set aside at the load, beside a prompt's window.
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the

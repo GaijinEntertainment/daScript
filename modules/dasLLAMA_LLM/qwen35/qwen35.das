@@ -17,7 +17,7 @@ class Qwen35Family : LlmFamily {
     def override refuses(path : string; how : LlmSettings) : string {
         let why = refuse_settings(how)
         return why if (!empty(why))
-        return refuses_qwen35_cpu(path) if (how.home == "cpu")
+        return refuses_qwen35_cpu(path, how) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return refuses_qwen35_metal(path, how) if (how.home == "metal")
         }
@@ -31,7 +31,7 @@ class Qwen35Family : LlmFamily {
     }
 
     def override image_name(path : string; how : LlmSettings) : string {
-        return qwen35_cpu_image(path) if (how.home == "cpu")
+        return qwen35_cpu_image(path, how) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return qwen35_metal_image(path, how) if (how.home == "metal")
         }
@@ -45,7 +45,7 @@ class Qwen35Family : LlmFamily {
     }
 
     def override image_ready(path : string; how : LlmSettings) : bool {
-        return qwen35_cpu_image_ready(path) if (how.home == "cpu")
+        return qwen35_cpu_image_ready(path, how) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return qwen35_metal_image_ready(path, how) if (how.home == "metal")
         }
@@ -61,7 +61,7 @@ class Qwen35Family : LlmFamily {
     def override bake(path : string; how : LlmSettings) : string {
         let why = refuse_settings(how)
         return why if (!empty(why))
-        return bake_qwen35_cpu(path) if (how.home == "cpu")
+        return bake_qwen35_cpu(path, how) if (how.home == "cpu")
         static_if (typeinfo builtin_module_exists(das_metal)) {
             return bake_qwen35_metal(path, how) if (how.home == "metal")
         }
@@ -110,7 +110,6 @@ def private refuse_settings(how : LlmSettings) : string {
     var inscope served <- homes()
     return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
     return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
-    return "the qwen35 family sees on a GPU, not on {how.home}" if (how.home == "cpu" && !empty(how.tower))
     return how.home == "cpu" && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on a GPU, not on {how.home}" : ""
 }
 

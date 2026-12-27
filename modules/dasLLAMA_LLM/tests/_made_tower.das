@@ -133,14 +133,11 @@ def made_picture(width, height : int; salt : int = 0) : VisionImage {
     return <- p
 }
 
-//! those of `homes` the family takes a tower on
-def homes_that_see(homes : array<string>) : array<string> => <- [for (home in homes); home; where home != "cpu"]
-
-//! whether this box has a home that sees and the tower's file; if not the test is skipped with the reason
+//! whether this box has one of the test's homes and the tower's file; if not the test is skipped with the reason
 def can_see(t : T?; tower : string; homes : array<string>) : bool {
     let there = !empty(homes) && stat(tower).is_valid
     if (!there) {
-        t |> skip("needs a home that sees and {tower}")
+        t |> skip(empty(homes) ? "no home here runs this test" : "needs {tower}")
     }
     return there
 }
