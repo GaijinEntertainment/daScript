@@ -48,13 +48,14 @@ struct CudPicks {
     cores32 : bool = true           //!< ... 32 a walk past 16
 }
 
-//! the kernels some formats have
+//! the kernels a format has, or those a plan went without
 bitfield CudHas {
     cores           //!< `CudForm.cores16` and `cores32`
     bytes           //!< `CudForm.bytes`
     bytes_sums      //!< ... which reads the sums too
     bytes_unsure    //!< ... and lost to the tiles on a card
     fp4             //!< `CudForm.fp4`
+    loose           //!< in `CudPlan.missing` alone: the rows are not whole 256s of values (512s with `bytes_sums`), so neither `fp4` nor `bytes` takes them
 }
 
 struct CudAsk {
@@ -79,8 +80,8 @@ struct CudPlan {
     missing : CudHas                //!< the kernels this plan would have named, and there is none: it is a slower way
 }
 
-let CUD_ROW_UNIT = 256l             //!< a prompt's kernels take rows of whole ones of these values, whatever the format
-let private BYTES_SPAN = 256l        //!< the values a tensor core tile takes a step: a way sums whole ones
+let CUD_ROW_UNIT = 64l              //!< a prompt's row is a multiple of this many values long, or of the format's block where that is longer
+let private BYTES_SPAN = 256l        //!< the values a tensor core tile of bytes takes a step: a way sums whole ones
 let private STEP_MOST = 64l         //!< the most rows of a step
 
 def private padded(rows, tile : int64) : int64 => (rows + tile - 1l) / tile * tile
@@ -156,30 +157,32 @@ def private pick_tiles(a : CudAsk; box : CudPicks; var p : CudPlan) {
 }
 
 def private pick_window(a : CudAsk; box : CudPicks; var p : CudPlan) {
-    let dense = a.rows > 32l && a.d % 128l == 0l && a.n % (a.has.bytes_sums ? 512l : 256l) == 0l
-    if (dense && (a.has.fp4 || a.has.bytes)) {
+    let fits_grid = a.rows > 32l && a.d % 128l == 0l
+    let fits_whole = fits_grid && a.n % (a.has.bytes_sums ? 512l : 256l) == 0l
+    let can_fp4 = a.has.fp4 && box.fp4 && box.use_bytes != 0l
+    let can_bytes = a.has.bytes && box.use_bytes >= (a.has.bytes_unsure ? 2l : 1l)
+    if (fits_whole && (can_fp4 || can_bytes)) {
         p.rows = padded(a.rows, WINDOW_PAD)
         p.tile = 128l
         p.groups = a.d / 128l * (p.rows / 128l)
-        if (a.has.fp4 && box.fp4 && box.use_bytes != 0l) {
+        if (can_fp4) {
             p.form = CudForm.fp4
             p.x.fp4 = true
-            return
-        }
-        if (a.has.bytes && box.use_bytes >= (a.has.bytes_unsure ? 2l : 1l)) {
+        } else {
             pick_bytes(a, box, p)
-            return
         }
+        return
     }
-    p.missing.fp4 = dense && a.has.fp4 && !box.fp4
-    p.missing.bytes = dense && !a.has.fp4 && !a.has.bytes
+    p.missing.loose = fits_grid && !fits_whole && (can_fp4 || can_bytes)
+    p.missing.fp4 = fits_whole && a.has.fp4 && !box.fp4
+    p.missing.bytes = fits_whole && !a.has.fp4 && !a.has.bytes
     pick_tiles(a, box, p)
 }
 
 //! the plan of one multiply; `CudForm.none` = nothing serves it
 def pick_cud_mul(a : CudAsk; box : CudPicks) : CudPlan {
     var p = CudPlan(fmt = a.fmt, rows = a.rows)
-    return p if (a.rows < 1l || a.d < 1l || a.n < 1l || a.n % (a.step ? kq_group_elems(a.fmt) : CUD_ROW_UNIT) != 0l || !dev_serves(a.fmt))
+    return p if (a.rows < 1l || a.d < 1l || a.n < 1l || a.n % row_unit(a.fmt, a.step ? 1l : CUD_ROW_UNIT) != 0l || !dev_serves(a.fmt))
     if (!a.step) {
         pick_window(a, box, p)
     } elif (a.rows <= STEP_MOST) {
@@ -194,5 +197,6 @@ def cud_missing_words(m : CudHas) : array<string> {
     out |> push("no tensor core kernel for 5 streams and more: every 8 of them read all the weights again") if (m.cores)
     out |> push("no int8 kernel for a prompt: its weights are unpacked to half floats") if (m.bytes)
     out |> push("this card's tensor cores do not multiply FP4: a prompt's weights are unpacked to half floats") if (m.fp4)
+    out |> push("some rows are not whole 256s of values (512s for some formats), as the int8 and FP4 kernels of a prompt take them: their weights are unpacked to half floats") if (m.loose)
     return <- out
 }

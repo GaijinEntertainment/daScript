@@ -479,7 +479,7 @@ def test_qwen35_card_rows(t : T?) {
         f.shape.state = 128l
         t |> equal(refuse_qwen35_card(f, "Vulkan"), "")
         static_if (typeinfo builtin_module_exists(cuda)) {
-            t |> equal(refuse_qwen35_cuda(f), "no CUDA kernel multiplies rows of 32 values by q8 weights: they go by whole 256s")
+            t |> equal(refuse_qwen35_cuda(f), "no CUDA kernel multiplies rows of 32 values by q8 weights: they go by whole 64s")
             while (layers_of(f, true) < 128l) {
                 f.layers |> push_clone(f.layers[0])
             }
