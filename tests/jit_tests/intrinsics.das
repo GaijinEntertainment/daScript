@@ -12,10 +12,8 @@ def test_roundi(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_roundi))
     jit_roundi(a)
 }
-    // precision mismatch???
-    // t |> numericEqual ( roundi(a), jit_roundi(a), "roundi(a)" )
 
-[test(description = "JIT-compiled roundi returns the interpreter's result on fuzzed float inputs")]
+[test(description = "roundi compiles and runs on fuzzed float inputs")]
 def test_intrin_roundi(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -106,10 +104,8 @@ def test_rcp(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_rcp))
     jit_rcp(a)
 }
-    // note: we can't really compare, because precision is different
-    //t |> numericEqual ( rcp(a), jit_rcp(a), "rcp(a)" )
 
-[test(description = "JIT-compiled rcp returns the interpreter's result on fuzzed float inputs")]
+[test(description = "rcp compiles and runs on fuzzed float inputs")]
 def test_intrin_rcp(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -124,10 +120,8 @@ def test_rcp_est(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_rcp_est))
     jit_rcp_est(a)
 }
-    // note: we can't really compare, because precision is different
-    // t |> numericEqual ( rsqrt(a), jit_rsqrt(a), "rsqrt(a)" )
 
-[test(description = "JIT-compiled rcp_est returns the interpreter's result on fuzzed float inputs")]
+[test(description = "rcp_est compiles and runs on fuzzed float inputs")]
 def test_intrin_rcp_est(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -142,10 +136,8 @@ def test_rsqrt(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_rsqrt))
     jit_rsqrt(a)
 }
-    // note: we can't really compare, because precision is different
-    // t |> numericEqual ( rsqrt(a), jit_rsqrt(a), "rsqrt(a)" )
 
-[test(description = "JIT-compiled rsqrt returns the interpreter's result on fuzzed float inputs")]
+[test(description = "rsqrt compiles and runs on fuzzed float inputs")]
 def test_intrin_rsqrt(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -160,10 +152,8 @@ def test_rsqrt_est(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_rsqrt_est))
     jit_rsqrt_est(a)
 }
-    // note: we can't really compare, because precision is different
-    //t |> numericEqual ( rsqrt_est(a), jit_rsqrt_est(a), "rsqrt_est(a)" )
 
-[test(description = "JIT-compiled rsqrt_est returns the interpreter's result on fuzzed float inputs")]
+[test(description = "rsqrt_est compiles and runs on fuzzed float inputs")]
 def test_intrin_rsqrt_est(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -178,10 +168,8 @@ def test_exp(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_exp))
     jit_exp(a)
 }
-    // note: we can't really compare, because precision is different
-    // t |> numericEqual ( exp(a), jit_exp(a), "exp(a)" )
 
-[test(description = "JIT-compiled exp returns the interpreter's result on fuzzed float and double inputs")]
+[test(description = "exp compiles and runs on fuzzed float and double inputs")]
 def test_intrin_exp(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -196,10 +184,8 @@ def test_exp2(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_exp2))
     jit_exp2(a)
 }
-    // note: we can't really compare, because precision is different
-    // t |> numericEqual ( exp2(a), jit_exp2(a), "exp2(a)" )
 
-[test(description = "JIT-compiled exp2 returns the interpreter's result on fuzzed float and double inputs")]
+[test(description = "exp2 compiles and runs on fuzzed float and double inputs")]
 def test_intrin_exp2(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -214,10 +200,8 @@ def test_log(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_log))
     jit_log(a)
 }
-    // note: we can't really compare, because precision is different
-    // t |> numericEqual ( log(a), jit_log(a), "log(a)" )
 
-[test(description = "JIT-compiled log returns the interpreter's result on fuzzed float and double inputs")]
+[test(description = "log compiles and runs on fuzzed float and double inputs")]
 def test_intrin_log(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -232,10 +216,8 @@ def test_log2(t : T?; a : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT) : void > jit_log2))
     jit_log2(a)
 }
-    // note: we can't really compare, because precision is different
-    // t |> numericEqual ( log2(a), jit_log2(a), "log2(a)" )
 
-[test(description = "JIT-compiled log2 returns the interpreter's result on fuzzed float and double inputs")]
+[test(description = "log2 compiles and runs on fuzzed float and double inputs")]
 def test_intrin_log2(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -355,10 +337,8 @@ def test_pow(t : T?; a, b : auto(TT)) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a, b : TT) : void > jit_pow))
     jit_pow(a, b)
 }
-    // note: mismatching precision
-    // t |> numericEqual ( pow(a,b), jit_pow(a,b), "pow(a,b)" )
 
-[test(description = "JIT-compiled pow returns the interpreter's result on fuzzed operands")]
+[test(description = "pow compiles and runs on fuzzed operands")]
 def test_intrin_pow(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -373,10 +353,8 @@ def test_mad(t : T?; a : auto(TT); b : auto(QQ); c : TT) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : QQ; c : TT) : TT > jit_mad))
     jit_mad(a, b, c)
 }
-    // note: mismatching precision
-    // t |> numericEqual ( mad(a,b,c), jit_mad(a,b,c), "mad(a,b,c)" )
 
-[test(description = "JIT-compiled mad returns the interpreter's result on fuzzed operands")]
+[test(description = "mad compiles and runs on fuzzed operands")]
 def test_mad(t : T?) {
     var fake <- Faker()
     fuzz() {
@@ -394,11 +372,9 @@ def test_mad(t : T?) {
 def jit_lerp(a, b, c) => lerp(a, b, c)
 
 def test_lerp(t : T?; a : auto(TT); b : auto(QQ); c : TT) {
-    t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : QQ; c : TT) : TT > jit_mad))
+    t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : QQ; c : TT) : TT > jit_lerp))
     jit_lerp(a, b, c)
 }
-    // note: mismatching precision
-    // t |> numericEqual ( lerp(a,b,c), jit_lerp(a,b,c), "lerp({a},{b},{c})" )
 
 [sideeffects]
 def jit_normalize_zero() => normalize(float2(0.0, 0.0))
@@ -421,7 +397,7 @@ def test_normalize(t : T?) {
 [sideeffects]
 def float3_lerp(from, to : float3; t : float) : float3 => lerp(from, to, t)
 
-[test(description = "JIT-compiled lerp returns the interpreter's result on fuzzed operands")]
+[test(description = "lerp compiles and runs on fuzzed operands")]
 def test_lerp(t : T?) {
     t |> success(!jit_enabled() || is_jit_function(@@ < (a : float3; b : float3; c : float) : float3 > float3_lerp))
     var fake <- Faker()
@@ -436,13 +412,11 @@ def jit_clamp(a, b, c) => clamp(a, b, c)
 
 def test_clamp(t : T?; a : auto(TT); _b : auto(QQ); c : TT) {
     let b = a + _b
-    t |> success(!jit_enabled() || is_jit_function(@@ < (a : TT; b : QQ; c : TT) : TT > jit_mad))
+    t |> success(!jit_enabled() || is_jit_function(@@ < (a, b, c : TT) : TT > jit_clamp))
     jit_clamp(a, b, c)
 }
-    // note: mismatching precision
-    // t |> numericEqual ( clamp(a,b,c), jit_clamp(a,b,c), "clamp({a},{b},{c})" )
 
-[test(description = "JIT-compiled clamp returns the interpreter's result on fuzzed operands")]
+[test(description = "clamp of an int gives the low bound, the high bound and the value itself, and compiles and runs on fuzzed operands")]
 def test_clamp(t : T?) {
     t |> equal(3, jit_clamp(0, 3, 4))
     t |> equal(4, jit_clamp(10, 3, 4))
