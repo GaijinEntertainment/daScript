@@ -108,17 +108,21 @@ struct ServerArgs {
     translate : string
 
     @clarg_name = "image-mmproj"
-    @clarg_doc = "Vision mmproj (gemma4uv, gemma4v, or gemma3v, sniffed) for the default model — enables image_url parts on /v1/chat/completions; a file that carries an audio tower too (the gemma-4 E-series) arms input_audio parts with it"
+    @clarg_doc = "Vision mmproj (gemma4uv, gemma4v, gemma3v, or qwen3vl_merger, sniffed) for the default model — enables image_url parts on /v1/chat/completions; a --family model reads the file itself (qwen35, on Metal); a file that carries an audio tower too (the gemma-4 E-series) arms input_audio parts with it"
     image_mmproj : string
 
+    @clarg_name = "image-tokens"
+    @clarg_doc = "The most tokens a --family model spends on one picture, 1024 pixels each (config key image_tokens; default 0 = the family's pick, 4096 for qwen35: 2048x2048). A larger picture is scaled down to it, or to half the context where that is less, and the room its tower works in goes by it: lower it on a tight GPU. qwen35 takes no more than its 4096. Refused where no family's model has an image mmproj; a [[models]] entry has an image_tokens of its own"
+    image_tokens : int
+
     @clarg_name = "audio-mmproj"
-    @clarg_doc = "Audio mmproj (a whisper-class tower: Qwen2-Audio, Qwen2.5-Omni, Ultravox, Voxtral; or gemma4a) for the default model — enables input_audio parts on /v1/chat/completions. An --image-mmproj that carries an audio tower arms it with no second flag"
+    @clarg_doc = "Audio mmproj (a whisper-class tower: Qwen2-Audio, Qwen2.5-Omni, Ultravox, Voxtral; or gemma4a) for the default model — enables input_audio parts on /v1/chat/completions. An --image-mmproj that carries an audio tower arms it with no second flag. A --family model takes no audio, and refuses one"
     audio_mmproj : string
 
     @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process. A qwen35 --family model on Metal, CUDA or Vulkan takes an MTP head's GGUF here, in place of the one beside its file, or a DFlash2 drafter's, for a chat that runs alone; one it cannot run fails the start unless --mtp=false, which leaves it unused; each such model has a drafter of its own."
     drafter : string
 
-    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for a chat that runs alone unless --mtp=false. Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
+    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures on Metal alone, through --image-mmproj, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for a chat that runs alone unless --mtp=false. Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
     family : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
@@ -275,6 +279,7 @@ struct ModelEntry {
     rope_scale : float = 0.0     // 0 inherits
     yarn_orig_ctx : int = 0      // 0 inherits
     image_mmproj : string   // vision mmproj (gemma4uv); empty = this model takes text only
+    image_tokens : int = -1 // -1 = inherit
     audio_mmproj : string   // audio mmproj; empty = the image mmproj's audio tower, where it carries one
     drafter : string        // DFlash block drafter GGUF or folder; empty = the model folder's own, `none` = none
     family : string         // the dasLLAMA_LLM family that serves it; empty = the engine of dasLLAMA
@@ -371,12 +376,12 @@ var private g_cfg_sources : table<string; string>
 var private g_cfg_authoritative = false
 
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
-    "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "audio_mmproj", "drafter", "family", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
+    "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "image_tokens", "audio_mmproj", "drafter", "family", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "stream_interval", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
     "prefix", "prefix_states", "prefix_state_mb", "extra_cache", "extra_checkpoints", "checkpoints", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "models_dir", "models")
 
-//! the prompt cache a family's model sets aside at its load
-let EXTRA_CACHE_KEYS = ["extra_cache", "extra_checkpoints", "checkpoints"]
+//! what a family's model alone reads: the prompt cache it sets aside at its load, and the tokens it spends on a picture
+let FAMILY_KEYS = ["extra_cache", "extra_checkpoints", "checkpoints", "image_tokens"]
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -653,7 +658,7 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cfg.prefix_state_mb > 0) {
         g_cfg_sources["prefix_state_mb"] = "cli"
     }
-    for (flag, key in ["--extra-cache", "--extra-checkpoints", "--checkpoints"], EXTRA_CACHE_KEYS) {
+    for (flag, key in ["--extra-cache", "--extra-checkpoints", "--checkpoints", "--image-tokens"], FAMILY_KEYS) {
         if (cli_has_flag(flag)) {
             g_cfg_sources[key] = "cli"
         }
@@ -803,6 +808,7 @@ def apply_config(var cfg : ServerArgs) : bool {
     cfg_from_toml(root, "tts_voices_dir", cfg.tts_voices_dir, auth)
     translate_from_toml(root, cfg, auth)
     cfg_from_toml(root, "image_mmproj", cfg.image_mmproj, auth)
+    cfg_from_toml(root, "image_tokens", cfg.image_tokens, auth)
     cfg_from_toml(root, "audio_mmproj", cfg.audio_mmproj, auth)
     cfg_from_toml(root, "drafter", cfg.drafter, auth)
     cfg_from_toml(root, "family", cfg.family, auth)
@@ -929,6 +935,7 @@ def private apply_models_roster(root : JsonValue?) {
             rope_scaling = e?["rope_scaling"] ?? "", rope_scale = float(e?["rope_scale"] ?? 0.0lf),
             yarn_orig_ctx = int(e?["yarn_orig_ctx"] ?? 0l),
             image_mmproj = e?["image_mmproj"] ?? "",
+            image_tokens = int(e?["image_tokens"] ?? -1l),
             audio_mmproj = e?["audio_mmproj"] ?? "",
             drafter = e?["drafter"] ?? "",
             family = e?["family"] ?? "",
@@ -992,12 +999,13 @@ def private family_drafts(ent : ModelEntry; cfg : ServerArgs) : int64 {
 }
 
 //! What `ent` asks of its family: its own keys over the flat ones, `ctx` 0 = the family's choice. Non-private: test_server_flags.das gates it.
-def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, streams : int64; drafter : string) : LlmSettings =>
+def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, streams : int64; drafter : string; tower : string = "") : LlmSettings =>
     LlmSettings(home = home, ctx = ctx > 0l ? ctx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = drafter,
         drafts = family_drafts(ent, cfg), must_draft = entry_mtp(ent, cfg) == 1,
         extra_tokens = int64(ent.extra_cache >= 0 ? ent.extra_cache : max(cfg.extra_cache, 0)),
         extra_checkpoints = int64(ent.extra_checkpoints >= 0 ? ent.extra_checkpoints : cfg.extra_checkpoints),
-        checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : cfg.checkpoints))
+        checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : cfg.checkpoints),
+        tower = tower, picture_cap = int64(ent.image_tokens >= 0 ? ent.image_tokens : max(cfg.image_tokens, 0)))
 
 //! Loads `ent` through its family and adds the slot it serves on; a refusal fails the start with the family's reason
 def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : LlmSettings; unserved : string) {
@@ -1098,26 +1106,36 @@ def config_mtp_resolved(cfg : ServerArgs; gpu : string) : bool {
     return mtp_default_resolved(streams, gpu, cfg.metal, catalog_mtp_platforms(cfg.model))
 }
 
-//! The family a roster entry's slot is served by at boot, "" for the engine of dasLLAMA: its own, else `flag_family` (`--family`)
-//! where the entry is the default model
-def private boot_slot_family(ent : ModelEntry; is_default : bool; flag_family : string) : string => !empty(ent.family) || !is_default ? ent.family : flag_family
+//! what a roster entry names itself, else the command line's, which is the default model's alone
+def private own_or_flag(own, flag : string; is_default : bool) : string => !empty(own) || !is_default ? own : flag
 
-//! An extra cache setting nothing would read, "" with none: an entry's own where no family serves that entry, the flat key's
-//! where none serves any. Non-private: test_server_flags.das gates it.
-def extra_cache_refusal(models : array<ModelEntry>; embedder : array<bool>; def_idx : int; cfg : ServerArgs) : string {
-    let own = "extra_cache, extra_checkpoints and checkpoints are a --family model's; the engine's cache is set by prefix and prefix_states"
+//! The family a roster entry's slot is served by at boot, "" for the engine of dasLLAMA
+def private boot_slot_family(ent : ModelEntry; is_default : bool; flag_family : string) : string => own_or_flag(ent.family, flag_family, is_default)
+
+//! A family's setting nothing would read, "" with none: an entry's own where no family serves that entry or, of a picture's, where no
+//! tower comes with it; a flat key's where none does for any. Non-private: test_server_flags.das gates it.
+def family_key_refusal(models : array<ModelEntry>; embedder : array<bool>; def_idx : int; cfg : ServerArgs) : string {
+    let own = "extra_cache, extra_checkpoints, checkpoints and image_tokens are a --family model's; the engine's cache is set by prefix and prefix_states"
+    let blind = "image_tokens is of the pictures a model sees through its image_mmproj, and there is none"
     var families = 0
+    var towers = 0
     for (ent, embeds, i in models, embedder, count()) {
         if (!embeds && !empty(boot_slot_family(ent, i == def_idx, cfg.family))) {
             families++
-        } elif (max(ent.extra_cache, max(ent.extra_checkpoints, ent.checkpoints)) >= 0) {
+            if (!empty(own_or_flag(ent.image_mmproj, cfg.image_mmproj, i == def_idx))) {
+                towers++
+            } elif (ent.image_tokens >= 0) {
+                return "[[models]] '{base_name(ent.path)}': {blind}"
+            }
+        } elif (max(max(ent.extra_cache, ent.extra_checkpoints), max(ent.checkpoints, ent.image_tokens)) >= 0) {
             return "[[models]] '{base_name(ent.path)}': {own}"
         }
     }
-    for (key in EXTRA_CACHE_KEYS) {
-        return "{key} is set: {own}" if (!empty(models) && families == 0 && cfg_sourced(key))
+    return "" if (empty(models))
+    for (key in FAMILY_KEYS) {
+        return "{key} is set: {own}" if (families == 0 && cfg_sourced(key))
     }
-    return ""
+    return towers == 0 && cfg_sourced("image_tokens") ? blind : ""
 }
 
 //! The block drafter a roster entry's slot speculates through at boot: its own, else `flag_drafter` (`--drafter`) where the
@@ -1129,7 +1147,7 @@ def boot_slot_drafter(ent : ModelEntry; is_default : bool; flag_drafter : string
     return !empty(named) ? named : pack_block_drafter(ent.path)
 }
 
-def private named_drafter(ent : ModelEntry; is_default : bool; flag_drafter : string) : string => (!empty(ent.drafter) || !is_default) ? ent.drafter : flag_drafter
+def private named_drafter(ent : ModelEntry; is_default : bool; flag_drafter : string) : string => own_or_flag(ent.drafter, flag_drafter, is_default)
 
 //! The drafter file a family is asked to take: a named one alone, since a folder's own block drafter is the engine's.
 //! Non-private: test_server_flags.das gates it.
@@ -1185,7 +1203,7 @@ def private roster_entry_json(ent : ModelEntry) : JsonValue? {
         "chunk_idle" => JV(int64(ent.chunk_idle)),
         "page_rows" => JV(int64(ent.page_rows)), "prefix" => JV(int64(ent.prefix)),
         "extra_cache" => JV(int64(ent.extra_cache)), "extra_checkpoints" => JV(int64(ent.extra_checkpoints)), "checkpoints" => JV(int64(ent.checkpoints)),
-        "image_mmproj" => JV(ent.image_mmproj),
+        "image_mmproj" => JV(ent.image_mmproj), "image_tokens" => JV(int64(ent.image_tokens)),
         "audio_mmproj" => JV(ent.audio_mmproj),
         "drafter" => JV(ent.drafter), "family" => JV(ent.family),
         "default" => JV(ent.is_default)
@@ -1216,7 +1234,7 @@ def vulkan_serving_want(cfg : ServerArgs) : GpuTierWant
 // -1 = unbounded, threads -1 = all cores, gpu "" = legacy metal/env path. Non-private: test_server_flags.das reads
 // the translate row.
 [arch(at = "README.md#endpoints")]
-def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // nolint:STYLE037 - one flat default resolution per config key
+def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // nolint:STYLE037,STYLE038 - one flat default resolution per config key
     let gpu = effective_gpu(cfg)
     var config = JV((
         model = cfg.model,
@@ -1235,6 +1253,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // n
         tts_voices_dir = cfg.tts_voices_dir,
         translate = cfg.translate,
         image_mmproj = cfg.image_mmproj,
+        image_tokens = max(cfg.image_tokens, 0),
         audio_mmproj = cfg.audio_mmproj,
         drafter = cfg.drafter,
         family = cfg.family,
@@ -1567,7 +1586,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         //! an entry whose GGUF names its pooling is an embedding model: its own worker serves it, never an engine slot
         let embedder <- [for (ent in g_models); embedding_gguf(ent.path)]
         let def_idx = boot_default_index(g_models, embedder)
-        let ignored = extra_cache_refusal(g_models, embedder, def_idx, g_cfg)
+        let ignored = family_key_refusal(g_models, embedder, def_idx, g_cfg)
         if (!empty(ignored)) {
             panic("dasllama-server: {ignored}")
         }
@@ -1617,7 +1636,10 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
             let family = boot_slot_family(ent, i == def_idx, g_cfg.family)
             if (!empty(family)) {
                 let home = ent.backend == "cpu" ? "cpu" : family_home(gpu)
-                add_family_model(find_llm_family(family), ent, family_settings(ent, g_cfg, home, ectx, streams, family_drafter(ent, i == def_idx, g_cfg.drafter)), family_setting_refusal(ent, g_cfg, env_rope))
+                let tower = own_or_flag(ent.image_mmproj, g_cfg.image_mmproj, i == def_idx)
+                let audio = own_or_flag(ent.audio_mmproj, g_cfg.audio_mmproj, i == def_idx)
+                add_family_model(find_llm_family(family), ent, family_settings(ent, g_cfg, home, ectx, streams, family_drafter(ent, i == def_idx, g_cfg.drafter), tower),
+                    empty(audio) ? family_setting_refusal(ent, g_cfg, env_rope) : "audio_mmproj = {audio}: no family takes audio")
                 continue
             }
             let slot_mtp = entry_mtp(ent, g_cfg)
@@ -1659,11 +1681,9 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         set_default_max_tokens(g_cfg.max_tokens > 0 ? int64(g_cfg.max_tokens) : 16384l)
         set_stream_interval(int64(g_cfg.stream_interval))
         for (i in range(length(g_models))) {
-            continue if (embedder[i])
-            let path = (!empty(g_models[i].image_mmproj) ? g_models[i].image_mmproj
-                                                         : (i == def_idx ? g_cfg.image_mmproj : ""))
-            let audio = (!empty(g_models[i].audio_mmproj) ? g_models[i].audio_mmproj
-                                                          : (i == def_idx ? g_cfg.audio_mmproj : ""))
+            continue if (embedder[i] || !empty(boot_slot_family(g_models[i], i == def_idx, g_cfg.family)))    // a family's tower came with its load
+            let path = own_or_flag(g_models[i].image_mmproj, g_cfg.image_mmproj, i == def_idx)
+            let audio = own_or_flag(g_models[i].audio_mmproj, g_cfg.audio_mmproj, i == def_idx)
             if (!empty(path)) {
                 set_model_vision(g_models[i].name, path)
             }

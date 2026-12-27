@@ -10,6 +10,7 @@ require _server_rig
 require dasllama/dasllama
 require dashv/dashv_boost
 require openai/openai_common   // post_json
+require daslib/base64
 require daslib/jobque_boost
 require daslib/json_boost
 require daslib/strings_boost
@@ -22,14 +23,14 @@ require daslib/fio
 
 let TEST_PORT = 18250
 
-def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : int64; holds_all : bool; blk : block<(base_url : string) : void>) : bool {
+def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : int64; holds_all : bool; blk : block<(base_url : string) : void>; sees : bool = false) : bool {
     var ready = false
     with_job_status(1) $(finished) {
         new_thread() @() {
             var shell = Model()   // no words in it: the server renders with the served model's own
             shell.config.seq_len = ctx
             shell.config.dim = 8l
-            set_model(shell, "fake", new FakeModel(recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u, holds_all = holds_all), SlotOpts(chunk = 24l))
+            set_model(shell, "fake", new FakeModel(words = new FakeText(sees), recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u, holds_all = holds_all, sees = sees), SlotOpts(chunk = 24l))
             set_default_max_tokens(4l)
             set_slot_save_path(".")     // with no folder the slot routes answer 501 and never ask the model; the fake writes nothing
             run_server(port)
@@ -290,6 +291,67 @@ def test_fake_server_unserved(t : T?) {
         var inscope lines <- sse_datas(streamed.body)
         t |> success(length(lines) == 2 && find(lines[0], "the model says it holds") >= 0 && lines[1] == "[DONE]", streamed.body)
     }
+    t |> success(ready, "the server came up")
+}
+
+//! a picture of one colour as a data URL
+def private picture_url(width, height : int; colour : uint8) : string {
+    let row = (width * 3 + 3) / 4 * 4
+    var inscope b <- [0x42u8, 0x4Du8]
+    let head = [54 + row * height, 0, 54, 40, width, height, 1 | (24 << 16), 0, row * height, 2835, 2835, 0, 0]
+    b |> reserve(54 + row * height)
+    for (v in head) {
+        for (i in range(4)) {
+            b |> push(uint8(v >> (i * 8)))
+        }
+    }
+    b |> push_from([for (_ in range(row * height)); colour])
+    return "data:image/bmp;base64,{base64_encode(b)}"
+}
+
+def private picture_chat(urls : array<string>) : string {
+    let pictures = join([for (u in urls); "\{\"type\":\"image_url\",\"image_url\":\{\"url\":\"{u}\"}},"], "")
+    return "\{\"max_tokens\":5,\"messages\":[\{\"role\":\"user\",\"content\":[{pictures}\{\"type\":\"text\",\"text\":\"What is it?\"}]}]}"
+}
+
+def private media_rows(base_url : string) : int64 {
+    var rows = -1l
+    GET("{base_url}/v1/stats") $(resp) {
+        var err = ""
+        var js = read_json(string(resp.body), err)
+        rows = js?["media_rows"] ?? -1l
+        unsafe {
+            delete js
+        }
+    }
+    return rows
+}
+
+[test(description = "a chat's pictures reach a model that takes them as they are, each as many tokens as the model says it is, the same one the same each time; one the cache has is not read again, and one that is no picture is refused")]
+def test_fake_server_pictures(t : T?) {
+    let ready = with_fake_server(TEST_PORT + 3, false, 1l, 4096l, false, $(base_url) {
+        let route = "/v1/chat/completions"
+        let dark = picture_url(40, 20, 9u8)         // 4 by 2 tokens
+        let light = picture_url(30, 30, 200u8)      // 3 by 3
+        let words = ask(base_url, route, picture_chat(array<string>())).prompt
+        let one = ask(base_url, route, picture_chat([dark]))
+        t |> equal(one.status, 200)
+        let marks = one.prompt - words - 8l
+        t |> success(marks >= 2l, "the picture's 8 tokens, and {marks} around them")
+        t |> equal(media_rows(base_url), 8l)
+        let other = ask(base_url, route, picture_chat([light]))
+        t |> equal(other.prompt, words + marks + 9l)
+        t |> success(other.text != one.text, "another picture, another reply")
+        let both = ask(base_url, route, picture_chat([light, dark]))
+        t |> equal(both.prompt, words + 2l * marks + 17l)
+        t |> success(both.cached >= 9l, "the picture ahead stood: {both.cached}")
+        let before = media_rows(base_url)
+        let again = ask(base_url, route, picture_chat([dark]))
+        t |> equal(again.text, one.text, "the same picture, the same reply")
+        t |> success(again.cached >= 8l, "{again.cached} of it stood")
+        t |> equal(media_rows(base_url), before, "and nobody read it again")
+        t |> equal(ask(base_url, route, picture_chat(["data:image/bmp;base64,AAAA"])).status, 400)
+    }, true)
     t |> success(ready, "the server came up")
 }
 

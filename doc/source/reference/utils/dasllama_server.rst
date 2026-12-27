@@ -263,11 +263,15 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--image-mmproj``
      -
      - ---
-     - Vision mmproj (gemma4uv, gemma4v or gemma3v, sniffed) for the default model --- the chat route then accepts ``image_url`` content parts. When the file also carries an audio encoder (the gemma-4 E-series and the Qwen Omni mmprojs carry both towers) the same flag arms native audio: ``input_audio`` parts serve through the same slot
+     - Vision mmproj (gemma4uv, gemma4v, gemma3v or qwen3vl_merger, sniffed) for the default model --- the chat route then accepts ``image_url`` content parts. A ``--family`` model reads the file itself: ``qwen35`` on Metal, a qwen3vl_merger made for the model's width. When the file also carries an audio encoder (the gemma-4 E-series and the Qwen Omni mmprojs carry both towers) the same flag arms native audio: ``input_audio`` parts serve through the same slot
+   * - ``--image-tokens``
+     -
+     - *auto*
+     - The most tokens a ``--family`` model spends on one picture, 1024 pixels each (config key ``image_tokens``, per model in ``[[models]]``; default: the family's pick, 4096 for ``qwen35``, a picture of 2048x2048). A larger picture is scaled down to it, or to half the context where that is less. The room the pictures are worked on in is set aside at the load by it: lower it on a tight GPU. ``qwen35`` takes no more than its 4096. Refused where no family's model has an ``--image-mmproj``
    * - ``--audio-mmproj``
      -
      - ---
-     - Audio mmproj for the default model --- the chat route then accepts ``input_audio`` content parts: a whisper-class tower with its projector (Qwen2-Audio, Qwen2.5-Omni, Ultravox, Voxtral) or the gemma-4 Conformer. Not needed when ``--image-mmproj`` names a file that carries the audio tower too
+     - Audio mmproj for the default model --- the chat route then accepts ``input_audio`` content parts: a whisper-class tower with its projector (Qwen2-Audio, Qwen2.5-Omni, Ultravox, Voxtral) or the gemma-4 Conformer. Not needed when ``--image-mmproj`` names a file that carries the audio tower too. A ``--family`` model takes no audio, and refuses one
    * - ``--ctx``
      -
      - *model*
@@ -372,7 +376,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--family``
      -
      - ---
-     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5, text alone), on Metal, CUDA, Vulkan and the CPU - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for a chat that runs alone unless ``--mtp=false``. Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
+     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures on Metal alone, through ``--image-mmproj`` - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for a chat that runs alone unless ``--mtp=false``. Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
    * - ``--mtp``
      -
      - *off*
@@ -511,7 +515,7 @@ CPU home on every box, a Metal box's included, for the slot and its vision and a
 arms and block drafter, and for an embedding entry; ``gpu`` on a start that serves on the
 CPU home - ``gpu = off``, or a box with no GPU - fails the start (exit 2) naming the entry), and
 per-entry ``ctx``, ``quant``, ``kv_dtype``, ``streams``, ``chunk``, ``chunk_idle``,
-``page_rows``, ``prefix``, ``extra_cache``, ``extra_checkpoints``, ``checkpoints``, ``mtp``, ``rope_scaling``, ``rope_scale``, ``yarn_orig_ctx``, ``image_mmproj``, ``audio_mmproj`` and ``drafter`` override per model:
+``page_rows``, ``prefix``, ``extra_cache``, ``extra_checkpoints``, ``checkpoints``, ``image_tokens``, ``mtp``, ``rope_scaling``, ``rope_scale``, ``yarn_orig_ctx``, ``image_mmproj``, ``audio_mmproj`` and ``drafter`` override per model:
 
 .. code-block:: toml
 
@@ -919,13 +923,13 @@ form. The URL must be a ``data:`` URI - the server never fetches a remote URL:
      ]}], "max_tokens": 64
    }'
 
-The image is decoded and encoded on a dedicated vision worker thread, and its
-soft-token rows prefill between the two token spans of the rendered turn. One
-image per request, on the final user message: two images is a 400, an image
-anywhere else is dropped with a warning. A slot with no vision arm answers 400.
-An image stream neither reads nor writes the prefix cache, and
-``usage.prompt_tokens`` counts the soft-token rows as positions. The payload
-caps at 32 MB of file and 67 MP decoded.
+The image is decoded on a dedicated vision worker thread, and its soft-token rows
+prefill between the text around it. The worker makes those rows too, except for a
+``--family`` model, which makes them on the GPU as it reads the prompt, while the other
+streams wait. Any user message may carry images, up to 16 images and clips a request. An
+image's rows stay in the prefix cache as text does, so the next turn of a chat does not
+encode it again. A slot with no vision arm answers 400, and ``usage.prompt_tokens`` counts
+the soft-token rows as positions. The payload caps at 32 MB of file and 67 MP decoded.
 
 
 Embeddings
@@ -1057,5 +1061,4 @@ prefix cache.
 Not yet implemented
 ===================
 
-On the media path: more than one media clip per request, media on earlier
-turns of a conversation, and remote ``image_url`` fetches.
+On the media path: remote ``image_url`` fetches.
