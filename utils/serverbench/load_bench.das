@@ -8,7 +8,7 @@ options indenting = 4
 //       [--context 32768] [--system 4096] [--chunk-min 400] [--chunk-max 12000] [--reply-min 300] [--reply-max 4000]
 //       [--terminal-min 40] [--terminal-max 2500] [--note-min 60] [--note-max 1500] [--step-tokens 4096] [--read-share 6] [--terminal-share 88]
 //       [--write-share 6] [--no-thinking] [--seed 1] [--model-id <id>] [--corpus <file> ...] [--out <run.json>]
-//       [--raw <turns.jsonl>] [--label <label>]
+//       [--raw <turns.jsonl>] [--label <label>] [--picture-agents 2] [--picture 1024x768] [--rows <tests.json>]
 //
 // An agent runs one conversation at a time and sends its next turn the moment the last reply ends, so the server is
 // never idle. A conversation opens on the system prompt, the same `system` tokens for every agent, and three tools the
@@ -24,6 +24,8 @@ options indenting = 4
 // answer closes on the next. A reply that calls no tool, or is cut at its token cap, still gets the step's text, as a
 // user message, so the prompt tokens a script asks for do not depend on the model; the run counts those turns
 // (`off script`, `cut`).
+// `--picture-agents` of the agents open every conversation on a picture, a new one each: every later turn of the conversation sends
+// it again, as a chat client does, and the server's cache is to hold its rows.
 // Every request asks for greedy decoding, so two servers of one model are asked for the same replies.
 // A conversation that has no room under `context` for its next step ends, and the agent opens a new one.
 // The run lasts `minutes`: no turn starts past the window, and a turn in flight at its end runs out and counts in
@@ -49,6 +51,8 @@ require math
 require openai/openai_chat
 require _served_turn   // stream_marked: the streamed turn, the served instruments' one
 require _corpus        // corpus_text: the text the chunks are cut from
+require _model_bench   // the run file its rates go to as rows, picture_size
+require _pictures   // bench_picture
 require _shared_base   // joined_files: the named corpus files read whole; the sampled ruler of a long text
 
 [CommandLineArgs]
@@ -137,6 +141,16 @@ struct LoadArgs {
     @clarg_doc = "Append every turn to this file, one JSON object a line"
     raw : string
 
+    @clarg_doc = "Write the run's two rates to this file as the model bench's rows, load-pp@<agents> and load-tg@<agents>"
+    rows : string
+
+    @clarg_name = "picture-agents"
+    @clarg_doc = "How many of the agents open every conversation on a picture (default: none)"
+    picture_agents : int
+
+    @clarg_doc = "That picture's size"
+    picture : string = "1024x768"
+
     @clarg_doc = "Row label (default: the URL)"
     @clarg_name = "label"
     row_label : string
@@ -149,6 +163,7 @@ struct LoadArgs {
 
 let TURN_TIMEOUT_S = 900       //! a turn the server holds past this is cut off and counted failed
 let TURN_ROOM = 512            //! tokens kept free under the context cap: the chat template's own, the tool list, and a chunk cut a little long
+let PICTURE_PIXELS_A_TOKEN = 1024   //! the pixels of one prompt token of a picture; most models put more in one
 let TOKENS_A_LINE = 20         //! the file a write asks for, in lines: its tokens over this
 let WORDS_A_TOKEN = 0.7        //! the note a step asks for, in words: its tokens times this
 let PROBE_TOKENS = 8           //! a calibration turn's reply
@@ -188,6 +203,7 @@ struct AgentJob {
     terminal_share : int
     write_share : int
     chars_per_token : float
+    picture : int2              //! the size of the one its conversations open on; 0 = none
 }
 
 enum StepKind {
@@ -220,6 +236,7 @@ struct LoadTurn {
     completion_tokens : int64
     asked_tokens : int          //! the reply's token cap
     note_tokens : int           //! the note the step asked for
+    encode_ms : float           //! the server's own time for the encode of the turn's pictures
     reasoning_chars : int       //! the reply's reasoning, in characters: 0 from a model that did not think
     finish : string
     error : string              //! the transport or HTTP failure, "" for a turn that streamed
@@ -244,6 +261,8 @@ struct LoadTotals {
     uncounted_cache : int       //! counted turns whose usage chunk carried no cached count: their whole prompt reads as prefilled
     thought : int               //! counted turns whose reply carried reasoning
     reasoning_chars : int64     //! the counted turns' reasoning, in characters
+    encodes : int               //! counted turns the server encoded a picture for, and the time it took for all of them
+    encode_ms : float
 }
 
 //! the run file: how it ran and what it got through
@@ -318,6 +337,7 @@ def send_turn(url, model_id : string; var messages : array<ChatMessage>; budget 
         served.turn.error = "the stream carried no usage chunk (stream_options.include_usage)"
     }
     served.turn.reasoning_chars = length(got.res.reasoning)
+    served.turn.encode_ms = got.res.timings.encode_ms
     served.reply = clone_string(got.res.content)
     served.calls <- got.res.tool_calls
     if (!empty(served.calls)) {
@@ -381,6 +401,10 @@ def step_result(var seed : int4&; job : AgentJob; base : string; step : Step) : 
 def load_text(corpus : array<string>) : string
     => empty(corpus) ? corpus_text(path_join(get_das_root(), "modules/dasLLAMA/benchmarks/data/python_context.txt")) : joined_files(corpus)
 
+//! the picture an agent's conversation opens on, one of its own
+def conversation_picture(job : AgentJob; conversation : int) : string
+    => bench_picture(job.picture.x, job.picture.y, job.seed * 7919 + job.agent * 1000 + conversation, conversation).url
+
 def run_agent(job : AgentJob; landed : block<(turn : LoadTurn) : void>) {
     var seed = random_seed(job.seed * 7919 + job.agent)
     let base = load_text(job.corpus)
@@ -391,6 +415,9 @@ def run_agent(job : AgentJob; landed : block<(turn : LoadTurn) : void>) {
         var step = drawn_step(seed, job)
         var messages <- [ChatMessage(role = "system", content = system),
             ChatMessage(role = "user", content = "Agent {job.agent}, session {job.seed}-{conversation}. Work through the steps, one tool call a step. Step 0: {step_ask(job, conversation, 0, step)}")]
+        if (job.picture.x > 0) {
+            messages[1].image_url = conversation_picture(job, conversation)
+        }
         var n = 0
         while (get_time_nsec(t0) / 1000l < job.window_us) {
             var sent := messages
@@ -515,6 +542,8 @@ def totals_of(turns : array<LoadTurn>; window_us : int64) : LoadTotals {
         totals.cuts += turn.cut ? 1 : 0
         totals.thought += turn.reasoning_chars > 0 ? 1 : 0
         totals.reasoning_chars += int64(turn.reasoning_chars)
+        totals.encodes += turn.encode_ms > 0.0 ? 1 : 0
+        totals.encode_ms += turn.encode_ms
         totals.uncounted_cache += turn.cached_tokens < 0l ? 1 : 0
     }
     return totals
@@ -555,8 +584,11 @@ def unfit_why(args : LoadArgs) : string {
     return "--minutes, --agents, --context and --system take a number above 0" if (args.minutes <= 0.0 || args.agents <= 0 || args.context <= 0 || args.system <= 0)
     return "--chunk-min..--chunk-max, --terminal-min..--terminal-max, --reply-min..--reply-max and --note-min..--note-max are each a range of numbers above 0" if (args.chunk_min <= 0 || args.chunk_max < args.chunk_min || args.terminal_min <= 0 || args.terminal_max < args.terminal_min || args.reply_min <= 0 || args.reply_max < args.reply_min || args.note_min <= 0 || args.note_max < args.note_min)
     return "--step-tokens takes a number above 0" if (args.step_tokens <= 0)
+    return "--picture-agents takes 0 to --agents, and --picture a size, 1024x768 one" if (args.picture_agents < 0 || args.picture_agents > args.agents || picture_size(args.picture).x == 0)
     return "--read-share, --terminal-share and --write-share take numbers of 0 or more, one of them above 0" if (args.read_share < 0 || args.terminal_share < 0 || args.write_share < 0 || args.read_share + args.terminal_share + args.write_share == 0)
-    let first = args.system + max(args.chunk_max, args.terminal_max) + 2 * args.step_tokens + TURN_ROOM
+    let size = picture_size(args.picture)
+    let picture_tokens = args.picture_agents > 0 ? size.x * size.y / PICTURE_PIXELS_A_TOKEN : 0
+    let first = args.system + picture_tokens + max(args.chunk_max, args.terminal_max) + 2 * args.step_tokens + TURN_ROOM
     return "a conversation's first two steps can take {first} tokens, past --context {args.context}" if (first > args.context)
     return ""
 }
@@ -598,6 +630,30 @@ def private spread_chars_per_token(url, model_id, base : string; span : int; bar
     }
 }
 
+//! the run's two rates as a run file of the model bench
+[arch(at = "ARCHITECTURE_PASSES.md#load-pass")]
+def bench_rows(run : LoadRun) : RunOut {
+    var out = RunOut(bench = Provenance(cmd = run.cmd, url = run.url, entry = run.row_label, reps = 1))
+    return <- out if (run.totals.turns == 0)
+    out.tests <- { "load-pp@{run.agents}" => TestRow(tok_s = double(run.pp_per_s), reps = 1), "load-tg@{run.agents}" => TestRow(tok_s = double(run.tg_per_s), reps = 1) }
+    return <- out
+}
+
+def private print_totals(run : LoadRun; args : LoadArgs) {
+    let totals = run.totals
+    let row = run.row_label
+    print("{row}  turns: {totals.turns} in the window over {totals.conversations} conversations ({totals.reads} reads, {totals.terminals} terminal, {totals.writes} writes), {totals.off_script} off script, {totals.cuts} cut, {totals.failed} failed\n")
+    print("{row}  in flight at the window's end: {totals.late} turn(s), {totals.late_prefilled} prefilled and {totals.late_generated} generated tokens of the totals\n")
+    print("{row}  pp-total: {totals.prefilled} tokens prefilled ({run.pp_per_s:.0f} tok/s), {totals.cached} more off the cache\n")
+    print("{row}  tg-total: {totals.generated} tokens generated ({run.tg_per_s:.1f} tok/s), {totals.thought} turn(s) with reasoning, {totals.reasoning_chars} characters of it\n")
+    if (args.picture_agents > 0) {
+        print("{row}  pictures: {args.picture_agents} agent(s) send one of {args.picture}, encoded at {totals.encodes} counted turn(s) in {totals.encode_ms:.0f} ms\n")
+    }
+    if (totals.uncounted_cache > 0) {
+        print("{row}  NOTE: {totals.uncounted_cache} turn(s) carried no cached count - their whole prompt reads as prefilled\n")
+    }
+}
+
 def run_load(args : LoadArgs) : int {
     let unfit = unfit_why(args)
     if (!empty(unfit)) {
@@ -629,7 +685,8 @@ def run_load(args : LoadArgs) : int {
         chunk_min = args.chunk_min, chunk_max = args.chunk_max, terminal_min = args.terminal_min, terminal_max = args.terminal_max,
         reply_min = args.reply_min, reply_max = args.reply_max, note_min = args.note_min, note_max = args.note_max,
         step_tokens = args.step_tokens, thinking = !args.no_thinking,
-        read_share = args.read_share, terminal_share = args.terminal_share, write_share = args.write_share, chars_per_token = ruler.ratio)]
+        read_share = args.read_share, terminal_share = args.terminal_share, write_share = args.write_share, chars_per_token = ruler.ratio,
+        picture = i < args.picture_agents ? picture_size(args.picture) : int2(0))]
     var turns <- run_agents(jobs)
     delete jobs
     if (!empty(args.raw)) {
@@ -665,15 +722,13 @@ def run_load(args : LoadArgs) : int {
         read_share = args.read_share, terminal_share = args.terminal_share, write_share = args.write_share, seed = args.seed, chars_per_token = ruler.ratio,
         primed_tokens = primed.tokens, totals = totals,
         pp_per_s = float(totals.prefilled) / seconds, tg_per_s = float(totals.generated) / seconds)
-    print("{row}  turns: {totals.turns} in the window over {totals.conversations} conversations ({totals.reads} reads, {totals.terminals} terminal, {totals.writes} writes), {totals.off_script} off script, {totals.cuts} cut, {totals.failed} failed\n")
-    print("{row}  in flight at the window's end: {totals.late} turn(s), {totals.late_prefilled} prefilled and {totals.late_generated} generated tokens of the totals\n")
-    print("{row}  pp-total: {totals.prefilled} tokens prefilled ({run.pp_per_s:.0f} tok/s), {totals.cached} more off the cache\n")
-    print("{row}  tg-total: {totals.generated} tokens generated ({run.tg_per_s:.1f} tok/s), {totals.thought} turn(s) with reasoning, {totals.reasoning_chars} characters of it\n")
-    if (totals.uncounted_cache > 0) {
-        print("{row}  NOTE: {totals.uncounted_cache} turn(s) carried no cached count - their whole prompt reads as prefilled\n")
-    }
+    print_totals(run, args)
     if (!empty(args.out) && !fwrite(args.out, sprint_json(run, true))) {
         print("error: cannot write {args.out}\n")
+        return 1
+    }
+    if (!empty(args.rows) && !fwrite(args.rows, sprint_json(bench_rows(run), true))) {
+        print("error: cannot write {args.rows}\n")
         return 1
     }
     return totals.turns == 0 ? 1 : 0

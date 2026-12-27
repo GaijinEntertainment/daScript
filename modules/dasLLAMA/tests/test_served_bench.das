@@ -1552,17 +1552,17 @@ def private runner_lines_cell(t : T?; dir, config_path : string) {
     var extra <- ["--e"]
     var asked <- RunnerArgs(server_engine = "other")
     asked.server_arg <- ["srv", "-m", "\{gguf\}", "-p", "\{port\}", "-c", "\{ctx\}", "-n", "\{streams\}"]
-    var other <- server_of(asked, "g.gguf", 9, plan, extra)
+    var other <- server_of(asked, "g.gguf", 9, plan, extra, "")
     t |> success(line_of(other.argv) == "srv -m g.gguf -p 9 -c 7 -n 3 --e" && other.engine == "other" && !other.asks_stop, "another server's line, its placeholders filled: {line_of(other.argv)}")
     var tree <- RunnerArgs(server_tree = dir, gpu = "cuda")
-    var missing <- server_of(tree, "g.gguf", 9, plan, extra)
+    var missing <- server_of(tree, "g.gguf", 9, plan, extra, "")
     t |> success(empty(missing.argv), "a tree with no binary gives no line")
     mkdir_rec(path_join(dir, "bin"))
     fwrite(path_join(dir, "bin/daslang"), "x")
-    var built <- server_of(tree, "g.gguf", 9, plan, extra)
+    var built <- server_of(tree, "g.gguf", 9, plan, extra, "")
     t |> success(find(line_of(built.argv), "-jit utils/dasllama-server/main.das -- -m g.gguf -p 9 --gpu cuda --ctx 7 --streams 3 --e") >= 0 && built.asks_stop, "ours: {line_of(built.argv)}")
     var ref <- RunnerArgs(llama_server = path_join(dir, "bin/daslang"))
-    var reference <- server_of(ref, "g.gguf", 9, plan, extra)
+    var reference <- server_of(ref, "g.gguf", 9, plan, extra, "")
     t |> success(find(line_of(reference.argv), "-m g.gguf --port 9 -ngl 99 -np 3 -c 21 --temp 0 --e") >= 0 && reference.engine == "llama.cpp" && reference_side(ref), "the reference: one context for its three slots: {line_of(reference.argv)}")
     t |> equal(line_of(["a b", "c"]), "\"a b\" c", "an argument with a blank is quoted")
     delete flags

@@ -136,7 +136,8 @@ if(NOT DAS_TOOLS_DISABLED)
             utils/dasllama-server/test_openai_server_translate.das
             utils/dasllama-server/uncategorized__dasllama_internal_stack_524288.das
             utils/dasllama-server/test_constraints.das
-            utils/serverbench/tests/uncategorized_gc_persistent_heap.das)
+            utils/serverbench/tests/uncategorized_gc_persistent_heap.das
+            utils/serverbench/tests/test_bench_passes.das)
     
     das_lane_dastest_target(run_tests_dasllama_convert COMMENT "Testing dasllama-convert"
         FILES utils/dasllama-convert/test_convert.das)

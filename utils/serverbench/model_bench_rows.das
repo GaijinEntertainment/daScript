@@ -53,6 +53,10 @@ options indenting = 4
 // under its own id and a section of the base to quote (`pp4096+1000000@16`, `tg128+4096+1000000@16`, with the replies that
 // opened on their section beside it). A stream whose base did not come off the cache refuses the cell. `--arm` beside it
 // records the decode row alone, in the arm's long reply.
+// A model whose config entry names a `projector` gets the picture rows after the width rows (`image640x480`): at each size of the entry's
+// `pictures`, one untimed turn, then a turn a rep, each asking about a picture drawn for that turn alone, whose answer has to name the color
+// drawn. The rate is the prompt's tokens over the time to the first text, the picture's encode and prefill within it; the
+// encode's own time (`timings.encode_ms`) stands beside it where the server says it.
 // Exit 1 when a cell was refused, or when a run that times rows reported none (`--only eyeball` times none).
 
 require daslib/clargs
@@ -66,6 +70,7 @@ require _row_stats   // spread_of: the cell statistic over reps
 require _served_turn   // stream_marked: the streamed turn under the client clock, the served instruments' one
 require _corpus   // corpus_text: the context the prompts are cut from
 require _model_bench   // the config's shape and the run file's
+require _pictures   // bench_picture: a drawn picture and the color a right answer names
 require _prompt_files   // id_list: the lengths of --lengths
 require dashv/dashv_boost   // POST: the behind pass's slot routes
 require daslib/json_boost   // read_json: a slot route's answer
@@ -124,7 +129,11 @@ struct BenchArgs {
     @clarg_doc = "The speculative arm the server was started for: its long-reply decode rows alone, at the config's width lengths; `off` takes them at a plain server"
     arm : string
 
-    @clarg_doc = "What a run holds past its eyeball, comma-separated: pp (the prefill rows; alone, a turn's reply is cut to 8 tokens), tg (the one-stream decode rows), width (the multi-stream rows; alone, over one-stream turns at the width lengths), eyeball (alone: the eyeball and no timed cell). Default: every kind. An arm's run takes eyeball alone, the wide pass no kinds"
+    @clarg_name = "no-pictures"
+    @clarg_doc = "Run no picture row: the server was started without the entry's projector"
+    no_pictures : bool
+
+    @clarg_doc = "What a run holds past its eyeball, comma-separated: pp (the prefill rows; alone, a turn's reply is cut to 8 tokens), tg (the one-stream decode rows), width (the multi-stream rows; alone, over one-stream turns at the width lengths), image (the picture rows, of an entry with a projector), eyeball (alone: the eyeball and no timed cell). Default: every kind. An arm's run takes eyeball alone, the wide pass no kinds"
     only : string
 
     @clarg_doc = "The prompt lengths to run, comma-separated tokens (0 = the task alone), in place of the config's ladder"
@@ -172,6 +181,7 @@ struct BenchTurn {
     finish : string
     server_ttft_ms : float        //! the server's own admit -> first token, 0 from a server that reports none
     server_gen_ms : float
+    encode_ms : float           //! ... and its time for the encode of the turn's picture
     draft_n : int64
     draft_n_accepted : int64
     reply_head : string         //! the reply's opening, for a reader checking the model answered the task
@@ -241,15 +251,22 @@ def unserved_why(turn : BenchTurn) : string
 //! the reply's kept opening `head` is one character alone, `ONE_CHAR_RUN` of it or more
 def one_char_run(head : string) : bool => length(head) >= ONE_CHAR_RUN && head == repeat(slice(head, 0, 1), length(head))
 
+//! why a turn's prompt gives no rate: a stream that did not count it, or a cache that held it - under `behind` one that did not hold its base
+def private prompt_why(turn : BenchTurn; behind : bool) : string {
+    return "the stream carried no usage chunk (stream_options.include_usage)" if (turn.prompt_tokens == 0l)
+    let fresh = turn.prompt_tokens - max(turn.cached_tokens, 0l)
+    return "the base did not come off the cache: {fresh} of {turn.prompt_tokens} prompt tokens prefilled" if (behind && fresh > int64(BEHIND_FRESH_MAX * BEHIND_EXTRA))
+    return "{turn.cached_tokens} of {turn.prompt_tokens} prompt tokens came off a cache" if (!behind && turn.cached_tokens > CACHED_MAX)
+    return ""
+}
+
 //! why a timed turn cannot enter its cell, "" when it can. `behind`: the behind pass's timed turn, whose base is to come off
 //! the cache - its cache refusal is a base that did not, where any other turn's is a prompt that read off one
 def refusal_of(turn : BenchTurn; budget : int; behind : bool = false) : string {
     let unserved = unserved_why(turn)
     return unserved if (!empty(unserved))
-    return "the stream carried no usage chunk (stream_options.include_usage)" if (turn.prompt_tokens == 0l)
-    let fresh = turn.prompt_tokens - max(turn.cached_tokens, 0l)
-    return "the base did not come off the cache: {fresh} of {turn.prompt_tokens} prompt tokens prefilled" if (behind && fresh > int64(BEHIND_FRESH_MAX * BEHIND_EXTRA))
-    return "{turn.cached_tokens} of {turn.prompt_tokens} prompt tokens came off a cache" if (!behind && turn.cached_tokens > CACHED_MAX)
+    let unread = prompt_why(turn, behind)
+    return unread if (!empty(unread))
     return "the reply ended at {turn.completion_tokens} of {budget} tokens (finish_reason {turn.finish})" if (turn.completion_tokens < int64(budget))
     return "a reply of {turn.completion_tokens} token(s) has no decode span" if (turn.completion_tokens < 2l || turn.gen_us <= 0l)
     return "the reply is one character repeated ('{slice(turn.reply_head, 0, 1)}'): the model is not answering" if (one_char_run(turn.reply_head))
@@ -553,6 +570,13 @@ def wave_cell(args : BenchArgs; name : string; width, reps, budget : int; unfair
     return cell
 }
 
+//! a cell that reports no row: its reason on the page's refusals and on the console; always false, for a caller that ends on it
+def private refuse_cell(var into : RunOut; row_label, name, why : string) : bool {
+    print("{row_label}  {name}  REFUSED {why}\n")
+    into.refused |> push(Refusal(cell = name, why = why))
+    return false
+}
+
 def private row_of(s : RowSpread; tokens : int64; reps : int; own : float; flags : string) : TestRow
     => TestRow(tok_s = double(s.median), stddev = double(s.cv * s.mean / 100.0), prompt_tokens = tokens, reps = reps,
         server_tok_s = double(own), flags = flags)
@@ -633,8 +657,7 @@ def private length_ladder(args : BenchArgs; s : Settings; kinds : RowKinds; row_
         }
         let cell = run_cell(args, len == 0 ? "short" : pp_name, base, run, chars, s.reps, s.reply_tokens, first ? FIRST_TIMEOUT_S : turn_timeout_s(turn_s), s.stall_times, int64(len), base_tokens)
         if (!empty(cell.why)) {
-            print("{row_label}  {len == 0 ? tg_name : pp_name}  REFUSED {cell.why}\n")
-            into.refused |> push(Refusal(cell = len == 0 ? tg_name : pp_name, why = cell.why))
+            refuse_cell(into, row_label, len == 0 ? tg_name : pp_name, cell.why)
             into.bench.stopped = "at {last_len} tokens: the cell of {len} was refused"
             break
         }
@@ -689,8 +712,7 @@ def private width_rows(args : BenchArgs; s : Settings; row_label, base, run : st
         }
         let cell = run_wave_cell(args, shown, base, run, one_stream.cut_chars, width, s.reps, s.reply_tokens, turn_timeout_s(turn_s), s.unfair_times)
         if (!empty(cell.why)) {
-            print("{row_label}  {shown}  REFUSED {cell.why}\n")
-            into.refused |> push(Refusal(cell = shown, why = cell.why))
+            refuse_cell(into, row_label, shown, cell.why)
             break
         }
         if (len > 0) {
@@ -727,6 +749,82 @@ def private width_ladder(args : BenchArgs; s : Settings; row_label, base, run : 
         width_rows(args, s, row_label, base, run, len, unsafe(bases[len]), widths, into)
     }
     delete widths
+}
+
+let PICTURE_REPLY = 32      //! the reply's cap at a picture row: room for a color's name, and a few words around it
+
+//! why `turn`'s reply does not name `color` and no other one, "" when it does
+def picture_why(turn : BenchTurn; color : string) : string {
+    let unread = eyeball_why(EyeballAsk(name = "picture", prompt = PICTURE_ASK, words = color), turn)
+    return unread if (!empty(unread))
+    let named = join(colors_named(turn.answer), ", ")
+    return "" if (named == color)
+    return empty(named) ? "the reply names no color, and the picture shows {color}" : "the reply names {named}, and the picture shows {color} alone"
+}
+
+//! one turn asking for the color of a picture no server has seen; `color` picks it
+def private picture_turn(args : BenchArgs; size : int2; color, timeout_s : int) : tuple<turn : BenchTurn; why : string> {
+    let drawn = bench_picture(size.x, size.y, int(ref_time_ticks() % 1000000007l), color)
+    var one <- [ChatMessage(role = "user", content = PICTURE_ASK, image_url = drawn.url)]
+    let turn = chat_turn(args.url, args.model_id, one, PICTURE_REPLY, timeout_s, false)
+    let wrong = picture_why(turn, drawn.color)
+    return (turn = turn, why = empty(wrong) ? prompt_why(turn, false) : wrong)
+}
+
+//! One size's reps behind one untimed turn, whose wall already tells whether they fit the cell's time; its row or refusal goes into
+//! `into`. False where a larger picture is not worth a try
+def private picture_cell(args : BenchArgs; s : Settings; row_label, name : string; size : int2; var into : RunOut) : bool {
+    let first = picture_turn(args, size, 0, FIRST_TIMEOUT_S)
+    return refuse_cell(into, row_label, name, "the warm-up turn: {first.why}") if (!empty(first.why))
+    let turn_s = float(first.turn.ttft_us + first.turn.gen_us) / 1.0e6
+    if (turn_s * float(s.reps) > float(s.cell_seconds)) {
+        print("{row_label}  {name}  SKIPPED: {s.reps} turn(s) of {turn_s:.0f} s, past the {s.cell_seconds} s a cell may take\n")
+        return false
+    }
+    var inscope rates, ttft, encodes : array<float>
+    rates |> reserve(s.reps)
+    ttft |> reserve(s.reps)
+    encodes |> reserve(s.reps)
+    var tokens = 0l
+    for (rep in range(s.reps)) {
+        var got = picture_turn(args, size, rep + 1, turn_timeout_s(turn_s))
+        got.turn.cell = name
+        got.turn.rep = rep
+        append_line(args.raw, sprint_json(got.turn, false))
+        return refuse_cell(into, row_label, name, "at rep {rep}: {got.why}") if (!empty(got.why))
+        rates |> push(prefill_rate(got.turn))
+        ttft |> push(float(got.turn.ttft_us) / 1000.0)
+        encodes |> push(got.turn.encode_ms)
+        tokens = got.turn.prompt_tokens
+    }
+    let rate = spread_of(rates)
+    var row = row_of(rate, tokens, s.reps, 0.0, flags_of(rate, 0.0, s.cliff_share, false, false))
+    row.ttft_ms = double(spread_of(ttft).median)
+    row.encode_ms = double(readings_median(encodes))
+    let encoded = row.encode_ms > 0.0lf ? ", its encode {row.encode_ms:.0f} ms" : ""
+    print("{row_label}  {name}: first text after {row.ttft_ms:.0f} ms (cv {rate.cv:.1f}%) over {tokens} prompt tokens{encoded}{flag_note(row.flags)}\n")
+    into.tests |> insert(name, row)
+    return true
+}
+
+//! the picture rows of a plain run, from the smallest size up to the first that is refused or takes too long
+[arch(at = "ARCHITECTURE_PASSES.md#picture-rows")]
+def private picture_rows(args : BenchArgs; s : Settings; row_label : string; var into : RunOut) {
+    return if (!empty(args.arm) || args.wide || args.no_pictures || args.ultralong > 0)
+    if (empty(s.projector)) {
+        if (args.only == "image") {
+            print("{row_label}  no picture row: the config's entry names no projector\n")
+        }
+        return
+    }
+    for (text in s.pictures) {
+        let size = picture_size(text)
+        if (size.x == 0) {
+            refuse_cell(into, row_label, "image{text}", "no size of a picture")
+            continue
+        }
+        break if (!picture_cell(args, s, row_label, "image{text}", size, into))
+    }
 }
 
 let EYEBALL_REPLY = 48      //! an eyeball turn's reply, tokens: room for the count to run on to twenty; an entry's `eyeball_reply_tokens` over it
@@ -883,6 +981,7 @@ def chat_turn(url, model_id : string; var messages : array<ChatMessage>; budget,
     turn.finish = got.res.finish_reason
     turn.server_ttft_ms = got.res.timings.ttft_ms > 0.0 ? got.res.timings.ttft_ms : got.res.timings.prompt_ms   // ours, else llama.cpp-server's
     turn.server_gen_ms = got.res.timings.gen_ms > 0.0 ? got.res.timings.gen_ms : got.res.timings.predicted_ms
+    turn.encode_ms = got.res.timings.encode_ms
     turn.draft_n = int64(got.res.timings.draft_n)
     turn.draft_n_accepted = int64(got.res.timings.draft_n_accepted)
     turn.reply_head = got.marks.head
@@ -1347,12 +1446,13 @@ struct RowKinds {
     pp : bool
     tg : bool
     width : bool
+    image : bool
 }
 
 //! the timed kinds `only` names - every kind where it names none, none where it names the eyeball alone - beside its first
 //! word that is no kind
 def row_kinds_of(only : string) : tuple<k : RowKinds; unknown : string> {
-    return (k = RowKinds(pp = true, tg = true, width = true), unknown = "") if (empty(only))
+    return (k = RowKinds(pp = true, tg = true, width = true, image = true), unknown = "") if (empty(only))
     var k : RowKinds
     var unknown = ""
     var words <- split(only, ",")
@@ -1363,6 +1463,8 @@ def row_kinds_of(only : string) : tuple<k : RowKinds; unknown : string> {
             k.tg = true
         } elif (w == "width") {
             k.width = true
+        } elif (w == "image") {
+            k.image = true
         } elif (!is_bench_kind(w) && empty(unknown)) {
             unknown = w
         }
@@ -1438,7 +1540,22 @@ def private named_lengths(text : string; lowest : int64) : array<int> {
     return <- out
 }
 
-//! One bench run against `args.url` under its config entry: the ladder, then the width rows, every row and refusal into
+//! the length ladder, then the width rows over what it reached; `res.bench` holds the calibration both size their prompts by
+def private text_rows(args : BenchArgs; s : Settings; kinds : RowKinds; row_label, base, run : string; probe_rate : float; var res : RunOut) {
+    let ratio = res.bench.chars_per_token
+    var bases : table<int; LengthBase>
+    let context = args.ultralong > 0 ? repeated_corpus(base, int(float(args.ultralong) * ratio * 1.05)) : base
+    length_ladder(args, s, kinds, row_label, context, run, ratio, res.bench.base_tokens, probe_rate, res, bases)
+    if (!empty(res.bench.stopped)) {
+        print("{row_label}  the ladder stopped {res.bench.stopped}\n")
+    }
+    if (empty(args.arm) && kinds.width && args.ultralong == 0) {
+        width_ladder(args, s, row_label, base, run, bases, res)
+    }
+    delete bases
+}
+
+//! One bench run against `args.url` under its config entry: the ladder, the width rows, then the picture rows, every row and refusal into
 //! `res` and the run file written. 0 when every cell reported; 1 when one was refused, a run that times rows reported
 //! none, or the run could not start (the config, the corpus, the calibration turns)
 [arch(at = "ARCHITECTURE.md#model-bench")]
@@ -1450,7 +1567,7 @@ def run_bench(args : BenchArgs; var res : RunOut) : int {
     }
     let picked = row_kinds_of(args.only)
     if (!empty(picked.unknown)) {
-        print("error: --only {args.only}: '{picked.unknown}' is no kind (pp, tg, width, eyeball)\n")
+        print("error: --only {args.only}: '{picked.unknown}' is no kind ({join(BENCH_KINDS, ", ")})\n")
         return 1
     }
     let eyeball_alone = args.only == "eyeball"
@@ -1498,16 +1615,12 @@ def run_bench(args : BenchArgs; var res : RunOut) : int {
     if (wrong > 0) {
         res.bench.stopped = "at the eyeball: {wrong} replies read wrong"
     } elif (!eyeball_alone) {
-        var bases : table<int; LengthBase>
-        let context = args.ultralong > 0 ? repeated_corpus(base, int(float(args.ultralong) * chars_per_token * 1.05)) : base
-        length_ladder(args, s, kinds, row_label, context, run, chars_per_token, short.prompt_tokens, prefill_rate(probe), res, bases)
-        if (!empty(res.bench.stopped)) {
-            print("{row_label}  the ladder stopped {res.bench.stopped}\n")
+        if (kinds.pp || kinds.tg || kinds.width) {
+            text_rows(args, s, kinds, row_label, base, run, prefill_rate(probe), res)
         }
-        if (empty(args.arm) && kinds.width && args.ultralong == 0) {
-            width_ladder(args, s, row_label, base, run, bases, res)
+        if (kinds.image) {
+            picture_rows(args, s, row_label, res)
         }
-        delete bases
     }
     return finish_run(args, res, !eyeball_alone)
 }

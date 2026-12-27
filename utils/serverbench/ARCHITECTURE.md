@@ -4,7 +4,7 @@ How the benches of this folder read a chat server; a section is cited by its anc
 carries the client clock around a live chat server's turns and what its figures are
 (`#served-turn-instrument`), the third-party servers it reads under the same clock,
 and the model bench, which reads a model's own rates through a server
-(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`); the bench's shared-base pass, the runner's card pass and the load bench's long system prompt are `ARCHITECTURE_BASE.md`. The engine's benchmark rig, its tune gate and its instrumentation rails are
+(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`); the bench's shared-base pass, the runner's card pass and the load bench's long system prompt are `ARCHITECTURE_BASE.md`, and the picture rows, the load pass and the family check `ARCHITECTURE_PASSES.md`. The engine's benchmark rig, its tune gate and its instrumentation rails are
 `../../modules/dasLLAMA/ARCHITECTURE_MEASUREMENT.md`.
 
 ### The served-turn instrument {#served-turn-instrument}
@@ -218,7 +218,7 @@ long reply leaves the timed turn less than 4096 tokens to add, and the row's nam
 page lists these rows with the arms, each over its plain row.
 
 A run takes a part of that on request, for a change that moves one kind of row. `--only` names the row kinds of a plain
-run - `pp`, `tg`, `width`, or `eyeball` for the eyeball and no timed cell - and `--lengths` names the ladder in the config's place. The prefill rows asked for alone cut each
+run - `pp`, `tg`, `width`, `image`, or `eyeball` for the eyeball and no timed cell - and `--lengths` names the ladder in the config's place. The prefill rows asked for alone cut each
 turn's reply to eight tokens and skip the task-alone turn; the width rows asked for alone run their one-stream turns at the
 width lengths and record no row for them. The runner's `--only` takes the same kinds for the plain start, `long` for its
 long-reply rows, an arm by its name and `eyeball` for every start's eyeball, and makes no server start that nothing names. A run file and a card of such a run

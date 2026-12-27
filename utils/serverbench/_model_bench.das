@@ -6,8 +6,11 @@ module _model_bench shared public
 //! What the model bench (`model_bench.das`) and its runner (`model_bench_run.das`) share, with no engine module behind
 //! it: the config file's shape, a model's settings resolved from it, and the run file the bench writes for the runner.
 
+require math
 require daslib/fio
 require strings   // find, slice
+require daslib/strings_boost   // split
+require daslib/strings_convert   // try_to_int
 
 //! how a runner starts the server for a model
 struct ServerPlan {
@@ -20,6 +23,13 @@ struct ServerPlan {
 struct ArmPlan {
     @optional das : array<string>
     @optional llama : array<string>
+}
+
+//! the load pass's agents (`load_bench.das`)
+struct LoadPlan {
+    @optional agents : int
+    @optional minutes : float
+    @optional picture_agents : int         //! the ones that open every conversation on a picture, where the model has a projector; -1 = none, over a default that names some
 }
 
 //! what a model's cells run under: the config's defaults, a field of its own entry over each
@@ -43,6 +53,11 @@ struct Settings {
     @optional server : ServerPlan
     @optional ultralong_server : ServerPlan   //! the ultralong pass's server: the model's whole context, one stream
     @optional wide_server : ServerPlan     //! the wide pass's server: the streams its widest wave takes, each with room for the longest width prompt
+    @optional load_server : ServerPlan     //! the load pass's server: a stream an agent, each with room for an agent's conversation
+    @optional load : LoadPlan
+    @optional family : string              //! our server's `--family` for it: the module that serves it on its own code; "" = the shared engine
+    @optional projector : string           //! the file it sees pictures through, a path under the models directory; "" = it takes no picture row
+    @optional pictures : array<string>     //! the sizes of the picture rows, `640x480` one, from the smallest up
 }
 
 //! one server start of a card's pass: `streams` streams of `ctx` tokens, every stream opening on one base of `base` tokens
@@ -78,6 +93,7 @@ struct TestRow {
     @optional done_ms : double        //! a width row's median time from the wave's send to its last stream's last text
     @optional draft_n : int64         //! a speculative row's drafted tokens over its reps
     @optional draft_n_accepted : int64
+    @optional encode_ms : double      //! a picture row's median time of the picture's encode, on the server's own clock, where it reports one
     @optional cached_tokens : int64   //! a behind row's prompt tokens read off the cache: its rate is over the rest
     @optional quotes : int            //! a shared-base row's replies, each asked to quote a section of the base
     @optional quotes_right : int      //! ... and the ones that opened on their section's text
@@ -158,6 +174,12 @@ def private overlay_server(var base : ServerPlan; over : ServerPlan) {
     }
 }
 
+def private overlay_load(var base : LoadPlan; over : LoadPlan) {
+    base.agents = over.agents > 0 ? over.agents : base.agents
+    base.minutes = over.minutes > 0.0 ? over.minutes : base.minutes
+    base.picture_agents = over.picture_agents != 0 ? over.picture_agents : base.picture_agents
+}
+
 //! `over`'s set fields laid over `base`
 def private overlay(var base : Settings; over : Settings) {
     if (!empty(over.lengths)) {
@@ -191,6 +213,13 @@ def private overlay(var base : Settings; over : Settings) {
     }
     overlay_server(base.wide_server, over.wide_server)
     overlay_server(base.ultralong_server, over.ultralong_server)
+    overlay_server(base.load_server, over.load_server)
+    overlay_load(base.load, over.load)
+    base.family = !empty(over.family) ? over.family : base.family
+    base.projector = !empty(over.projector) ? over.projector : base.projector
+    if (!empty(over.pictures)) {
+        base.pictures := over.pictures
+    }
 }
 
 //! The config at `path` read into `config`; false when the file does not read.
@@ -206,5 +235,17 @@ def settings_of(var config : BenchConfig; entry : string) : tuple<s : Settings; 
     return <- (s <- s, known = known)
 }
 
-//! `word` is one of the bench's row kinds, the words its `--only` takes
-def is_bench_kind(word : string) : bool => word == "pp" || word == "tg" || word == "width" || word == "eyeball"
+//! the bench's row kinds, the words its `--only` takes
+let BENCH_KINDS = fixed_array("pp", "tg", "width", "image", "eyeball")
+
+def is_bench_kind(word : string) : bool => find_index(BENCH_KINDS, word) >= 0
+
+let PICTURE_SIDE_MAX = 8192
+
+//! `640x480` as its two sides; (0, 0) for a text that is no size, or has a side past `PICTURE_SIDE_MAX`
+def picture_size(text : string) : int2 {
+    var inscope sides <- split(text, "x")
+    return int2(0) if (length(sides) != 2)
+    let size = int2(try_to_int(sides[0]) ?? 0, try_to_int(sides[1]) ?? 0)
+    return min(size.x, size.y) > 0 && max(size.x, size.y) <= PICTURE_SIDE_MAX ? size : int2(0)
+}

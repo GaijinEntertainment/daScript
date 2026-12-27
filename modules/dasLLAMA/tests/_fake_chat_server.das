@@ -10,6 +10,8 @@ require strings
 require math   // max
 require daslib/strings_boost
 require daslib/json_boost   // a slot route's body
+require daslib/base64
+require stbimage/stbimage_boost   // the picture of a request, read back
 
 // The fake chat server of the served instruments' cells: the SSE lines it answers with and the server itself, in the test
 // process (`with_test_server`) or as a child (`_fake_chat_root.das`).
@@ -58,6 +60,30 @@ def private eyeball_words(at : int) : array<string> {
         return <- ["4", " is", " it"]
     }
     return <- ["one", " two", " three"]
+}
+
+let FAKE_ENCODE_MS = 7.5   //! the `timings.encode_ms` of a streamed turn with a picture
+
+//! the color in the middle of the request's picture, a PNG `data:` URL, by its strongest channels; "nothing" for a request with none
+//! that reads
+def private fake_seen_color(body : string) : string {
+    let head = "data:image/png;base64,"
+    let at = find(body, head)
+    return "nothing" if (at < 0)
+    var inscope png : array<uint8>
+    base64_decode(slice(body, at + length(head), find(body, "\"", at)), png)
+    var inscope img : Image
+    return "nothing" if (!img->load_from_memory(png, 3)._0)
+    let mid = (img.height / 2 * img.width + img.width / 2) * 3
+    let red = int(img.bytes[mid]) > 128
+    let green = int(img.bytes[mid + 1]) > 128
+    return red ? (green ? "yellow" : "red") : (green ? "green" : "blue")
+}
+
+//! the words of a picture's turn: the color it shows where the turn asks for one, but under `fakeblind`; the stock ones past that ask
+def private picture_words(body : string) : array<string> {
+    return <- eyeball_words(-1) if (find(body, "What color") < 0)
+    return <- [find(body, "fakeblind") >= 0 ? "Purple" : fake_seen_color(body), " it", " is"]
 }
 
 var private g_fake_slots : table<string>   //! the slot files this server's life saved
@@ -159,7 +185,8 @@ def private fake_sized_tokens(body : string) : int {
 //! read off the cache), `fakedensebase` (a sized turn's system message counts half again as many tokens), `fakecut<n>` and
 //! `fakestop<n>` (the first n replies to stream 0 of a based wave end early - cut after one token, or ended by the model's
 //! own stop at `FAKE_STOP_TOKENS` - and every whole reply counts the request's `max_tokens`); the model bench's eyeball
-//! asks get a working model's replies, but under `fakewrongeyes`, `fakefailreps` serves them, and `fakedrift` words every sky reply apart from the one before
+//! asks get a working model's replies, but under `fakewrongeyes`, `fakefailreps` serves them, and `fakedrift` words every sky reply apart from the one before;
+//! a streamed question for a picture's color is answered off the picture, wrongly under `fakeblind`
 class FakeChatServer : HvWebServer {
     def override onInit {
         POST("/slots/0") <| @(var req : HttpRequest?; var resp : HttpResponse?) : http_status {
@@ -183,7 +210,10 @@ class FakeChatServer : HvWebServer {
                 respond(server, writer, int(http_status.INTERNAL_SERVER_ERROR), "application/json", "\{\"error\":\"down\"}")
                 return
             }
-            if (find(body, "image_url") >= 0 || find(body, "input_audio") >= 0) {   // the media question: one buffered completion, the part's rows in its prompt count
+            let streamed = find(body, "\"stream\":true") >= 0 || find(body, "\"stream\": true") >= 0
+            let has_picture = find(body, "image_url") >= 0
+            let pictured = streamed && has_picture
+            if (!pictured && (has_picture || find(body, "input_audio") >= 0)) {   // the media question: one buffered completion, the part's rows in its prompt count
                 respond(server, writer, int(http_status.OK), "application/json", find(body, "\"nousage\"") >= 0 ? replace(SEEN, "\"prompt_tokens\":300", "\"prompt_tokens\":0") : SEEN)
                 return
             }
@@ -192,7 +222,7 @@ class FakeChatServer : HvWebServer {
             let stopped = !cut && fake_ends_early(body, "fakestop")
             let oneword = cut || find(body, "\"model\":\"oneword\"") >= 0
             if (find(body, "\"model\":\"notext\"") < 0) {
-                var inscope words <- eyeball_words(sees)
+                var inscope words <- pictured ? picture_words(body) : eyeball_words(sees)
                 if (sees == 0 && find(body, "fakedrift") >= 0) {
                     words[2] = " wins {g_fake_sky_asks++}"
                 }
@@ -215,6 +245,9 @@ class FakeChatServer : HvWebServer {
                 }
                 if (g_fake_sized || find(body, "fakesized") >= 0) {
                     usage = replace(replace(usage, "\"prompt_tokens\":100", "\"prompt_tokens\":{fake_sized_tokens(body)}"), "\"cached_tokens\":40", "\"cached_tokens\":{max(fake_replayed_tokens(body), fake_opening_tokens(body))}")
+                }
+                if (pictured) {
+                    usage = replace(usage, "\"timings\":\{", "\"timings\":\{\"encode_ms\":{FAKE_ENCODE_MS},")
                 }
                 if (find(body, "fakellama") >= 0) {
                     usage = replace(usage, "\"ttft_ms\":12.5,\"gen_ms\":20", "\"prompt_ms\":12.5,\"predicted_ms\":20")

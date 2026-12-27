@@ -11,7 +11,7 @@ options _dasllama_internal = true
 //       [--llama-server <llama-server binary>] [--server-arg <argument> ... [--server-engine <name>]] [--gpu vulkan]
 //       [--models-dir <dir>] [--out-dir <dir>] [--port 8911] [--config <json>] [--quick]
 //       [--max-length N] [--cell-seconds S] [--reps N] [--wide] [--boot-seconds 900] [--report]
-//       [--behind] [--slot-dir <dir>] [--compile-threads N] [--note <text>] [--history-dir <dir>]
+//       [--load] [--family] [--as-reference] [--family-check] [--behind] [--slot-dir <dir>] [--compile-threads N] [--note <text>] [--history-dir <dir>]
 //
 // The server runs from `--server-tree` (default: this tree) with that tree's own binary, so the bench of one tree can
 // read the server of another. A model's server flags are its config entry's `server` object; the environment the
@@ -36,6 +36,11 @@ options _dasllama_internal = true
 // with arms the plain long-reply rows on that start and one more start an arm, each behind the bases the plain rows saved.
 // `--wide` adds the wide pass: one more server start under the entry's `wide_server` - the streams a wide wave takes,
 // each with room for the longest width prompt - and the bench's `--wide` rows (8, 16, 32 streams at once).
+// `--load` adds the load pass: a server start under the entry's `load_server`, and `load_bench.das` against it with the entry's `load`
+// agents (rows `load-pp@8`, `load-tg@8`), some of them sending pictures where the server sees them.
+// `--family` runs our server on the entry's `family`, with the entry's projector and its picture rows; without it our server is the
+// shared engine, which gets no projector. `--as-reference` writes the run in the reference's place (files `.ref`). `--family-check` runs
+// the shared engine there and the family beside it, with the load pass, and exits 1 where a row of the family's is more than a tenth slower.
 // Exit 1 when a model's server did not serve, its bench reported a refusal, or its card could not be written.
 
 require ../../modules/dasLLAMA/performance/bench_cards.das   // write_bench_card: the card's copy in the bench history folder
@@ -71,7 +76,7 @@ struct RunnerArgs {
     llama_server : string
 
     @clarg_name = "server-arg"
-    @clarg_doc = "Run another server in ours' place: its command line, one argument a flag (repeatable); \{gguf\}, \{port\}, \{ctx\} and \{streams\} in an argument stand for the model file, the port and the entry's server plan"
+    @clarg_doc = "Run another server in ours' place: its command line, one argument a flag (repeatable); \{gguf\}, \{port\}, \{ctx\} and \{streams\} in an argument stand for the model file, the port and the entry's server plan. It is sent the picture rows of an entry with a projector"
     server_arg : array<string>
 
     @clarg_name = "server-engine"
@@ -118,7 +123,7 @@ struct RunnerArgs {
     @clarg_doc = "Pass --run-id to the bench: the same prompts as an earlier run under that id"
     run_id : string
 
-    @clarg_doc = "What to run of a model, comma-separated: the bench's kinds of the plain start (pp, tg, width), long (the plain start's long-reply rows the arms are read against), arms by name, and eyeball (every start's eyeball; alone, no timed cell anywhere). A start nothing names is not made. Default: everything the entry lists"
+    @clarg_doc = "What to run of a model, comma-separated: the bench's kinds of the plain start (pp, tg, width, image), load, long (the plain start's long-reply rows the arms are read against), arms by name, and eyeball (every start's eyeball; alone, no timed cell anywhere). A start nothing names is not made. Default: everything the entry lists"
     only : string
 
     @clarg_doc = "Pass --lengths to the bench: the prompt lengths in place of the config's"
@@ -129,6 +134,20 @@ struct RunnerArgs {
 
     @clarg_doc = "Add the ultralong pass: a server start under the entry's ultralong_server - the model's whole context, one stream - and the bench's rows at 65536, 131072 and that context less 512 tokens. --only ultralong runs that pass alone"
     ultralong : bool
+
+    @clarg_doc = "Add the load pass: a server start under the entry's load_server, and the load bench's standing agents against it. --only load runs it alone"
+    load : bool
+
+    @clarg_doc = "Run our server on the entry's family (its --family) and with the entry's projector, in place of the shared engine"
+    family : bool
+
+    @clarg_name = "as-reference"
+    @clarg_doc = "Write this run in the reference's place (files .ref), whatever server it reads: the page then sets the next run beside it"
+    as_reference : bool
+
+    @clarg_name = "family-check"
+    @clarg_doc = "Run each model of a family twice, on the shared engine (files .ref) and on its family's code, the load pass with them unless --only says otherwise, and fail where a row of the family's is more than a tenth slower. With --report: compare the files --out-dir already holds"
+    family_check : bool
 
     @clarg_doc = "Add the behind pass: a server start under the entry's ultralong_server with a slot directory (--slot-save-path, ours and llama-server's alike), and the bench's --behind rows - a long base restored off its slot file or recorded once, then turns timed after it. --only behind runs it alone"
     behind : bool
@@ -218,10 +237,10 @@ struct CardServer {
 }
 
 //! ours for one model, from a daslang tree with that tree's own binary
-def our_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; extra : array<string>) : Server {
+def our_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; extra : array<string>; family : string) : Server {
     let tree = empty(args.server_tree) ? get_das_root() : args.server_tree
     let binary = tree_binary(tree)
-    var s <- Server(engine = "das", flavor = "tuned", tree = tree, sha = git_commit_at(tree), asks_stop = true, versioned = true)
+    var s <- Server(engine = empty(family) ? "das" : "das {family}", flavor = "tuned", tree = tree, sha = git_commit_at(tree), asks_stop = true, versioned = true)
     return <- s if (empty(binary))
     s.argv <- [binary, "-jit"]
     if (args.compile_threads > 0) {
@@ -233,6 +252,9 @@ def our_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; 
     }
     if (plan.streams > 0) {
         s.argv |> push_from(["--streams", "{plan.streams}"])
+    }
+    if (!empty(family)) {
+        s.argv |> push_from(["--family", family])
     }
     s.argv |> push_from(plan.flags, extra)
     s.env |> push("DAS_LOG_LEVEL=info")
@@ -268,14 +290,38 @@ def named_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan
 }
 
 //! the server the flags ask for one model
-def server_of(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; extra : array<string>) : Server {
+def server_of(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; extra : array<string>; family : string) : Server {
     return <- named_server(args, gguf, port, plan, extra) if (!empty(args.server_arg))
     return <- reference_server(args, gguf, port, plan, extra) if (!empty(args.llama_server))
-    return <- our_server(args, gguf, port, plan, extra)
+    return <- our_server(args, gguf, port, plan, extra, args.family ? family : "")
 }
 
 //! which `ArmPlan` side the flags' server reads
 def reference_side(args : RunnerArgs) : bool => !empty(args.llama_server) && empty(args.server_arg)
+
+//! a run's file names past its folder, an entry's own behind it: the reference's side, or ours
+def side_stem(args : RunnerArgs; entry : string) : string => reference_side(args) || args.as_reference ? "{entry}.ref" : entry
+
+//! the flags that give the entry's projector to the reference exe, or to our server on a family, at a start that sends pictures: the plain one and
+//! the load pass, since the others keep its memory for the context. None where the entry names no file, or it is not there
+def projector_flags(args : RunnerArgs; s : Settings; arm : string) : array<string> {
+    let sends = arm == "off" || arm == "load"
+    let takes = reference_side(args) || (args.family && empty(args.server_arg))
+    return <- array<string>() if (empty(s.projector) || !sends || !takes)
+    let path = path_join(run_models_dir(args), s.projector)
+    if (!fexist(path)) {
+        print("model_bench_run: the projector {path} is not there - no picture rows\n")
+        return <- array<string>()
+    }
+    return <- [reference_side(args) ? "--mmproj" : "--image-mmproj", path]
+}
+
+//! the server of one start of the entry: `extra` arguments, then the `projector`'s, on the entry's plan and family
+def entry_server(args : RunnerArgs; s : Settings; gguf : string; port : int; extra, projector : array<string>) : Server {
+    var inscope more := extra
+    more |> push_from(projector)
+    return <- server_of(args, gguf, port, s.server, more, s.family)
+}
 
 //! the model's card: one run of a ladder record, the bench's rows as its tests; kept under `history` too
 def write_card(path, gguf, gpu, note, history : string; server : CardServer; hardware : HardwareInfo; res : RunOut) : bool {
@@ -333,11 +379,13 @@ def behind_arm_runs(only, arm : string; arms : array<string>) : bool {
     return true
 }
 
+let RUNNER_PASSES = fixed_array("load", "long", "ultralong", "behind", "card")     //! the words of `--only` past the bench's kinds and the arms
+
 //! `only`'s first word that names no row kind, no pass and no arm of `arms`; "" when every word names something
 def only_unknown(only : string; arms : array<string>) : string {
     var inscope words <- split(only, ",")
     for (w in words) {
-        return w if (!is_bench_kind(w) && w != "long" && w != "ultralong" && w != "behind" && w != "card" && (w == "off" || find_index(arms, w) < 0))
+        return w if (!is_bench_kind(w) && find_index(RUNNER_PASSES, w) < 0 && (w == "off" || find_index(arms, w) < 0))
     }
     return ""
 }
@@ -361,7 +409,7 @@ def card_bench_flags(args : RunnerArgs; arm : string; long_plain : bool; cell : 
 
 //! the bench child's command line against the server at `port`, the runner's own bench flags passed on
 def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int; long_plain : bool = false; ctx : int = 0; behind_tag : string = "";
-               cell : CardCell = CardCell()) : array<string> {
+               cell : CardCell = CardCell(); sees : bool = true) : array<string> {
     var a <- [get_das_exe(), path_join(get_das_root(), "utils/serverbench/model_bench.das"), "-dasroot", get_das_root(), "--",
         "--url", "http://127.0.0.1:{port}", "--model", entry, "--out", "{stem}.bench.json", "--raw", "{stem}.requests.jsonl"]
     if (cell.streams > 0) {
@@ -389,6 +437,9 @@ def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int
     if (!empty(args.lengths)) {
         a |> push_from(["--lengths", args.lengths])
     }
+    if (!sees) {
+        a |> push("--no-pictures")
+    }
     if (args.quick) {
         a |> push("--quick")
     }
@@ -409,6 +460,22 @@ def bench_argv(args : RunnerArgs; entry, stem, arm : string; port, streams : int
     }
     if (!empty(args.config)) {
         a |> push_from(["--config", args.config])
+    }
+    return <- a
+}
+
+//! the load bench's command line against the server at `port`: an agent a stream unless the entry says otherwise, a minute under --quick
+def load_argv(args : RunnerArgs; stem : string; port : int; s : Settings; sees : bool) : array<string> {
+    let agents = s.load.agents > 0 ? s.load.agents : max(s.server.streams, 1)
+    let planned = s.load.minutes > 0.0 ? s.load.minutes : 3.0
+    let minutes = args.quick ? min(planned, 1.0) : planned
+    var a <- [get_das_exe(), path_join(get_das_root(), "utils/serverbench/load_bench.das"), "-dasroot", get_das_root(), "--", "--url", "http://127.0.0.1:{port}",
+        "--agents", "{agents}", "--minutes", "{minutes}", "--rows", "{stem}.bench.json", "--raw", "{stem}.requests.jsonl"]
+    if (s.server.ctx > 0) {
+        a |> push_from(["--context", "{s.server.ctx}"])
+    }
+    if (sees && !empty(s.projector) && s.load.picture_agents > 0) {
+        a |> push_from(["--picture-agents", "{min(s.load.picture_agents, agents)}"])
     }
     return <- a
 }
@@ -454,11 +521,11 @@ def take_run(path : string; var into : RunOut) : bool {
     return true
 }
 
-//! the parts of a model's file names past its side: the plain run, its long-reply rows, the wide, ultralong and behind
+//! the parts of a model's file names past its side: the plain run, its long-reply rows, the wide, load, ultralong and behind
 //! passes, an arm each, and every card's cells - each with its long-reply rows and an arm each, a cell several cards
 //! hold once
 def run_file_suffixes(config : BenchConfig; s : Settings) : array<string> {
-    var parts <- ["", ".long", ".wide", ".ultralong", ".behind"]
+    var parts <- ["", ".long", ".wide", ".load", ".ultralong", ".behind"]
     for (arm in s.arms) {
         if (arm != "off") {
             parts |> push(".{arm}")
@@ -649,14 +716,16 @@ def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_d
     let port = args.port > 0 ? args.port : DEFAULT_PORT
     let named = drafter_of(s, arm)
     let drafter = empty(named) ? "" : path_join(run_models_dir(args), named)
-    let drafting = arm != "off" && arm != "wide" && arm != "ultralong" && arm != "behind"
+    let drafting = arm != "off" && arm != "wide" && arm != "load" && arm != "ultralong" && arm != "behind"
     var inscope extra <- arm_flags(config, arm, drafter, reference_side(args))
     pass_flags(args, arm, out_dir, extra, behind_arm, cell.streams > 0 && arm == "off")
     if (drafting && empty(extra)) {
         print("model_bench_run: {entry} arm {arm} SKIPPED - the config's arm_flags name no flags for it on this server\n")
         return false
     }
-    var inscope server <- server_of(args, gguf, port, s.server, extra)
+    var inscope projector <- projector_flags(args, s, cell.streams > 0 ? "card" : arm)
+    let sees = !empty(projector) || !empty(args.server_arg)   // another server's command line says for itself what it takes
+    var inscope server <- entry_server(args, s, gguf, port, extra, projector)
     if (empty(server.argv) || (drafting && !empty(drafter) && !fexist(drafter))) {
         print("model_bench_run: {entry} arm {arm} SKIPPED - the server's binary or the drafter {drafter} is not there\n")
         return false
@@ -665,7 +734,7 @@ def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_d
         print("model_bench_run: {entry} REFUSED - something already answers on port {port}: one model process a box\n")
         return false
     }
-    let side = reference_side(args) ? "{entry}.ref" : entry
+    let side = side_stem(args, entry)
     let stem = start_stem(out_dir, side, arm, behind_arm, cell)
     let behind_tag = behind_arm || arm == "behind" ? "{side}.behind" : ""   // the plain pass's slot files serve every start of the pass
     let line = line_of(server.argv)
@@ -680,7 +749,8 @@ def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_d
     remove("{stem}.requests.jsonl")
     remove("{stem}.bench.json")
     if (main_run) {
-        benches |> emplace(bench_argv(args, entry, stem, arm, port, s.server.streams, false, s.server.ctx, behind_arm ? behind_tag : "", cell))
+        benches |> emplace(arm == "load" ? load_argv(args, stem, port, s, sees)
+            : bench_argv(args, entry, stem, arm, port, s.server.streams, false, s.server.ctx, behind_arm ? behind_tag : "", cell, sees))
     }
     if (long_plain) {
         remove("{stem}.long.bench.json")
@@ -739,6 +809,18 @@ def run_card(args : RunnerArgs; var config : BenchConfig; entry, gguf, out_dir :
     return ok
 }
 
+//! `run_arm` on a server of the pass's own `plan`
+def private run_pass(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_dir : string; s : Settings; plan : ServerPlan; var card : CardServer&; var into : RunOut;
+                     behind_arm : bool = false) : bool {
+    var own := s
+    own.server := plan
+    let ok = run_arm(args, config, entry, arm, gguf, out_dir, own, card, into, behind_arm)
+    delete own
+    return ok
+}
+
+def out_dir_of(args : RunnerArgs) : string => empty(args.out_dir) ? path_join(get_das_root(), "logs/model_bench") : args.out_dir
+
 //! the model file or folder of `entry` under the run's models directory: `<entry>.gguf`, or the entry's own `file`
 def model_path(args : RunnerArgs; entry : string; s : Settings) : string
     => path_join(run_models_dir(args), empty(s.file) ? "{entry}.gguf" : s.file)
@@ -748,7 +830,7 @@ def model_path(args : RunnerArgs; entry : string; s : Settings) : string
 [arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : Settings; hardware : HardwareInfo) : bool {
     let gguf = model_path(args, entry, s)
-    let out_dir = empty(args.out_dir) ? path_join(get_das_root(), "logs/model_bench") : args.out_dir
+    let out_dir = out_dir_of(args)
     return write_report(out_dir, entry, config, s) if (args.report)
     if (!stat(gguf).is_valid) {
         print("model_bench_run: {entry} SKIPPED - {gguf} is not there\n")
@@ -760,7 +842,7 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
     var ok = true
     let unknown = only_unknown(args.only, s.arms)
     if (!empty(unknown)) {
-        print("model_bench_run: {entry} REFUSED - --only names '{unknown}', which is no kind (pp, tg, width, eyeball), not long, not ultralong, not behind, not card and no arm of the entry ({join(s.arms, ", ")})\n")
+        print("model_bench_run: {entry} REFUSED - --only names '{unknown}', which is no kind ({join(BENCH_KINDS, ", ")}), no pass ({join(RUNNER_PASSES, ", ")}) and no arm of the entry ({join(s.arms, ", ")})\n")
         return false
     }
     for (arm in s.arms) {
@@ -768,31 +850,25 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
         ok = run_arm(args, config, entry, arm, gguf, out_dir, s, card, all) && ok
     }
     if (args.wide && s.wide_server.streams > 0) {
-        var wide := s
-        wide.server := s.wide_server
-        ok = run_arm(args, config, entry, "wide", gguf, out_dir, wide, card, all) && ok
-        delete wide
+        ok = run_pass(args, config, entry, "wide", gguf, out_dir, s, s.wide_server, card, all) && ok
+    }
+    if ((args.load || only_names(args.only, "load")) && s.load_server.streams > 0) {
+        ok = run_pass(args, config, entry, "load", gguf, out_dir, s, s.load_server, card, all) && ok
     }
     if ((args.ultralong || only_names(args.only, "ultralong")) && s.ultralong_server.ctx > 0) {
-        var whole := s
-        whole.server := s.ultralong_server
-        ok = run_arm(args, config, entry, "ultralong", gguf, out_dir, whole, card, all) && ok
-        delete whole
+        ok = run_pass(args, config, entry, "ultralong", gguf, out_dir, s, s.ultralong_server, card, all) && ok
     }
     if ((args.behind || only_names(args.only, "behind")) && s.ultralong_server.ctx > 0) {
-        var whole := s
-        whole.server := s.ultralong_server
-        ok = run_arm(args, config, entry, "behind", gguf, out_dir, whole, card, all) && ok
+        ok = run_pass(args, config, entry, "behind", gguf, out_dir, s, s.ultralong_server, card, all) && ok
         for (arm in s.arms) {
             continue if (arm == "off" || !behind_arm_runs(args.only, arm, s.arms))
-            ok = run_arm(args, config, entry, arm, gguf, out_dir, whole, card, all, true) && ok
+            ok = run_pass(args, config, entry, arm, gguf, out_dir, s, s.ultralong_server, card, all, true) && ok
         }
-        delete whole
     }
     if (!empty(args.card)) {
         ok = run_card(args, config, entry, gguf, out_dir, s, card, all) && ok
     }
-    let stem = path_join(out_dir, reference_side(args) ? "{entry}.ref" : entry)
+    let stem = path_join(out_dir, side_stem(args, entry))
     let history = empty(args.history_dir) ? bench_history_root() : args.history_dir
     let carded = !empty(all.tests) && write_card("{stem}.card.json", gguf, empty(args.gpu) ? "vulkan" : args.gpu, args.note, history, card, hardware, all)
     let eyes_alone = args.only == "eyeball"   // no timed row to card: the eyeball's verdicts are the run
@@ -805,14 +881,88 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
     return ok && (carded || eyes_alone)
 }
 
-//! every entry the flags name, each through `run_model`; the models that failed
+//! what a family check runs: the shared engine in the reference's place, then the family, both on `entry`
+struct FamilyCheck {
+    shared_engine : RunnerArgs = RunnerArgs()
+    family : RunnerArgs = RunnerArgs()
+    entry : Settings
+}
+
+//! Both sides run one plan: the load pass with it unless --only says otherwise, and no picture agents in it, since the shared engine
+//! sees no picture. Their files go to a folder of their own: a reference of another server in the run's folder is not read
+def family_check_of(args : RunnerArgs; s : Settings) : FamilyCheck {
+    var both := args
+    both.load ||= empty(args.only)
+    both.out_dir = path_join(out_dir_of(args), "family_check")
+    var check <- FamilyCheck(shared_engine := both, family := both, entry := s)
+    delete both
+    check.shared_engine.family = false
+    check.shared_engine.as_reference = true
+    check.family.family = true
+    check.entry.load.picture_agents = 0
+    return <- check
+}
+
+//! the run files an earlier check of `entry` left under `dir`: a pass this one does not run would be compared off them
+def private forget_check(dir, entry : string; config : BenchConfig; s : Settings) {
+    var inscope parts <- run_file_suffixes(config, s)
+    for (part in parts) {
+        remove(path_join(dir, "{entry}{part}.bench.json"))
+        remove(path_join(dir, "{entry}.ref{part}.bench.json"))
+    }
+}
+
+//! why --family-check does not run beside the flags that name a server or a side, "" when it does: the two sides would be one server
+def family_check_why(args : RunnerArgs) : string {
+    let named = !empty(args.server_arg) || !empty(args.llama_server) || args.as_reference
+    return args.family_check && named ? "--family-check starts both sides itself: it takes no --server-arg, no --llama-server and no --as-reference" : ""
+}
+
+//! the cells `run` refused, a line each; true where there is none
+def private nothing_refused(entry, side : string; run : RunOut) : bool {
+    for (cell in run.refused) {
+        print("model_bench_run: {entry} REFUSED on {side}: {cell.cell}: {cell.why}\n")
+    }
+    return empty(run.refused)
+}
+
+//! One model on the shared engine, then on its family's code, and the rows the family is slower at. False where a side failed, a
+//! row is slower, one was refused, or the two share none
+[arch(at = "ARCHITECTURE_PASSES.md#family-check")]
+def check_family(args : RunnerArgs; var config : BenchConfig; entry : string; s : Settings; hardware : HardwareInfo) : bool {
+    if (empty(s.family)) {
+        print("model_bench_run: {entry} REFUSED - --family-check reads an entry with a `family`, and it names none\n")
+        return false
+    }
+    var inscope check <- family_check_of(args, s)
+    let dir = check.family.out_dir
+    var ok = true
+    if (!args.report) {
+        forget_check(dir, entry, config, s)
+        ok = run_model(check.shared_engine, config, entry, check.entry, hardware)
+        ok = run_model(check.family, config, entry, check.entry, hardware) && ok
+    }
+    var inscope ours <- report_side(dir, entry, "", config, s)
+    var inscope theirs <- report_side(dir, entry, ".ref", config, s)
+    ok = nothing_refused(entry, "the family", ours.run) && ok
+    ok = nothing_refused(entry, "the shared engine", theirs.run) && ok
+    let found = slower_rows(ours.run, theirs.run)
+    for (line in found.slower) {
+        print("model_bench_run: {entry} SLOWER {line}\n")
+    }
+    print("model_bench_run: {entry}: {length(found.slower)} of {found.compared} rows more than a tenth slower on --family {s.family} than on the shared engine\n")
+    return ok && empty(found.slower) && found.compared > 0
+}
+
+//! every entry the flags name, each through `run_model`, or `check_family` under --family-check; the models that failed
 def run_models(args : RunnerArgs; var config : BenchConfig) : int {
     var entries <- entries_of(config, args.model)
     let hardware = gather_hardware()
     var failed = 0
     for (entry in entries) {
         var picked <- settings_of(config, entry)
-        failed += run_model(args, config, entry, picked.s, hardware) ? 0 : 1
+        let ok = args.family_check ? check_family(args, config, entry, picked.s, hardware) : run_model(args, config, entry, picked.s, hardware)
+        failed += ok ? 0 : 1
         delete picked
     }
     print("model_bench_run: {length(entries)} model(s), {failed} failed\n")
@@ -836,6 +986,11 @@ def main : int {
     let stray = unclaimed_flag_refusal(get_user_args(), get_command_info(type<RunnerArgs>), "`model_bench_run --help`")
     if (!empty(stray)) {   // a mistyped flag would time another configuration under the asked one's name
         print("error: {stray}\n")
+        return 1
+    }
+    let one_sided = family_check_why(args)
+    if (!empty(one_sided)) {
+        print("error: {one_sided}\n")
         return 1
     }
     let config_path = empty(args.config) ? default_config_path() : args.config

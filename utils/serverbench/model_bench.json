@@ -14,7 +14,10 @@
         "unfair_times": 2.0,
         "server": { "ctx": 32768, "streams": 4 },
         "wide_server": { "ctx": 8192, "streams": 16 },
-        "ultralong_server": { "ctx": 131072, "streams": 1 }
+        "ultralong_server": { "ctx": 131072, "streams": 1 },
+        "load_server": { "ctx": 32768, "streams": 8 },
+        "load": { "agents": 8, "minutes": 3, "picture_agents": 2 },
+        "pictures": ["640x480", "1024x1024", "1536x1536"]
     },
     "arm_flags": {
         "nextn": { "das": ["--mtp", "true"], "llama": ["--spec-type", "draft-mtp"] },
@@ -96,6 +99,13 @@
             "drafter": "drafters/gemma-4-E2B-it-dflash2-GGUF/gemma-4-E2B-it-dflash2-Q8_0.gguf"
         },
         "Qwen3.5-0.8B-MTP-Q8_0": {
+            "family": "qwen35",
+            "projector": "mmproj-Qwen3.5-0.8B-F16.gguf",
+            "arms": ["off", "nextn"]
+        },
+        "Qwen3.5-9B-MTP-UD-Q5_K_XL": {
+            "family": "qwen35",
+            "projector": "mmproj-Qwen3.5-9B-F16.gguf",
             "arms": ["off", "nextn"]
         },
         "Qwen1.5-MoE-A2.7B-Chat-Q4_K_M-local": {},
@@ -121,6 +131,8 @@
             }
         },
         "Qwen3.8-27B-Q4_K_M": {
+            "family": "qwen35",
+            "projector": "mmproj-Qwen3.8-27B-F16.gguf",
             "arms": ["off", "nextn_split", "dflash2", "dflash2_nvfp4"],
             "drafters": {
                 "nextn_split": "mtp-Qwen3.8-27B-Q8_0.gguf",
@@ -129,6 +141,8 @@
             }
         },
         "Qwen3.8-27B-NVFP4-Q8_0": {
+            "family": "qwen35",
+            "projector": "mmproj-Qwen3.8-27B-F16.gguf",
             "arms": ["off", "nextn_split", "dflash2", "dflash2_nvfp4"],
             "drafters": {
                 "nextn_split": "mtp-Qwen3.8-27B-Q8_0.gguf",
@@ -137,6 +151,8 @@
             }
         },
         "Qwen3.8-27B-Nvidia-NVFP4": {
+            "family": "qwen35",
+            "projector": "mmproj-Qwen3.8-27B-F16.gguf",
             "arms": ["off", "nextn", "dflash2", "dflash2_nvfp4"],
             "drafters": {
                 "dflash2": "drafters/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q8_0.gguf",
@@ -144,6 +160,8 @@
             }
         },
         "Qwen3.8-27B-NVFP4-MTP-N4_0": {
+            "family": "qwen35",
+            "projector": "mmproj-Qwen3.8-27B-F16.gguf",
             "arms": ["off", "nextn", "dflash2", "dflash2_nvfp4"],
             "drafters": {
                 "dflash2": "drafters/Qwen3.8-27B-DFlash2-GGUF/Qwen3.8-27B-DFlash2-Q8_0.gguf",
