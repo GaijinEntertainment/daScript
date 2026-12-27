@@ -34,6 +34,6 @@ path is read by other people, so it must not name the user whose run wrote it.
 
 **A feature name a diff adds to the `CpuFeatures` bitfield, to a `JIT_CPU_CLASSES` row's
 `features`, or to an `x64_tiers` tier gate in `cpu_class.das` has its cpuid line in
-`das_cpu_supports` (`src/builtin/module_builtin_runtime.cpp`, repo root) in the same diff.** A
+`das_cpu_supports` (`src/simulate/cpu_supports.cpp`, repo root) in the same diff.** A
 name the cpuid table does not know answers false on every box, so every permutation that
 requires it falls back to its fallback body and no error names the cause.
