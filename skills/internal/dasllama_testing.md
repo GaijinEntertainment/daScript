@@ -142,6 +142,6 @@ capability box and GPU home the arc's change reaches. Beyond them it runs:
   suite file, and `suite_files` in `run.das` maps a file to its suite.
 - The tool suites the arc reaches:
   `./bin/daslang -jit dastest/dastest.das -- --test utils/dasllama-server`, and the same
-  with `utils/dasllama-convert`.
+  with `utils/dasllama-convert` and `utils/serverbench/tests`.
 - The speech rig's full sweep, where the arc changed what a model says
   (`modules/dasLLAMA/REVIEW_TTS.md`).

@@ -34,6 +34,8 @@ struct RowKey {
     arm : string
     behind : int   //! a behind row's base length (`pp4096+131072`, `tg128+4096+131072`, `restore131072`, `save131072`, `cold131072`); 0 for any other row
     slot : bool    //! a row of the behind pass's base itself: a slot route's, or its cold prefill
+    pictured : bool   //! a picture row (`image640x480`), `length` its pixels
+    loaded : bool     //! a row of the load pass (`load-pp@8`), `width` its agents
     based : bool   //! a row of the shared-base pass (`cold1000000@16`, `pp4096+1000000@16`): the base is every stream's, and the name carries the streams even at one
 }
 
@@ -41,6 +43,8 @@ enum private Section {
     prefill
     decode
     streams
+    pictures
+    load
     arms
     behind
     based
@@ -57,6 +61,20 @@ def private count_of(text : string) : int => try_to_int(text) ?? -1
 
 def row_key(name : string) : RowKey {
     var key = RowKey(width = 1)
+    if (starts_with(name, "image")) {
+        let size = picture_size(slice(name, 5))
+        key.known = size.x > 0
+        key.pictured = key.known
+        key.length = size.x * size.y
+        return key
+    }
+    if (starts_with(name, "load-")) {
+        key.width = count_of(slice(name, find(name, "@") + 1))
+        key.decode = starts_with(name, "load-tg@")
+        key.known = key.width > 0 && (key.decode || starts_with(name, "load-pp@"))
+        key.loaded = key.known
+        return key
+    }
     var rest = name
     let colon = find(rest, ":")
     if (colon >= 0) {
@@ -105,6 +123,8 @@ def row_key(name : string) : RowKey {
 
 def private section_of(key : RowKey) : Section {
     return Section.other if (!key.known)
+    return Section.pictures if (key.pictured)
+    return Section.load if (key.loaded)
     return Section.arms if (!empty(key.arm))
     return Section.based if (key.based)
     return Section.behind if (key.behind > 0)
@@ -157,8 +177,10 @@ def private flags_text(ours_label, ours_flags, theirs_label, theirs_flags : stri
 def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> {
     let a = row_of(ours, row.name)
     let b = row_of(theirs, row.name)
-    let rates = both_sides_cell(rate_text(a.tok_s), rate_text(b.tok_s))
-    let times = times_text(a.tok_s, b.tok_s)
+    let a_rate = read_rate(row, a)
+    let b_rate = read_rate(row, b)
+    let rates = both_sides_cell(rate_text(a_rate), rate_text(b_rate))
+    let times = times_text(a_rate, b_rate)
     let flags = flags_text(label_of(ours, "ours"), a.flags, label_of(theirs, "reference"), b.flags)
     let prompt = a.prompt_tokens > 0l ? a.prompt_tokens : b.prompt_tokens
     if (row.section == Section.prefill) {
@@ -166,10 +188,13 @@ def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> 
     } elif (row.section == Section.decode) {
         return <- [row.name, "{prompt}", rates, times, both_sides_cell(seconds_text(a.ttft_ms), seconds_text(b.ttft_ms)), flags]
     } elif (row.section == Section.streams) {
-        let wa = wave_rate(row.key, a)
-        let wb = wave_rate(row.key, b)
-        return <- [row.name, "{row.key.width}", both_sides_cell(rate_text(wa), rate_text(wb)), times_text(wa, wb), both_sides_cell(rate_text(a.stream_tok_s), rate_text(b.stream_tok_s)),
+        return <- [row.name, "{row.key.width}", rates, times, both_sides_cell(rate_text(a.stream_tok_s), rate_text(b.stream_tok_s)),
             both_sides_cell(seconds_text(a.done_ms), seconds_text(b.done_ms)), flags]
+    } elif (row.section == Section.pictures) {
+        return <- [row.name, both_sides_cell("{a.prompt_tokens}", "{b.prompt_tokens}"), both_sides_cell(seconds_text(a.ttft_ms), seconds_text(b.ttft_ms)),
+            both_sides_cell(seconds_text(a.encode_ms), seconds_text(b.encode_ms)), rates, times, flags]
+    } elif (row.section == Section.load) {
+        return <- [row.name, "{row.key.width}", rates, times, flags]
     } elif (row.section == Section.behind) {
         return <- [row.name, "{prompt}", both_sides_cell(cached_text(a), cached_text(b)), rates, times, both_sides_cell(seconds_text(a.ttft_ms), seconds_text(b.ttft_ms)), flags]
     } elif (row.section == Section.based) {
@@ -184,6 +209,9 @@ def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> 
     }
     return <- [row.name, rates, times, flags]
 }
+
+//! the rate a row is read by, on the page and in `slower_rows`: a wave's tokens over its end for a row of several streams, else its own
+def private read_rate(row : PageRow; test : TestRow) : double => row.section == Section.streams ? wave_rate(row.key, test) : test.tok_s
 
 [arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def private wave_rate(key : RowKey; row : TestRow) : double
@@ -204,6 +232,10 @@ def private section_title(section : Section) : string {
         return "Decode, one stream"
     } elif (section == Section.streams) {
         return "Streams at once"
+    } elif (section == Section.pictures) {
+        return "A question about a picture"
+    } elif (section == Section.load) {
+        return "A standing load of agents"
     } elif (section == Section.arms) {
         return "Speculative arms"
     }
@@ -221,6 +253,10 @@ def private section_headers(section : Section) : array<string> {
         return <- ["row", "prompt tokens", "tok/s", "x", "first text, s", "flags"]
     } elif (section == Section.streams) {
         return <- ["row", "streams", "tok/s over the wave", "x", "tok/s, one stream", "wave done, s", "flags"]
+    } elif (section == Section.pictures) {
+        return <- ["row", "prompt tokens", "first text, s", "encode, s", "tok/s", "x", "flags"]
+    } elif (section == Section.load) {
+        return <- ["row", "agents", "tok/s", "x", "flags"]
     } elif (section == Section.arms) {
         return <- ["row", "tok/s", "x", "over the plain row", "accepted of drafted", "flags"]
     }
@@ -300,6 +336,25 @@ def private refused_text(ours, theirs : ReportSide) : string {
     return text
 }
 
+let SLOWER_SHARE = 0.9lf   //! a rate under this share of the other side's is slower, not a run's spread
+
+//! the rows both sides have, how many, and a line for each where `ours` is under `SLOWER_SHARE` of `theirs`
+def slower_rows(ours, theirs : RunOut) : tuple<compared : int; slower : array<string>> {
+    var compared = 0
+    var slower : array<string>
+    var inscope rows <- page_rows(ours, theirs)
+    for (row in rows) {
+        let a = read_rate(row, ours.tests?[row.name] ?? TestRow())
+        let b = read_rate(row, theirs.tests?[row.name] ?? TestRow())
+        continue if (a <= 0.0lf || b <= 0.0lf)
+        compared++
+        if (a < SLOWER_SHARE * b) {
+            slower |> push("{row.name}: {rate_text(a)} against {rate_text(b)} tok/s, {a / b:.2f}")
+        }
+    }
+    return <- (compared = compared, slower <- slower)
+}
+
 [arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def model_report(entry : string; ours, theirs : ReportSide) : string {
     let a = label_of(ours, "ours")
@@ -308,7 +363,7 @@ def model_report(entry : string; ours, theirs : ReportSide) : string {
     let text = build_string() $(writer) {
         writer |> write("# {entry}\n\n{sides_text(ours, theirs)}\n\n")
         writer |> write("Every rate cell reads `{a} / {b}`, in tokens a second; `x` is {a} over {b}, and `-` is a row that side did not run.\n\n")
-        for (section in [Section.prefill, Section.decode, Section.streams, Section.arms, Section.behind, Section.based, Section.other]) {
+        for (section in [Section.prefill, Section.decode, Section.streams, Section.pictures, Section.load, Section.arms, Section.behind, Section.based, Section.other]) {
             writer |> write(section_text(section, rows, ours, theirs))
         }
         writer |> write(refused_text(ours, theirs))

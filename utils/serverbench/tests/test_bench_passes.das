@@ -1,0 +1,326 @@
+options gen2
+options persistent_heap
+options gc
+
+require dastest/testing_boost public
+require daslib/fio
+require strings
+require daslib/strings_boost
+require daslib/json_boost
+require ../model_bench_rows.das
+require ../model_bench_run.das
+require ../load_bench.das
+require ../_model_bench.das
+require ../_model_bench_report.das
+require ../_pictures.das
+require _bench_fixture
+require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server
+require ../../../modules/dasLLAMA/tests/_fake_chat_server.das
+
+// The passes past the model bench's text rows: a question about a picture, a standing load, a family against the shared engine.
+
+[test(description = "Against a fake chat server a load run whose first agent sends pictures has one in every turn of that agent's conversations and in none of the other's, reads the server's encode time off each, and writes the run's two rates as rows; every conversation of an agent opens on a picture of its own; picture settings that cannot run are refused", timeout = 600)]
+def test_load_bench_pictures(t : T?) {
+    with_test_server(type<FakeChatServer>) $(url) {
+        let raw = path_join(test_temp_dir(), "load_pictures_{ref_time_ticks()}.jsonl")
+        let rows = path_join(test_temp_dir(), "load_pictures_{ref_time_ticks()}.json")
+        t |> equal(run_load(LoadArgs(url = url, model_id = "fakesized", minutes = 0.03, agents = 2, picture_agents = 1, picture = "96x64", raw = raw, rows = rows)), 0)
+        var firsts, seen, later, others = 0
+        for (line in split(fread(raw), "\n")) {
+            continue if (empty(line))
+            var turn : LoadTurn
+            t |> success(sscan_json(line, turn), "a raw line reads back")
+            if (turn.agent == 0) {
+                firsts += turn.step == 0 ? 1 : 0
+                later += turn.step > 0 ? 1 : 0
+                seen += turn.encode_ms > 0.0 ? 1 : 0
+            } else {
+                others += turn.encode_ms > 0.0 ? 1 : 0
+            }
+        }
+        t |> success(firsts > 0 && later > 0, "the agent opened {firsts} conversation(s) and went on with {later} turn(s)")
+        t |> equal(seen, firsts + later, "every turn of its conversations carried the picture")
+        t |> equal(others, 0, "control: the other agent sent none")
+        var res : RunOut
+        t |> success(sscan_json(fread(rows), res), "the rows' file reads as the model bench's run file")
+        t |> success((res.tests?["load-pp@2"]?.tok_s ?? 0.0lf) > 0.0lf && (res.tests?["load-tg@2"]?.tok_s ?? 0.0lf) > 0.0lf && length(res.tests) == 2, "both rates, under the agents' count")
+        delete res
+        remove(raw)
+        remove(rows)
+    }
+    let one = conversation_picture(AgentJob(picture = int2(64, 48), seed = 1, agent = 1), 0)
+    t |> equal(conversation_picture(AgentJob(picture = int2(64, 48), seed = 1, agent = 1), 0), one, "control: one conversation, one picture")
+    t |> success(conversation_picture(AgentJob(picture = int2(64, 48), seed = 1, agent = 1), 4) != one, "a later conversation of the same color has another")
+    t |> success(conversation_picture(AgentJob(picture = int2(64, 48), seed = 1, agent = 2), 0) != one, "... and so has another agent's")
+    var args = LoadArgs(picture_agents = 9)
+    t |> success(find(unfit_why(args), "--picture-agents") == 0, "more picture agents than agents: {unfit_why(args)}")
+    args.picture_agents = 2
+    t |> equal(unfit_why(args), "", "control: two of the eight")
+    args.picture = "wide"
+    t |> success(find(unfit_why(args), "--picture") == 0, "a picture of no size")
+    args.picture = "8192x4096"
+    t |> success(find(unfit_why(args), "past --context") > 0, "a picture whose tokens leave the conversation no room: {unfit_why(args)}")
+}
+
+//! `BENCH_TEST_CONFIG` with the entry's projector, picture sizes, family and a load pass of two agents, one sending pictures
+let PICTURE_TEST_CONFIG = replace(replace(BENCH_TEST_CONFIG, "\"drafter\":\"d.gguf\"", "\"drafter\":\"d.gguf\",\"projector\":\"p.gguf\",\"family\":\"fam\""),
+    "\"wide_server\":", "\"pictures\":[\"64x48\",\"128x96\"],\"load\":\{\"agents\":2,\"minutes\":0.03,\"picture_agents\":1},\"load_server\":\{\"ctx\":32768,\"streams\":2},\"wide_server\":")
+
+[test(description = "Against a fake server that names the color in the middle of the picture it is sent, a model bench run times a row a picture size of an entry with a projector, each with its first text and the server's encode time, runs them alone under --only image, refuses the size where the server names another color and tries no larger one, and runs none for an entry with no projector or an arm", timeout = 600)]
+def test_model_bench_pictures(t : T?) {
+    let config = path_join(test_temp_dir(), "model_bench_pictures_{ref_time_ticks()}.json")
+    fwrite(config, PICTURE_TEST_CONFIG)
+    let plain_config = bench_test_config(t, "model_bench_no_projector")
+    with_test_server(type<FakeChatServer>) $(base_url) {
+        let raw = path_join(test_temp_dir(), "model_bench_pictures_{ref_time_ticks()}.jsonl")
+        var alone, whole, blind, none, arm : RunOut
+        t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", only = "image", reps = 5, raw = raw), alone), 0)
+        var names <- row_names(alone)
+        t |> equal(join(names, " "), "image128x96 image64x48", "--only image: a row a size, and no other")
+        let row = alone.tests?["image64x48"] ?? TestRow()
+        t |> success(row.tok_s > 0.0lf && row.ttft_ms > 0.0lf && row.prompt_tokens > 0l, "a rate, the time to the first text and the prompt's tokens")
+        t |> equal(row.encode_ms, double(FAKE_ENCODE_MS), "the server's own time for the encode")
+        t |> equal(count(fread(raw), "\"cell\":\"image64x48\""), 5, "a turn a rep, the untimed one apart; five in a row walk through every color")
+        t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub"), whole), 0)
+        t |> success(key_exists(whole.tests, "image64x48") && key_exists(whole.tests, "pp400"), "a whole run holds them beside the text rows")
+        t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized-fakeblind", config = config, entry = "stub", only = "image"), blind), 1, "a server that names another color")
+        t |> success(empty(blind.tests) && length(blind.refused) == 1 && blind.refused[0].cell == "image64x48" && find(blind.refused[0].why, "holds none of") >= 0, "... is refused at the smallest size, and sent no larger one")
+        run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", only = "image", no_pictures = true), none)
+        t |> success(empty(none.tests) && empty(none.refused), "--no-pictures: none either")
+        run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = plain_config, entry = "stub", only = "image"), none)
+        t |> success(empty(none.tests) && empty(none.refused), "an entry with no projector: no picture row, nothing refused")
+        run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", arm = "x"), arm)
+        var arm_names <- row_names(arm)
+        t |> equal(join(arm_names, " "), "tg3+400:x tg3:x", "an arm's run holds none")
+        delete names
+        delete arm_names
+        delete alone
+        delete whole
+        delete blind
+        delete none
+        delete arm
+        remove(raw)
+    }
+    remove(config)
+    remove(plain_config)
+}
+
+[test(description = "A drawn picture is told by its number and its color, the next color a step on; a picture's size reads off its text; a picture row and a load row read back by name into sections of the page; `slower_rows` names the rows both sides hold whose rate, the one the page shows, is under nine tenths of the other's; and an entry's load plan lies over the defaults, -1 picture agents for none")]
+def test_picture_and_load_rows(t : T?) {
+    t |> run("a drawn picture") @(t : T?) {
+        let one = bench_picture(64, 48, 1, 0)
+        t |> equal(bench_picture(64, 48, 1, 0).url, one.url, "one number, one picture")
+        t |> success(bench_picture(64, 48, 2, 0).url != one.url, "another number is another picture of the same color")
+        t |> success(bench_picture(64, 48, 1, 1).color != one.color && bench_picture(64, 48, 1, 4).color == one.color, "four colors, one after another")
+    }
+    t |> run("a size") @(t : T?) {
+        t |> equal(picture_size("640x480"), int2(640, 480))
+        t |> equal(picture_size("8192x8192"), int2(8192, 8192), "the largest")
+        for (text in ["", "640", "640x", "0x480", "640x-1", "axb", "1x2x3", "8193x8", "50000x50000"]) {
+            t |> equal(picture_size(text), int2(0), "'{text}' is none")
+        }
+    }
+    t |> run("the rows' names") @(t : T?) {
+        let seen = row_key("image640x480")
+        t |> success(seen.known && seen.pictured && seen.length == 640 * 480 && !seen.loaded, "a picture row by its pixels")
+        let load = row_key("load-tg@8")
+        t |> success(load.known && load.loaded && load.decode && load.width == 8 && !row_key("load-pp@8").decode, "a load row by its agents")
+        t |> success(!row_key("image640").known && !row_key("load-xx@8").known && !row_key("load-pp@").known, "control: a name of another shape is not known")
+    }
+    t |> run("the page and the slower rows") @(t : T?) {
+        var ours, theirs : ReportSide
+        ours.run.tests <- { "image640x480" => TestRow(tok_s = 500.0lf, prompt_tokens = 330l, ttft_ms = 660.0lf, encode_ms = 104.0lf),
+            "image1024x1024" => TestRow(tok_s = 450.0lf), "load-pp@8" => TestRow(tok_s = 90.0lf), "load-tg@8" => TestRow(tok_s = 50.0lf), "pp4096" => TestRow(tok_s = 100.0lf) }
+        theirs.run.tests <- { "image640x480" => TestRow(tok_s = 250.0lf, prompt_tokens = 330l, ttft_ms = 1320.0lf), "load-pp@8" => TestRow(tok_s = 101.0lf),
+            "load-tg@8" => TestRow(tok_s = 55.0lf), "pp4096" => TestRow(tok_s = 100.0lf) }
+        let page = model_report("m", ours, theirs)
+        let at = [find(page, "## Prefill"), find(page, "## A question about a picture"), find(page, "## A standing load of agents")]
+        t |> success(at[0] >= 0 && at[0] < at[1] && at[1] < at[2], "the pictures and the load each have a section, past the text rows")
+        t |> success(find(page, "| image640x480 ") < find(page, "| image1024x1024 "), "the pictures by size, not by spelling")
+        let row = row_lines_of(page, "image640x480")
+        t |> success(find(row, "| 0.66 / 1.32 ") >= 0 && find(row, "| 0.10 / - ") >= 0 && find(row, "| 2.00 ") >= 0, "a picture row's first text, encode and rate against the other side's: {row}")
+        t |> success(find(row_lines_of(page, "load-tg@8"), "| 8 ") >= 0, "a load row names its agents")
+        let found = slower_rows(ours.run, theirs.run)
+        t |> equal(found.compared, 4, "the row one side lacks is compared with nothing")
+        t |> success(length(found.slower) == 1 && find(found.slower[0], "load-pp@8: ") == 0 && find(found.slower[0], "0.89") >= 0, "under nine tenths is slower, 50 of 55 is not: {join(found.slower, "; ")}")
+        delete ours
+        delete theirs
+    }
+    t |> run("the rate a row is read by") @(t : T?) {
+        var ours, theirs : RunOut
+        ours.tests <- { "tg100@4" => TestRow(tok_s = 100.0lf, done_ms = 2000.0lf), "tg100@4+6000" => TestRow(tok_s = 100.0lf, done_ms = 2000.0lf) }
+        theirs.tests <- { "tg100@4" => TestRow(tok_s = 100.0lf, done_ms = 1000.0lf), "tg100@4+6000" => TestRow(tok_s = 100.0lf, done_ms = 1000.0lf) }
+        let found = slower_rows(ours, theirs)
+        t |> success(found.compared == 2 && length(found.slower) == 1 && find(found.slower[0], "tg100@4: 200.0 against 400.0") == 0, "a wave by its end, a shared-base row by its own rate, as on the page: {join(found.slower, "; ")}")
+        delete ours
+        delete theirs
+    }
+    t |> run("an entry's load plan") @(t : T?) {
+        var config : BenchConfig
+        t |> success(sscan_json("\{\"defaults\":\{\"load\":\{\"agents\":8,\"minutes\":3,\"picture_agents\":2}},\"models\":\{\"as_is\":\{},\"four\":\{\"load\":\{\"agents\":4}},\"text\":\{\"load\":\{\"picture_agents\":-1}}}}", config), "the config parses")
+        for (entry, agents, seeing in ["as_is", "four", "text"], [8, 4, 8], [2, 2, -1]) {
+            var picked <- settings_of(config, entry)
+            t |> success(picked.s.load.agents == agents && picked.s.load.picture_agents == seeing && picked.s.load.minutes == 3.0, "{entry}: {picked.s.load.agents} agents, {picked.s.load.picture_agents} with pictures")
+            picked.s.projector = "p.gguf"
+            var line <- load_argv(RunnerArgs(), "stem", 8911, picked.s, true)
+            t |> equal(find(join(line, " "), "--picture-agents") >= 0, seeing > 0, "{entry}: the load bench's command line")
+            delete line
+            delete picked
+        }
+        delete config
+    }
+}
+
+[test(description = "A family check runs the entry on the shared engine in the reference's place and on the family's own code, both in a folder of their own, with the load pass unless --only names what to run, and with no picture agents on either side")]
+def test_family_check_sides(t : T?) {
+    t |> equal(family_check_why(RunnerArgs(family_check = true)), "")
+    t |> equal(family_check_why(RunnerArgs(llama_server = "l", as_reference = true)), "", "a run that is no check takes them")
+    for (one in [RunnerArgs(family_check = true, server_arg <- ["s"]), RunnerArgs(family_check = true, llama_server = "l"), RunnerArgs(family_check = true, as_reference = true)]) {
+        t |> success(find(family_check_why(one), "starts both sides itself") >= 0, "a flag that names a server or a side: both sides would be the one it names")
+    }
+    let entry = Settings(family = "fam", load = LoadPlan(agents = 8, picture_agents = 2))
+    var check <- family_check_of(RunnerArgs(out_dir = "runs"), entry)
+    t |> success(!check.shared_engine.family && check.shared_engine.as_reference, "the shared engine, in the reference's place")
+    t |> success(check.family.family && !check.family.as_reference, "the family, in ours")
+    t |> success(check.shared_engine.load && check.family.load, "both with the load pass")
+    t |> success(check.entry.load.agents == 8 && check.entry.load.picture_agents == 0, "the entry's agents, none sending pictures")
+    t |> success(check.family.out_dir == path_join("runs", "family_check") && check.shared_engine.out_dir == check.family.out_dir, "one folder for both, apart from the runs'")
+    var some <- family_check_of(RunnerArgs(only = "pp"), entry)
+    t |> success(!some.shared_engine.load && !some.family.load, "--only names what runs: no load pass past it")
+    delete some
+    delete check
+}
+
+[test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]
+def test_runner_family_lines(t : T?) {
+    let dir = runner_test_dir("runner_family_lines")
+    mkdir_rec(path_join(dir, "bin"))
+    fwrite(path_join(dir, "bin/daslang"), "x")
+    let plan = ServerPlan(ctx = 7, streams = 3)
+    let none : array<string>
+    var tree = RunnerArgs(server_tree = dir, models_dir = dir)
+    let entry = Settings(projector = "p.gguf", load = LoadPlan(picture_agents = 4), server = ServerPlan(ctx = 32768, streams = 3))
+    var shared_engine <- server_of(tree, "g.gguf", 9, plan, none, "fam")
+    var no_eyes <- projector_flags(tree, entry, "off")
+    t |> success(find(line_of(shared_engine.argv), "--family") < 0 && shared_engine.engine == "das" && empty(no_eyes), "without --family the entry's family is not used: the shared engine, and no projector")
+    tree.family = true
+    var own <- server_of(tree, "g.gguf", 9, plan, none, "fam")
+    t |> success(find(line_of(own.argv), " --family fam") >= 0 && own.engine == "das fam", "ours on the family's code, which its card names: {line_of(own.argv)}")
+    var bare <- server_of(tree, "g.gguf", 9, plan, none, "")
+    t |> success(find(line_of(bare.argv), "--family") < 0 && bare.engine == "das", "control: an entry with none runs on the shared engine")
+    var no_file <- projector_flags(tree, entry, "off")
+    t |> success(empty(no_file), "a projector that is not there: no flag")
+    fwrite(path_join(dir, "p.gguf"), "x")
+    var eyes <- projector_flags(tree, entry, "off")
+    t |> equal(join(eyes, " "), "--image-mmproj {path_join(dir, "p.gguf")}")
+    var load_eyes <- projector_flags(tree, entry, "load")
+    var deep_eyes <- projector_flags(tree, entry, "behind")
+    t |> success(length(load_eyes) == 2 && empty(deep_eyes), "the load pass gets it too; a pass that sends no picture does not")
+    var whole <- entry_server(tree, Settings(family = "fam", server := plan), "g.gguf", 9, ["--e"], eyes)
+    t |> success(find(line_of(whole.argv), "--family fam") >= 0 && find(line_of(whole.argv), " --e --image-mmproj ") >= 0, "a start's server has the entry's family, the arm's arguments and the projector: {line_of(whole.argv)}")
+    delete whole
+    delete load_eyes
+    delete deep_eyes
+    var load <- load_argv(tree, "stem", 8911, entry, true)
+    t |> success(find(join(load, " "), "--agents 3 --minutes 3 --rows stem.bench.json --raw stem.requests.jsonl --context 32768 --picture-agents 3") >= 0, "the load: an agent a stream, no more picture agents than agents: {join(load, " ")}")
+    var without <- load_argv(tree, "stem", 8911, Settings(projector = "p.gguf", load = LoadPlan(agents = 5, minutes = 0.5, picture_agents = 4)), false)
+    t |> success(find(join(without, " "), "--agents 5 --minutes 0.5 ") >= 0 && find(join(without, " "), "--picture") < 0, "the entry's own plan, and no picture to a server that sees none: {join(without, " ")}")
+    var blind <- bench_argv(tree, "e", "stem", "off", 8911, 0, [sees = false])
+    var seeing <- bench_argv(tree, "e", "stem", "off", 8911, 0)
+    t |> success(find(join(blind, " "), "--no-pictures") >= 0 && find(join(seeing, " "), "--no-pictures") < 0, "a server with no projector is asked for no picture row")
+    delete blind
+    delete seeing
+    t |> equal(side_stem(tree, "e"), "e")
+    tree.as_reference = true
+    t |> equal(side_stem(tree, "e"), "e.ref", "--as-reference: any run in the reference's place")
+    tree.family = false
+    tree.llama_server = path_join(dir, "bin/daslang")
+    var their_eyes <- projector_flags(tree, entry, "off")
+    t |> success(their_eyes[0] == "--mmproj", "the reference exe's own name for the projector")
+    t |> equal(only_unknown("load,image", none), "", "both passes are words of --only")
+    delete own
+    delete bare
+    delete shared_engine
+    delete no_file
+    delete no_eyes
+    delete eyes
+    delete their_eyes
+    delete load
+    delete without
+    runner_test_done(dir, path_join(dir, "p.gguf"))
+}
+
+[test(description = "A picture's answer names the color drawn, as a word of its own, and none of the others: a color inside another word names none, two colors are refused with the right one among them, and a turn that failed or reasoned with no answer says so")]
+def test_picture_answers(t : T?) {
+    for (said in ["Red", "**red**.", "The square is red, on gray.", "RED\n"]) {
+        t |> equal(picture_why(BenchTurn(answer = said), "red"), "", "'{said}'")
+    }
+    for (said, names in ["I predicted blue", "blue or red", "Blue", "reddish"], ["blue", "red, blue", "", "no color"]) {
+        let why = picture_why(BenchTurn(answer = said), "red")
+        t |> success(find(why, empty(names) ? "holds none of" : "names {names}") >= 0, "'{said}': {why}")
+    }
+    t |> equal(picture_why(BenchTurn(answer = "red", error = "cut off"), "red"), "cut off")
+    t |> success(!empty(picture_why(BenchTurn(), "red")), "no answer")
+}
+
+//! the run file `name` of a family check's side: a prefill row at `tok_s`, and one it refused where `refused` names it
+def private write_side(dir, name : string; tok_s : double; refused : string = "") {
+    var res : RunOut
+    if (!empty(refused)) {
+        res.refused |> push(Refusal(cell = refused, why = "w"))
+    }
+    res.tests |> insert("pp400", TestRow(tok_s = tok_s))
+    fwrite(path_join(dir, "{name}.bench.json"), sprint_json(res, false))
+    delete res
+}
+
+[test(description = "Against the fake chat server as a child process, the model bench runner starts the load pass alone under --only and cards its two rows; --family-check starts an entry's server twice, its shared engine's files beside its own, and passes a row a tenth slower, fails one that is more, fails where a side refused a row and where nothing compares, and refuses an entry with no family", timeout = 1200)]
+def test_model_bench_runner_family(t : T?) {
+    let dir = runner_test_dir("model_bench_runner_family")
+    let config_path = path_join(dir, "family.json")
+    fwrite(config_path, PICTURE_TEST_CONFIG)
+    var config : BenchConfig
+    t |> success(read_config(config_path, config), "the config reads")
+    let sides = path_join(dir, "family_check")
+    var sized <- ["--sized"]
+    var load <- runner_args(dir, config_path, sized)
+    load.only = "load"
+    t |> equal(run_models(load, config), 0, "the load pass alone")
+    let card = fread(path_join(dir, "stub.card.json"))
+    t |> success(find(card, "\"load-pp@2\"") >= 0 && find(card, "\"load-tg@2\"") >= 0 && !fexist(path_join(dir, "stub.server.log")), "its two rows in the card, and no plain start")
+    t |> success(find(fread(path_join(dir, "stub.md")), "## A standing load of agents") >= 0, "the page gains the section")
+    remove(path_join(dir, "stub.load.bench.json"))
+    var both <- runner_args(dir, config_path, sized)
+    both.family_check = true
+    both.only = "eyeball"
+    write_side(dir, "stub.ref", 1.0lf)
+    mkdir_rec(sides)
+    write_side(sides, "stub", 100.0lf)
+    write_side(sides, "stub.ref", 100.0lf)
+    t |> equal(run_models(both, config), 1, "two starts that time nothing compare nothing, whatever files earlier runs left")
+    t |> success(fexist(path_join(sides, "stub.server.log")) && fexist(path_join(sides, "stub.ref.server.log")) && fexist(path_join(dir, "stub.ref.bench.json")), "... but both sides started, the shared engine's files `.ref`, and the folder's own reference is left alone")
+    both.report = true
+    write_side(sides, "stub", 91.0lf)
+    write_side(sides, "stub.ref", 100.0lf)
+    t |> equal(run_models(both, config), 0, "a row under a tenth slower is a run's spread")
+    write_side(sides, "stub", 89.0lf)
+    t |> equal(run_models(both, config), 1, "... and one more than that fails the check")
+    write_side(sides, "stub", 100.0lf, "pp800")
+    t |> equal(run_models(both, config), 1, "a row the family refused fails it, with every row it ran as fast")
+    write_side(sides, "stub", 100.0lf)
+    write_side(sides, "stub.ref", 100.0lf, "pp800")
+    t |> equal(run_models(both, config), 1, "... and so does one the shared engine refused")
+    write_side(sides, "stub.ref", 100.0lf)
+    t |> equal(run_models(both, config), 0, "control: neither refused, and it passes")
+    var plain : BenchConfig
+    let plain_path = bench_test_config(t, "model_bench_no_family")
+    read_config(plain_path, plain)
+    t |> equal(run_models(both, plain), 1, "an entry with no family has nothing to check")
+    remove(plain_path)
+    delete plain
+    delete both
+    delete load
+    delete sized
+    delete config
+    runner_test_done(dir, config_path)
+}

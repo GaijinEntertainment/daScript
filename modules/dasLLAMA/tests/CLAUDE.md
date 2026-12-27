@@ -46,7 +46,9 @@ form, the segmented window, the CPU chains, the micro rig of the Vulkan decode's
 facade file's `test_pp_rows_capacity` among them); the
 checked-in `models/` weights `audio` whole; any non-`.das` file - `run.das` included -,
 `performance/` and `harness/` `infra` whole; a file under `utils/serverbench/` but a `.md` the served-bench
-file `test_served_bench.das`, and a `.das` there every per-PR test whose `require` names it by path as well;
+file `test_served_bench.das`, and a `.das` there every per-PR test whose `require` names it by path as well - no list of `run.das` holds the tests of
+`../../../utils/serverbench/tests/`, so after such an edit, or one of `_fake_chat_server.das`, run
+`./bin/daslang -jit dastest/dastest.das -- --test utils/serverbench/tests` too;
 any other path under the module every standing area, `llm` as
 the core. Each path prints as a `CHANGED path -> ...` line, the `PLAN` line counts the files and
 says when the core changed, and a changed model-suite file prints a hint instead, because its arms
@@ -5310,6 +5312,9 @@ refusing fewer than two samples on either side, the synthesis rows and the scene
 failing model or lane refused alone, a lane too slow for the turn refused for its empty round),
 the flags refused when they would report no row of a mode they ask for, and the scene's lanes
 off the flags.
+`utils/serverbench/tests/test_bench_passes.das` holds the rest of the benches' cells: the model bench's picture rows
+(`image640x480`), the load bench's agents that send pictures, and the runner's `--load` pass and `--family-check`. It and
+`test_served_bench.das` share a fixture, `_bench_fixture.das` beside it.
 `test_site_records.das` - model-free: the records-vs-site drift gate - `merge_site_records`
 (required by relative path, pays the engine compile) regenerated in memory and byte-compared
 against the committed `site/files/dasllama/bench_records.json` and its first-paint projection

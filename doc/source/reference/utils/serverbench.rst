@@ -24,14 +24,15 @@ Start a server, then point a bench at it::
 
 ``model_bench.das`` reads a model's own prefill and decode rates: up a ladder
 of prompt lengths, with several streams at once, with speculative decoding
-on, and after a long context.
+on, after a long context, and for a question about a picture.
 ``served_bench.das`` reads what one client waits for - the time to the first
 token cold and warm, and the decode rate - and with its speech and image
 flags the same for a transcription, a synthesis and a question about an
 image.  ``load_bench.das`` reads how much a server gets through under a
 standing load of coding agents.  ``model_bench_run.das`` is the model bench's
 runner: for each model of ``model_bench.json`` it starts a server, runs the
-bench against it, stops it, and writes what the run measured.
+bench against it, stops it, and writes what the run measured, and with
+``--load`` the load bench's totals beside it.
 
 ``dasllama-cli server-bench`` is the same model bench as a command of the
 server's download, for a box with no daslang.
