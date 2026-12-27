@@ -43,6 +43,7 @@ def lone(prompt : array<int64>; n : int64; at : int64 = 0l; forced : array<int64
     return <- out
 }
 
+let FAKE_ENCODE_US = 7000l   //! what the fake says a stream's pictures took
 let FAKE_WORDS = 349l   //! the first of the vocabulary's words: a token from here on reads " t<its number>" and encodes back to itself
 
 //! a SentencePiece vocabulary of 1000 with a zephyr template, or, where a picture has to stand in a chat, with Gemma's and its marks
@@ -95,6 +96,7 @@ class FakeModel : LlmModel {
             media_width = 8l, audio_width = 8l, speculates = depth > 1l, chunk = chunk, chunk_idle = chunk, keep_inside = 4l)
     def override const stats : LlmStats => LlmStats(cache_pages = long_length(cache), kept = "a list")
     def override const picture_grid(width, height : int64) : int2 => sees ? int2(int(width + 9l), int(height + 9l)) / 10 : int2(0)
+    def override const encode_us(_id : int64) : int64 => FAKE_ENCODE_US
     def override cache_clear : CacheDropped {
         let gone = CacheDropped(pages = long_length(cache))
         delete cache

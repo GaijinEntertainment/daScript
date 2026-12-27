@@ -135,6 +135,7 @@ class Qwen35Cpu : LlmModel {
 
     def const picture_most : int64 => tower == null ? 0l : min(tower.cap, plan.ctx / 2l)
     def override const picture_grid(width, height : int64) : int2 => qwen35_tower::picture_grid(width, height, picture_most())
+    def override const encode_us(id : int64) : int64 => book.slots[held(book, id)].encode_us
 
     def override begin(var ask : StreamAsk) : BeginAnswer {
         let had = empty(ask.spans) || ask.no_cache ? 0l : best_opening(book, ask.prompt).rows
@@ -347,7 +348,9 @@ class Qwen35Cpu : LlmModel {
         let half = shape.rope / 2l
         if (shown != st.ask.prompt[p.at]) {
             shown = 0l
+            let t0 = ref_time_ticks()
             tower->encode(p.picture, p.grid)
+            st.encode_us += get_time_nsec(t0) / 1000l
             shown = st.ask.prompt[p.at]
         }
         let place = text_place(st.ask.spans, p.at)

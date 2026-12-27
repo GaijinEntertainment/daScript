@@ -174,6 +174,8 @@ class LlmModel {
     //! The tokens a picture of that size, an `image_url` part of a chat request, takes across and down, and with them its span's length;
     //! (0, 0) = the model takes no pictures
     def const picture_grid(width, height : int64) : int2 => int2(0)
+    //! the time the model's own encoder took for a stream's pictures so far: its part of the `timings.encode_ms` a streamed chat reply ends on
+    def const encode_us(id : int64) : int64 => 0l
     def const cache_list : array<CachedPrompt> => <- array<CachedPrompt>()
     def cache_clear : CacheDropped => CacheDropped()
     //! the last finished stream's tokens and what stands for them, to a file and back

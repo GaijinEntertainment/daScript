@@ -10,6 +10,7 @@ require _server_rig                                     // models_dir / image_da
 require dasllama/dasllama                               // load_model / QuantMode
 require daslib/jobque_boost                             // with_job_status (server-thread lifecycle)
 require daslib/json_boost                               // read_json
+require openai/openai_chat                              // chat_stream: a message with a picture, the reply's timings
 require daslib/base64                                   // the BMP header probes' payloads
 require daslib/fio
 require strings
@@ -377,7 +378,7 @@ def private both_at_once(base_url, uri : string) : int {
     return named
 }
 
-[test(description = "two vision models each caption the photo through their own encoder, singly and at once, and an unserved id is a 404", timeout = 1200)]
+[test(description = "two vision models each caption the photo through their own encoder, singly and at once, an unserved id is a 404, and a streamed reply says what its picture's encode took", timeout = 1200)]
 def test_two_vision_models_serve_at_once(t : T?) {
     var inscope files <- [for (f in [GEMMA, GEMMA_MM, QWEN, QWEN_MM, CATS]); path_join(models_dir(), f)]
     return if (model_missing(t, files))
@@ -393,6 +394,18 @@ def test_two_vision_models_serve_at_once(t : T?) {
             var why = ""
             caption(base_url, "nobody", uri, why)
             t |> success(find(why, "status 404") >= 0, "an id no slot carries: {why}")
+        }
+        t |> run("a streamed reply ends on the time its picture took the encoder, and one with no picture on none") @(t : T?) {
+            for (pictured in [true, false]) {
+                var req = ChatCompletionRequest(model = "gemma", greedy = true, max_tokens = 8, chat_template_kwargs = "\{\"enable_thinking\":false}",
+                    stream_options = StreamOptions(include_usage = true), messages <- [ChatMessage(role = "user", content = "What animals are in this picture?", image_url = pictured ? uri : "")])
+                req.cache_prompt = "false"
+                let done <- chat_stream(openai_client("{base_url}/v1"), req) $(_delta) {
+                }
+                t |> success(done.ok && done.timings.ttft_ms > 0.0, "the stream ended on its timings ({done.error.message})")
+                t |> equal(done.timings.encode_ms > 0.0, pictured, "{done.timings.encode_ms} ms of them the encoder's")
+                delete req
+            }
         }
         t |> run("both models caption the photo when asked at once") @(t : T?) {
             t |> equal(both_at_once(base_url, uri), 2, "gemma and qwen each named the cats")
