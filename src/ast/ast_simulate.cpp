@@ -5,6 +5,7 @@
 #include "ast_effects.h"
 #include "ast_export.h"
 #include "ast_parse.h"
+#include "ast_use_cycles.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_simulate.h"
@@ -3772,28 +3773,13 @@ namespace das
     extern "C" int64_t ref_time_ticks ();
     extern "C" int get_time_usec (int64_t reft);
 
-    bool isRecursive ( Function * fun, das_hash_set<Function *> & visited ) {
-        if ( visited.find(fun) != visited.end() ) {
-            return true;
-        }
-        visited.insert(fun);
-        for ( auto call : fun->useFunctions ) {
-            if ( isRecursive(call, visited) ) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     void Program::updateKeepAliveFlags() {
         if ( !policies.keep_alive ) return;
+        UseCycles calls(false);
         for ( auto mod : library.modules ) {
             mod->functions.foreach([&](FunctionPtr & fn){
-                if ( fn->builtIn ) return;
-                if ( !isUsed(fn) ) return;
-                if ( fn->isTemplate ) return;
-                das_hash_set<Function *> visited;
-                fn->recursive = isRecursive(fn, visited);
+                if ( fn->builtIn || fn->isTemplate || !isUsed(fn) ) return;
+                fn->recursive = calls.onCycle(nullptr, fn);
             });
         }
     }
