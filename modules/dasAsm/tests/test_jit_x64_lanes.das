@@ -484,6 +484,40 @@ def wide_across_calls(x, y : float; p : int) : uint64 {
 def private avx_alone_or_less() : CpuFeatures =>
     host_features().avx ? CpuFeatures.sse4_2 | CpuFeatures.avx : CpuFeatures.sse4_2
 
+var private g_makes_wide : function<(n : int) : vfloat8>
+var private g_takes_wide : function<(v : vfloat8; same : bool) : int>
+
+[export, sideeffects, no_jit]
+def makes_wide(n : int) : vfloat8 => vfloat8(float(n))
+
+[export, sideeffects, no_jit]
+def takes_wide(v : vfloat8; same : bool) : int => int(v.s0) + int(v.s7) * 10 + (same ? 100 : 0)
+
+[export, sideeffects, no_jit]
+def wide_fork_for_invoke(p : vfloat8?; n : int; a, b : half8) : int =>
+    invoke(g_takes_wide, n > 3 ? *p : invoke(g_makes_wide, n), a == b)
+
+[test(description = "a wide vector a `?:` picks for an invoke keeps its upper half while a comparison of half floats, which clears the upper halves of the registers it used, runs for the next argument, in a function where nothing else takes or makes a wide vector: built for the host's features, for AVX alone where the host has it and for none above SSE4.2")]
+def test_wide_fork_beside_halves(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    g_makes_wide = @@makes_wide
+    g_takes_wide = @@takes_wide
+    var seven = vfloat8(7.0)
+    let one = half8(1.0)
+    for (features in fixed_array(CpuFeatures.sse4_2, avx_alone_or_less(), host_features())) {
+        jit_these_for(t, ["wide_fork_for_invoke"], features)
+        t |> success(has_jit_fastpath(@@wide_fork_for_invoke), "wide_fork_for_invoke is native")
+        unsafe {
+            t |> equal(wide_fork_for_invoke(addr(seven), 4, one, one), 177, "the read arm")
+            t |> equal(wide_fork_for_invoke(addr(seven), 2, one, one), 122, "the made arm")
+            remove_jit(@@wide_fork_for_invoke)
+        }
+    }
+}
+
 [test(description = "a 32-byte wide vector is a value in a ymm register where the code is built for AVX2: variables that are read and written whole, the operators, the operators that assign, a constructor from one scalar, a sign reinterpret and a cast between them move no 32 bytes to or from memory with a load or a store; a variable with a call in its scope, or one whose lane is written, lives in memory; built for the host's features and for none above SSE4.2 the answers are the interpreter's")]
 def test_wide_vectors_in_registers(t : T?) {
     if (!host_is_x64()) {
