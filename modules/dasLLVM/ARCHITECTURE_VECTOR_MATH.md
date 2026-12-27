@@ -177,3 +177,6 @@ the optimizer picks the order (`ARCHITECTURE_FAST_MATH.md#never-fast-math`).
 
 `normalize` and `fast_normalize` take the runtime's length, then multiply by its reciprocal where
 vecmath divides by it, so a lane of theirs can differ in the last bit.
+
+The x86-64 JIT of dasAsm does not follow the level: it adds in the SSE4 order on every build
+(`modules/dasAsm/ARCHITECTURE.md#strict-math`).

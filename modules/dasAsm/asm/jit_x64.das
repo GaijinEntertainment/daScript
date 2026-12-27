@@ -5991,8 +5991,7 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
         let native = native_entry(prog, fun, vis.native_params).native
         vis.wide_ops = (prog.debug_frames
             || plan_homes(fun, vis.reg_homes, vis.kept_bodies, vis.pool_bodies, vis.home_ends,
-                          call_free, native, XMM_HOMES, prog.win64, prog.features,
-                          prog.vecmath_fma))
+                          call_free, native, XMM_HOMES, prog.win64, prog.features))
         prog.plan_usec += get_time_usec(planning)
         vis->open(fun)
         make_const_visitor(*vis) $(adapter) {

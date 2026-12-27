@@ -5,12 +5,15 @@ options rtti
 require dastest/testing_boost public
 require asm/asm_x64
 require asm/jit_x64
+require daslib/ast
 require daslib/rtti
 require jit
 require math
 require strings
 require _jit_x64_common
+require _jit_x64_strict
 require daslib/f16_cvt
+require daslib/math_boost
 require daslib/x64_avx
 
 [export, sideeffects, no_jit]
@@ -58,8 +61,8 @@ def math_abs_sign(fs : array<float>; ds : array<double>; ns : array<int>) : uint
 
 [test(description = "abs and sign compile in place for floats, doubles, integers of 32 and 64 bits, vectors, vectors of 8- and 16-bit lanes and wide vectors, and give the interpreter's bits: a NaN keeps its payload under abs, a scalar sign of NaN is -1 and a vector one 0, the least integer is its own abs")]
 def test_math_abs_sign(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
+    if (!host_is_x64() || HOST_FAST_MATH) {
+        t |> skip("needs an x86-64 host and a runtime built without fast math")
         return
     }
     let fs <- math_floats()
@@ -67,7 +70,7 @@ def test_math_abs_sign(t : T?) {
     let ns <- math_ints()
     let want = math_abs_sign(fs, ds, ns)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["math_abs_sign"], ["abs", "sign"], 0, features)
+        jit_in_place(t, ["math_abs_sign"], ["abs", "sign"], features)
         t |> equal(math_abs_sign(fs, ds, ns), want)
         unsafe(remove_jit(@@math_abs_sign))
     }
@@ -168,7 +171,7 @@ def math_mad_lerp(ns : array<int>) : uint64 {
     return h
 }
 
-[test(description = "mad and lerp compile in place, scalars, vectors with a vector or a scalar operand, doubles, integers and wide vectors, built for SSE4.2 and for the host's features, and give the interpreter's answers where a fused and a separate multiply-add agree; integers wrap")]
+[test(description = "mad and lerp compile in place, scalars, vectors with a vector or a scalar operand, doubles, integers and wide vectors, built for SSE4.2 and for the host's features, and give the interpreter's answers: each product is exact, so a fused runtime gives the same; integers wrap")]
 def test_math_mad_lerp(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -177,7 +180,7 @@ def test_math_mad_lerp(t : T?) {
     let ns <- math_ints()
     let want = math_mad_lerp(ns)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["math_mad_lerp"], ["mad", "lerp"], 0, features)
+        jit_in_place(t, ["math_mad_lerp"], ["mad", "lerp"], features)
         t |> equal(math_mad_lerp(ns), want)
         unsafe(remove_jit(@@math_mad_lerp))
     }
@@ -200,8 +203,8 @@ def private sums_of(single : float; double_sum : double) : uint64 {
     return fold(fold(fold(h, float2(single)), vfloat8(single)), vfloat16(single))
 }
 
-[test(description = "mad of floats and doubles, scalars, vectors and wide vectors, compiles in place and, where the code is built for FMA, rounds the sum once: on operands whose product does not fit a float or a double it keeps the bits the separate product loses, and code built without FMA rounds the product first")]
-def test_mad_is_fused(t : T?) {
+[test(description = "mad of floats and doubles, scalars, vectors and wide vectors, compiles in place and rounds once in code built for FMA, but rounds the product before the sum in code built without it and in a function of a module with `options never_fast_math`: on operands whose product does not fit a float or a double the bits the separate product loses stay lost")]
+def test_mad_fuses_unless_strict(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
@@ -209,18 +212,61 @@ def test_mad_is_fused(t : T?) {
     let a = 1.0 + 1.0 / 4096.0
     let d = 1.0lf + 1.0lf / 1073741824.0lf
     let separate = sums_of(1.0 / 2048.0, 1.0lf / 536870912.0lf)
-    let fused = sums_of(1.0 / 2048.0 + 1.0 / 16777216.0,
-                        1.0lf / 536870912.0lf + 1.0lf / 1152921504606846976.0lf)
+    let fused = sums_of(1.0 / 2048.0 + 1.0 / 16777216.0, 1.0lf / 536870912.0lf + 1.0lf / 1152921504606846976.0lf)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
         var prog <- compiled(t, ["fused_sums"], features, true)
+        jit_into(t, prog, ["strict_sums"], "_jit_x64_strict")
         var inscope called <- called_by(prog)
         t |> success(!key_exists(called, "mad"), "mad is no call of the runtime")
-        t |> equal(prog.replanned, 0, "the function was planned once")
+        t |> equal(prog.replanned, 0, "the functions were planned once")
         jit_install(prog, this_context())
-        t |> equal(fused_sums(a, a, -1.0, d, d, -1.0lf), features.fma ? fused : separate,
-                   features.fma ? "built for FMA the sum is rounded once"
-            : "built without FMA the product is rounded first")
+        t |> equal(fused_sums(a, a, -1.0, d, d, -1.0lf), features.fma ? fused : separate, "FMA rounds once")
+        t |> equal(strict_sums(a, a, -1.0, d, d, -1.0lf), separate, "strict code rounds the product first")
         unsafe(remove_jit(@@fused_sums))
+        unsafe(remove_jit(@@strict_sums))
+    }
+}
+
+[export]
+def plain_calls_strict(a, b, c : float) : float => strict_tried_mad(a, b, c)
+
+[export]
+def plain_calls_plain(a, b, c : float) : float => plain_mad(a, b, c)
+
+[test(description = "a host's policies.never_fast_math makes each function of the compile strict, as the module option does, also of a shared module that a default compile promoted")]
+def test_strict_policy(t : T?) {
+    var inscope access <- make_file_access("")
+    set_file_source(access, "strict_policy_probe.das", "options gen2\nrequire daslib/math_boost\n[export]\ndef product_plus(a, b, c : float) : float => a * b + c\n")
+    for (strict in [false, true]) {
+        using() $(var mg : ModuleGroup) {
+            using() $(var policies : CodeOfPolicies) {
+                policies.never_fast_math = strict
+                compile_file("strict_policy_probe.das", access, unsafe(addr(mg)), policies) $(ok; prog; errors) {
+                    t |> success(ok, "the probe compiles: {errors}")
+                    var found = 0
+                    get_this_module(prog) |> for_each_function("product_plus") $(fn) {
+                        found ++
+                        t |> equal(fn.moreFlags2.neverFastMath, strict, "the policy is {strict}")
+                    }
+                    t |> equal(found, 1, "the probe has the function")
+                    find_module(prog, "math_boost") |> for_each_function("linear_to_SRGB") $(fn) {
+                        t |> equal(fn.moreFlags2.neverFastMath, strict, "math_boost under the policy {strict}")
+                    }
+                }
+            }
+        }
+    }
+}
+
+[test(description = "`options never_fast_math` makes each function of its module strict without [never_inline]: an [inline] body splices into a caller of its own math, a default one into a strict caller too, and a strict [try_inline] one stays a call in a default caller")]
+def test_strict_module(t : T?) {
+    t |> success(function_of("strict_mad", "_jit_x64_strict").moreFlags2.neverFastMath, "the module's functions are strict")
+    t |> success(!function_of("plain_mad", "_jit_x64_common").moreFlags2.neverFastMath, "other functions are not")
+    for (caller, from, callee, spliced in ["plain_calls_plain", "plain_calls_strict", "strict_calls_strict", "strict_calls_plain"],
+            ["", "", "_jit_x64_strict", "_jit_x64_strict"],
+            ["plain_mad", "strict_tried_mad", "strict_mad", "plain_mad"], [true, false, true, true]) {
+        let text = describe_function(function_of(caller, from))
+        t |> equal(find(text, "{callee}(") < 0, spliced, "{caller}: {text}")
     }
 }
 
@@ -243,8 +289,8 @@ def math_curves(fs : array<float>) : uint64 {
 
 [test(description = "step, smoothstep, radians and degrees compile in place and give the interpreter's bits: a scalar smoothstep keeps a NaN where a vector one makes it 1, and the angle factors are the floats the runtime folds")]
 def test_math_curves(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
+    if (!host_is_x64() || HOST_FAST_MATH) {
+        t |> skip("needs an x86-64 host and a runtime built without fast math")
         return
     }
     let fs <- math_floats()
@@ -305,10 +351,22 @@ def math_rounding(fs : array<float>; ds : array<double>) : uint64 {
     return fold(h, round(float4(-0.5, 0.5, 1.5, -2.5)))
 }
 
-[test(description = "floor, ceil, round, fract and their integer forms compile in place and give the interpreter's bits: doubles round as C does, floats as the host's build of the runtime - out of the range of int an SSE2 build answers -2^31 - and half way rounds away from zero")]
+[export, sideeffects, no_jit]
+def math_big_wholes(v : float4) : float4 => round(ceil(floor(v)))
+
+[test(description = "floor, ceil, round, fract and their integer forms compile in place and give the interpreter's bits: doubles round as C does, floats as an SSE4 build of the runtime, which keeps a float out of the range of int, and half way rounds away from zero")]
 def test_math_rounding(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
+        return
+    }
+    jit_these(t, ["math_big_wholes"])
+    let big = float4(3e9, -3e9, 1e30, -3.4e38)
+    t |> equal(math_big_wholes(big), big)
+    unsafe(remove_jit(@@math_big_wholes))
+    //! an SSE2 runtime answers -2^31 out of the range of int, and +0 for -0
+    if (DAS_VECMATH_SSE < 4 || HOST_FAST_MATH) {
+        t |> skip("needs an SSE4 build of the runtime without fast math")
         return
     }
     let fs <- math_floats()
@@ -327,35 +385,6 @@ def private whole(x : float) : float => x == 0.0 ? 0.0 : x
 def private whole(v : float4) : float4 => float4(whole(v.x), whole(v.y), whole(v.z), whole(v.w))
 
 [export, sideeffects, no_jit]
-def math_whole(fs : array<float>) : uint64 {
-    var h = 14695981039346656037ul
-    for (x in fs) {
-        let v = float4(x, -x, x + 0.5, x * 0.25)
-        h = fold(fold(fold(fold(h, whole(floor(x))), whole(ceil(x))), whole(round(x))),
-                 whole(fract(x)))
-        h = fold(fold(fold(fold(h, whole(floor(v))), whole(ceil(v))), whole(round(v))),
-                 whole(fract(v)))
-        h = fold(fold(fold(h, uint(floori(x))), uint(ceili(x))), uint(roundi(x)))
-        h = fold(fold(fold(h, floori(v)), ceili(v)), roundi(v))
-    }
-    return h
-}
-
-[test(description = "the rounding of floats written for an SSE4 build of the runtime, roundps, gives the interpreter's values wherever the two builds agree: in the range of int, with zeros of either sign taken as one")]
-def test_math_rounding_sse4(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
-        return
-    }
-    let fs <- [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.5, -2.5, 0.49999997, 1.75, -3.25, 1e-20,
-               16777217.0, 1e9, -1e9]
-    let want = math_whole(fs)
-    jit_these(t, ["math_whole"], false, 0, 4)
-    t |> equal(math_whole(fs), want)
-    unsafe(remove_jit(@@math_whole))
-}
-
-[export, sideeffects, no_jit]
 def math_normals(fs : array<float>) : uint64 {
     var h = 14695981039346656037ul
     for (x in fs) {
@@ -370,10 +399,10 @@ def math_normals(fs : array<float>) : uint64 {
     return fold(h, normalize(float3(1e-20, 0.0, 1e-21)))
 }
 
-[test(description = "normalize, fast_normalize and inv_distance_sq of two lanes compile in place and give the interpreter's bits: the squares are summed in the host build's order, and normalize gives 0 in each lane whose sum is below 4e-19")]
+[test(description = "normalize, fast_normalize and inv_distance_sq of two lanes compile in place and give the interpreter's bits: the squares are summed in the order of an SSE4 build of the runtime, and normalize gives 0 in each lane whose sum is below 4e-19")]
 def test_math_normals(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
+    if (!host_is_x64() || DAS_VECMATH_SSE < 4 || HOST_FAST_MATH) {
+        t |> skip("needs an x86-64 host and an SSE4 build of the runtime without fast math")
         return
     }
     let fs <- math_floats()
@@ -381,37 +410,6 @@ def test_math_normals(t : T?) {
     jit_in_place(t, ["math_normals"], ["normalize", "fast_normalize", "inv_distance_sq"])
     t |> equal(math_normals(fs), want)
     unsafe(remove_jit(@@math_normals))
-}
-
-[export, sideeffects, no_jit]
-def normals_sse4(vs : array<float4>; ts : array<float3>) : uint64 {
-    var h = 14695981039346656037ul
-    for (v in vs) {
-        h = fold(fold(h, normalize(v)), fast_normalize(v))
-        h = fold(fold(h, normalize(v.xyz)), fast_normalize(v.zxy))
-        h = fold(fold(h, normalize(v.xy)), fast_normalize(v.yx))
-    }
-    for (v in ts) {
-        h = fold(h, normalize(v))
-    }
-    return h
-}
-
-[test(description = "normalize and fast_normalize written for an SSE4 build of the runtime compile in place and give the interpreter's bits where the two builds agree: on vectors whose sums of squares are exact in any order, and for normalize of three lanes, which both builds divide by the same sum, on sums whose order rounds")]
-def test_math_normals_sse4(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
-        return
-    }
-    let vs <- [float4(1.0, 2.0, 2.0, 4.0), float4(3.0, -4.0, 12.0, 84.0),
-               float4(-0.5, 8.0, 0.25, 2.0),
-               float4(6.0, 0.0, -1.0, 16.0)]
-    let ts <- [float3(0.5, 0.5, 0.2), float3(0.5, 0.2, 0.7), float3(0.5, 0.3, 0.7),
-               float3(0.5, 0.7, 0.2)]
-    let want = normals_sse4(vs, ts)
-    jit_in_place(t, ["normals_sse4"], ["normalize", "fast_normalize"], 4)
-    t |> equal(normals_sse4(vs, ts), want)
-    unsafe(remove_jit(@@normals_sse4))
 }
 
 [export, sideeffects, no_jit]
@@ -467,7 +465,7 @@ def test_math_exponents(t : T?) {
     unsafe(remove_jit(@@math_exponents))
 }
 
-[export, sideeffects, no_jit]
+[export, sideeffects, no_jit, never_fast_math]
 def math_waves(fs : array<float>) : uint64 {
     var h = 14695981039346656037ul
     for (x in fs) {
@@ -480,17 +478,15 @@ def math_waves(fs : array<float>) : uint64 {
     return h
 }
 
-[test(description = "sin, cos and tan of float vectors compile in place and give the interpreter's bits: the runtime's quadrant and octant reductions and its polynomials, the whole part cut the way the host's build of the runtime cuts it, a tangent of zero of either sign taken as one")]
+[test(description = "sin, cos and tan of float vectors compile in place in a [never_fast_math] function and give the interpreter's bits: the runtime's quadrant and octant reductions and its polynomials, the whole part cut as a runtime built without FMA cuts it, a tangent of zero of either sign taken as one")]
 def test_math_waves(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
+    if (!host_is_x64() || DAS_VECMATH_FMA || HOST_FAST_MATH) {
+        t |> skip("needs an x86-64 host whose runtime neither fuses nor uses fast math; test_math_waves_near checks one that does")
         return
     }
     let fs <- math_floats()
     let want = math_waves(fs)
-    //! a runtime built with FMA is matched only by code built for FMA
-    let in_place = !DAS_VECMATH_FMA || host_features().fma
-    let code = jit_in_place(t, ["math_waves"], in_place ? ["sin", "cos", "tan"] : array<string>())
+    jit_in_place(t, ["math_waves"], ["sin", "cos", "tan"])
     t |> equal(math_waves(fs), want)
     unsafe(remove_jit(@@math_waves))
 }
@@ -508,8 +504,8 @@ def waves_near(xs : array<float>) : array<float4> {
     return <- waves
 }
 
-[test(description = "for a runtime built with FMA, which rounds each product and sum of its sin, cos and tan of float vectors once, code built for FMA does the same in place and stays within 1e-6 of the runtime's lanes, and code built without FMA leaves all three to the runtime and gives its bits")]
-def test_math_waves_for_a_fused_runtime(t : T?) {
+[test(description = "sin, cos and tan of float vectors compile in place in code built with or without FMA: without it they give the bits of a strict runtime that does not fuse, and with it, or against a runtime that fuses or is built with fast math, each lane stays within 1e-6")]
+def test_math_waves_near(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
@@ -517,13 +513,10 @@ def test_math_waves_for_a_fused_runtime(t : T?) {
     let xs <- [for (i in range(200)); float(i - 100) * 0.012]
     let want <- waves_near(xs)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var prog = JitProgram(dump = true, features = features, vecmath_fma = true)
-        jit_globals(prog, this_context())
-        jit_into(t, prog, ["waves_near"])
+        var prog <- compiled(t, ["waves_near"], features, true)
         var inscope called <- called_by(prog)
         for (name in ["sin", "cos", "tan"]) {
-            t |> equal(key_exists(called, name), !features.fma,
-                       "{name} is a call of the runtime only in code built without FMA")
+            t |> success(!key_exists(called, name), "{name} compiles in place")
         }
         t |> equal(prog.replanned, 0, "the function was planned once")
         jit_install(prog, this_context())
@@ -534,23 +527,25 @@ def test_math_waves_for_a_fused_runtime(t : T?) {
                 worst = max(worst, abs(g[lane] - w[lane]) / max(abs(w[lane]), 1e-30))
             }
         }
-        t |> success(features.fma ? worst < 1e-6 : worst == 0.0,
+        t |> success(features.fma || DAS_VECMATH_FMA || HOST_FAST_MATH ? worst < 1e-6 : worst == 0.0,
                      "the worst lane is {worst} off the runtime's")
         unsafe(remove_jit(@@waves_near))
     }
 }
 
-[export, sideeffects, no_jit]
+[export, sideeffects, no_jit, never_fast_math]
 def sines_cosines(xs : array<float>) : array<float4> =>
     <- [for (x in xs); float4(sin(float2(x, -x)), cos(float2(x, -x)))]
 
-//! one lane of the runtime's v_sincos where it takes q * pi/2 off in
-//! three steps, its `quarter` 0 for the sine and 1 for the cosine
+//! one lane of the runtime's v_sincos where it does not fuse, its
+//! `quarter` 0 for the sine and 1 for the cosine: q * pi/2 comes off
+//! in three steps, or without `split` in the two of a fused build
 [no_jit]
-def private wave_in_three_steps(x : float; quarter : int) : float {
+def private wave_in_steps(x : float; quarter : int; split : bool) : float {
     let whole = int(x * 0.636619772 + (x < 0.0 ? -0.5 : 0.5))
     let q = float(whole)
-    let r = ((x - q * 1.5703125) - q * 0.00048375129) - q * 7.54978995489e-8
+    let most = split ? (x - q * 1.5703125) - q * 0.00048375129 : x - q * 1.57079625129
+    let r = most - q * 7.54978995489e-8
     let r2 = r * r
     let c = ((-0.0013602249 * r2 + 0.0416566950) * r2 - 0.4999990225) * r2 + 1.0
     let s = ((-0.0001950727 * r2 + 0.0083320758) * r2 - 0.1666665247) * (r2 * r) + r
@@ -559,35 +554,28 @@ def private wave_in_three_steps(x : float; quarter : int) : float {
     return (n & 2) == 0 ? wave : -wave
 }
 
-[test(description = "for a runtime whose sin and cos of float vectors take the quadrant's part of pi/2 off in three steps, code built without FMA takes the same three: its lanes are those of the steps written out, and some of them are not what the two steps give")]
-def test_sincos_for_a_split_runtime(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
+def private waves_in_steps(x : float; split : bool) : float4 =>
+    float4(wave_in_steps(x, 0, split), wave_in_steps(-x, 0, split),
+           wave_in_steps(x, 1, split), wave_in_steps(-x, 1, split))
+
+[test(description = "sin and cos of float vectors in a [never_fast_math] function take the quadrant's part of pi/2 off in three steps, each rounded on its own, whatever the CPU has: the lanes are those of the steps written out, and some of them are not what two steps give")]
+def test_strict_sincos_steps(t : T?) {
+    if (!host_is_x64() || HOST_FAST_MATH) {
+        t |> skip("needs an x86-64 host and a runtime built without fast math")
         return
     }
     let xs <- [for (i in range(400)); float(i - 200) * 7.3]
-    let split <- sines_cosines_built(t, xs, true)
-    let two_steps <- sines_cosines_built(t, xs, false)
-    var apart = 0
-    for (x, got, other in xs, split, two_steps) {
-        t |> equal(got, float4(wave_in_three_steps(x, 0), wave_in_three_steps(-x, 0),
-                               wave_in_three_steps(x, 1), wave_in_three_steps(-x, 1)), "of {x}")
-        apart += got == other ? 0 : 1
+    for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+        jit_in_place(t, ["sines_cosines"], ["sin", "cos"], features)
+        var inscope got <- sines_cosines(xs)
+        unsafe(remove_jit(@@sines_cosines))
+        var apart = 0
+        for (x, wave in xs, got) {
+            t |> equal(wave, waves_in_steps(x, true), "of {x}")
+            apart += wave == waves_in_steps(x, false) ? 0 : 1
+        }
+        t |> success(apart > 0, "the third step changes {apart} of {length(xs)}")
     }
-    t |> success(apart > 0, "the third step changes {apart} of {length(xs)}")
-}
-
-//! `sines_cosines` of `xs` by code built for a runtime that does not
-//! fuse, and splits pi/2 in three or in two
-def private sines_cosines_built(t : T?; xs : array<float>; split : bool) : array<float4> {
-    var prog = JitProgram(features = CpuFeatures.sse4_2, vecmath_fma = false,
-                          vecmath_sincos_split = split)
-    jit_globals(prog, this_context())
-    jit_into(t, prog, ["sines_cosines"])
-    jit_install(prog, this_context())
-    var waves <- sines_cosines(xs)
-    unsafe(remove_jit(@@sines_cosines))
-    return <- waves
 }
 
 [export, sideeffects, no_jit]
@@ -865,8 +853,8 @@ def compares_wide_small(s, t : short16; w, x : ushort32; b, c : byte32; k, l : u
 
 [test(description = "cmp_eq, cmp_ne, cmp_lt, cmp_le, cmp_gt and cmp_ge of float, int and uint lanes, of 16-bit and 8-bit lanes signed and unsigned, of three small lanes and of wide vectors compile in place: each lane is -1 where the comparison holds and 0 where not, a NaN lane unequal to everything, an unsigned lane ordered as unsigned; the answers are the interpreter's")]
 def test_lane_compares(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
+    if (!host_is_x64() || HOST_FAST_MATH) {
+        t |> skip("needs an x86-64 host and a runtime built without fast math")
         return
     }
     let nan = unsafe(reinterpret<float>(0x7fc00000))
@@ -894,8 +882,7 @@ def test_lane_compares(t : T?) {
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
         jit_in_place(t, ["compares_32", "compares_small", "compares_wide",
                                     "compares_wide_small"],
-                                ["cmp_eq", "cmp_ne", "cmp_lt", "cmp_le", "cmp_gt", "cmp_ge"], 0,
-                                features)
+                                ["cmp_eq", "cmp_ne", "cmp_lt", "cmp_le", "cmp_gt", "cmp_ge"], features)
         t |> equal(compares_32(f, g, float3(nan, 1.0, -2.0), float3(nan, 1.0, 3.0),
                                patterned(int2(), 2), patterned(int2(), 3), patterned(uint4(), 4),
                                patterned(uint4(), 5)), want32)
@@ -951,7 +938,7 @@ def test_lane_select(t : T?) {
                    patterned(vint8(), 14), patterned(vfloat8(), 15), patterned(vfloat8(), 16),
                    patterned(short32(), 17), patterned(half32(), 18), patterned(half32(), 19))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["selects"], ["select"], 0, features)
+        jit_in_place(t, ["selects"], ["select"], features)
         t |> equal(selects(patterned(int3(), 2), patterned(float3(), 3), patterned(float3(), 4),
                            patterned(short8(), 5), patterned(half8(), 6), patterned(half8(), 7),
                            patterned(byte4(), 8), patterned(byte4(), 9), patterned(byte4(), 10),
@@ -989,7 +976,7 @@ def test_unsigned_lanes(t : T?) {
                         patterned(ushort32(), 10), patterned(ushort32(), 11),
                         patterned(ushort2(), 12), patterned(ushort2(), 13))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["averages"], ["avg", "sub_sat"], 0, features)
+        jit_in_place(t, ["averages"], ["avg", "sub_sat"], features)
         t |> equal(averages(patterned(ubyte4(), 2), patterned(ubyte4(), 3), patterned(ushort8(), 4),
                             patterned(ushort8(), 5), patterned(ubyte3(), 6), patterned(ubyte3(), 7),
                             patterned(ubyte64(), 8), patterned(ubyte64(), 9),
@@ -1033,7 +1020,7 @@ def test_integer_dots(t : T?) {
                     patterned(ubyte64(), 11), patterned(byte64(), 12), patterned(short32(), 13),
                     patterned(short32(), 14))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["lattice_dots"], ["idot4", "idot", "idot2"], 0, features)
+        jit_in_place(t, ["lattice_dots"], ["idot4", "idot", "idot2"], features)
         t |> equal(lattice_dots(patterned(int4(), 2), patterned(byte16(), 3), patterned(byte16(), 4),
                         patterned(ubyte16(), 5), patterned(short8(), 6), patterned(short8(), 7),
                         patterned(vint8(), 8), patterned(byte32(), 9), patterned(byte32(), 10),
@@ -1063,7 +1050,7 @@ def test_byte_shuffle(t : T?) {
     let want = shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
                         patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["shuffles"], ["shuffle"], 0, features)
+        jit_in_place(t, ["shuffles"], ["shuffle"], features)
         t |> equal(shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
                             patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7)),
                    want)
@@ -1121,7 +1108,7 @@ def test_lane_operands_behind_pointers(t : T?) {
     let want = compares_behind_pointers(p, arr)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
         jit_in_place(t, ["compares_behind_pointers"],
-                                ["cmp_lt", "cmp_gt", "cmp_le", "select"], 0, features)
+                                ["cmp_lt", "cmp_gt", "cmp_le", "select"], features)
         t |> equal(compares_behind_pointers(p, arr), want)
         unsafe(remove_jit(@@compares_behind_pointers))
     }
@@ -1374,7 +1361,7 @@ def test_lane_results_behind_pointers(t : T?) {
     var want_h : WideMask
     let want = masks_behind_pointers(want_h, a, b)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["masks_behind_pointers"], ["cmp_ge", "cmp_lt"], 0, features)
+        jit_in_place(t, ["masks_behind_pointers"], ["cmp_ge", "cmp_lt"], features)
         var got_h : WideMask
         let got = masks_behind_pointers(got_h, a, b)
         t |> equal(got, want)

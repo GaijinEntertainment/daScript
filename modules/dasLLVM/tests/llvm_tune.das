@@ -882,7 +882,7 @@ def test_llvm_tune_clones_keep_codegen_annotations(t : T?) {
     rmdir_rec(work)
 }
 
-[test(description = "carrying a [tune] function's annotations onto a clone copies each one the clone lacks and only once: a clone that already holds the hint still takes never_fast_math and its never-inline flag, and a second pass adds nothing", timeout = 1200)]
+[test(description = "carrying a [tune] function's annotations onto a clone copies each one the clone lacks and only once: a clone that already holds the hint still takes never_fast_math and its strict flag, and a second pass adds nothing", timeout = 1200)]
 def test_llvm_tune_carry_into_per_annotation(t : T?) {
     // aliases a process-global Array header - do not delete
     let args <- get_command_line_arguments()
@@ -891,8 +891,8 @@ def test_llvm_tune_carry_into_per_annotation(t : T?) {
     let child = "\"{args[0]}\" -no-module-cache \"{client}\""
     let rc = spawn_child(child, lines)
     t |> equal(rc, 0, "the carry client compiles and runs\n{join(lines, "\n")}")
-    t |> success(lines |> has("CARRY never_fast_math 1 hint 1 never_inline true"),
-        "one never_fast_math, one hint, never-inline set, after two passes\n{join(lines, "\n")}")
+    t |> success(lines |> has("CARRY never_fast_math 1 hint 1 strict true"),
+        "one never_fast_math, one hint, strict set, after two passes\n{join(lines, "\n")}")
 }
 
 def private stamped_under(t : T?; jit : bool; driver : string) : bool {

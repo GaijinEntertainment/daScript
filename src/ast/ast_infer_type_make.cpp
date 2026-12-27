@@ -119,8 +119,10 @@ namespace das {
                                 if (func && func->requestNoJit)
                                     jitFlags |= generator_nojit;
                                 auto pFn = generateLambdaFunction(lname, block, ls, cl.capt, expr->capture, generator_needYield | jitFlags, program);
+                                pFn->neverFastMath = func && func->neverFastMath;
                                 if (program->addFunction(pFn)) {
                                     auto pFnFin = generateLambdaFinalizer(lname, block, ls, program);
+                                    pFnFin->neverFastMath = pFn->neverFastMath;
                                     if (program->addFunction(pFnFin)) {
                                         if (func && func->isClassMethod) {
                                             // lambda, captured in the class is a method of that class - for the purposes of 'private'
@@ -256,8 +258,10 @@ namespace das {
                             if (func && func->requestNoJit)
                                 jitFlags |= generator_nojit;
                             auto pFn = generateLambdaFunction(lname, block, ls, cl.capt, expr->capture, jitFlags, program);
+                            pFn->neverFastMath = func && func->neverFastMath;
                             if (program->addFunction(pFn)) {
                                 auto pFnFin = generateLambdaFinalizer(lname, block, ls, program);
+                                pFnFin->neverFastMath = pFn->neverFastMath;
                                 if (program->addFunction(pFnFin)) {
                                     // lambda, captured in the class is a method of that class - for the purposes of 'private'
                                     if (func && func->isClassMethod) {
@@ -304,6 +308,7 @@ namespace das {
             } else {
                 string lname = generateNewLocalFunctionName(block->at);
                 auto pFn = generateLocalFunction(lname, block);
+                pFn->neverFastMath = func && func->neverFastMath;
                 // local function outlined from a generic instance keeps the generic's origin (a
                 // getOrCreateDummy(origin->module) here mutates a foreign module's generics map
                 // with a function nothing roots — the per-pass AST GC guts it, and the next

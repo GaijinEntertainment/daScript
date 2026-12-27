@@ -1000,6 +1000,7 @@ namespace das
                 bool    nestsCompile : 1;     // src/ast/ARCHITECTURE_COMPILE_MODULES.md#deadlock-prevention
                 bool    noCaptureString : 1;
                 bool    tryInline : 1;
+                bool    neverFastMath : 1;     // [never_fast_math], `options never_fast_math` or policies.never_fast_math
             };
             uint32_t moreFlags2 = 0;
         };
@@ -2014,7 +2015,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 23
+    #define DAS_ABI_VERSION 24
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

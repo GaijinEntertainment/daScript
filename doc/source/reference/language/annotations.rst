@@ -442,8 +442,8 @@ Optimization and AOT
     disable_auto_inline`` turns the splicing off, ``options auto_inline_functions = false``
     does not, and ``options log_optimization`` prints a line with the reason for each call the
     inliner tried and left. Like ``[inline]``, it does not keep other calls from being spliced
-    into the function that carries it. Combining it with ``[inline]``, ``[never_inline]`` or
-    ``[never_fast_math]`` is a compile-time error.
+    into the function that carries it. Combining it with ``[inline]`` or ``[never_inline]`` is
+    a compile-time error.
 
 ``[never_inline]``
     Keeps the function out of best-effort (automatic) inlining - block-literal call-site
@@ -458,16 +458,30 @@ Optimization and AOT
     the declaration-level contract checks (body shape, recursion, ``@@``) still run.
 
 ``[never_fast_math]``
-    Keeps the function's floating-point arithmetic exact under ``options fast_math``: the
-    LLVM tiers (JIT, LLVM-AOT, ``-exe``) emit it, and the block literals written in its body,
-    without the ``reassoc``, ``nsz`` and ``contract`` flags every other function gets. The
-    flags stay off after LLVM inlines the function into a caller; the annotation implies
-    ``[never_inline]``, since daslang's own inliner would move the arithmetic into the caller
-    first, and combining it with ``[inline]`` or ``[try_inline]`` is a compile-time error. It is meant for a
-    recurrence whose feedback gain is above one, such as an IIR filter tick: fast-math lets the
-    optimizer keep two copies of the filter state that round differently, and the recurrence
-    amplifies the gap between them every step. The interpreter never reassociates, and C++ AOT
-    follows the host compiler's own fast-math flag, so neither changes.
+    Makes the function's floating-point arithmetic strict, and that of the block literals
+    written in its body. A lambda, a generator or a local function made in the body is strict
+    too, and so is an instance of a strict generic. ``options never_fast_math`` does the same for
+    every function of a module, and ``CodeOfPolicies::never_fast_math`` for every function of a
+    compile.
+
+    Under ``options fast_math`` the LLVM tiers (JIT, LLVM-AOT, ``-exe``) emit a strict function
+    without the ``reassoc``, ``nsz`` and ``contract`` flags every other function gets, and C++ AOT
+    leaves it out of the fast-math region it puts around the others. The flags stay off after
+    LLVM inlines the function into a caller. ``mad`` and the vector math functions may still be
+    fused there. The x86-64 JIT of dasAsm rounds each product and each sum of a strict function on
+    its own, so its answers are the same bits on every CPU; elsewhere it uses the FMA instructions
+    of the host.
+
+    A strict function can be inlined, but only into a strict caller. In a default caller a call of
+    a strict ``[inline]`` function is a compile-time error, and a call of a strict
+    ``[try_inline]`` function stays a call. A default function spliced into a strict caller
+    becomes strict there.
+
+    Use it on a recurrence whose feedback gain is above one, such as an IIR filter tick:
+    fast-math lets the optimizer keep two copies of the filter state that round differently, and
+    the recurrence amplifies the gap between them every step. The interpreter never reassociates,
+    and a C++ AOT build whose compiler flags turn fast math on applies them to strict functions
+    too.
 
 ``[hybrid]``
     Marks a function as an AOT hybrid — it can call interpreted code from AOT context.

@@ -238,7 +238,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `try_inline` - Splices the function body into its call sites where that can be done, and leaves the call where it cannot.
 - `unsafe_when_not_clone_array` - Marks a function as unsafe to call outside of an array `clone` operation, restricting its usage context.
 - `unsafe_deref` - Removes the null checks of the dereferences in the function; `hint(unsafe_range_check)` removes those and the bounds checks.
-- `never_fast_math` - Keeps the function's floating-point arithmetic, and that of the block literals written in its body, exact under options fast_math: the LLVM tiers (JIT, LLVM-AOT, -exe) emit it without the reassoc, nsz and contract flags every other function gets.
+- `never_fast_math` - Makes the function's floating-point arithmetic strict, and that of the block literals, lambdas, generators and local functions made in its body.
 - `expect_any_vector` - Contract annotation restricting a function argument to accept only `das::vector` template types.
 - `builtin_array_sort` - Internal function annotation that provides the sorting implementation used by the built-in `sort` function.
 - `alias_cmres` - Declares that the function always aliases cmres (copy-or-move result), disabling cmres return optimizations for it.

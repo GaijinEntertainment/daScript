@@ -21,24 +21,31 @@ NaN inside 130 samples wherever the backend rounds the two copies apart, as it d
 AVX-512 target. An AVX2 target lowers both copies the same way and stays exact, so the target
 decides which machines break, not the source.
 
-`[never_fast_math]` on a das function withholds the stamp. The emitter tags the function's impl,
-and the impl of every block literal written in its body, with the string attribute
-`das-never-fast-math` (`JIT_NEVER_FAST_MATH_ATTR`, `daslib/llvm_jit_plan.das`), and the stamp
-pass skips a tagged function whole. The flags live on instructions, so the exemption survives
-inlining: the function's arithmetic keeps no flags inside whatever loop LLVM inlines it into. The
-AST inliner is the one splice that runs before the tag exists - it would move the arithmetic into
-an unmarked caller - so the annotation implies `[never_inline]` and refuses `[inline]`. A
-lambda or a generator in the body is a function of its own and takes its own annotation. A
-`[tune]` function's grid and fat clones are functions of their own too, made before the
-declared annotations attach; `[tune]`'s patch copies this annotation and `hint(...)` onto them
-(`tune_carry_annotations`, `daslib/tune.das`), so every clone, generator output or
-reference body, keeps the stamp off as its source does. The IR
-the annotation changes is invisible to the AOT hash, so `fold_function_hints` folds it into both
-cache keys (`ARCHITECTURE_CODEGEN_IDENTITY.md`, the section "Codegen identity - the DLL cache").
+`[never_fast_math]` on a das function, or `options never_fast_math` (or the host's
+`policies.never_fast_math`) on every function of its module and the generic instances made
+there (`Function::neverFastMath`, set after infer), withholds the stamp.
+The emitter tags the function's impl, and the impl of every block literal written in its body,
+with the string attribute `das-never-fast-math` (`JIT_NEVER_FAST_MATH_ATTR`,
+`daslib/llvm_jit_plan.das`), and the stamp pass skips a tagged function whole. The flags live on
+instructions, so the exemption survives inlining: the function's arithmetic keeps no flags
+inside whatever loop LLVM inlines it into. In the IR the stamp is all it withholds: `mad` and the
+vector math polynomials stay `llvm.fmuladd`, which the backend may fuse, so under this JIT a strict
+function can differ between CPUs; under dasAsm it gives the same bits, within the limits of
+`modules/dasAsm/ARCHITECTURE.md#strict-math`. The AST inliner is the one splice that runs before
+the tag exists, so it never splices a strict body into a default caller
+(`src/ast/ARCHITECTURE_INLINE_PASS.md#strict-callee`). A lambda, a generator or a local function
+made in the body is a function of its own and takes the flag of the function it is made in. A
+`[tune]` function's grid and fat clones are functions of their own too, made before the declared
+annotations attach; `[tune]`'s patch copies this annotation and `hint(...)` onto them
+(`tune_carry_annotations`, `daslib/tune.das`), so every clone, generator output or reference
+body, keeps the stamp off as its source does. The IR the annotation changes is invisible to the
+AOT hash, so `fold_function_hints` folds it into both cache keys
+(`ARCHITECTURE_CODEGEN_IDENTITY.md`, the section "Codegen identity - the DLL cache").
 
-The annotation acts on the LLVM tiers only. The interpreter never reassociates, and a C++ AOT
-build under `DAS_FAST_MATH` compiles every translation unit with the host compiler's fast-math
-flag, which no das annotation reaches.
+dasAsm and the AOT emitter read the same flag: dasAsm emits no FMA for the function, and the
+AOT emitter does not wrap it in `DAS_FAST_MATH_PUSH`. The interpreter never reassociates, and a
+C++ AOT build under `DAS_FAST_MATH` compiles every translation unit with the host compiler's
+fast-math flag, which no das annotation reaches.
 
 ## The stamp covers arithmetic, never a conversion {#stamp-scope}
 

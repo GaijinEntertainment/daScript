@@ -380,16 +380,6 @@ struct JitProgram {
     compiled : array<Function?>
     //! a float3 in memory loads as 16 unaligned bytes instead of 8 + 4:
     //! it reads 4 bytes past the value.
-    //! the SIMD level whose order of additions the lane sums follow: the
-    //! runtime's own, so that they give its bits; a test sets another
-    vecmath_sse : int = DAS_VECMATH_SSE
-    //! the runtime rounds a product and a sum of its `v_madd` once, as
-    //! one FMA instruction: its sin, cos and tan of vectors are sums of
-    //! those, and code that gives their bits fuses the same ones
-    vecmath_fma : bool = DAS_VECMATH_FMA
-    //! the runtime's sin and cos of vectors, where it does not fuse, take
-    //! q * pi/2 off in three steps, not two
-    vecmath_sincos_split : bool = DAS_VECMATH_SINCOS_SPLIT
     vec3_ldu : bool = false
                                         //! The default of every function; hint(vec3_ldu) on a
                                         //! function sets its own
@@ -1418,6 +1408,9 @@ class JitFrame : AstConstVisitor {
     //! compared with the array's size
     unchecked_index : bool
     vec3_ldu : bool         //! the program's setting, or the function's own hint(vec3_ldu)
+    //! a product and a sum round once, as one FMA instruction: the code
+    //! is built for FMA and the function is not strict (neverFastMath)
+    fused : bool
     //! the function carries [unsafe_deref] or hint(unsafe_range_check):
     //! a pointer is not compared with null before it is used
     unchecked_deref : bool
@@ -3467,6 +3460,7 @@ class JitFrame : AstConstVisitor {
 
     def open(fun : Function?) { // nolint:STYLE037 one arm per part of the prologue
         vec3_ldu = prog.vec3_ldu
+        fused = prog.features.fma && !fun.moreFlags2.neverFastMath
         lay_arguments(arg_slots, fun.arguments)
         unchecked_deref = fun.flags.unsafeDeref
         for (ann in fun.annotations) {

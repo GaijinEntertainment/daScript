@@ -10,7 +10,8 @@ require asm/jit_x64_intrin_math
 require daslib/ast_boost
 
 //! the functions of `math` the runtime computes by polynomial: each
-//! follows the runtime's own steps, so that it gives the same bits.
+//! follows the steps of a runtime built without FMA, and its bits;
+//! `sin`, `cos` and `tan` in a `fused` frame those of one with FMA.
 //! `tanh` alone has no polynomial there and follows the LLVM JIT's
 
 let private SIGN = 0x80000000u
@@ -107,12 +108,12 @@ def exponent_logarithm(var f : JitFrame; expr : ExprCall const?) : bool {
 }
 
 //! `sin` and `cos` of float vectors, as the runtime's v_sincos: the
-//! quadrant q of x * 2/pi rounded away from zero, x less q * pi/2 in
-//! the runtime's steps, a polynomial of its square for the sine and
-//! one for the cosine, and by q - one further for `cos` - which of
-//! the two it is and its sign. The whole part of the scaled x is cut
-//! the way the runtime's build cuts it, and each product and sum of
-//! its v_madd and v_nmsub is rounded once where that build fuses them
+//! quadrant q of x * 2/pi rounded away from zero, x less q * pi/2, a
+//! polynomial of its square for the sine and one for the cosine, and by
+//! q - one further for `cos` - which of the two it is and its sign. A
+//! `fused` frame takes q from roundps, subtracts in two steps and
+//! rounds each product and sum once, as a runtime built with FMA; else
+//! q is from cvtdq2ps and the subtraction in three
 def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     assume a = f.prog.a
     let x = own(f, expr, f->take(expr.arguments[0]))
@@ -126,23 +127,17 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.orps, h, 0x3f000000u)
     a |> sse(Sse.addps, Reg.xmm0, h)
     a |> sse(Sse.cvttps2dq, q, Reg.xmm0)
-    if (f.prog.vecmath_fma) {
+    if (f.fused) {
         a |> roundps(Reg.xmm0, Reg.xmm0, 11)
-    } else {
-        a |> sse(Sse.cvtdq2ps, Reg.xmm0, q)
-    }
-    let fused = f.prog.vecmath_fma
-    if (fused) {
         for (part in fixed_array(0x3fc90fdau, 0x33a22169u)) {
             f->spread(Reg.xmm1, f->every(part))
             a |> fma(Fma.nmadd231ps, x, Reg.xmm0, Reg.xmm1)
         }
     } else {
-        let split = f.prog.vecmath_sincos_split
-        let parts = fixed_array(split ? 0x3fc90000u : 0x3fc90fdau, 0x39fda000u)
-        for (i in range(split ? 2 : 1)) {
+        a |> sse(Sse.cvtdq2ps, Reg.xmm0, q)
+        for (part in fixed_array(0x3fc90000u, 0x39fda000u)) {
             a |> sse(Sse.movaps, h, Reg.xmm0)
-            by(f, Sse.mulps, h, parts[i])
+            by(f, Sse.mulps, h, part)
             a |> sse(Sse.subps, x, h)
         }
         by(f, Sse.mulps, Reg.xmm0, 0x33a22169u)
@@ -150,10 +145,10 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     }
     a |> sse(Sse.movaps, h, x)
     a |> sse(Sse.mulps, h, h)
-    polynomial(f, Reg.xmm0, h, [0xbab24993u, 0x3d2aa036u, 0xbeffffdfu, ONE], fused)
-    polynomial(f, s, h, [0xb94c8c6eu, 0x3c088342u, 0xbe2aaaa1u], fused)
+    polynomial(f, Reg.xmm0, h, [0xbab24993u, 0x3d2aa036u, 0xbeffffdfu, ONE], f.fused)
+    polynomial(f, s, h, [0xb94c8c6eu, 0x3c088342u, 0xbe2aaaa1u], f.fused)
     a |> sse(Sse.mulps, h, x)
-    times_plus(f, s, h, x, fused)
+    times_plus(f, s, h, x, f.fused)
     by(f, Sse.pand, q, 3u)
     if (expr.func.name == "cos") {
         by(f, Sse.paddd, q, 1u)
@@ -182,8 +177,7 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
 //! the runtime that takes the larger of x and -x differs at -0. The
 //! reduced x takes the sign, and every step after it is odd in x, so
 //! the answer has it; four registers of the pool are all Windows has.
-//! Each product and sum of its v_madd is rounded once where the
-//! runtime's build fuses them
+//! A `fused` frame rounds each product and sum of its v_madd once
 def tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     assume a = f.prog.a
     let x = own(f, expr, f->take(expr.arguments[0]))
@@ -201,10 +195,9 @@ def tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.paddd, q, 1u)
     by(f, Sse.pand, q, 0xfffffffeu)
     a |> sse(Sse.cvtdq2ps, Reg.xmm0, q)
-    let fused = f.prog.vecmath_fma
     for (step in fixed_array(0xbf490000u, 0xb97da000u, 0xb3222169u)) {
         f->spread(Reg.xmm1, f->every(step))
-        if (fused) {
+        if (f.fused) {
             a |> fma(Fma.madd231ps, x, Reg.xmm0, Reg.xmm1)
         } else {
             a |> sse(Sse.mulps, Reg.xmm1, Reg.xmm0)
@@ -215,9 +208,9 @@ def tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     a |> sse(Sse.movaps, Reg.xmm0, x)
     a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm0)
     polynomial(f, y, Reg.xmm0, [0x3c19c53bu, 0x3b4c779cu, 0x3cc821b5u, 0x3d5ac5c9u, 0x3e0896ddu,
-                                0x3eaaaa6fu], fused)
+                                0x3eaaaa6fu], f.fused)
     a |> sse(Sse.mulps, y, Reg.xmm0)
-    times_plus(f, y, x, x, fused)
+    times_plus(f, y, x, x, f.fused)
     keep_where(f, y, h, x)
     by(f, Sse.pand, q, 2u)
     a |> sse(Sse.pxor, h, h)

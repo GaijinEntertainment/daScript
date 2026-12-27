@@ -1755,6 +1755,11 @@ namespace das {
         if ( !program->failed() && program->options.getBoolOption("no_aliasing", program->policies.no_aliasing) ) {
             program->checkAliases(logs);
         }
+        // after infer, so lambdas and generic instances made here are covered
+        if ( !program->failed() && (program->policies.never_fast_math || program->options.getBoolOption("never_fast_math")) ) {
+            program->thisModule->functions.foreach([&](auto && fn) { fn->neverFastMath = true; });
+            program->thisModule->generics.foreach([&](auto && fn) { fn->neverFastMath = true; });
+        }
         if ( !program->failed() ) {
             uint64_t gcLastCount = gc_root::gc_get_active_root()->gc_count;
             bool spliced = false;
@@ -2496,7 +2501,9 @@ namespace das {
     }
 
     static ProgramPtr addDefaultDependencies ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
-            TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
+            TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies & policies ) {
+        // src/ast/ARCHITECTURE_SHARED.md#shared-promotion
+        if ( policies.never_fast_math ) policies.ignore_shared_modules = true;
         [[maybe_unused]] auto builtinModule = Module::require("$");
         DAS_ASSERTF(builtinModule, "Somehow `builtin` module is missing.");
         bool allGood = addExtraDependency("builtin", get_builtin_path(access), walk.missing, walk.circular, walk.notAllowed, walk.req,

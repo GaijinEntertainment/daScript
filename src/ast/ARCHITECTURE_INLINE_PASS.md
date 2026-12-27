@@ -17,6 +17,15 @@ Four things are left alone, because their calls stay calls by rule: a caller or 
 global variable or a structure field, which the lint pass reports on its own, and a call of a
 forwarding function a pass instrumented (`ARCHITECTURE_INLINE.md#inline-forwarding-body`).
 
+## A strict function in a default caller {#strict-callee}
+
+`Function::neverFastMath` is set by `[never_fast_math]`, `options never_fast_math` and
+`policies.never_fast_math`. A splice gives the body the mode of its caller. A strict body in a
+default caller would lose what its author asked for, so that splice is refused: a compile error
+for `[inline]`, a decline line for `[try_inline]` and for the heuristic. The other direction
+splices. Default code has no promise about its bits to lose, and strict code calls `[inline]`
+functions of the library, `swap` and `intptr` among them.
+
 ## A function over the heuristic budget {#over-budget-log}
 
 The heuristic tier takes a plain call or an operator site when the callee is a candidate

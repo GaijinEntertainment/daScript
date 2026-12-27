@@ -43,8 +43,8 @@ class:
 - `callee_symbol` names, for a direct call from such a clone, the callee's class copy: its
   symbol with `` `<class>`` appended (`class_copy_symbol`). On the first reference in the module
   it declares the copy's impl and wrapper, gives the impl the class's target attributes and the
-  marks the original carries (`[never_fast_math]`, strict aliasing), and queues the callee and
-  the class on `g_class_copy_queue` (`daslib/llvm_jit_common.das`).
+  marks the original carries (`Function::neverFastMath`, strict aliasing), and queues the callee
+  and the class on `g_class_copy_queue` (`daslib/llvm_jit_common.das`).
 - `generate_class_copies`, called at the end of `irgen_functions` (`daslib/llvm_jit_run.das`),
   drains the queue. Each copy is `generate_llvm` again under the class's target, with
   `copy_klass` set: it defines the body under the copy's symbol (`defined_symbol`), publishes no

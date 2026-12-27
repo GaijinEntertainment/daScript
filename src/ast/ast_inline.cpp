@@ -2712,6 +2712,12 @@ namespace das {
                 in.sa.args = &inv->arguments; in.sa.ofs = 1; in.sa.params = &blk->arguments;
             } else {
                 Function * calleeFn = subj.fn;
+                // src/ast/ARCHITECTURE_INLINE_PASS.md#strict-callee
+                if ( calleeFn->neverFastMath && !caller->neverFastMath ) {
+                    siteFail(site, "can't inline " + subj.name + ": it is strict math and " + caller->name
+                        + " is not - make the caller [never_fast_math], or the callee [try_inline]", callLike->at);
+                    return false;
+                }
                 if ( site.kind==SiteKind::MustCall ) {
                     if ( !calleeShapeOk(calleeFn) ) return false;   // lint reports at the declaration
                 } else {

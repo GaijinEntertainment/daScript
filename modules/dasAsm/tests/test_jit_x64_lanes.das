@@ -1042,7 +1042,7 @@ def test_laned_operators_in_place(t : T?) {
         let want_wide = wide_lane_operators(x, g_seven * 1009, c)
         for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
             var inscope names = ["small_lane_operators", "wide_lane_operators"]
-            jit_in_place(t, names, operators, 0, features)
+            jit_in_place(t, names, operators, features)
             t |> success(has_jit_fastpath(@@small_lane_operators), "the function is native")
             t |> equal(small_lane_operators(g_seven, c), want_small)
             t |> equal(wide_lane_operators(x, g_seven * 1009, c), want_wide)

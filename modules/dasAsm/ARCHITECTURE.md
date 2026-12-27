@@ -270,3 +270,26 @@ in it. An instance of another module's generic keeps its loops as well.
 The flag stays on the function. A shared module is compiled once a process, so a program that
 takes it later under another driver takes the flag too, and the loops already unrolled. Both change
 the speed of its code and not its results.
+
+## Strict math on request {#strict-math}
+
+By default the JIT builds for the CPU it runs on: where the code is built for FMA, `mad` and the
+polynomials of `sin`, `cos` and `tan` round each product and sum once, so the answer can differ
+between PCs. A function that must give the same bits on each PC asks for strict math with
+`[never_fast_math]`, its module with `options never_fast_math`, or a host for a whole compile
+with `policies.never_fast_math`; none of them stops inlining, but the AST inliner never
+splices a strict body into a default caller. In strict code each product
+and each sum is rounded on its own, in the order of the source. Both modes add lane sums in the
+SSE4.1 order and round with roundps, and the JIT does not read `options fast_math`. The rest of
+this section is about strict code. The interpreter and AOT code are C++ that can be built with
+fast math, FMA, AVX (whose sin and cos differ for an infinity and from |x| = 2^31 * pi / 2) or
+SSE2 only, and then can differ from the JIT. AOT code follows the C++ build flags, and under
+`options fast_math` it wraps each function in `DAS_FAST_MATH_PUSH` but a strict one, as the LLVM
+JIT stamps no strict function. Outside this claim are: a function the JIT leaves interpreted,
+such as a refused candidate that native code calls through the interpreter thunk; a call into a
+C++ builtin, also a half float operation other than a compare in code without F16C, which gives
+the bits of the runtime's build (a half compare gives the same result in each mode); a call
+into a das function of the default mode, which the JIT builds for the CPU; `rcp_est` and
+`rsqrt_est`, whose rcpps and rsqrtps tables differ between CPU vendors (test them by relative
+error); a constant that the compiler folds or a global initializer, which the interpreter runs;
+and the MXCSR of the calling thread, whose rounding and FTZ/DAZ the code uses.

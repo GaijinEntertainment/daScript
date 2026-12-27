@@ -273,18 +273,6 @@ def private lanes_alone_declines(row : uint64; func : Function const?) : bool =>
     (FLOAT_LANES_ALONE |> key_exists(row)
         && math_shape(func.arguments[0]._type) != MathShape.lanes)
 
-//! the rows of `math` whose runtime functions are sums of products
-//! that a runtime built with FMA rounds once each
-let private FUSED_BY_RUNTIME <- {
-    intrinsic_key("math", "sin"), intrinsic_key("math", "cos"), intrinsic_key("math", "tan")
-}
-
-//! true for a row of `FUSED_BY_RUNTIME` where the runtime fuses and
-//! the code is built without FMA: no code here gives the runtime's
-//! bits, and the call stays the runtime's
-def private fused_declines(row : uint64; features : CpuFeatures; fused_runtime : bool) : bool =>
-    fused_runtime && !features.fma && FUSED_BY_RUNTIME |> key_exists(row)
-
 //! true for a verb whose handler works in ymm registers whatever the
 //! types of its arguments, in code built for `features`
 def is_ymm_verb(func : Function const?; features : CpuFeatures) : bool {
@@ -298,11 +286,9 @@ def is_ymm_verb(func : Function const?; features : CpuFeatures) : bool {
 //! in it. No handler takes a value of a type the host binds, such as
 //! das_string; the half float conversions of `daslib/f16_cvt` and
 //! every builtin that converts or compares half floats have theirs
-//! under F16C alone, the 32-byte verbs of `daslib/x64_avx` under
-//! AVX2, and sin, cos and tan of vectors under FMA where the runtime
-//! fuses, which `fused_runtime` says
-def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
-                     fused_runtime : bool) : bool {
+//! under F16C alone, and the 32-byte verbs of `daslib/x64_avx` under
+//! AVX2
+def is_jit_intrinsic(func : Function const?; features : CpuFeatures) : bool {
     return false if (!empty(func.arguments) && func.arguments[0]._type.isHandle)
     let origin = named_by(func)
     let mod = string(origin._module.name)
@@ -311,8 +297,7 @@ def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
     return false if ((halves && !features.f16c)
                      || (mod == "x64_avx" && !verb_is_built(name, features)))
     let row = intrinsic_key(mod, name)
-    return (!lanes_alone_declines(row, func) && !fused_declines(row, features, fused_runtime)
-        && INTRINSICS |> key_exists(row))
+    return !lanes_alone_declines(row, func) && INTRINSICS |> key_exists(row)
 }
 
 //! lowers a call of a builtin that has a handler; the answer is
@@ -321,8 +306,7 @@ def jit_intrinsic(var f : JitFrame; expr : ExprCall const?) : bool {
     var taken = false
     let origin = named_by(expr.func)
     let row = intrinsic_key(string(origin._module.name), string(origin.name))
-    return false if (lanes_alone_declines(row, expr.func)
-                     || fused_declines(row, f.prog.features, f.prog.vecmath_fma))
+    return false if (lanes_alone_declines(row, expr.func))
     INTRINSICS |> get(row) $(handler) {
         taken = invoke(handler, f, expr)
     }

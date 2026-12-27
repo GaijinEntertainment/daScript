@@ -25,4 +25,8 @@ promotes its shared dependencies as an optimizing compile would, for a process t
 programs under one policy set and never serializes them - the lint's shared-modules mode, where
 the unoptimized body serves every later file and the AOT-stub mismatch has nothing to reach. A
 program the process compiles AFTER such a promotion reuses that unoptimized body, so the override
-belongs to a process that runs nothing.
+belongs to a process that runs nothing. A compile under `policies.never_fast_math` sets
+`ignore_shared_modules`: a promoted body keeps the math of its first requirer, so a strict compile
+neither reuses a promoted default body nor promotes a strict one. A module that the compile's
+`ModuleGroup` already holds is reused as it is, so a host that compiles in both modes gives each
+mode its own group.

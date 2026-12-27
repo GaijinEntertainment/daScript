@@ -29,8 +29,8 @@ class private CarryTwice : AstFunctionAnnotation {
         args |> add_annotation_argument("done", true)
         let nfm = annotation_count(func, "never_fast_math")
         let hints = annotation_count(func, "hint")
-        let noinl = func.moreFlags.neverInline
-        print("CARRY never_fast_math {nfm} hint {hints} never_inline {noinl}\n")
+        let strict = func.moreFlags2.neverFastMath
+        print("CARRY never_fast_math {nfm} hint {hints} strict {strict}\n")
         return true
     }
 }

@@ -268,7 +268,9 @@ a generated function that is neither a lambda nor a local function. The first li
 macro reads it, and none acts at the calls in it. They are `export`, `unused_argument`,
 `tag_function`, `nodiscard`, `deprecated`, `no_lint`, `arch`, `marker`, `inline` and
 `never_inline`. The last two say what happens to calls of the function, not to its body.
-`try_inline` is on the list for the same reason.
+`try_inline` is on the list for the same reason, and `never_fast_math` is because it only sets
+`Function::neverFastMath`, which the inliner compares across a call
+(`ARCHITECTURE_INLINE_PASS.md#strict-callee`).
 `tag_function` only checks its own arguments, and the macro a tag binds lands on
 the function as an annotation of its own; `nodiscard` and `deprecated` are reported by inference
 and lint, which run before any rewrite (`ARCHITECTURE.md#lint-before-rewrites`); `no_lint`,

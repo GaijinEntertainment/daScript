@@ -1652,7 +1652,7 @@ class public CppAot : AstVisitor {
                 || aotFuncName(program, fn) == aot_filter_function)) {
             write(*ss, "\n/*<<AOT_FUNC_BEGIN>>*/");
         }
-        if (fastMath) {
+        if (fastMath && !fn.moreFlags2.neverFastMath) {
             write(*ss, "\nDAS_FAST_MATH_PUSH");
         }
         write(*ss, inlineFunctions ? "\ninline " : "\n");
@@ -1717,7 +1717,7 @@ class public CppAot : AstVisitor {
         } else {
             write(*ss, "\n");
         }
-        if (fastMath) {
+        if (fastMath && !fn.moreFlags2.neverFastMath) {
             write(*ss, "DAS_FAST_MATH_POP\n");
         }
         if (!empty(aot_filter_function) && (fn.name == aot_filter_function

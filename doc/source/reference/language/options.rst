@@ -186,6 +186,12 @@ Optimization
        (``0.0 / 0.0``, ``x * -1.0`` with a NaN ``x``) - IEEE 754 leaves them unspecified, and the
        interpreter, the JIT, AOT and the constant folder may differ there; a NaN constant keeps its
        bits in every tier. Also available as ``CodeOfPolicies::fast_math``.
+   * - ``never_fast_math``
+     - bool
+     - false
+     - Makes every function of the module strict, as ``[never_fast_math]`` does for one function:
+       see :ref:`annotations`. Also available as ``CodeOfPolicies::never_fast_math``, which covers
+       every module of the compile and makes it ignore shared modules.
    * - ``fusion``
      - bool
      - true

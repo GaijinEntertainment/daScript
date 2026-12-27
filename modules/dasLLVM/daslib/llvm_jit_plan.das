@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x11aul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x11bul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -544,14 +544,9 @@ def public compute_strict_aliasing_exclusions(funcs : array<FunctionPtr>) {
 
 let public JIT_NEVER_FAST_MATH_ATTR = "das-never-fast-math"
 
-def public is_never_fast_math(annotations : AnnotationList) : bool {
-    for (ann in annotations) {
-        if (ann.annotation.name == "never_fast_math") {
-            return true
-        }
-    }
-    return false
-}
+//! [never_fast_math] on `fn`, `options never_fast_math` in its module or
+//! policies.never_fast_math, also of the function a lambda is made in
+def public is_never_fast_math(fn) : bool => fn.moreFlags2.neverFastMath
 
 //! `--jit-sanitize` / `options _jit_sanitize`, resolved: `address`
 //! runs LLVM's asan pass over the emitted IR, `undefined` its bounds
@@ -675,10 +670,11 @@ def public fold_function_hints(funcs : array<FunctionPtr>; seed : uint64) : uint
                 h = (h ^ hash(get_mangled_name(fn))) * JIT_FNV_PRIME
                 h = (h ^ hash("hint")) * JIT_FNV_PRIME
                 h = fold_annotation_args(ann.arguments, h)
-            } elif (ann.annotation.name == "never_fast_math") {
-                h = (h ^ hash(get_mangled_name(fn))) * JIT_FNV_PRIME
-                h = (h ^ hash("never_fast_math")) * JIT_FNV_PRIME
             }
+        }
+        if (is_never_fast_math(fn)) {
+            h = (h ^ hash(get_mangled_name(fn))) * JIT_FNV_PRIME
+            h = (h ^ hash("never_fast_math")) * JIT_FNV_PRIME
         }
     }
     return h

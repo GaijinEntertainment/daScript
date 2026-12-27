@@ -122,16 +122,16 @@ def test_fast_math_keeps_every_conversion_rounding(t : T?) {
     t |> equal(-1, find(wide, "fpext reassoc"), "no widening carries a fast-math flag:\n{wide}")
 }
 
-[test(description = "[never_fast_math] sets the function's neverInline flag, so no AST splice moves its arithmetic into an unmarked caller")]
-def test_never_fast_math_implies_never_inline(t : T?) {
+[test(description = "[never_fast_math] sets the function's neverFastMath flag, which the JITs and the AST inliner read")]
+def test_never_fast_math_sets_the_flag(t : T?) {
     let marked = "options gen2\n[never_fast_math]\ndef mac(a, b, c : double) : double \{\n    return a * b + c\n\}\n"
-    compile("never_inline_probe", marked, CodeOfPolicies()) $(ok; prog; errors) {
+    compile("never_fast_math_probe", marked, CodeOfPolicies()) $(ok; prog; errors) {
         t |> success(ok, "the probe source compiles: {errors}")
         if (ok) {
             var found = 0
             get_this_module(prog) |> for_each_function("mac") $(fn) {
                 found++
-                t |> success(fn.moreFlags.neverInline, "an AST splice would move the arithmetic into an unmarked caller, so the marker keeps the function out of it")
+                t |> success(fn.moreFlags2.neverFastMath, "the marker sets the flag")
             }
             t |> equal(1, found, "the probe defines mac")
         }

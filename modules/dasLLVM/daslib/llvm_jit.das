@@ -855,7 +855,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_llvm_function_pair(fnmna, isCMRES(fun), fun.arguments, fun.result, null,
             fun.annotations, g_jit_split_active && !partition_local, partition_local)
         LLVMAddTargetDependentFunctionAttr(ffunc, JIT_IMPL_ATTR, "")
-        if (is_never_fast_math(fun.annotations)) {
+        if (is_never_fast_math(fun)) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
         mark_strict_aliasing(ffunc, fun)
@@ -924,7 +924,7 @@ class public LlvmJitVisitor : AstVisitor {
             build_llvm_function_pair(copy, isCMRES(callee), callee.arguments, callee.result, null,
                 callee.annotations)
             target_for_class(ffunc, copy_klass)
-            if (is_never_fast_math(callee.annotations)) {
+            if (is_never_fast_math(callee)) {
                 LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
             }
             mark_strict_aliasing(ffunc, callee)
@@ -7360,7 +7360,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_llvm_function_pair(fnmna, isCmres, thisBlock.arguments, thisBlock.returnType, captureType, expr.annotations)
         // function pair
         ffunc = LLVMGetNamedFunction(g_mod, fnmna.impl())
-        if (func != null && is_never_fast_math(func.annotations)) {
+        if (func != null && is_never_fast_math(func)) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
         wfunc = LLVMGetNamedFunction(g_mod, fnmna.publ())

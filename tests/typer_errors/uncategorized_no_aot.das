@@ -218,20 +218,13 @@ def test_inline_contract_errors(t : T?) {
         let fixture = "{get_das_root()}/tests/typer_errors/_try_inline_conflicts.das"
         let conflicts = compile_issues(fixture)
         for (message, count in [
-                "[inline] conflicts with [try_inline], [never_inline] or [never_fast_math]",
-                "[try_inline] conflicts with [inline], [never_inline] or [never_fast_math]",
-                "[never_inline] conflicts with [inline] or [try_inline]",
-                "[never_fast_math] conflicts with [inline] or [try_inline]"], [1, 3, 1, 1]) {
+                "[inline] conflicts with [try_inline] or [never_inline]",
+                "[try_inline] conflicts with [inline] or [never_inline]",
+                "[never_inline] conflicts with [inline] or [try_inline]"], [1, 2, 1]) {
             let without = replace(conflicts.issues, message, "")
             let found = (length(conflicts.issues) - length(without)) / length(message)
             t |> equal(found, count, message)
         }
-    }
-    t |> run("[inline] combined with [never_fast_math], either order") @(t : T?) {
-        t |> expect_issue("_inline_never_fast_math_conflict.das",
-            "[never_fast_math] conflicts with [inline]")
-        t |> expect_issue("_never_fast_math_inline_conflict.das",
-            "[inline] conflicts with [try_inline], [never_inline] or [never_fast_math]")
     }
     t |> run("early return with a tail inside a finally-carrying block") @(t : T?) {
         t |> expect_issue("_inline_finally_hazard.das",
@@ -260,6 +253,10 @@ def test_inline_contract_errors(t : T?) {
     t |> run("non-copyable argument that may be storage the caller keeps") @(t : T?) {
         t |> expect_issue("_inline_move_hazard.das",
             "may be storage the caller keeps, and a temporary would move it out")
+    }
+    t |> run("a strict [inline] function called from default code") @(t : T?) {
+        t |> expect_issue("_inline_strict_in_default.das",
+            "can't inline strict_step: it is strict math and default_caller is not")
     }
     t |> run("a ternary over two blocks as a block argument") @(t : T?) {
         t |> expect_issue("_inline_block_pick.das", "can't be a local variable")

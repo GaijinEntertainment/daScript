@@ -84,7 +84,7 @@ namespace das {
     static bool leavesShapeAlone ( const string & name ) {
         return name=="export" || name=="unused_argument" || name=="tag_function" || name=="nodiscard"
             || name=="deprecated" || name=="no_lint" || name=="arch" || name=="marker"
-            || name=="try_inline"
+            || name=="try_inline" || name=="never_fast_math"
             || name=="inline" || name=="never_inline";
     }
 

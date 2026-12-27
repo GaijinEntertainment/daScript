@@ -348,6 +348,18 @@ def shape_alone_tagged(a, b : int) : int => a * b + 4
 [arch(at="_arch_inline_doc.md#cited-callee")]
 def shape_alone_arch(a, b : int) : int => a * b + 5
 
+[try_inline, never_fast_math]
+def strict_tried(x : float) : float => x * 0.5 + 1.0
+
+[never_fast_math]
+def strict_small(x : float) : float => x * 0.25 + 2.0
+
+[export, never_fast_math]
+def target_strict_caller(x : float) : float => strict_tried(x) + strict_small(x)
+
+[export]
+def target_default_caller(x : float) : float => strict_tried(x) + strict_small(x)
+
 [sideeffects]
 def kept_call_sideeffects(a, b : int) : int => a * b + 7
 
@@ -1829,6 +1841,20 @@ def test_auto_inline_log(t : T?) {
     for (line in declined) {
         t |> success(starts_with(line, "AUTO-INLINE DECLINED at "), line)
     }
+}
+
+[test(description = "a [never_fast_math] function splices into a strict caller, by [try_inline] and by the heuristic alone, and stays a call in a default one")]
+def test_strict_callee_splices_into_strict_caller(t : T?) {
+    ast_gc_guard() {
+        let strict = body_of(t, "target_strict_caller")
+        let loose = body_of(t, "target_default_caller")
+        for (call in ["strict_tried(", "strict_small("]) {
+            t |> success(!has(strict, call), "{call}) is spliced into a strict caller: {strict}")
+            t |> success(has(loose, call), "{call}) stays a call in a default caller: {loose}")
+        }
+    }
+    t |> equal(target_strict_caller(4.0), 6.0)
+    t |> equal(target_default_caller(4.0), 6.0)
 }
 
 [test(description = "a plain call splices into a function that carries [try_inline]")]

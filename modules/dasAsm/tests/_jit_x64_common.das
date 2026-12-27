@@ -7,6 +7,7 @@ require dastest/testing_boost
 require asm/asm_x64
 require asm/jit_x64
 require daslib/ast_boost
+require math
 require strings
 require _vector_values public
 
@@ -19,13 +20,9 @@ def other_jit_host() : bool => jit_enabled() && jit_driver() != "just_in_time_x6
 
 //! compiles the named functions of the test's module into one blob
 //! and installs them
-def jit_these(t : T?; names : array<string>; vec3_ldu : bool = false; align : int = 0;
-              vecmath_sse : int = 0) : NativeCode {
+def jit_these(t : T?; names : array<string>; vec3_ldu : bool = false; align : int = 0) : NativeCode {
     var prog = JitProgram()
     prog.vec3_ldu = vec3_ldu
-    if (vecmath_sse != 0) {
-        prog.vecmath_sse = vecmath_sse
-    }
     //! a test that compares the sizes of two compilations asks for no
     //! padding, which would hide a difference of a few bytes
     if (align != 0) {
@@ -126,11 +123,13 @@ def vex_map0f_at(code : array<uint8>; at : int; low7, tail : uint) : bool {
     return short_vex || long_vex
 }
 
-//! compiles the named functions of the test's module into `prog`;
-//! each is expected to compile
-def jit_into(t : T?; var prog : JitProgram; names) {
+def private module_named(name : string) : Module? => name == "" ? this_module() : find_module(name)
+
+//! compiles the named functions of the test's module, or of the
+//! module `module_name`, into `prog`; each is expected to compile
+def jit_into(t : T?; var prog : JitProgram; names; module_name : string = "") {
     for (name in names) {
-        this_module() |> for_each_function(name) $(fun) {
+        module_named(module_name) |> for_each_function(name) $(fun) {
             t |> equal(jit_function(prog, fun), "", name)
         }
     }
@@ -166,11 +165,8 @@ def called_by(prog : JitProgram) : table<string> {
 //! checks that the code calls none of `builtins` at its C address: a
 //! builtin left a call of the runtime is an address the code loads
 def jit_in_place(t : T?; names : array<string>; builtins : array<string>;
-                 vecmath_sse : int = 0; features : CpuFeatures = host_features()) : NativeCode {
+                 features : CpuFeatures = host_features()) : NativeCode {
     var prog = JitProgram(dump = true, features = features)
-    if (vecmath_sse != 0) {
-        prog.vecmath_sse = vecmath_sse
-    }
     jit_globals(prog, this_context())
     jit_into(t, prog, names)
     let called <- called_by(prog)
@@ -179,6 +175,18 @@ def jit_in_place(t : T?; names : array<string>; builtins : array<string>;
     }
     return jit_install(prog, this_context())
 }
+
+//! the function `name` of the test's module or of `module_name`
+def function_of(name : string; module_name : string = "") : Function? {
+    var res : Function?
+    module_named(module_name) |> for_each_function(name) $(fun) {
+        res = fun
+    }
+    return res
+}
+
+[inline]
+def plain_mad(a, b, c : float) : float => mad(a, b, c)
 
 //! floats every math test walks: zeros of both signs, ties, values
 //! out of the range of int, the extremes, an infinity and a NaN
