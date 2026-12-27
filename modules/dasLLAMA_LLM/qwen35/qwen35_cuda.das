@@ -20,6 +20,8 @@ require dasllama_llm/dasllama_slots
 require qwen35/qwen35_card
 require qwen35/qwen35_dflash_cuda
 require qwen35/qwen35_file
+require qwen35/qwen35_tower_cuda
+require daslib/strings_boost   // join
 require math
 
 //! Qwen3.5 on an NVIDIA card. Every weight, every stream's K/V rows, deltanet states and checkpoints, and every scratch byte is on
@@ -99,6 +101,10 @@ class Qwen35Cuda : LlmModel {
     depth : DraftDepth = DraftDepth()   //! ... in the next round
     head : bool                         //! the file's own drafting head drafts them
     block_drafter : Qwen35DflashCuda?   //! ... or a DFlash file does; null = none
+    tower : Qwen35TowerCuda?            //! what makes a picture into rows; null = the model takes none
+    shown : int64                       //! the first prompt entry of the picture whose rows `tower.made` has; 0 = none
+    seen : uint64                       //! a window's rows that are pictures', each where the window has it
+    seen_at : array<range64>            //! ... which those are
     likely : CudMul = CudMul()          //! the rows of the output table a draft is picked from, the head's or a block drafter's: the lowest ids alone
     attentions : int64                  //! the layers with K/V rows, the head's among them where it drafts
     join : CudMul = CudMul()            //! the head's: a token's row and the model's before it into one
@@ -135,14 +141,19 @@ class Qwen35Cuda : LlmModel {
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
+    def const picture_most : int64 => tower == null ? 0l : min(tower.cap, plan.ctx / 2l)
+    def override const picture_grid(width, height : int64) : int2 => qwen35_tower::picture_grid(width, height, picture_most())
 
     // ===== streams =====
 
     def override begin(var ask : StreamAsk) : BeginAnswer {
-        return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
+        let had = empty(ask.spans) || ask.no_cache ? 0l : best_opening(book, ask.prompt).rows
+        let taken = admit_pictures(ask.spans, picture_most(), had)
+        return taken if (taken.state != BeginState.ok)
         cud_bind()
         var inscope start <- begin_stream(book, ask)
         if (start.answer.state == BeginState.ok) {
+            drop_cached_pixels(book.slots[start.slot].ask.spans, start.from.rows)
             take_opening(start)
         }
         return start.answer
@@ -324,19 +335,17 @@ class Qwen35Cuda : LlmModel {
 
     def window(rows : int64) {
         let run = window_rows(rows)
+        lay_pictures()
         var toks = unsafe(reinterpret<uint?>(desk_in.host))
         for (g in segs) {
             let prompt & = unsafe(book.slots[g.slot].ask.prompt)
             for (j in range64(g.rows)) {
-                unsafe(toks[g.row0 + j]) = uint(prompt[g.start + j])
+                unsafe(toks[g.row0 + j]) = uint(max(prompt[g.start + j], 0l))       // a picture's entry is no token: its row is laid over this one's
             }
-            unsafe {
-                memcpy(reinterpret<uint8?>(desk_in.host) + WINDOW * 4l + g.row0 * shape.rope * 4l, addr(cossin[g.start * shape.rope]), g.rows * shape.rope * 4l)
-                if (head) {
-                    let skip = first_of(g)
-                    memcpy(reinterpret<uint8?>(desk_in.host) + desk_in_bytes(shape) + (g.row0 + skip) * shape.rope * 4l, addr(cossin[(g.start + skip - 1l) * shape.rope]),
-                        (g.rows - skip) * shape.rope * 4l)
-                }
+            rope_into(WINDOW * 4l, g.row0, g.slot, g.start, g.rows)
+            if (head) {
+                let skip = first_of(g)
+                rope_into(desk_in_bytes(shape), g.row0 + skip, g.slot, g.start + skip - 1l, g.rows - skip)
             }
         }
         sent(cuda_memcpy_dtod(w.cossin, desk_in.dev + uint64(WINDOW) * 4ul, uint64(rows * shape.rope) * 4ul, s))
@@ -346,6 +355,7 @@ class Qwen35Cuda : LlmModel {
         var inscope runs <- start_runs()
         let keeps = window_rows(rows_of(runs))
         table_rows(s, table_in, desk_in.dev, w.x, rows)
+        lay_pictures_over(w.x)
         norm_rows(s, w.x, 0ul, layers[0].attn_norm, shape.dim, run, shape.eps, forms_in(0l, run), w.normed)
         let last = shape.layers - 1l
         for (l in range64(last)) {
@@ -391,6 +401,50 @@ class Qwen35Cuda : LlmModel {
             if (g.ends) {
                 keep_logits(book.slots[g.slot], row++)
             }
+        }
+    }
+
+    //! the rope of rows `at .. at + rows` of slot `slot` into rows `row ..` of the table at byte `table_at` of the desk
+    def rope_into(table_at, row, slot, at, rows : int64) {
+        unsafe {
+            prompt_rope(reinterpret<float?>(reinterpret<uint8?>(desk_in.host) + table_at) + row * shape.rope, cossin, shape.rope, book.slots[slot].ask.spans, at, rows)
+        }
+    }
+
+    //! the pictures of a window made into its rows, which stand in `seen` for its launches
+    def lay_pictures {
+        seen_at |> clear()
+        for (g in segs) {
+            each_run(book.slots[g.slot].ask.spans, g.start, g.rows) $(span, at, n) {
+                if (span >= 0l) {
+                    lay_picture(book.slots[g.slot], span, at, n, g.row0 + at - g.start)
+                }
+            }
+        }
+    }
+
+    //! Rows `at .. at + n` of a prompt, a picture's, into rows `row ..` of `seen`, the picture encoded first unless `tower.made` has it
+    def lay_picture(var st : Slot; span, at, n, row : int64) {
+        var p & = unsafe(st.ask.spans[span])
+        let bytes = uint64(shape.dim) * 4ul
+        if (shown != st.ask.prompt[p.at]) {
+            shown = 0l
+            sent(tower->encode(s, tower.to_desk(p.picture, p.grid)))
+            await_card()                    // the desk is the next picture's
+            shown = st.ask.prompt[p.at]
+        }
+        sent(cuda_memcpy_dtod(seen + uint64(row) * bytes, tower.made + uint64(at - p.at) * bytes, uint64(n) * bytes, s))
+        seen_at |> push(range64(row, row + n))
+        if (at + n == p.at + p.n) {
+            delete p.picture
+        }
+    }
+
+    //! a window's pictures over the rows its table gave them, at `to`
+    def lay_pictures_over(to : uint64) {
+        let bytes = uint64(shape.dim) * 4ul
+        for (r in seen_at) {
+            sent(cuda_memcpy_dtod(to + uint64(r.x) * bytes, seen + uint64(r.x) * bytes, uint64(r.y - r.x) * bytes, s))
         }
     }
 
@@ -457,7 +511,7 @@ class Qwen35Cuda : LlmModel {
     def window_head_rows(run : MulRun) {
         let y & = unsafe(layers[shape.layers])
         let kvd = kv_dim(shape)
-        head_input(desk_in.dev, w.x, w, run)
+        head_input(desk_in.dev, w.x, w, run, true)
         norm_rows(s, w.x, 0ul, y.attn_norm, shape.dim, run, shape.eps, mul_forms(k, head_kv, run), w.normed)
         run_mul(s, k, head_kv, run, w.normed, [CudY(at = w.keys, stride = kvd), CudY(at = w.keys + uint64(padded_rows(WINDOW) * kvd) * 4ul, stride = kvd)], muls)
         for (g in segs) {
@@ -473,10 +527,12 @@ class Qwen35Cuda : LlmModel {
         }
     }
 
-    //! what the drafting head's layer starts from, at `p.x`: the rows of the tokens at `ids`, each joined to the model's one before it at `before`
-    def head_input(ids, before : uint64; p : PassSpans; run : MulRun) {
+    //! what the drafting head's layer starts from, at `p.x`: the rows of the tokens at `ids`, or with `pictures` a window's pictures', each joined to
+    //! the model's one before it at `before`
+    def head_input(ids, before : uint64; p : PassSpans; run : MulRun; pictures : bool = false) {
         let dim = shape.dim
         table_rows(s, table_in, ids, p.y, run.rows)
+        lay_pictures_over(p.y) if (pictures)
         norm_rows(s, p.y, 0ul, token_norm, dim, run, shape.eps, CudForms.floats, CudX(floats = p.gate))
         norm_rows(s, before, 0ul, row_norm, dim, run, shape.eps, CudForms.floats, CudX(floats = p.up))
         enc_cat2_cls(s, fixed_array(p.pairs.floats, p.gate, p.up), GkCat2Args(d = uint(dim), rows = uint(run.rows)), (run.rows * dim + 255l) / 256l)
@@ -837,8 +893,8 @@ class Qwen35Cuda : LlmModel {
         let region = uint64(slot) * slot_bytes() / 2ul
         unsafe {
             *reinterpret<TokMeta?>(reinterpret<uint8?>(desk_in.host) + head_desk_tok(r)) = TokMeta(pos = uint(at), cnt = uint(at + 1l), mirbase = tok_mir_lo(region), mirhi = tok_mir_hi(region))
-            memcpy(reinterpret<uint8?>(desk_in.host) + head_desk_cossin(r), addr(cossin[at * shape.rope]), shape.rope * 4l)
         }
+        rope_into(head_desk_cossin(0l), r, slot, at, 1l)
     }
 
     def head_from_desk(rows : int64) {
@@ -888,8 +944,8 @@ class Qwen35Cuda : LlmModel {
             *row = TokMeta(pos = uint(at), cnt = uint(at + 1l), parity = uint(image[slot]), mirbase = tok_mir_lo(region), mirhi = tok_mir_hi(region), dnslot = uint(slot * layers_of(file, true)))
             var words = reinterpret<uint?>(desk_in.host)
             words[STEP_ROWS * TOK_WORDS + r] = uint(tok)
-            memcpy(addr(words[STEP_ROWS * (TOK_WORDS + 1l) + r * shape.rope]), addr(cossin[at * shape.rope]), shape.rope * 4l)
         }
+        rope_into(STEP_ROWS * (TOK_WORDS + 1l) * 4l, r, slot, at, 1l)
     }
 
     //! `launches` as the graph captured of them, one a `key`; the first of all of `like` run as they are, which loads every kernel
@@ -1125,8 +1181,10 @@ class Qwen35Cuda : LlmModel {
         delete image
         delete cossin
         delete segs
+        delete seen_at
         unsafe {
             delete block_drafter
+            delete tower
             delete said
         }
     }
@@ -1245,7 +1303,16 @@ def private each_mul(m : Qwen35Cuda; blk : block<(what : CudMul) : void>) {
 
 //! the scratch's bytes, or the spans themselves once `b` has an address
 def private lay_scratch(var m : Qwen35Cuda; var b : CudBump) {
+    let fork = b.bytes
     m.w = lay_pass(b, m, window_rows(WINDOW))
+    if (m.tower != null) {              // its scratch lies over the window's: `window` encodes its pictures before it writes any of its own
+        let end = b.bytes
+        b.bytes = fork
+        m.tower.lay_scratch(b)
+        b.bytes = max(b.bytes, end)
+        m.tower.made = take_floats(b, padded_rows(m.tower.cap), m.shape.dim)
+        m.seen = take_floats(b, WINDOW, m.shape.dim)
+    }
     m.d = lay_pass(b, m, step_rows(STEP_ROWS))
     m.e = lay_step(b, m.shape, m.head)
     var most = 0ul
@@ -1302,6 +1369,9 @@ def private lay_layers(var m : Qwen35Cuda) {
     if (m.block_drafter != null) {
         m.block_drafter.lay_weights(m.k)
     }
+    if (m.tower != null) {
+        m.tower.lay_weights()
+    }
     if (m.head) {
         let own & = unsafe(f.drafter)
         m.layers |> emplace(lay_layer(m, own.layer))
@@ -1326,28 +1396,46 @@ def private put_numbers(m : Qwen35Cuda) : bool {
     return ok
 }
 
+//! the bytes of every weight image: the model's, its block drafter's and its tower's
+def private weight_bytes(m : Qwen35Cuda) : uint64 => (dev_image_bytes(m.file.weights) + (m.block_drafter == null ? 0ul : dflash_image_bytes(m.block_drafter.file))
+    + (m.tower == null ? 0ul : tower_image_bytes(m.tower.file)))
+
+//! the card's memory for each of them; false = the card refused one
+def private take_weights(var m : Qwen35Cuda) : bool {
+    m.weights = cuda_mem_alloc(dev_image_bytes(m.file.weights))
+    if (m.block_drafter != null) {
+        m.block_drafter.weights = cuda_mem_alloc(dflash_image_bytes(m.block_drafter.file))
+    }
+    if (m.tower != null) {
+        m.tower.weights = cuda_mem_alloc(tower_image_bytes(m.tower.file))
+    }
+    return m.weights != 0ul && (m.block_drafter == null || m.block_drafter.weights != 0ul) && (m.tower == null || m.tower.weights != 0ul)
+}
+
+//! each of them copied to the card; false = a copy failed
+def private land_weights(var m : Qwen35Cuda) : bool =>
+    (land_cud_image(m.file.weights, m.weights, m.s) && put_numbers(m) && (m.block_drafter == null || m.block_drafter.land(m.s))
+        && (m.tower == null || land_cud_image(m.tower.file.weights, m.tower.weights, m.s)))
+
 //! everything there is to allocate, and the weights onto the card
 def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     let s & = unsafe(m.shape)
     let free = cud_plan_room()
-    let weight_bytes = dev_image_bytes(m.file.weights) + (m.block_drafter == null ? 0ul : dflash_image_bytes(m.block_drafter.file))
-    if (weight_bytes < free) {
-        m.weights = cuda_mem_alloc(dev_image_bytes(m.file.weights))
-        if (m.block_drafter != null) {
-            m.block_drafter.weights = cuda_mem_alloc(dflash_image_bytes(m.block_drafter.file))
-        }
-    }
-    if (m.weights == 0ul || (m.block_drafter != null && m.block_drafter.weights == 0ul)) return "the weights take {int64(weight_bytes >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
+    let image = weight_bytes(m)
+    if (image >= free || !take_weights(m)) return "the weights take {int64(image >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
     lay_layers(m)
     var why = ""
     each_mul(m) $(what) {
         why = empty(why) ? refuse_mul(m.k, what, STEP_ROWS) : why
     }
+    if (m.tower != null && empty(why)) {
+        why = m.tower.refuse_kernels()
+    }
     if (!empty(why)) return why
     var counted = CudBump()
     lay_scratch(m, counted)
     let lent = m.drafts > 0l ? 1l : 0l          // the state a round reads
-    m.plan = plan_card(m.file, how, free, weight_bytes + counted.bytes + uint64(m.history_at) * 4ul, m.head, m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape), lent)
+    m.plan = plan_card(m.file, how, free, image + counted.bytes + uint64(m.history_at) * 4ul, m.head, m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape), lent)
     if (!empty(m.plan.why)) return m.plan.why
     let places = state_places(m.plan)
     m.image |> resize(places)
@@ -1365,12 +1453,20 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (oom || !ringed || (m.head && m.lasts == 0ul) || m.scratch == 0ul || m.rows_at == 0ul || m.states == 0ul || m.floats == 0ul) {
         return "the card refused the {int64(m.plan.gpu_bytes >> 20ul)} MB of the plan: {cuda_last_error()}"
     }
+    if (m.tower != null) {
+        why = m.tower.take_desk()
+        if (!empty(why)) return why
+        m.seen_at |> reserve(WINDOW)
+    }
     var b = CudBump(base = m.scratch)
     lay_scratch(m, b)
     why = land_cud_kit(m.k)
+    if (m.tower != null && empty(why)) {
+        why = land_cud_kit(m.tower.kit)
+    }
     if (!empty(why)) return why
-    to_log(LOG_INFO, "qwen35 on cuda: {int64(m.plan.gpu_bytes >> 20ul)} MB of the {int64(free >> 20ul)} MB there are: weights {int64(weight_bytes >> 20ul)}, scratch {int64(counted.bytes >> 20ul)}, streams {int64(m.plan.streams_bytes >> 20ul)}, extra cache {int64(m.plan.extra_bytes >> 20ul)}, {m.plan.checkpoints} checkpoints a stream\n")
-    let landed = (land_cud_image(m.file.weights, m.weights, m.s) && put_numbers(m) && (m.block_drafter == null || m.block_drafter.land(m.s))
+    to_log(LOG_INFO, "qwen35 on cuda: {int64(m.plan.gpu_bytes >> 20ul)} MB of the {int64(free >> 20ul)} MB there are: weights {int64(image >> 20ul)}, scratch {int64(counted.bytes >> 20ul)}, streams {int64(m.plan.streams_bytes >> 20ul)}, extra cache {int64(m.plan.extra_bytes >> 20ul)}, {m.plan.checkpoints} checkpoints a stream\n")
+    let landed = (land_weights(m)
         && cuda_memset_d8(m.e.parts, 0u8, uint64(part_floats(s, FA_DEC_SPLIT_MAX) + STEP_ROWS * s.heads) * 4ul, m.s) && cud_sync())
     return landed ? "" : "the weights did not reach the card: {cuda_last_error()}"
 }
@@ -1386,6 +1482,13 @@ def private slow_paths(m : Qwen35Cuda) : array<string> {
         }
     }
     var out <- missing_lines(gaps)
+    if (m.tower != null) {
+        var inscope tower_gaps : table<KqFmt; CudHas>
+        m.tower.each_mul() $(what) {
+            note_missing(tower_gaps, m.tower.kit, what, 1l)
+        }
+        out |> push_from([for (line in missing_lines(tower_gaps)); "the tower, {line}"])
+    }
     if (!m.far_ok) {
         out |> push("no kernel for one stream's step over many keys: the one for few keys walks them")
     }
@@ -1423,24 +1526,37 @@ def refuses_qwen35_cuda(path : string; how : LlmSettings) : string {
     let why = refuse_opened(file, how)
     return why if (!empty(why))
     var inscope drafter <- open_drafter(how, file)
-    return drafter.why
+    return drafter.why if (!empty(drafter.why))
+    var inscope tower <- open_tower_cuda(how, file.shape)
+    return tower.why
 }
 
-//! the model's image; a drafter's still to bake is named too, and alone where the model's stands
+//! the images still to bake, or the model's where all of them stand
 def qwen35_cuda_image(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
     return "" if (!empty(file.why))
-    let own = image_path(path, image_of(file))
     var inscope drafter <- open_drafter(how, file)
-    return own if (!empty(drafter.why) || dflash_image_ready(drafter))
-    return dev_image_stands(file.weights, path, image_of(file)) ? dflash_image(drafter) : "{own}, {dflash_image(drafter)}"
+    var inscope tower <- open_tower_cuda(how, file.shape)
+    let own = image_path(path, image_of(file))
+    var missing : array<string>
+    if (!dev_image_stands(file.weights, path, image_of(file))) {
+        missing |> push(own)
+    }
+    if (empty(drafter.why) && !dflash_image_ready(drafter)) {
+        missing |> push(dflash_image(drafter))
+    }
+    if (empty(tower.why) && !tower_image_ready(tower)) {
+        missing |> push(tower_image(tower))
+    }
+    return empty(missing) ? own : join(missing, ", ")
 }
 
 def qwen35_cuda_image_ready(path : string; how : LlmSettings) : bool {
     var inscope file <- open_file(path, how, false)
     return false if (!empty(file.why) || !dev_image_stands(file.weights, path, image_of(file)))
     var inscope drafter <- open_drafter(how, file)
-    return empty(drafter.why) && dflash_image_ready(drafter)
+    var inscope tower <- open_tower_cuda(how, file.shape)
+    return empty(drafter.why) && dflash_image_ready(drafter) && empty(tower.why) && tower_image_ready(tower)
 }
 
 def bake_qwen35_cuda(path : string; how : LlmSettings) : string {
@@ -1449,11 +1565,14 @@ def bake_qwen35_cuda(path : string; how : LlmSettings) : string {
     return why if (!empty(why))
     var inscope drafter <- open_drafter(how, file)
     return drafter.why if (!empty(drafter.why))
+    var inscope tower <- open_tower_cuda(how, file.shape)
+    return tower.why if (!empty(tower.why))
     if (!dev_image_stands(file.weights, path, image_of(file))) {
         let failed = bake_dev_image(file.weights, path, image_of(file))
         return failed if (!empty(failed))
     }
-    return bake_dflash(drafter)
+    let failed = bake_dflash(drafter)
+    return empty(failed) ? bake_tower(tower) : failed
 }
 
 //! the DFlash file the settings name, in place of the model's own drafting head; "" with none too
@@ -1470,6 +1589,16 @@ def private open_block_drafter(var m : Qwen35Cuda; how : LlmSettings) : string {
     return ""
 }
 
+//! the tower of the file the settings name; "" with none too
+def private open_tower(var m : Qwen35Cuda; how : LlmSettings) : string {
+    var inscope f <- open_tower_cuda(how, m.shape)
+    return f.why if (!empty(f.why) || empty(f.path))
+    let why = serve_tower(f)
+    return why if (!empty(why))
+    m.tower = tower_on_card(f, cap_of(how))
+    return ""
+}
+
 //! the file at `path` served from this box's card; null = `why` says what keeps it from it
 def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen35Cuda? {
     var file <- open_file(path, how, true)
@@ -1481,6 +1610,10 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
         why = open_block_drafter(*m, how)
     }
     if (empty(why)) {
+        apply_box_profile_runtime()         // ahead of every kit: it copies the picks
+        why = open_tower(*m, how)
+    }
+    if (empty(why)) {
         why = serve_dev_image(m.file.weights, path, image_of(m.file))
     }
     if (empty(why) && !m.head && m.file.shape.drafts) {
@@ -1488,7 +1621,6 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
     }
     m.attentions = attentions_of(m.file, m.head)
     if (empty(why)) {
-        apply_box_profile_runtime()
         m.k <- make_cud_kit(WINDOW)
         m.s = m.k.stream
         why = m.k.err

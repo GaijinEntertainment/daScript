@@ -263,7 +263,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--image-mmproj``
      -
      - ---
-     - Vision mmproj (gemma4uv, gemma4v, gemma3v or qwen3vl_merger, sniffed) for the default model --- the chat route then accepts ``image_url`` content parts. A ``--family`` model reads the file itself: ``qwen35`` on Metal and Vulkan, a qwen3vl_merger made for the model's width. When the file also carries an audio encoder (the gemma-4 E-series and the Qwen Omni mmprojs carry both towers) the same flag arms native audio: ``input_audio`` parts serve through the same slot
+     - Vision mmproj (gemma4uv, gemma4v, gemma3v or qwen3vl_merger, sniffed) for the default model --- the chat route then accepts ``image_url`` content parts. A ``--family`` model reads the file itself: ``qwen35`` on Metal, CUDA and Vulkan, a qwen3vl_merger made for the model's width. When the file also carries an audio encoder (the gemma-4 E-series and the Qwen Omni mmprojs carry both towers) the same flag arms native audio: ``input_audio`` parts serve through the same slot
    * - ``--image-tokens``
      -
      - *auto*
@@ -376,7 +376,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--family``
      -
      - ---
-     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures on Metal and Vulkan, through ``--image-mmproj`` - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for a chat that runs alone unless ``--mtp=false``. Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
+     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures on all but the CPU, through ``--image-mmproj`` - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for a chat that runs alone unless ``--mtp=false``. Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
    * - ``--mtp``
      -
      - *off*

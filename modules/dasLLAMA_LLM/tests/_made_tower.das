@@ -134,7 +134,7 @@ def made_picture(width, height : int; salt : int = 0) : VisionImage {
 }
 
 //! those of `homes` the family takes a tower on
-def homes_that_see(homes : array<string>) : array<string> => <- [for (home in homes); home; where home == "metal" || home == "vulkan"]
+def homes_that_see(homes : array<string>) : array<string> => <- [for (home in homes); home; where home != "cpu"]
 
 //! whether this box has a home that sees and the tower's file; if not the test is skipped with the reason
 def can_see(t : T?; tower : string; homes : array<string>) : bool {

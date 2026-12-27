@@ -9,6 +9,10 @@ require qwen35/qwen35_card
 require qwen35/qwen35_file
 require qwen35/qwen35_tower
 require _made_tower
+require ?cuda dasllama/dasllama_cuda_common
+require ?cuda dasllama/dasllama_cuda_mul
+require ?cuda dasllama/dasllama_cuda_weight_image
+require ?cuda qwen35/qwen35_tower_cuda
 require ?das_metal dasllama/dasllama_metal_memory
 require ?das_metal dasllama/dasllama_metal_mul
 require ?das_metal qwen35/qwen35_tower_metal
@@ -221,6 +225,65 @@ def test_tower_metal_rows(t : T?) {
         }
     } else {
         t |> skip("a build with no Metal")
+    }
+}
+
+//! the made tower on an NVIDIA card against the same math in floats
+def private run_cuda_tower(t : T?; path : string; s : TowerShape; large : bool) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        let how = LlmSettings(home = "cuda", tower = path, picture_cap = 512l)
+        let trunk = Qwen35Shape(dim = s.out, rope = 64l)
+        var inscope own <- open_tower(path, trunk)
+        var inscope f <- open_tower_cuda(how, trunk)
+        t |> equal(f.why, "")
+        t |> equal(qwen35_tower_cuda::bake_tower(f), "", "baked")
+        t |> equal(qwen35_tower_cuda::serve_tower(f), "", "served")
+        let bytes = qwen35_tower_cuda::tower_image_bytes(f)
+        var tower = tower_on_card(f, cap_of(how), 256l)
+        tower.weights = cuda_mem_alloc(bytes)
+        tower.lay_weights()
+        t |> equal(tower.refuse_kernels(), "")
+        var count = CudBump()
+        tower.lay_scratch(count)
+        let scratch = cuda_mem_alloc(count.bytes + uint64(padded_rows(tower.cap) * s.out) * 4ul + 256ul)
+        var b = CudBump(base = scratch)
+        tower.lay_scratch(b)
+        tower.made = take_floats(b, padded_rows(tower.cap), s.out)
+        t |> equal(tower.take_desk(), "")
+        t |> equal(land_cud_kit(tower.kit), "")
+        t |> success(land_cud_image(tower.file.weights, tower.weights, tower.kit.stream))
+        var rows : array<float>
+        check_pictures(t, own, tower.cap, large) $(picture : VisionImage; grid : int2) : float const? {
+            rows |> resize(rows_of(grid) * s.out)
+            t |> success(tower->encode(tower.kit.stream, tower.to_desk(picture, grid)) && cud_sync(), "the card is through")
+            t |> success(cuda_memcpy_dtoh(unsafe(addr<void?>(rows[0])), tower.made, uint64(long_length(rows)) * 4ul, tower.kit.stream) && cud_sync(), "its rows are here")
+            return unsafe(addr(rows[0]))
+        }
+        cuda_mem_free(scratch)
+        unmap(own.weights)
+        unsafe {
+            delete tower
+        }
+    }
+}
+
+[test(description = "on an NVIDIA card a picture's rows are those plain floats make of the same file: heads the attention's kernel takes as they are and heads with zeros behind them, rows of no whole 64s, rows the int8 kernel takes, a feed-forward narrower than a row, pictures of a few slices, one joined in two", timeout = 120)]
+def test_tower_cuda_rows(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (!cud_init()) {
+            t |> skip("no CUDA card")
+            return
+        }
+        with_dasllama_jobque() {
+            for (s, large in [made_tower_shape(128l, 2l, 200l, 192l), made_tower_shape(320l, 4l, 320l, 128l), made_tower_shape(128l, 2l, 64l, 192l), made_tower_shape(256l, 4l, 512l, 256l)], [false, true, false, false]) {
+                in_a_folder(t) $(path) {
+                    write_tower(t, path, s)
+                    run_cuda_tower(t, path, s, large)
+                }
+            }
+        }
+    } else {
+        t |> skip("a build with no CUDA")
     }
 }
 
