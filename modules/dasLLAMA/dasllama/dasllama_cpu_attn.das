@@ -12,6 +12,7 @@ require dasllama/dasllama_kqformat   // KQ_B32_ELEMS
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_math
 require dasllama/dasllama_par
+require daslib/math_boost   // round_up
 require math
 
 //! Attention over one layer's keys and values in host memory, a stream's rows one after another in a place of their own:
@@ -20,6 +21,8 @@ require math
 //!     put_kv(a, k, v, at, rows, keys, values)                 // rows `at` and on
 //!     attend_window(a, k, v, at, rows, q, room, y)            // a prompt's rows `at` and on, each over the keys up to its own
 //!     attend_step(a, streams, rows, q, room, y)               // one row of each of several streams
+//!     pack_row(a, k, v, at, rows, key, value)                 // row `at` of the `rows` that attend to each other, floats: a picture's
+//!     attend_all(a, k, v, rows, q, room, y)                   // each of them over every one
 //!
 //! q, keys, values and y are floats, `heads * width` a row of q and y and `kv_heads * width` a row of keys and values; q and the keys
 //! come with their positions already turned into them.
@@ -139,6 +142,60 @@ def attend_window(a : CpuAttn; k, v : uint8 const?; at, rows : int64; q : float 
                 for (h in range64(int64(h0), int64(h1))) {
                     attn_head_flash_d(q, k, v, ap.keys, ap.values, y, qt, kt, vt, scores, sums, row, addr(run), 1l, rows, at, 0l, 0l, w, heads * w,
                         ap.kv_heads * w, h * ap.kv_heads / heads * w, h * w, ap.scale, false, 0l, 0.0, false, 0.0)
+                }
+            }
+        }
+    }
+}
+
+//! the floats that the keys of `rows` rows take packed, and their values as many: whole tiles of 64 rows
+def packed_floats(a : CpuAttn; rows : int64) : int64 => round_up(rows, ATTN_FLASH_KV) * a.kv_heads * a.width
+
+//! the floats `key` and `value` of row `at` to its place among the packed ones of `rows` rows: a head's lie together, 64 rows to a tile, a tile of
+//! keys on its side. The last row fills what is left of its tile up with zeros
+def pack_row(a : CpuAttn; var k, v : float?; at, rows : int64; key, value : float const?) {
+    let w = a.width
+    let tiles = (rows + ATTN_FLASH_KV - 1l) / ATTN_FLASH_KV
+    let place = at % ATTN_FLASH_KV
+    unsafe {
+        for (h in range64(a.kv_heads)) {
+            let tile = (h * tiles + at / ATTN_FLASH_KV) * ATTN_FLASH_KV * w
+            for (i in range64(w)) {
+                k[tile + i * ATTN_FLASH_KV + place] = key[h * w + i]
+                v[tile + place * w + i] = value[h * w + i]
+            }
+            for (r in range64(at + 1l == rows ? place + 1l : ATTN_FLASH_KV, ATTN_FLASH_KV)) {
+                for (i in range64(w)) {
+                    k[tile + i * ATTN_FLASH_KV + r] = 0.0
+                    v[tile + r * w + i] = 0.0
+                }
+            }
+        }
+    }
+}
+
+//! `rows` rows of q, each over all `rows` keys that `pack_row` packed, those before its own place and those after; y may be q. A head's rows go to
+//! the job threads 64 at a time, so more threads than heads all have work. A room for nothing else takes neither a step nor a context:
+//! `cpu_attn_room(a, 0l, 0l)`
+def attend_all(a : CpuAttn; var k, v : float?; rows : int64; q : float const?; var room : CpuAttnRoom; var y : float?) {
+    let heads = a.heads
+    let tiles = (rows + ATTN_FLASH_QT - 1l) / ATTN_FLASH_QT
+    let units = int(heads * tiles)
+    verify(room.lanes >= get_dispatch_slot_bound(), "dasLLAMA: the attention's room was made before the job threads were up")
+    unsafe {
+        let ap = addr(a)
+        var tile = addr(room.tile[0])
+        maybe_parallel_for_indexed(0, units, rows * rows * heads >= g_attn_par_threshold ? units : 1) $(slot, u0, u1) {
+            unsafe {
+                let w = ap.width
+                var qt = tile + int64(slot) * tile_floats(w)
+                var sums = qt + ATTN_FLASH_QT * w
+                for (u in range64(int64(u0), int64(u1))) {
+                    let h = u / tiles
+                    let r = u % tiles * ATTN_FLASH_QT
+                    let kv = h * ap.kv_heads / heads * packed_floats(*ap, rows) / ap.kv_heads
+                    attn_head_flash_d(q + r * heads * w, null, null, KVDtype.f32, KVDtype.f32, y + r * heads * w, qt, k + kv, v + kv, sums + ATTN_FLASH_QT * w, sums, null, null, 0l,
+                        min(ATTN_FLASH_QT, rows - r), r, 0l, rows, w, heads * w, 0l, 0l, h * w, ap.scale, false, 0l, 0.0, false, 0.0)
                 }
             }
         }

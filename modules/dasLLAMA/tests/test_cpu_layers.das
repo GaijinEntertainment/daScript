@@ -282,22 +282,24 @@ def test_cpu_deltanet_streams(t : T?) {
     }
 }
 
-def private plain_attention(a : CpuAttn; q, k, v : array<float>; rows : int64) : array<float> {
+//! each row over the keys up to its own, or with `all` over every one
+def private plain_attention(a : CpuAttn; q, k, v : array<float>; rows : int64; all : bool = false) : array<float> {
     var out : array<float>
     out |> resize(rows * a.heads * a.width)
     for (r in range64(rows)) {
+        let keys = all ? rows : r + 1l
         for (h in range64(a.heads)) {
             let kv = h * a.kv_heads / a.heads
-            var inscope weights <- [for (_ in range64(r + 1l)); 0.0]
+            var inscope weights <- [for (_ in range64(keys)); 0.0]
             var total = 0.0
-            for (p in range64(r + 1l)) {
+            for (p in range64(keys)) {
                 for (i in range64(a.width)) {
                     weights[p] += q[(r * a.heads + h) * a.width + i] * k[(p * a.kv_heads + kv) * a.width + i]
                 }
                 weights[p] = exp(weights[p] * a.scale)
                 total += weights[p]
             }
-            for (p in range64(r + 1l)) {
+            for (p in range64(keys)) {
                 for (i in range64(a.width)) {
                     out[(r * a.heads + h) * a.width + i] += weights[p] / total * v[(p * a.kv_heads + kv) * a.width + i]
                 }
@@ -377,6 +379,39 @@ def test_cpu_attention(t : T?) {
             t |> success(cpu_attn_serves(a), "{kdt}, {vdt}")
             attention_of(t, a, bar, true)
             attention_of(t, a, bar, false)
+        }
+    }
+}
+
+[test(description = "a picture's rows attend to every key as a plain loop does, for heads of whole blocks and not, on the job threads and off them, into a place of its own and over its queries")]
+def test_cpu_attention_over_all(t : T?) {
+    with_dasllama_jobque() {
+        for (kv_heads, width in [4l, 2l, 4l], [72l, 64l, 40l]) {
+            let a = CpuAttn(heads = 4l, kv_heads = kv_heads, width = width, scale = 0.125, keys = KVDtype.f32, values = KVDtype.f32)
+            let wide = a.heads * a.width
+            var inscope q <- noise(ROWS * wide, 31u)
+            var inscope keys <- noise(ROWS * kv_heads * width, 32u)
+            var inscope values <- noise(ROWS * kv_heads * width, 33u)
+            var inscope want <- plain_attention(a, q, keys, values, ROWS, true)
+            var inscope k <- [for (_ in range64(packed_floats(a, ROWS))); FLT_MAX]      // what no row is packed into must not count
+            var inscope v := k
+            for (i in range64(ROWS)) {
+                pack_row(a, to(k), to(v), i, ROWS, at(keys, i * kv_heads * width), at(values, i * kv_heads * width))
+            }
+            var room <- cpu_attn_room(a, 0l, 0l)
+            for (threads in [true, false]) {
+                var inscope got : array<float>
+                got |> resize(ROWS * wide)
+                with_threads(threads) {
+                    attend_all(a, to(k), to(v), ROWS, at(q), room, to(got))
+                }
+                near(t, got, want, wide, 1.0e-4, "{kv_heads} key heads of {width}, on threads: {threads}")
+                var inscope over := q
+                with_threads(threads) {
+                    attend_all(a, to(k), to(v), ROWS, at(over), room, to(over))
+                }
+                near(t, over, want, wide, 1.0e-4, "over its queries")
+            }
         }
     }
 }
