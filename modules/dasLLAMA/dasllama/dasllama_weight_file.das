@@ -29,10 +29,11 @@ struct FilePlane {
     shard : int
     off : uint64
     scales : uint64             //!< an image alone keeps them apart
-    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, or on Metal as half floats where the plane is `wide`; the file itself is not served; -1 = in `fmt`
+    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, on Metal as half floats where the plane is `wide`, and on the CPU whole where it is `exact`; the file itself is not served; -1 = in `fmt`
     scale : float = 1.0         //!< the tensor's own factor over all of its values; a home that has no place for one refuses the file
     book : bool                 //!< a codebook, whose rows are looked up and never multiplied: an image keeps its scales as the file's reader leaves them
     wide : bool                 //!< an image has its rows, and the values of a row, up to a multiple of `WIDE` with zeros
+    exact : bool                //!< weights the CPU's image has as whole floats, for `matmul_batch` off `f32_at`: 8 bits lose too much of them
 }
 
 let WIDE = 64l                  //!< what the kernels over a `wide` plane take whole
@@ -160,7 +161,7 @@ def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; 
     return length(f.planes) - 1
 }
 
-def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm : bool) : int {
+def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm, exact : bool) : int {
     let i = take(r, name)
     return 0 if (i < 0)
     let t & = unsafe(r.meta.tensors[i])
@@ -172,15 +173,18 @@ def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : 
         refuse(r, "the file is cut short: {name} runs past its end")
     }
     f.planes |> push(FilePlane(norm = norm, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset),
-        floats = norm ? -1 : t.ggml_type, wide = true))
+        floats = norm ? -1 : t.ggml_type, wide = true, exact = exact))
     return length(f.planes) - 1
 }
 
 //! tensor `name`, `d` rows of `n` floats of any sort whatever its own inner dimensions are, as the next of `f.planes`: `wide` weights
-def wide_plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64) : int => wide(f, r, name, d, n, false)
+def wide_plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64) : int => wide(f, r, name, d, n, false, false)
+
+//! ... that the CPU's image keeps `exact`
+def exact_plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64) : int => wide(f, r, name, d, n, false, true)
 
 //! ... and `n` F32 values, a `wide` norm
-def wide_row(var f : WeightFile; var r : PlaneReader; name : string; n : int64) : int => wide(f, r, name, 1l, n, true)
+def wide_row(var f : WeightFile; var r : PlaneReader; name : string; n : int64) : int => wide(f, r, name, 1l, n, true, false)
 
 //! the bytes `values` of plane `p` take in the file
 def disk_bytes(p : FilePlane; values : int64) : uint64 =>

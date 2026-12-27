@@ -6,6 +6,7 @@ module _cpu_image_cells shared public
 require dastest/testing_boost public
 require _cpu_planes
 require _discrete_image_cells   // the made-up file
+require _mul_planes   // bytes_of
 require dasllama/dasllama_cpu_weight_image public
 require dasllama/dasllama_gguf   // kq_disk_bytes
 require daslib/fio
@@ -76,6 +77,43 @@ def private put_parts(path : string; var f : WeightFile) {
     }
     f.shards |> push(map_made("{path}.floats", halves))
     f.planes |> push(FilePlane(fmt = KqFmt.q8, floats = GGML_TYPE_BF16, values = 32l * 256l, n = 256l, shard = 2))
+}
+
+//! a plane and a norm an image makes whole, more of the plane than is read at once, served as planes the file has whole are
+def cpu_image_made_whole(t : T?) {
+    let rows = 1000l
+    let n = 4304l
+    let d = wide_of(rows)
+    let wide = wide_of(n)
+    t |> success(d * wide > FLOATS_AT_ONCE, "more than is read at once")
+    var inscope made <- rows_made_whole(rows, n, d, wide)
+    var whole & = made.whole
+    with_cpu_box() $(box) {
+        let source = path_join(test_temp_dir(), "narrow.gguf")
+        let kind = cpu_image_kind("narrow", 1ul)
+        var inscope f = WeightFile()
+        f.shards |> push(map_made(source, bytes_of(made.file)))
+        f.planes <- [FilePlane(floats = GGML_TYPE_F32, values = rows * n, n = n, wide = true), FilePlane(norm = true, values = n, n = n, wide = true),
+            FilePlane(floats = GGML_TYPE_F32, values = rows * n, n = n, wide = true, exact = true)]
+        t |> equal(refuse_cpu_planes(f), "")
+        t |> equal(bake_cpu_image(box, f, source, kind), "")
+        t |> equal(serve_cpu_image(box, f, source, kind), "")
+        var inscope @exact_size quants : array<uint8>
+        var inscope @exact_size scales : array<uint8>
+        bake_cpu_floats(box, d, wide, d * wide, quants, scales) $(at, _count) => unsafe(addr<float const?>(whole[at]))
+        let w = cpu_plane_at(box, f, 0)
+        t |> equal([w.d, w.n], [d, wide])
+        var inscope q <- bytes_at(f, f.planes[0].off, long_length(quants))
+        var inscope s <- bytes_at(f, f.planes[0].scales, long_length(scales))
+        same(t, q, quants, "the quants")
+        same(t, s, scales, "their scales")
+        t |> equal(f.planes[1].values, wide)
+        var inscope exact <- f32_values(f, 2)
+        same(t, exact, whole, "weights that stay whole floats")
+        var inscope norm <- f32_values(f, 1)
+        whole |> resize(wide)
+        same(t, norm, whole, "the norm, zeros behind it")
+    }
 }
 
 def cpu_image_round(t : T?) {

@@ -64,19 +64,19 @@ def test_float_planes(t : T?) {
     float_plane(t, FLOATS_AT_ONCE + 64l, [GGML_TYPE_BF16])
 }
 
-[test(description = "a plane whose rows an image makes whole, more of them than are read at once, goes into a card's image as one the file has whole")]
+[test(description = "a plane whose rows and row count an image makes whole, more than is read at once, goes into a card's image as one the file has whole")]
 def test_float_rows_made_whole(t : T?) {
-    let rows = 1024l
+    let rows = 1000l
     let n = 4304l
+    let d = wide_of(rows)
     let whole_n = wide_of(n)
     t |> success(rows * whole_n > FLOATS_AT_ONCE, "more than are read at once")
-    var inscope file <- [for (i in range64(rows * n)); float((i * 37l) % 251l - 125l)]
-    var inscope whole <- [for (i in range64(rows * whole_n)); i % whole_n < n ? file[i / whole_n * n + i % whole_n] : 0.0]
+    var inscope made <- rows_made_whole(rows, n, d, whole_n)
     var inscope quants, scales, whole_quants, whole_scales : array<uint8>
-    with_plane(bytes_of(file), FilePlane(floats = GGML_TYPE_F32, values = rows * n, n = n, wide = true)) $(f) {
+    with_plane(bytes_of(made.file), FilePlane(floats = GGML_TYPE_F32, values = rows * n, n = n, wide = true)) $(f) {
         bake_dev_floats(f, f.planes[0], quants, scales)
     }
-    with_plane(bytes_of(whole), FilePlane(floats = GGML_TYPE_F32, values = rows * whole_n, n = whole_n)) $(f) {
+    with_plane(bytes_of(made.whole), FilePlane(floats = GGML_TYPE_F32, values = d * whole_n, n = whole_n)) $(f) {
         bake_dev_floats(f, f.planes[0], whole_quants, whole_scales)
     }
     t |> equal(mismatch_exact(quants, whole_quants), 0, "the quants")

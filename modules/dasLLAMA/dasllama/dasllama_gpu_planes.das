@@ -207,12 +207,8 @@ def bake_dev_plane(f : KqFmt; disk : uint8 const?; d, n : int64; @exact_size var
 [mint_only(description = "this quantizes a tensor of floats into a discrete card's Q8_0 quants and scales")]
 def bake_dev_floats(f : WeightFile; p : FilePlane; @exact_size var quants : array<uint8>; @exact_size var scales : array<uint8>) {
     let n = stored_row(p)
-    let rows = p.values / p.n
-    let bytes = dev_rows_bytes(KqFmt.q8, n, stored_values(p) / n)
-    if (stored_values(p) != rows * n) {         // the rows that are zeros alone
-        quants |> clear()
-        scales |> clear()
-    }
+    let rows = stored_values(p) / n
+    let bytes = dev_rows_bytes(KqFmt.q8, n, rows)
     quants |> reserve_resize(bytes.q)
     scales |> reserve_resize(bytes.s)
     let at_once = max(FLOATS_AT_ONCE / n, 1l)
@@ -334,15 +330,6 @@ def lay_dev_image(f : WeightFile; most : uint64) : DevImage {
 
 def private multiplied(p : FilePlane) : bool => !p.norm && !p.book
 
-//! plane `p` as an image has it: a `wide` one with its zeros, its weights Q8_0 as those of any other plane the file has in floats
-def private as_stored(p : FilePlane) : FilePlane {
-    var to = p
-    to.values = stored_values(p)
-    to.n = stored_row(p)
-    to.wide = false
-    return to
-}
-
 def private lay_part(var lay : DevImage; f : WeightFile; part : range64; most : uint64) {
     let start = lay.file.bytes
     var inscope sizes : array<PlaneSize>
@@ -365,6 +352,7 @@ def private lay_part(var lay : DevImage; f : WeightFile; part : range64; most : 
     for (i in part) {
         var to = as_stored(f.planes[i])
         to.shard = 0
+        to.exact = false        // a card multiplies it as Q8_0
         if (to.norm) {
             to.off = lay.file.bytes
             lay.file.bytes = image_line(lay.file.bytes + uint64(to.values) * 4ul)

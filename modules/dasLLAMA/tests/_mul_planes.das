@@ -104,6 +104,13 @@ def bytes_of(values : array<float>) : array<uint8> {
     return <- out
 }
 
+//! `rows` rows of `n` floats as a file has them, and as an image makes them whole: `d` rows of `wide`, zeros behind
+def rows_made_whole(rows, n, d, wide : int64) : tuple<file : array<float>; whole : array<float>> {
+    var file <- [for (i in range64(rows * n)); float((i * 37l) % 251l - 125l)]
+    var whole <- [for (i in range64(d * wide)); i % wide < n && i / wide < rows ? file[i / wide * n + i % wide] : 0.0]
+    return <- (file <- file, whole <- whole)
+}
+
 def make_rows(rows, n : int64; salt : uint) : array<float> =>
     <- [for (i in range64(rows * n)); f16_to_f32(f32_to_f16(float(mix(uint(i) * 3u + salt) & 1023u) / 512.0 - 1.0))]
 

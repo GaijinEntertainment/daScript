@@ -92,6 +92,15 @@ def put_at(var w : ImageWriter; at : uint64; bytes : array<uint8> | #) {
 
 let FLOATS_AT_ONCE = 4194304l       //!< values, a whole number of Q8_0's blocks
 
+//! plane `p` as an image has it: a `wide` one with its zeros
+def as_stored(p : FilePlane) : FilePlane {
+    var to = p
+    to.values = stored_values(p)
+    to.n = stored_row(p)
+    to.wide = false
+    return to
+}
+
 //! `n` values from the `at`th of a weight plane the file has in floats, widened into `wide`
 def plane_floats(f : WeightFile; p : FilePlane; at, n : int64; @exact_size var wide : array<float>) {
     wide |> reserve_resize(n)
@@ -107,18 +116,19 @@ def plane_floats(f : WeightFile; p : FilePlane; at, n : int64; @exact_size var w
     }
 }
 
-//! ... `rows` rows of the plane from row `at`, each of a `wide` one with the zeros that make it whole
+//! ... `rows` rows of the plane from row `at`, each of a `wide` one with the zeros that make it whole; past the file's last row are rows of zeros
 [mint_only(description = "this converts the rows of a plane a file has in floats into whole ones")]
 def plane_rows(f : WeightFile; p : FilePlane; at, rows : int64; @exact_size var floats : array<float>) {
     let n = stored_row(p)
-    if (n == p.n) {
+    let there = clamp(p.values / p.n - at, 0l, rows)
+    if (n == p.n && there == rows) {
         plane_floats(f, p, at * n, rows * n, floats)
         return
     }
     floats |> clear()       // what the resize adds to nothing is zeros
     floats |> reserve_resize(rows * n)
     var inscope @exact_size row : array<float>
-    for (r in range64(rows)) {
+    for (r in range64(there)) {
         plane_floats(f, p, (at + r) * p.n, p.n, row)
         unsafe {
             memcpy(addr(floats[r * n]), addr(row[0]), p.n * 4l)
@@ -186,10 +196,14 @@ def plane_halves(f : WeightFile; p : FilePlane; @exact_size var room : array<uin
 def write_image(lay : ImageLayout; source : string; kind : ImageKind; planes : block<(var w : ImageWriter) : void>) : string {
     let path = image_path(source, kind)
     let part = "{path}.part"
-    var floats, halves = 0
+    var floats, halves, whole = 0
     for (p in lay.planes) {
-        floats += p.floats >= 0 && !p.wide ? 1 : 0
+        floats += p.floats >= 0 && !p.wide && !p.exact ? 1 : 0
         halves += p.wide && p.floats >= 0 && p.floats != GGML_TYPE_F16 ? 1 : 0
+        whole += p.exact && !p.wide && p.floats != GGML_TYPE_F32 ? 1 : 0
+    }
+    if (whole > 0) {
+        to_log(LOG_INFO, "{base_name(source)}: {whole} of its weight tensors are floats of another sort, and are served as whole floats\n")
     }
     if (halves > 0) {
         to_log(LOG_INFO, "{base_name(source)}: {halves} of its weight tensors are floats of another sort, and are served as half floats\n")
