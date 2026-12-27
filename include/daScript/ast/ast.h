@@ -1227,6 +1227,7 @@ namespace das
         static void ClearSharedModules();
         static int ClearSharedModules ( const das_set<string> & changedFiles );
         static void CollectSharedModules();
+        void collectMacroHeap();
         static TypeAnnotation * resolveAnnotation ( const TypeInfo * info );
         static Annotation * resolveAnnotation ( const AnnotationInfo * info );
         static Type findOption ( const string & name );

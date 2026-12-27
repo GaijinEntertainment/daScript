@@ -52,3 +52,34 @@ function that runs its owner's code it answers false and the function stays nati
 The LLVM JIT owns nothing and compiles in `simulate`, after every body. The key of its DLL cache,
 and of an executable, a library and an object file it writes, is `get_function_aot_hash`, which
 hashes the nodes simulate built (`Program::hashFunctions`).
+
+## The heap of a macro context is collected from C++ (`Module::collectMacroHeap`, `ast_module.cpp`) {#macro-collect}
+
+A macro context lives as long as its module: for a shared module, until a hot reload evicts it or
+the module registry shuts down. By default its heap is persistent
+(`macro_context_persistent_heap`), and a local container that is neither `inscope` nor deleted
+stays on it. A JIT is a simulate macro that builds large tables for every program, so a host that
+reloads scripts would keep the tables of every compile. `Program::simulate` therefore collects the
+heap and the string heap of each macro context that holds a simulate macro. It does so on every
+exit after the point where its macros can run, so the tables of a program that fails to simulate
+go too. On a linear heap a collect does nothing.
+
+The policy `macro_context_collect` does the same for every macro module at the end of a compile,
+and `Module::CollectSharedModules` for a host that asks.
+
+Between two macros, what is alive hangs off the globals of the module. The object of a registered
+macro does too: only its C++ adapter points at it, and the `make_*` functions of `daslib/ast.das`
+that register a macro keep it in a `gc_root_*` array.
+
+A macro can compile and simulate another program from its own callback
+(`ARCHITECTURE.md#nested-compile`), and the locals of that callback are alive while the inner
+program is collected for. A collect cannot find them: only a module under `options gc` records its
+locals, and a native frame has no record at all. So `collectMacroHeap` leaves alone a context that
+code is inside of, and a later collect takes what it left. On its own thread it reads
+`Context::insideContext`, which `runMacroFunction` and `invoke_in_context` count in every tier. A
+callback on another thread holds the context mutex, and the collect tries that mutex and never
+waits for it: a nested compile holds the mutex of the outer macro, so two threads that wait could
+wait for each other (`ARCHITECTURE_COMPILE_MODULES.md#deadlock-prevention`).
+
+The simulate of a macro module and the simulates of the folding program collect nothing: a compile
+folds many times, and the simulate of the compiled program comes after both.

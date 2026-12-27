@@ -209,19 +209,7 @@ def test_global_indexing(t : T?) {
 def private simulates(name, source : string) : bool {
     let path = path_join(test_temp_dir(), name)
     fwrite(path, source)
-    var simulated = false
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; _issues) {
-                return if (!ok)
-                simulate(program) $(sok; _ctx; _serrors) {
-                    simulated = sok
-                }
-            }
-        }
-    }
-    return simulated
+    return simulate_issues(path).ok
 }
 
 let INIT_HEAD = "options gen2\nvar total = 0\n"

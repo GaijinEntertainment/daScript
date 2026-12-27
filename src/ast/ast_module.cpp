@@ -547,9 +547,16 @@ namespace das {
         collectBox(enumerations);
     }
 
+    // src/ast/ARCHITECTURE_SIMULATE.md#macro-collect
+    void Module::collectMacroHeap() {
+        if ( !macroContext ) return;
+        unique_lock<recursive_mutex> guard(*macroContext->contextMutex, std::try_to_lock);
+        if ( guard && macroContext->insideContext==0 ) macroContext->collectHeap(nullptr, true, false);
+    }
+
     void Module::CollectSharedModules() {
         Module::foreach([&](Module * mod){
-            if ( mod->macroContext ) mod->macroContext->collectHeap(nullptr, true, false);   // validate?
+            mod->collectMacroHeap();
             return true;
         });
     }
@@ -1560,7 +1567,7 @@ namespace das {
 
     void ModuleGroup::collectMacroContexts() {
         foreach([&](Module * pm) -> bool {
-            if ( pm->macroContext ) pm->macroContext->collectHeap(nullptr, true, false);   // validate?
+            pm->collectMacroHeap();
             return true;
         }, "*");
     }

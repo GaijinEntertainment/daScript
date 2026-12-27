@@ -3,8 +3,8 @@
 #include "daScript/daScript.h"
 #include "daScript/daScriptC.h"
 #include "daScript/simulate/aot.h"
+#include "llvm_dll.h"
 
-#include <cstdio>
 #include <string>
 
 using namespace das;
@@ -52,14 +52,6 @@ const char * JIT_BLOCK_SCRIPT =
     "    }\n"
     "}\n";
 
-bool fileExists ( const std::string & path ) {
-    if ( FILE * f = fopen(path.c_str(), "rb") ) {
-        fclose(f);
-        return true;
-    }
-    return false;
-}
-
 struct CApiProgram {
     das_text_writer * output = nullptr;
     das_module_group * modules = nullptr;
@@ -84,7 +76,7 @@ TEST_CASE("invokeEx returns the result of a jitted block") {
     char root[4096];
     das_get_root(root, int(sizeof(root)));
     std::string dasRoot = root;
-    if ( !fileExists(dasRoot + "/lib/LLVM.dll") ) {
+    if ( !hasLlvmDll(dasRoot) ) {
         MESSAGE("no lib/LLVM.dll in this build tree - skipping the jitted block invokeEx test");
         return;
     }

@@ -73,6 +73,29 @@ def public compile_issues(file_path : string;
     return (ok = compiled, issues = text)
 }
 
+//! Whether `file_path` compiles and simulates, and the text of the
+//! step that fails. Its init code runs, and no other function of it.
+def public simulate_issues(file_path : string) : tuple<ok : bool; issues : string> {
+    var simulated = false
+    var text = ""
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            compile_file(file_path, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                if (!ok) {
+                    text := issues
+                    return
+                }
+                simulate(program) $(sok; _context; serrors) {
+                    simulated = sok
+                    text := serrors
+                }
+            }
+        }
+    }
+    return (ok = simulated, issues = text)
+}
+
 //! a Debug host runs a child several times slower, so its deadline
 //! triples there, never past five minutes
 def public child_deadline(seconds : float) : float =>

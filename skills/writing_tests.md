@@ -113,7 +113,8 @@ points into the test context's heap.
 
 A test of a compile error or of what the compiler logs compiles its fixture with
 `compile_issues(file_path)` (`dastest/testing_boost`): it returns `(ok, issues)` - whether the
-compile succeeded and the text it left - and runs none of the file.
+compile succeeded and the text it left - and runs none of the file. `simulate_issues(file_path)`
+beside it goes one step on: it simulates the file too, which runs its init code.
 
 ## Run in this process
 

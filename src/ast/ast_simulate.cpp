@@ -3848,6 +3848,17 @@ namespace das
             ~RestoreBoundProgram () { env->g_Program = program; }
         } restoreBoundProgram { bound_env, bound_env->g_Program };
         bound_env->g_Program = this;
+        // src/ast/ARCHITECTURE_SIMULATE.md#macro-collect
+        struct CollectSimulateMacros {
+            ModuleLibrary & library;
+            bool enabled;
+            ~CollectSimulateMacros () {
+                if ( !enabled ) return;
+                for ( auto pm : library.modules ) {
+                    if ( !pm->simulateMacros.empty() ) pm->collectMacroHeap();
+                }
+            }
+        } collectSimulateMacros { library, !folding && !isCompilingMacros };
         context.failed = true;
         context.applyPolicies(globalStringHeapSize, policies, options);
         if ( folding && context.maxFastCallDepth==0 ) {

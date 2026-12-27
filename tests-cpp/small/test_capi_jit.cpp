@@ -2,8 +2,8 @@
 
 #include "daScript/daScriptC.h"
 #include "daScript/misc/platform.h"
+#include "llvm_dll.h"
 
-#include <cstdio>
 #include <filesystem>
 #include <string>
 
@@ -47,14 +47,6 @@ const char * JIT_SCRIPT =
     "        panic(\"sq(7) != 49\")\n"
     "    }\n"
     "}\n";
-
-bool fileExists ( const std::string & path ) {
-    if ( FILE * f = fopen(path.c_str(), "rb") ) {
-        fclose(f);
-        return true;
-    }
-    return false;
-}
 
 }
 
@@ -106,7 +98,7 @@ TEST_CASE("C API jit enable") {
     char root[4096];
     das_get_root(root, int(sizeof(root)));
     std::string dasRoot = root;
-    if ( !fileExists(dasRoot + "/lib/LLVM.dll") ) {
+    if ( !hasLlvmDll(dasRoot) ) {
         MESSAGE("no lib/LLVM.dll in this build tree - skipping the JIT C API test");
         return;
     }
