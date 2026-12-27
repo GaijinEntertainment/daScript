@@ -877,15 +877,9 @@ VECTORCALL VECMATH_FINLINE vec4f v_neg(vec4f a) {return v_xor(a, v_cast_vec4f(v_
 VECTORCALL VECMATH_FINLINE vec4i v_negi(vec4i a){ return v_subi(v_cast_vec4i(v_zero()), a); }
 VECTORCALL VECMATH_FINLINE vec4f v_abs(vec4f a)
 {
-  #if defined(__clang__)
-    return v_max(v_neg(a), a);
-  #else
-    //for this code clang creates one instruction, but uses memory for it.
-    //if we think it is good tradeoff, we'd better allocate this constant once
-    __m128i absmask = _mm_castps_si128(a);
-    absmask = _mm_srli_epi32(_mm_cmpeq_epi32(absmask, absmask), 1);
-    return _mm_and_ps(_mm_castsi128_ps(absmask), a);
-  #endif
+  __m128i absmask = _mm_castps_si128(a);
+  absmask = _mm_srli_epi32(_mm_cmpeq_epi32(absmask, absmask), 1);
+  return _mm_and_ps(_mm_castsi128_ps(absmask), a);
 }
 
 VECTORCALL VECMATH_FINLINE vec4f v_abs_diff(vec4f a, vec4f b) { return v_abs(_mm_sub_ps(a, b)); }

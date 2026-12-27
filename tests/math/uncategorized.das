@@ -106,3 +106,13 @@ def test_rounding_past_int_range(t : T?) {
     t |> equal(float_bits_to_uint(rounded(-0.0)), uint4(minus))
     t |> equal(float_bits_to_uint(rounded(-0.25)).yzw, uint3(minus))
 }
+
+[test(description = "tan(-0.0) is -0.0 and tan(0.0) is 0.0")]
+def test_tan_of_a_zero(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math build does not keep the sign of a zero")
+        return
+    }
+    let zeros = tan(float4(-0.0, 0.0, -0.0, 0.0))
+    t |> equal(float_bits_to_uint(zeros), uint4(0x80000000u, 0u, 0x80000000u, 0u))
+}
