@@ -4,6 +4,7 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama
+require dasllama/dasllama_cpu_weight_image   // cpu_image_kind
 require dasllama/dasllama_sampler   // sel_served
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_slots   // held
@@ -13,7 +14,7 @@ require qwen35/qwen35_file
 require qwen35/qwen35_cpu
 require ?cuda dasllama/dasllama_cuda_common
 require ?cuda qwen35/qwen35_cuda
-require ?cuda qwen35/qwen35_card
+require qwen35/qwen35_card   // prompt_rope
 require dasllama/dasllama_gpu_kernels_discrete
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan qwen35/qwen35_vulkan
@@ -184,11 +185,12 @@ def test_qwen35_ends_beside_one_that_does_not(t : T?) {
     }
     with_job_que() {
         setup_dasllama_jobque()
-        if (!qwen35_cpu_image_ready(path)) {
-            t |> equal(bake_qwen35_cpu(path), "", "baked")
+        let how = LlmSettings(home = "cpu", ctx = 1024l, streams = 2l)
+        if (!qwen35_cpu_image_ready(path, how)) {
+            t |> equal(bake_qwen35_cpu(path, how), "", "baked")
         }
         var why = ""
-        var m = load_qwen35_cpu(path, LlmSettings(home = "cpu", ctx = 1024l, streams = 2l), why)
+        var m = load_qwen35_cpu(path, how, why)
         t |> equal(why, "", "served")
         return if (m == null)
         let words & = unsafe(*(m->text()->words()))
@@ -657,9 +659,9 @@ def private colour_of(var m : LlmModel?; id : int64; words : ModelText; n : int 
 [test(description = "a tower's file with no image keeps the model's from being ready and is what is still to bake; the family bakes it, and refuses the model for a tower that sees for another")]
 def test_qwen35_tower_image(t : T?) {
     let model = path_join(MODELS, "Qwen3.5-0.8B-Q8_0.gguf")
-    let homes <- homes_that_see(homes_here())
-    if (empty(homes) || !stat(model).is_valid) {
-        t |> skip("needs a home that sees and {base_name(model)} in {MODELS}")
+    let homes <- homes_here()
+    if (!stat(model).is_valid) {
+        t |> skip("needs {base_name(model)} in {MODELS}")
         return
     }
     var err = ""
@@ -668,7 +670,8 @@ def test_qwen35_tower_image(t : T?) {
     var family = find_llm_family("qwen35")
     for (home in homes) {
         let how = LlmSettings(home = home, tower = path_join(dir_, "made_mmproj.gguf"))
-        let image = "made_mmproj.qwen35-tower-{home}.dlim"
+        let kind = home == "cpu" ? cpu_image_kind("qwen35", 1ul).home : home      // a CPU's name says which kind it is for
+        let image = "made_mmproj.qwen35-tower-{kind}.dlim"
         write_tower(t, how.tower, made_tower_shape(128l, 2l, 200l, 1024l))
         t |> equal(family->refuses(model, how), "")
         t |> success(!family->image_ready(model, how), "{home}: nothing is baked")
@@ -685,7 +688,7 @@ def test_qwen35_tower_image(t : T?) {
 [test(description = "a model with its tower says what colour a picture is, whatever windows cut it, beside another picture's stream and behind another picture; one it has read needs no picture again, one it has not does", timeout = 120)]
 def test_qwen35_pictures(t : T?) {
     let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
-    let homes <- homes_that_see(homes_here())
+    let homes <- homes_here()
     return if (!can_see(t, tower, homes))
     with_qwen35(t, LlmSettings(ctx = 2048l, streams = 4l, tower = tower), homes) $(var m) {
         let words & = unsafe(*(m->text()->words()))
@@ -763,7 +766,7 @@ def test_qwen35_pictures(t : T?) {
 [test(description = "a picture of more rows than a prompt's window has is seen to its last ones, which are of another colour", timeout = 60)]
 def test_qwen35_large_picture(t : T?) {
     let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
-    let homes <- homes_that_see(homes_here())
+    let homes <- homes_here()
     return if (!can_see(t, tower, homes))
     with_qwen35(t, LlmSettings(ctx = 4096l, streams = 1l, tower = tower), homes) $(var m) {
         let words & = unsafe(*(m->text()->words()))
@@ -785,7 +788,7 @@ def test_qwen35_refusals(t : T?) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "cpu" ? "not on cpu" : "d.gguf") >= 0, "{home}: a drafter")
         t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = home)), "no_such.gguf") >= 0, "{home}: a file")
-        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, tower = "eye.gguf")), find_index(homes_that_see(homes_here()), home) >= 0 ? "eye.gguf" : "not on {home}") >= 0, "{home}: a tower")
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, tower = "eye.gguf")), "eye.gguf") >= 0, "{home}: a tower")
     }
 }
 
@@ -859,6 +862,80 @@ def test_qwen35_cuda_reloads(t : T?) {
         }
     } else {
         t |> skip("built without CUDA")
+    }
+}
+
+//! the prompts of `ids`, of one length, read 33 rows of each at a time, side by side; `seen` behind each window
+def private read_cut(var m : Qwen35Cpu?; ids : array<int64>; seen : block<(at, n : int64) : void>) {
+    let rows = long_length(m.book.slots[held(m.book, ids[0])].ask.prompt)
+    var at = 0l
+    while (at < rows) {
+        let n = min(33l, rows - at)
+        var inscope asks <- [for (id in ids); PrefillAsk(id = id, rows = n)]
+        m->prefill(asks)
+        invoke(seen, at, n)
+        at += n
+    }
+}
+
+[test(description = "on the CPU a prompt cut inside a picture has the rope's rows of a whole one bit for bit and encodes the picture once, and two such prompts in turn, each of whose windows encodes its picture again, end as each does alone", timeout = 60)]
+def test_qwen35_cpu_cut_pictures(t : T?) {
+    let path = path_join(MODELS, FILES[0])
+    let how = LlmSettings(home = "cpu", ctx = 1024l, streams = 2l, tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf"), picture_cap = 128l)
+    return if (!can_see(t, how.tower, stat(path).is_valid ? ["cpu"] : array<string>()))
+    with_job_que() {
+        setup_dasllama_jobque()
+        t |> equal(bake_qwen35_cpu(path, how), "", "baked")
+        var why = ""
+        var m = load_qwen35_cpu(path, how, why)
+        t |> equal(why, "", "served")
+        return if (m == null)
+        t |> equal(m->picture_grid(4096l, 4096l), int2(11, 11), "no larger than the settings let it")
+        let words & = unsafe(*(m->text()->words()))
+        let rope = m.shape.rope
+        let half = rope / 2l
+        let turns <- [for (i in range64(512l * rope)); i % rope < half ? m.cosines[i / rope * half + i % rope] : m.sines[i / rope * half + i % rope - half]]
+        let colours = [uint3(230u, 20u, 20u), uint3(20u, 200u, 40u)]
+        let none : array<int64>
+        var alone : array<array<float>>
+        for (id in [0l, 1l]) {
+            var ask <- ask_of_picture(m, id, words, colours[id], colours[1l - id], none)
+            let first = ask.spans[0].at
+            t |> equal(m->begin(ask).state, BeginState.ok)
+            read_cut(m, [id]) $(at, n) {
+                var inscope want : array<float>
+                want |> resize(n * rope)
+                prompt_rope(unsafe(addr(want[0])), turns, rope, m.book.slots[held(m.book, id)].ask.spans, at, n)
+                var off = 0
+                for (i in range64(n * rope)) {
+                    let j = i % rope
+                    off += want[i] == (j < half ? m.s.cosines[i / rope * half + j] : m.s.sines[i / rope * half + j - half]) ? 0 : 1
+                }
+                t |> equal(off, 0, "the rope's rows from {at} on")
+                if (at <= first && first < at + n) {
+                    m.tower.made[0] = 77.0          // in the prompt already
+                }
+            }
+            t |> equal(m.tower.made[0], 77.0, "encoded once")
+            alone |> push_clone(m.book.slots[held(m.book, id)].s.logits)
+            m->end(id, StreamEnd())
+        }
+        for (id in [0l, 1l]) {
+            var ask <- ask_of_picture(m, id, words, colours[id], colours[1l - id], none)
+            t |> equal(m->begin(ask).state, BeginState.ok)
+        }
+        read_cut(m, [0l, 1l]) $(_at, _n) {}
+        for (id in [0l, 1l]) {
+            var miss, size = 0.0
+            for (a, b in m.book.slots[held(m.book, id)].s.logits, alone[id]) {
+                miss += (a - b) * (a - b)
+                size += b * b
+            }
+            t |> success(miss < 0.0025 * size, "stream {id}, in turn with the other: off by {sqrt(miss / size)}")       // windows of other lengths alone round it by 0.024
+        }
+        unsafe {
+            delete m
+        }
     }
 }
 

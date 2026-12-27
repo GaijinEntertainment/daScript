@@ -108,7 +108,7 @@ struct ServerArgs {
     translate : string
 
     @clarg_name = "image-mmproj"
-    @clarg_doc = "Vision mmproj (gemma4uv, gemma4v, gemma3v, or qwen3vl_merger, sniffed) for the default model — enables image_url parts on /v1/chat/completions; a --family model reads the file itself (qwen35, on Metal, CUDA and Vulkan); a file that carries an audio tower too (the gemma-4 E-series) arms input_audio parts with it"
+    @clarg_doc = "Vision mmproj (gemma4uv, gemma4v, gemma3v, or qwen3vl_merger, sniffed) for the default model — enables image_url parts on /v1/chat/completions; a --family model reads the file itself (qwen35); a file that carries an audio tower too (the gemma-4 E-series) arms input_audio parts with it"
     image_mmproj : string
 
     @clarg_name = "image-tokens"
@@ -122,7 +122,7 @@ struct ServerArgs {
     @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process. A qwen35 --family model on Metal, CUDA or Vulkan takes an MTP head's GGUF here, in place of the one beside its file, or a DFlash2 drafter's, for a chat that runs alone; one it cannot run fails the start unless --mtp=false, which leaves it unused; each such model has a drafter of its own."
     drafter : string
 
-    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures on all but the CPU, through --image-mmproj, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for a chat that runs alone unless --mtp=false. Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
+    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures through --image-mmproj, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for a chat that runs alone unless --mtp=false. Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
     family : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"

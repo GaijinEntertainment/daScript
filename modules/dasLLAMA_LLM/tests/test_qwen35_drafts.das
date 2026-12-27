@@ -375,7 +375,7 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
 [test(description = "behind a picture the drafting head's rounds say what plain steps say, and as many of their drafts stand as behind words; what steps said, read as a prompt, goes on the same", timeout = 60)]
 def test_qwen35_drafts_behind_a_picture(t : T?) {
     let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
-    let homes <- homes_that_see(homes_here())
+    let homes <- homes_here()
     return if (!can_see(t, tower, homes))
     for (home in homes) {
         with_model(t, path_join(MODELS, DRAFTING), LlmSettings(home = home, ctx = 1024l, streams = 2l, tower = tower)) $(var m; words) {
