@@ -1,7 +1,4 @@
-#include <doctest/doctest.h>
-#include "daScript/daScript.h"
-#include "daScript/ast/dyn_modules.h"
-#include "daScript/misc/das_root.h"
+#include "jit_script.h"
 #include "llvm_dll.h"
 
 using namespace das;
@@ -27,21 +24,11 @@ static string twentyFunctionSource() {
 }
 
 static unique_ptr<Context> loadUnderJit ( const string & name, const string & text, const string & driver, bool saved ) {
-    auto fileName = getDasRoot() + "/tests-cpp/small/" + name;
-    auto fAccess = make_smart<FsFileAccess>();
-    TextWriter logs;
-    REQUIRE_MESSAGE(require_dynamic_modules(fAccess, getDasRoot(), getDasRoot(), {}, logs), logs.str());
-    fAccess->setFileInfo(fileName, make_unique<TextFileInfo>(text.c_str(), uint32_t(text.size()), false));
     CodeOfPolicies policies;
     policies.jit_enabled = true;
     policies.jit_dll_mode = saved;
     policies.jit_driver = getDasRoot() + driver;
-    ModuleGroup libGroup;
-    auto program = compileDaScript(fileName, fAccess, logs, libGroup, policies);
-    REQUIRE_MESSAGE(!program->failed(), logs.str());
-    auto ctx = make_unique<Context>(program->getContextStackSize());
-    REQUIRE_MESSAGE(program->simulate(*ctx, logs), logs.str());
-    return ctx;
+    return simulateScript(name, text, policies);
 }
 
 static HeapUse heapAfterReload ( const string & text, const string & driver, const string & jitModule, bool saved ) {

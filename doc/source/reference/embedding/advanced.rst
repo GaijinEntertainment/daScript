@@ -417,6 +417,40 @@ See :ref:`tutorial_integration_cpp_sandbox` and
 :ref:`tutorial_integration_c_sandbox`.
 
 
+.. _embedding_keep_alive:
+
+Stopping a script that does not end
+===================================
+
+With ``CodeOfPolicies::keep_alive`` a running script calls the host now and then, and the
+host can stop it there.  The runtime's own hooks do nothing.  A host defines the three
+functions the runtime keeps in one file:
+
+.. code-block:: cpp
+
+    namespace das {
+        void os_keepalive_loop ( Context * context ) {
+            if ( scriptRanTooLong() ) context->throw_error("the script ran too long");
+        }
+        void os_keepalive_call ( Context * context ) { os_keepalive_loop(context); }
+    }
+    void os_debug_break () { abort(); }
+
+``throw_error`` ends the run as any panic does: ``evalWithCatch`` returns, and
+``getException`` gives the text.
+
+The program counts the rounds of its loops, every ``goto``, every invoke and every call of a
+function that can recurse, all together, and calls a hook once in 256 of them.  The
+interpreter calls ``os_keepalive_call`` when a ``goto``, an invoke or a call is the 256th,
+and ``os_keepalive_loop`` when a round of a loop is.
+
+* Check a clock or a flag in the hook.  Do not count its calls as rounds of the script.
+* The time between two calls is up to 256 rounds of the script's own work, so a loop with a
+  slow body calls the host less often.
+* AOT code calls no hook.
+* Without the policy nothing is counted, so a host that does not set it pays nothing.
+
+
 File access customization
 =========================
 

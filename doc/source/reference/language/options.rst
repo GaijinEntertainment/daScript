@@ -677,7 +677,12 @@ Miscellaneous
    * - ``keep_alive``
      - bool
      - false
-     - Produces keep-alive nodes in simulation.
+     - Calls the host while the program runs, so the host can stop a program that does not
+       end. The program counts the rounds of its loops, every ``goto``, every invoke and
+       every call that can recurse, all together, and calls the host once in 256 of them. AOT
+       code never does. How a host uses it: :ref:`embedding_keep_alive`. This is the
+       host's choice: it sets ``CodeOfPolicies::keep_alive`` (``daslang -policy keep_alive``),
+       and the option in a script changes nothing.
    * - ``serialize_main_module``
      - bool
      - true

@@ -36,8 +36,8 @@ namespace das
     #endif
 
     #if DAS_ENABLE_KEEPALIVE
-        #define DAS_KEEPALIVE_CALL(context) os_keepalive_call((context))
-        #define DAS_KEEPALIVE_LOOP(context) os_keepalive_loop((context))
+        #define DAS_KEEPALIVE_CALL(context) do { if ( (context)->keepAliveDue() ) os_keepalive_call((context)); } while ( 0 )
+        #define DAS_KEEPALIVE_LOOP(context) do { if ( (context)->keepAliveDue() ) os_keepalive_loop((context)); } while ( 0 )
     #else
         #define DAS_KEEPALIVE_CALL(context)
         #define DAS_KEEPALIVE_LOOP(context)
@@ -1029,6 +1029,14 @@ namespace das
         uint32_t                        maxFramedCallDepth = 0;           //! fixed at simulate: 0 exactly when the program carries no guarded framed-call nodes
         // include/daScript/simulate/ARCHITECTURE_JIT_STACK.md#jit-stack-guard
         char *                          jitStackFloor = nullptr;
+        // include/daScript/simulate/ARCHITECTURE_JIT_STACK.md#jit-keep-alive
+        static constexpr uint32_t       KEEP_ALIVE_ROUNDS = 256;
+        uint32_t                        keepAliveLeft = KEEP_ALIVE_ROUNDS;
+        __forceinline bool keepAliveDue () {
+            if ( --keepAliveLeft ) return false;
+            keepAliveLeft = KEEP_ALIVE_ROUNDS;
+            return true;
+        }
     };
 
     struct das_fast_call_guard {
