@@ -1,6 +1,7 @@
 options gen2
 require dastest/testing_boost
 require math
+require daslib/math_bits
 require UnitTest
 
 [test(description = "the switched scalar builtins return exactly the CRT results and the measuring twins stay within a few ulp of the double CRT")]
@@ -74,4 +75,34 @@ def test_unsigned_vector_conversions(t : T?) {
     t |> equal(u.a, uint2(top, 1u))
     t |> equal(u.b, uint3(1u, top, 2u))
     t |> equal(u.c, uint4(3u, 4u, 5u, top))
+}
+
+[never_inline]
+def private rounded(x : float4) : tuple<down : float4; up : float4; cut : float4; near : float4> =>
+    (down = floor(x), up = ceil(x), cut = trunc(x), near = round(x))
+
+[never_inline]
+def private rounded(x : float) : float4 => float4(floor(x), ceil(x), trunc(x), round(x))
+
+[test(description = "floor, ceil, trunc and round return a float past the int range as it is, and a zero they return keeps the sign of the argument but in a fast-math build, for a float and for a float4")]
+def test_rounding_past_int_range(t : T?) {
+    let big = float4(1e10, -1e10, 2147483648.0, -8388609.0)
+    let whole = rounded(big)
+    t |> equal(whole.down, big)
+    t |> equal(whole.up, big)
+    t |> equal(whole.cut, big)
+    t |> equal(whole.near, big)
+    t |> equal(fract(big), float4(0.0))
+    for (i in range(4)) {
+        t |> equal(rounded(big[i]), float4(big[i]))
+    }
+    return if (HOST_FAST_MATH)
+    let minus = 0x80000000u
+    let small = rounded(float4(-0.0, 0.0, -0.25, 0.25))
+    t |> equal(float_bits_to_uint(small.cut), uint4(minus, 0u, minus, 0u))
+    t |> equal(float_bits_to_uint(small.near), uint4(minus, 0u, minus, 0u))
+    t |> equal(float_bits_to_uint(small.up).xyz, uint3(minus, 0u, minus))
+    t |> equal(float_bits_to_uint(small.down).xyw, uint3(minus, 0u, 0u))
+    t |> equal(float_bits_to_uint(rounded(-0.0)), uint4(minus))
+    t |> equal(float_bits_to_uint(rounded(-0.25)).yzw, uint3(minus))
 }

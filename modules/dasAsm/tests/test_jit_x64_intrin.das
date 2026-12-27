@@ -305,7 +305,7 @@ def math_rounding(fs : array<float>; ds : array<double>) : uint64 {
     return fold(h, round(float4(-0.5, 0.5, 1.5, -2.5)))
 }
 
-[test(description = "floor, ceil, round, fract and their integer forms compile in place and give the interpreter's bits: doubles round as C does, floats as the host's build of the runtime - out of the range of int an SSE2 build answers -2^31 - and half way rounds away from zero")]
+[test(description = "floor, ceil, round, fract and their integer forms compile in place and give the interpreter's bits, on ties, zeros of both signs and values out of the range of int")]
 def test_math_rounding(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -325,35 +325,6 @@ def test_math_rounding(t : T?) {
 def private whole(x : float) : float => x == 0.0 ? 0.0 : x
 
 def private whole(v : float4) : float4 => float4(whole(v.x), whole(v.y), whole(v.z), whole(v.w))
-
-[export, sideeffects, no_jit]
-def math_whole(fs : array<float>) : uint64 {
-    var h = 14695981039346656037ul
-    for (x in fs) {
-        let v = float4(x, -x, x + 0.5, x * 0.25)
-        h = fold(fold(fold(fold(h, whole(floor(x))), whole(ceil(x))), whole(round(x))),
-                 whole(fract(x)))
-        h = fold(fold(fold(fold(h, whole(floor(v))), whole(ceil(v))), whole(round(v))),
-                 whole(fract(v)))
-        h = fold(fold(fold(h, uint(floori(x))), uint(ceili(x))), uint(roundi(x)))
-        h = fold(fold(fold(h, floori(v)), ceili(v)), roundi(v))
-    }
-    return h
-}
-
-[test(description = "the rounding of floats written for an SSE4 build of the runtime, roundps, gives the interpreter's values wherever the two builds agree: in the range of int, with zeros of either sign taken as one")]
-def test_math_rounding_sse4(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
-        return
-    }
-    let fs <- [0.0, -0.0, 1.0, -1.0, 0.5, -0.5, 2.5, -2.5, 0.49999997, 1.75, -3.25, 1e-20,
-               16777217.0, 1e9, -1e9]
-    let want = math_whole(fs)
-    jit_these(t, ["math_whole"], false, 0, 4)
-    t |> equal(math_whole(fs), want)
-    unsafe(remove_jit(@@math_whole))
-}
 
 [export, sideeffects, no_jit]
 def math_normals(fs : array<float>) : uint64 {

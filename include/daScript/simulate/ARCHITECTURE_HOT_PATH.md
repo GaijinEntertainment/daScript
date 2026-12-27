@@ -55,6 +55,13 @@ correctness required it, and the alternative that was rejected.
   the odd bit of `trunc(y)` shifted to bit 31, anded with x. `pow_est` is the same without the
   xor, which is `GLSLstd450.Pow` - undefined for a negative base, as GLSL leaves it.
 
+- **Floats past the int range on SSE2** (`sse2_whole_internal` in
+  `include/vecmath/dag_vecMath_pc_sse.h`, reached from `Floor`, `Ceil`, `Fract`, `Floori` and `Ceili`
+  of `sim_policy.h`) - below SSE4.1, a compare, two ands, an or and a select per evaluation.
+  Correctness requires it because the rounding goes through an int: 1e10 came back as -2147483648.0,
+  -0.0 as 0.0, and `floori(-3e9)` wrapped to the largest int, where SSE4.1 and both JITs answer the
+  smallest. Rejected alternative: the C library's `floorf` a lane, four calls for a vector.
+
 - **The reinterpret-slot wrapper** (`SimNode_ReinterpretSlot` in `simulate_nodes.h`) - one
   virtual call and a `vec4f` round-trip on a value `reinterpret` whose target reads a different
   eval slot, when its operand is a C++-bound call (an extern, an intrinsic, an operator lowered
