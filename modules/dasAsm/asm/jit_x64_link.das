@@ -1,4 +1,6 @@
 options gen2
+options intern_strings
+options force_inscope_pod
 options indenting = 4
 options very_safe_context = false
 options stack = 65536
@@ -117,12 +119,11 @@ def private save_program(var jit : JitProgram; code : NativeCode; prog : Program
     }
 }
 
-//! true when it installed native code
-def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool) : bool {
+def private compile_program(var jit : JitProgram; prog : Program?; var ctx : Context;
+                            before_bodies : bool) : bool {
     let started = ref_time_ticks()
     let everything = prog.policies.jit_jit_all_functions
-    var jit = JitProgram()
-    let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
+    let cli <- jit_x64_cli_options()
     jit.dump = ((cli |> is_ok() && (cli |> unwrap).dump)
         || ((prog._options |> find_arg("_jit_dump")) ?as tBool ?? false))
     let align = asked(prog, cli |> is_ok() ? (cli |> unwrap).align : 0, "_jit_align")
@@ -144,8 +145,7 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
         ?? int(prog.policies.jit_max_stack_size))
     jit_globals(jit, ctx)
     var compiled = 0
-    var kept : array<string>
-    var candidates : array<Function?>
+    var inscope kept : array<string>
     var source = ""
     prog |> for_each_module() $(mod) {
         if (mod.name == prog.thisModuleName) {
@@ -157,12 +157,12 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
                 || fun.moreFlags.pinvoke)
             let known = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), ctx)
             return if (unsafe(reinterpret<void?>(known)) == null || is_aot_function(known))
-            candidates |> push(fun)
+            jit.candidates |> push(fun)
         }
     }
-    return false if (walked_by_collector(candidates))
-    let foreign <- foreign_globals(prog)
-    for (fun in candidates) {
+    return false if (walked_by_collector(jit.candidates))
+    var inscope foreign <- foreign_globals(prog)
+    for (fun in jit.candidates) {
         if (foreign |> key_exists(intptr(fun))) {
             kept |> push("{fun.name}: it uses a global and another program can enter it")
             continue
@@ -187,13 +187,23 @@ def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool
     }
     let who = is_compiling_macros() ? "macro module {compiling_module().name}: " : ""
     let when = before_bodies ? "before bodies, " : ""
-    to_log(LOG_INFO, "jit_x64: {who}{when}{compiled} functions native, " +
-        "{length(kept)} interpreted, {code.code_size} bytes of code, " +
-        "{data_bytes(code)} bytes of data, " +
-        "emit {emitted} usec, plan {jit.plan_usec} usec, {jit.replanned} planned twice, " +
-        "install {get_time_usec(started) - emitted} usec\n")
+    to_log(LOG_INFO, "jit_x64: {who}{when}{compiled} functions native, {
+        length(kept)} interpreted, {code.code_size} bytes of code, {
+        data_bytes(code)} bytes of data, emit {emitted} usec, plan {jit.plan_usec} usec, {
+        jit.replanned} planned twice, install {get_time_usec(started) - emitted} usec\n")
     for (line in kept) {
         to_log(LOG_INFO, "jit_x64: interpreted {line}\n")
     }
     return compiled != 0
+}
+
+//! true when it installed native code
+[arch(at = "../ARCHITECTURE.md#compile-heap")]
+def private jit_program(prog : Program?; var ctx : Context; before_bodies : bool) : bool {
+    var jit = JitProgram()
+    let native = compile_program(jit, prog, ctx, before_bodies)
+    unsafe {
+        delete jit
+    }
+    return native
 }

@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 
 module just_in_time_x64_asm shared private

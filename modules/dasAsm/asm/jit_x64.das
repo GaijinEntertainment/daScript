@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options no_aliasing = false
 options indenting = 4
 
@@ -2846,15 +2847,15 @@ class JitVisitor : JitVec {
         let lanes = lanes_of(expr.left._type)
         let other = lanes_of(expr.right._type)
         if (expr.func != null && !expr.func.flags.builtIn) {
-            user_operator(expr, expr.func, array<Expression const?>(expr.left, expr.right),
-                          expr.stackTop)
+            call_with(self, expr, expr.func, fixed_array<Expression const?>(expr.left, expr.right),
+                      expr.stackTop, false, "")
         } elif (is_small(expr.left._type) || is_small(expr.right._type)) {
             if (!lanes_op2(expr, row)) {
                 half_op2(expr, row)
             }
         } elif (wide_small_lanes(expr.left._type) || wide_small_lanes(expr.right._type)) {
             if (!lanes_op2(expr, row)) {
-                operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+                operator_call(expr, expr.func, expr.left, expr.right)
             }
         } elif (expr.left._type.isWideVectorType || expr.right._type.isWideVectorType) {
             if (!lanes_op2(expr, row)) {
@@ -2874,7 +2875,7 @@ class JitVisitor : JitVec {
         } elif (bits == 0
                 || (scalar_bits(expr.right._type) != bits && row.what != Do2.shift
                     && row.what != Do2.assign_shift) || scalar_bits(expr.right._type) == 0) {
-            operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            operator_call(expr, expr.func, expr.left, expr.right)
         } elif (expr.left._type.baseType == Type.tString
                 || expr.right._type.baseType == Type.tString) {
             string_op2(expr, row)
@@ -2905,7 +2906,7 @@ class JitVisitor : JitVec {
     def range64_op2(expr : ExprOp2 const?; row : Op2) {
         if (row.what != Do2.compare || (row.cond != Cond.e && row.cond != Cond.ne)
             || !is_range64(expr.left._type) || !is_range64(expr.right._type)) {
-            operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            operator_call(expr, expr.func, expr.left, expr.right)
             return
         }
         lanes_equal(expr, row.cond, 4, true)
@@ -2922,7 +2923,7 @@ class JitVisitor : JitVec {
         let equality = row.what == Do2.compare && (row.cond == Cond.e || row.cond == Cond.ne)
         let divides = row.what == Do2.divide && !row.rem && !wide_floats(t)
         if (!alike || !(equality || divides)) {
-            operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+            operator_call(expr, expr.func, expr.left, expr.right)
             return
         }
         if (equality) {
@@ -2956,7 +2957,8 @@ class JitVisitor : JitVec {
         args |> push(Loc(kind = LocKind.imm, imm = int64(op), bits = 32))
         args |> push(Loc(kind = LocKind.imm, imm = int64(lanes), bits = 32))
         args |> push(Loc(kind = LocKind.reg, reg = CTX, bits = 64))
-        c_invoke(args, array<int>(0, 0, 0, 0, 0), lent, runtime_extern("jit_half_op"), expr.at)
+        let signs <- [0, 0, 0, 0, 0]
+        c_invoke(args, signs, lent, runtime_extern("jit_half_op"), expr.at)
     }
 
     //! `==` and `!=` of two half floats or two vectors of small lanes:
@@ -3015,7 +3017,7 @@ class JitVisitor : JitVec {
             && expr.op != "^^=" ? half_operator(row, ll, rl) : -1)
         if (op < 0) {
             if (!small_equality(expr, row)) {
-                operator_call(expr, expr.func, array<Expression const?>(expr.left, expr.right))
+                operator_call(expr, expr.func, expr.left, expr.right)
             }
             return
         }
@@ -3048,13 +3050,6 @@ class JitVisitor : JitVec {
         small_back(home, expr.left._type)
         release(home)
         done(expr)
-    }
-
-    //! an operator the program itself defines is a das function: its
-    //! operands are the arguments of a call
-    def user_operator(expr : Expression const?; func : Function const?;
-                      operands : array<Expression const?>; stack_top : uint) {
-        call_with(self, expr, func, operands, stack_top, false, "")
     }
 
     //! an argument of a call made at a native entry stays where its
@@ -3257,20 +3252,21 @@ class JitVisitor : JitVec {
     //! and the context and the place of the call follow them when the
     //! function takes those
     def operator_call(expr : Expression const?; func : Function const?;
-                      operands : array<Expression const?>) {
+                      left : Expression const?; right : Expression const? = null) {
+        let operand_count = right == null ? 1 : 2
         var target : void?
         if (func != null && func.flags.builtIn && !func.flags.interopFn) {
             target = get_builtin_function_address(unsafe(reinterpret<Function?>(func)))
         }
         if (target == null) {
-            fail("operator on {describe(operands[0]._type)} that is not a function of the runtime",
+            fail("operator on {describe(left._type)} that is not a function of the runtime",
                  expr.at)
             return
         }
-        var args : array<Loc>
-        var signs, lent : array<int>
-        args |> reserve(length(operands) + 3)
-        signs |> reserve(length(operands) + 3)
+        var inscope args : array<Loc>
+        var inscope signs, lent : array<int>
+        args |> reserve(operand_count + 3)
+        signs |> reserve(operand_count + 3)
         var built = Loc()
         let t = expr._type
         if (!t.isVoid && !t.flags.ref && scalar_bits(t) == 0 && !is_small3(t)) {
@@ -3283,16 +3279,15 @@ class JitVisitor : JitVec {
             args |> push(into_slot(Reg.rax, 64))
             signs |> push(0)
         }
-        for (arg in operands) {
-            return if (!c_operand(arg, false, args, signs, lent))
-        }
+        return if (!c_operand(left, false, args, signs, lent)
+            || right != null && !c_operand(right, false, args, signs, lent))
         if (func.moreFlags.jitContextAndLineInfo) {
             c_context(args, signs, stamped(expr))
         }
         //! an operator has only its operands in the code: the context and the
         //! place of the call that its function declares after them are added
         //! here
-        for (i in range(length(operands), length(func.arguments))) {
+        for (i in range(operand_count, length(func.arguments))) {
             let kind = func.arguments[i]._type.baseType
             if (kind == Type.fakeContext) {
                 args |> push(Loc(kind = LocKind.reg, reg = CTX, bits = 64))
@@ -3517,7 +3512,8 @@ class JitVisitor : JitVec {
         let bits = scalar_bits(expr.subexpr._type)
         let row = OP1?[string(expr.op)] ?? Op1()
         if (expr.func != null && !expr.func.flags.builtIn) {
-            user_operator(expr, expr.func, array<Expression const?>(expr.subexpr), expr.stackTop)
+            call_with(self, expr, expr.func, fixed_array<Expression const?>(expr.subexpr),
+                      expr.stackTop, false, "")
         } elif (expr.op == "+" && isWideValue(expr.subexpr._type)) {
             wide_plus(expr)
         } elif (row.what == Do1.negate && half_lanes(expr.subexpr._type) != 0) {
@@ -3527,17 +3523,17 @@ class JitVisitor : JitVec {
         } elif (is_small(expr.subexpr._type) || is_range64(expr.subexpr._type)
                 || wide_small_lanes(expr.subexpr._type)) {
             if (row.what != Do1.negate || !lanes_negate(expr)) {
-                operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
+                operator_call(expr, expr.func, expr.subexpr)
             }
         } elif (expr.subexpr._type.isWideVectorType) {
             if (row.what == Do1.negate && isWideValue(expr.subexpr._type)) {
                 wide_negate(expr)
             } else {
-                operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
+                operator_call(expr, expr.func, expr.subexpr)
             }
         } elif (bits == 0 || ((bits == 8) != (row.what == Do1.invert)
                 && !(bits == 8 && row.what == Do1.complement))) {
-            operator_call(expr, expr.func, array<Expression const?>(expr.subexpr))
+            operator_call(expr, expr.func, expr.subexpr)
         } elif (is_int_vector(expr.subexpr._type)) {
             if (row.what == Do1.negate || row.what == Do1.complement) {
                 vnegate(expr, false)
@@ -4627,8 +4623,8 @@ class JitVisitor : JitVec {
                     arguments : dasvector`ptr`Expression const; built : Loc) {
         let target = get_builtin_function_address(unsafe(reinterpret<Function?>(func)))
         let late = target == null
-        var args : array<Loc>
-        var signs, lent : array<int>
+        var inscope args : array<Loc>
+        var inscope signs, lent : array<int>
         if (built.kind != LocKind.none) {
             let s = alloc_slot()
             address(Reg.rax, built)
@@ -5530,8 +5526,8 @@ class JitVisitor : JitVec {
             let name = get_mangled_name(unsafe(reinterpret<Function?>(func)))
             prog.a |> unary(Unary.inc, depth)
             prog.a |> alu(Alu.cmp, depth, int(cap))
-            prog.a |> jcc(Cond.a, check("stack overflow, max_{kind}_call_depth {int(cap)} " +
-                "exceeded while calling {name}", at))
+            prog.a |> jcc(Cond.a, check("stack overflow, max_{kind}_call_depth {
+                int(cap)} exceeded while calling {name}", at))
         }
         if (!(prog.called |> key_exists(intptr(func)))) {
             let mnh = hash(get_mangled_name(unsafe(reinterpret<Function?>(func))))
@@ -6025,7 +6021,7 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
         }
     }
     let shape = vis.native_shape
-    let params := vis.native_params
+    var inscope params := vis.native_params
     unsafe {
         delete vis
     }
@@ -6169,7 +6165,7 @@ def blob_of(var prog : JitProgram; code : NativeCode; key : uint64) : BlobFile {
 //! function's record at it
 def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
     return NativeCode() if (empty(prog.compiled))
-    var pending : PendingThunks
+    var inscope pending : PendingThunks
     for (k, callee in keys(prog.called), values(prog.called)) {
         pending_thunk(prog, prog.entries, k, callee, ThunkKind.entry, pending)
         pending_thunk(prog, prog.natives, k, callee, ThunkKind.native, pending)

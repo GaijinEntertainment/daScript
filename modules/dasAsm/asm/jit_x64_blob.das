@@ -1,4 +1,6 @@
 options gen2
+options force_inscope_pod
+options intern_strings
 options indenting = 4
 options stack = 65536
 
@@ -11,6 +13,7 @@ require asm/jit_x64_externs
 require daslib/archive
 require daslib/ast_boost
 require daslib/clargs
+require daslib/jit_cli
 require daslib/fio
 require daslib/jit_env
 require daslib/rtti
@@ -31,6 +34,10 @@ struct JitX64CliOptions {
     @clarg_doc = "x64 JIT: start every function at a multiple of this many bytes, a power of two; 1 leaves it right after the one before"
     function_align : int = -1
 }
+
+[arch(at = "../ARCHITECTURE.md#blob-key")]
+def jit_x64_cli_options() : Result<JitX64CliOptions; string> =>
+    <- parse_command_line(type<JitX64CliOptions>)
 
 //! the layout of `BlobFile`; a blob of another layout is never read
 let BLOB_FORMAT = 1u
@@ -99,7 +106,7 @@ def blob_key(prog : Program?) : uint64 {
     return 0ul if (!can_cache_blob(prog))
     let record_key = program_record_key(prog)
     return 0ul if (record_key == 0ul)
-    let cli <- parse_args(type<JitX64CliOptions>, get_program_args())
+    let cli <- jit_x64_cli_options()
     var switches = "format {BLOB_FORMAT} features {uint(host_features())}"
     if (cli |> is_ok()) {
         let o = cli |> unwrap
@@ -176,12 +183,12 @@ def load_blob(prog : Program?; var ctx : Context) : bool {
     let started = ref_time_ticks()
     let key = blob_key(prog)
     return false if (key == 0ul)
-    var blob : BlobFile
+    var inscope blob : BlobFile
     if (!read_blob(key, blob)) {
         to_log(LOG_INFO, "jit_x64: no saved code under {key:x}\n")
         return false
     }
-    var file_infos : array<uint64>
+    var inscope file_infos : array<uint64>
     file_infos |> reserve(length(blob.files))
     for (name in blob.files) {
         let file = program_file_info(prog, name)
@@ -192,7 +199,7 @@ def load_blob(prog : Program?; var ctx : Context) : bool {
         }
         file_infos |> push(intptr(file))
     }
-    var a : Asm
+    var inscope a : Asm
     a.code <- blob.image
     return false if (!fill_slots(a, blob, ctx))
     for (at, index in blob.file_at, blob.file_index) {
@@ -216,9 +223,9 @@ def load_blob(prog : Program?; var ctx : Context) : bool {
         }
     }
     jit_manifest_record(blob_artifact(key), "{key:x}")
-    to_log(LOG_INFO, "jit_x64: loaded {length(blob.entry_mnh)} functions, " +
-        "{blob.code_size} bytes of code, {data_bytes(code)} bytes of data, " +
-        "in {get_time_usec(started)} usec\n")
+    to_log(LOG_INFO, "jit_x64: loaded {length(blob.entry_mnh)} functions, {
+        blob.code_size} bytes of code, {data_bytes(code)} bytes of data, in {
+        get_time_usec(started)} usec\n")
     return true
 }
 

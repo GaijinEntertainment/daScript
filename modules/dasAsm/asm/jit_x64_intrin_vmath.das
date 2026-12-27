@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 
 module jit_x64_intrin_vmath shared public

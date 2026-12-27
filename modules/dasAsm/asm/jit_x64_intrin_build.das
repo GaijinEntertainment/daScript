@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options no_aliasing = false
 options indenting = 4
 

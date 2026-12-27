@@ -99,6 +99,20 @@ it holds is simulated. A slot whose identity this process lacks, or a file the p
 see, refuses the blob, and the JIT compiles as if there were none. The JIT's own simulate step
 leaves its context alone once the loader has given it code.
 
+## What a compile frees {#compile-heap}
+
+The JIT runs in macro contexts that live as long as the process, on a persistent heap with no
+garbage collection: what a compile does not free stays until exit. `options force_inscope_pod` in
+every file of the JIT frees the local containers of a function that has no `unsafe`. The
+`JitProgram` of a compile holds everything else, and `jit_program` (`asm/jit_x64_link.das`)
+deletes it once the compile returns. The table of runtime helpers (`g_runtime_helpers`) is filled once and
+stays.
+
+Strings are not freed one by one. `options intern_strings` keeps one copy of each, so a second
+compile of the same program adds only text it has not seen, which is the line that reports its
+timings. A `+` of two strings builds its result without the intern lookup, so a string made on
+every compile is one interpolated string.
+
 ## The contexts the JIT takes {#jit-wanted}
 
 A program whose compile the LLVM JIT's driver runs stays that JIT's, even when it requires dasAsm

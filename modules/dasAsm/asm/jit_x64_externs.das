@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options no_global_variables = false
 options indenting = 4
 

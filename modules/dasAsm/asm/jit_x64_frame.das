@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options no_aliasing = false
 options indenting = 4
 
@@ -367,9 +368,9 @@ struct JitProgram {
     //! constants, the records of the data area
     late : table<int>
     //! the context the program is compiled for; jit_globals sets it
-    ctx : Context?
+    @do_not_delete ctx : Context?
     //! the program being compiled, when the JIT runs as its simulate step
-    program : Program?
+    @do_not_delete program : Program?
     //! how deep calls of functions without a frame may nest, 0 when
     //! nothing counts them
     fast_cap : uint
@@ -377,6 +378,7 @@ struct JitProgram {
     //! how many bytes of machine stack native code may use below the
     //! entry C++ came in at, 0 when nothing checks
     stack_size : uint
+    candidates : array<Function?>       //! the functions offered to the compiler
     compiled : array<Function?>
     //! a float3 in memory loads as 16 unaligned bytes instead of 8 + 4:
     //! it reads 4 bytes past the value.
@@ -1351,6 +1353,25 @@ struct Lanes {
     l : Loc = Loc()
     at : Mem = Mem()
     placed : bool
+}
+
+//! the registers a frame pushes after rbp. Under Windows C++ expects
+//! rsi and rdi kept, and compiled code passes parameters in them
+def private frame_saves(prog : JitProgram; fixed : array<Reg>; kept : int; maybe : array<Reg>;
+                        times : int; from_host : bool) : array<Reg> {
+    var res := fixed
+    res |> reserve(length(fixed) + times * length(maybe) + 2)
+    for (r in maybe) {
+        if ((kept & (1 << index_of(r))) != 0) {
+            for (_ in range(times)) {
+                res |> push(r)
+            }
+        }
+    }
+    if (prog.win64 && from_host) {
+        res |> push_from(fixed_array(Reg.rsi, Reg.rdi))
+    }
+    return <- res
 }
 
 class JitFrame : AstConstVisitor {
@@ -3499,11 +3520,12 @@ class JitFrame : AstConstVisitor {
         take_frame_positions(fun)
         let kept = ((kept_bodies?[0ul] ?? 0) | (native_args < 0 ? 1 << index_of(ARGS) : 0)
             | debug_kept())
-        var fixed : array<Reg>
+        var inscope fixed : array<Reg>
         if (native_args < 0) {
             fixed |> push(CTX)
         }
-        saves <- frame_saves(fixed, kept, [ARGS, SLOTS, BLOCK_ARGS, Reg.r15], 1, native_args < 0)
+        saves <- frame_saves(*prog, fixed, kept, [ARGS, SLOTS, BLOCK_ARGS, Reg.r15], 1,
+                             native_args < 0)
         pushed_bytes = 8 * length(saves)
         saved = (pushed_bytes + 15) & ~15
         prog.a.frame_disps |> clear()
@@ -3529,8 +3551,8 @@ class JitFrame : AstConstVisitor {
             //! the floor is zero until a wrapper sets it, and no stack is
             //! below zero
             prog.a |> alu(Alu.cmp, Reg.rsp, mem(CTX, int(CONTEXT_OFFSET_OF_JIT_STACK_FLOOR)))
-            prog.a |> jcc(Cond.b, check("stack overflow, jit_max_stack_size " +
-                "{int(prog.stack_size)} exceeded in {fun.name}", fun.at))
+            prog.a |> jcc(Cond.b, check("stack overflow, jit_max_stack_size {
+                int(prog.stack_size)} exceeded in {fun.name}", fun.at))
         }
         if (by_value) {
             result_home = frame_bytes(16)
@@ -3562,27 +3584,6 @@ class JitFrame : AstConstVisitor {
             kept_xmm |> push(xmm(x))
             kept_xmm_at |> push(at)
         }
-    }
-
-    //! the registers a frame pushes after rbp: `fixed`, then each of
-    //! `maybe` that has its bit in `kept`, `times` over, and with
-    //! `from_host` under Windows rsi and rdi, which C++ expects kept
-    //! and compiled code passes parameters in
-    def frame_saves(fixed : array<Reg>; kept : int; maybe : array<Reg>; times : int;
-                    from_host : bool) : array<Reg> {
-        var res := fixed
-        res |> reserve(length(fixed) + times * length(maybe) + 2)
-        for (r in maybe) {
-            if ((kept & (1 << index_of(r))) != 0) {
-                for (_ in range(times)) {
-                    res |> push(r)
-                }
-            }
-        }
-        if (prog.win64 && from_host) {
-            res |> push_from(fixed_array(Reg.rsi, Reg.rdi))
-        }
-        return <- res
     }
 
     //! the parameters of a native entry go from where they arrive to
@@ -3767,7 +3768,7 @@ class JitFrame : AstConstVisitor {
         //! a multiple of 16
         act.saves <- saves
         let kept = (kept_bodies?[body] ?? 0) | debug_kept()
-        saves <- frame_saves([ARGS, CTX, SLOTS, BLOCK_ARGS], kept, [Reg.r15], 2, true)
+        saves <- frame_saves(*prog, [ARGS, CTX, SLOTS, BLOCK_ARGS], kept, [Reg.r15], 2, true)
         act.call_free_live = call_free_live
         call_free_live = 0
         act.slots <- slots
