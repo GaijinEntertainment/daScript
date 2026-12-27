@@ -2,6 +2,7 @@
 #include "daScript/daScript.h"
 #include "daScript/ast/dyn_modules.h"
 #include "daScript/misc/das_root.h"
+#include "llvm_dll.h"
 
 using namespace das;
 
@@ -139,6 +140,17 @@ TEST_CASE("jit: a reload of a program leaves nothing in the heap of the dasAsm J
 }
 
 #endif
+
+TEST_CASE("jit: a reload of a program leaves nothing in the heap of the LLVM JIT that compiles in memory, with debug info and without") {
+    if ( !hasLlvmDll(getDasRoot()) ) {
+        MESSAGE("no lib/LLVM.dll in this build tree - skipping the LLVM JIT reload test");
+        return;
+    }
+    for ( bool debugInfo : { false, true } ) {
+        CAPTURE(debugInfo);
+        checkReloadsLeaveNothing("/daslib/just_in_time.das", { "llvm_jit_link" }, false, debugInfo);
+    }
+}
 
 #if DAS_LINUX64
 

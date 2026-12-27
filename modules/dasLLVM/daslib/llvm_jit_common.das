@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 
 options indenting = 4
 options no_unused_block_arguments = false
@@ -740,19 +741,21 @@ def public jit_add_extern(name : string; typ : LLVMTypeRef; fnAddr : void?; attr
     return f
 }
 
-def public jit_add_extern(name : string; typ : LLVMTypeRef; fnAddr : void?; argAttr : tuple<LLVMOpaqueAttributeRef?; array<int>>) {
+def public jit_add_extern(name : string; typ : LLVMTypeRef; fnAddr : void?;
+                          argAttr : LLVMOpaqueAttributeRef?; argIndices : array<int>) {
     var f = jit_add_extern(name, typ, fnAddr)
-    for (i in argAttr._1) {
-        LLVMAddAttributeToFunctionArgument(f, uint(i), argAttr._0)
+    for (i in argIndices) {
+        LLVMAddAttributeToFunctionArgument(f, uint(i), argAttr)
     }
     return f
 }
 
-// argAttr: (attribute, argument-indices) — e.g. (nocapture, [0, 1, 2, 3]) or (nocapture, [1]).
-def public jit_add_extern(name : string; typ : LLVMTypeRef; fnAddr : void?; attrs : LLVMOpaqueAttributeRef? []; argAttr : tuple<LLVMOpaqueAttributeRef?; array<int>>) {
+def public jit_add_extern(name : string; typ : LLVMTypeRef; fnAddr : void?;
+                          attrs : LLVMOpaqueAttributeRef? [];
+                          argAttr : LLVMOpaqueAttributeRef?; argIndices : array<int>) {
     var f = jit_add_extern(name, typ, fnAddr, attrs)
-    for (i in argAttr._1) {
-        LLVMAddAttributeToFunctionArgument(f, uint(i), argAttr._0)
+    for (i in argIndices) {
+        LLVMAddAttributeToFunctionArgument(f, uint(i), argAttr)
     }
     return f
 }
@@ -961,7 +964,7 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
         LLVMDisposeMessage(hostcpu)
         LLVMDisposeMessage(features)
     }
-    let attrs = new Attributes(g_ctx)
+    var attrs = new Attributes(g_ctx)
     assume noreturn = attrs.noreturn
     assume readonly = attrs.readonly
     assume nounwind = attrs.nounwind
@@ -977,18 +980,19 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
 
     // cold: opt sinks the failure block off the hot path; pairs with noreturn.
     jit_add_extern(FN_JIT_EXCEPTION, jit_fn_type($(text, ctx, at : void?) : void {}),
-        get_jit_exception(), fixed_array(noreturn, cold), (nocapture, [0, 1]))
+        get_jit_exception(), fixed_array(noreturn, cold), nocapture, [0, 1])
     g_t_jit_function = jit_fn_type($(ctx, args, cmres : void?) : float4 {})
     jit_add_extern(FN_JIT_CALL_OR_FASTCALL, jit_fn_type($(func, args, ctx : void?) : float4 {}),
-        get_jit_call_or_fastcall(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_call_or_fastcall(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_CALL_WITH_CMRES, jit_fn_type($(func, args, cmres, ctx : void?) : float4 {}),
-        get_jit_call_with_cmres(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2, 3]))
+        get_jit_call_with_cmres(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2, 3])
     jit_add_extern(FN_JIT_CALL_WIDE, jit_fn_type($(func, args, res, ctx : void?) : void {}),
-        get_jit_call_wide(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2, 3]))
+        get_jit_call_wide(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2, 3])
     jit_add_extern(FN_JIT_INVOKE_BLOCK, jit_fn_type($(blk, args, ctx : void?) : float4 {}),
-        get_jit_invoke_block(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_invoke_block(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_INVOKE_BLOCK_WITH_CMRES, jit_fn_type($(blk, args, cmres, ctx : void?) : float4 {}),
-        get_jit_invoke_block_with_cmres(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2, 3]))
+        get_jit_invoke_block_with_cmres(), fixed_array(nounwind, willreturn), nocapture,
+        [0, 1, 2, 3])
     jit_add_extern(FN_JIT_STRING_BUILDER,
         jit_fn_type($(ctx : void?; nArgs : int; types, at, args : void?) : void? {}),
         get_jit_string_builder(), fixed_array(nounwind, willreturn))
@@ -997,10 +1001,10 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
         get_jit_string_builder_temp(), fixed_array(nounwind, willreturn))
     jit_add_extern(FN_JIT_GET_GLOBAL_MNH, jit_fn_type($(mnh : int64; ctx : void?) : void? {}),
         get_jit_get_global_mnh(), fixed_array(nounwind, willreturn, memory_none, speculatable),
-        (nocapture, [1]))
+        nocapture, [1])
     jit_add_extern(FN_JIT_GET_SHARED_MNH, jit_fn_type($(mnh : int64; ctx : void?) : void? {}),
         get_jit_get_shared_mnh(), fixed_array(nounwind, willreturn, memory_none, speculatable),
-        (nocapture, [1]))
+        nocapture, [1])
     // Wasm-only: a handled (C++) field offset from the TARGET
     // runtime's annotation registry, into per-field globals at init;
     // declared unconditionally, used only on a wasm target
@@ -1021,9 +1025,11 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     jit_add_extern(FN_JIT_HANDLED_ABI_CHECK_REPORT, jit_fn_type($() : void {}),
         get_jit_handled_abi_check_report(), fixed_array(nounwind))
     var alloc_heap = jit_add_extern(FN_JIT_ALLOC_HEAP, jit_fn_type($(size : int; ctx : void?) : void? {}),
-        get_jit_alloc_heap(), fixed_array(nounwind, willreturn, nofree, memory_inaccessible_rw), (nocapture, [1]))
+        get_jit_alloc_heap(), fixed_array(nounwind, willreturn, nofree, memory_inaccessible_rw),
+        nocapture, [1])
     var alloc_persistent = jit_add_extern(FN_JIT_ALLOC_PERSISTENT, jit_fn_type($(size : int; ctx : void?) : void? {}),
-        get_jit_alloc_persistent(), fixed_array(nounwind, willreturn, nofree, memory_inaccessible_rw), (nocapture, [1]))
+        get_jit_alloc_persistent(),
+        fixed_array(nounwind, willreturn, nofree, memory_inaccessible_rw), nocapture, [1])
     //! a fresh chunk aliases nothing the program already holds
     for (alloc in fixed_array(alloc_heap, alloc_persistent)) {
         LLVMAddAttributeAtIndex(alloc, 0u, attrs.noalias)
@@ -1035,33 +1041,35 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
         }
     }
     jit_add_extern(FN_JIT_FREE_HEAP, jit_fn_type($(bytes : void?; size : int; ctx : void?) : void {}),
-        get_jit_free_heap(), fixed_array(nounwind, willreturn, memory_arg_inaccessible_rw), (nocapture, [0, 2]))
+        get_jit_free_heap(), fixed_array(nounwind, willreturn, memory_arg_inaccessible_rw),
+        nocapture, [0, 2])
     jit_add_extern(FN_JIT_FREE_PERSISTENT, jit_fn_type($(bytes, ctx : void?) : void {}),
-        get_jit_free_persistent(), fixed_array(nounwind, willreturn, memory_arg_inaccessible_rw), (nocapture, [0, 1]))
+        get_jit_free_persistent(), fixed_array(nounwind, willreturn, memory_arg_inaccessible_rw),
+        nocapture, [0, 1])
     jit_add_extern(FN_JIT_ARRAY_RESIZE, jit_fn_type($(arr : void?; newSize, stride : int; ctx, at : void?) : void {}),
-        get_jit_array_resize(), fixed_array(nounwind, willreturn), (nocapture, [0]))
+        get_jit_array_resize(), fixed_array(nounwind, willreturn), nocapture, [0])
     jit_add_extern(FN_JIT_STR_CAT, jit_fn_type($(sA, sB, ctx, at : void?) : void? {}),
-        get_jit_str_cat(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_str_cat(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_MAKE_BLOCK,
         jit_fn_type($(blk : void?; argStackTop : int; ad : int64; bodyNode, jitImpl, funcInfo, at, ctx : void?) : void {}),
-        get_jit_make_block(), fixed_array(nounwind, willreturn), (nocapture, [0, 3, 4, 5, 6]))
+        get_jit_make_block(), fixed_array(nounwind, willreturn), nocapture, [0, 3, 4, 5, 6])
     jit_add_extern(FN_JIT_DAS_TO_ENV, jit_fn_type($(blk, storage : void?) : void? {}),
         get_jit_das_to_env(), fixed_array(nounwind, willreturn))
     jit_add_extern(FN_JIT_TRY_RECOVER,
         jit_fn_type($(tryBlock, catchBlock, at, ctx : void?) : void {}),
-        get_jit_try_recover(), (nocapture, [0, 1, 2, 3]))
+        get_jit_try_recover(), nocapture, [0, 1, 2, 3])
     jit_add_extern(FN_JIT_AD_BY_SID, jit_fn_type($(sid : int64; ctx : void?) : int64 {}),
-        get_jit_ad_by_sid(), fixed_array(nounwind, willreturn), (nocapture, [1]))
+        get_jit_ad_by_sid(), fixed_array(nounwind, willreturn), nocapture, [1])
     jit_add_extern(FN_JIT_DEBUG, jit_fn_type($(res : float4; typeInfo, message, ctx, at : void?) : void {}),
-        get_jit_debug(), fixed_array(nounwind, willreturn), (nocapture, [1, 2, 3, 4]))
+        get_jit_debug(), fixed_array(nounwind, willreturn), nocapture, [1, 2, 3, 4])
     jit_add_extern(FN_JIT_ITERATOR_ITERATE, jit_fn_type($(it, data, ctx : void?) : bool {}),
-        get_jit_iterator_iterate(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_iterator_iterate(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_ITERATOR_DELETE, jit_fn_type($(it, ctx : void?) : void {}),
-        get_jit_iterator_delete(), fixed_array(nounwind, willreturn), (nocapture, [0, 1]))
+        get_jit_iterator_delete(), fixed_array(nounwind, willreturn), nocapture, [0, 1])
     jit_add_extern(FN_JIT_ITERATOR_FIRST, jit_fn_type($(it, data, ctx, at : void?) : bool {}),
-        get_jit_iterator_first(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2, 3]))
+        get_jit_iterator_first(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2, 3])
     jit_add_extern(FN_JIT_ITERATOR_NEXT, jit_fn_type($(it, data, ctx, at : void?) : bool {}),
-        get_jit_iterator_next(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2, 3]))
+        get_jit_iterator_next(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2, 3])
     // jit_simnode_interop / jit_free_simnode_interop: literal names, mapping only, no attrs — kept hand-built.
     // void jit_simnode_interop ( void * ptr, int argCount, TypeInfo ** types )
     let simnode_interop_type = LLVMFunctionType(g_prim_t.t_void,
@@ -1085,28 +1093,30 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     )
     LLVMAddGlobalMapping(g_engine, jit_free_simnode_interop, get_jit_free_simnode_interop())
     jit_add_extern(FN_JIT_ITERATOR_CLOSE, jit_fn_type($(it, data, ctx : void?) : void {}),
-        get_jit_iterator_close(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_iterator_close(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_DEBUG_ENTER, jit_fn_type($(message, ctx, at : void?) : void {}),
-        get_jit_debug_enter(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_debug_enter(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_DEBUG_EXIT, jit_fn_type($(message, ctx, at : void?) : void {}),
-        get_jit_debug_exit(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_debug_exit(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_DEBUG_LINE, jit_fn_type($(message, ctx, at : void?) : void {}),
-        get_jit_debug_line(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_debug_line(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_AST_CONSTANT,
         jit_fn_type($(blob : void?; size, is_type : uint; ctx, at : void?) : void? {}),
-        ast_constant_address(), fixed_array(nounwind, willreturn), (nocapture, [0, 3, 4]))
+        ast_constant_address(), fixed_array(nounwind, willreturn), nocapture, [0, 3, 4])
     jit_add_extern(FN_JIT_INIT_EXTERN, jit_fn_type($(moduleName, funcMangledName, dllGlobal : void?) : void {}),
-        get_jit_init_extern_function(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
+        get_jit_init_extern_function(), fixed_array(nounwind, willreturn), nocapture, [0, 1, 2])
     jit_add_extern(FN_JIT_BIND_LATE_EXTERN,
         jit_fn_type($(funcMangledName, dllGlobal, ctx, at : void?) : void? {}),
-        get_jit_bind_late_extern(), (nocapture, [0, 1, 3]))
+        get_jit_bind_late_extern(), nocapture, [0, 1, 3])
+    drop_object(attrs)
 }
 
 def private build_jit_types {
     g_t_simFunction = jit_struct_type(type<tuple<name : void?; mangledName : void?; code : void?; debugInfo : void?; mangledNameHash : int64; aotFunction : void?; stackSize : int; flags : int>>)
     g_t_function = jit_struct_type(type<tuple<func : void?>>)
     g_t_lambda = jit_struct_type(type<tuple<lambdaFn : void?; finalizeFn : void?>>)
-    g_t_block = g_prim_t |> StructType(build_block_type())
+    var block_fields <- build_block_type()
+    g_t_block = g_prim_t |> StructType(block_fields)
     g_t_stack_state = jit_struct_type(type<tuple<ep : void?; sp : void?>>)
     g_t_iterator = jit_struct_type(type<tuple<vtable : void?; isOpen : bool>>)
     g_t_sequence = jit_struct_type(type<tuple<iter : void?>>)
@@ -1374,7 +1384,8 @@ def public link_from_objects(objs : array<string>; out_path : string; kind : Jit
         }
     }
     let rsp = split_link_rsp_path(out_path)
-    let rsp_content = join([for (i in range(1, length(objs))); split_link_rsp_entry(objs[i])], "\n")
+    let rsp_entries <- [for (i in range(1, length(objs))); split_link_rsp_entry(objs[i])]
+    let rsp_content = join(rsp_entries, "\n")
     var rsp_ok = false
     fopen(rsp, "wb") $(f) {
         if (f != null) {

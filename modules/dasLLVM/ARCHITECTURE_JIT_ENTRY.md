@@ -130,6 +130,26 @@ with `replace`: the existing final is removed first. A final that survives the r
 another process holds) keeps the previous build, and the reopen that follows the link reports the
 mismatch.
 
+## What a compile frees {#compile-heap}
+
+The JIT runs in macro contexts that live as long as the process, on a persistent heap with no
+garbage collection: what a compile does not free stays until exit. `options force_inscope_pod` in
+every file of the JIT frees the local containers of a function that has no `unsafe`; an LLVM
+handle, a pointer to a struct with no fields, counts there as a plain value. A visitor or a table
+object made with `new` goes to `drop_object`, and a constant pointer the C API takes as a mutable
+one to `as_mutable` (both `daslib/llvm_dll_utils.das`): each holds the `unsafe` so that its caller
+has none. `forget_jit_module` (`daslib/llvm_jit_run.das`) frees the tables of the module being
+built, after a finished compile and after a failed one. A compile that panics - a bad hint, a
+failed link - keeps the rest, its visitors and its plan: a panic skips every scope exit.
+
+A global table that every compile fills again (`g_panic_wrapped`, `g_strict_aliasing_excluded`,
+`g_fn_types`) is cleared and keeps its memory for the next compile. Strings are interned,
+so a second compile of the same program adds only the lines that report its timings. A `+` of two
+strings builds its result without the intern lookup, so a string made on every compile is one
+interpolated string. A compile
+that publishes an artifact under a new name also adds that name to `g_published_names`: the sweep
+of the DLL cache keeps every file this process published.
+
 ## A function nothing outside JIT code calls gets a panic wrapper {#panic-wrappers}
 
 Every emitted function is a pair: the implementation, with typed arguments, and the wrapper the

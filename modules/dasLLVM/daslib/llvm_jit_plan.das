@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 options no_unused_block_arguments = false
 options no_unused_function_arguments = false
@@ -146,9 +147,7 @@ def public settle_panic_wrappers(prog : Program?; selected : array<FunctionPtr>)
         }
     }
     var reached <- scan.addressed
-    unsafe {
-        delete scan
-    }
+    drop_object(scan)
     if (g_jit_wrappers == JitWrappers.automatic) {
         let taken <- {for (fun in selected); intptr(fun) => true}
         prog |> for_each_module() $(mod) {
@@ -495,7 +494,7 @@ def public compute_strict_aliasing_exclusions(funcs : array<FunctionPtr>) {
             flow.callback_targets |> push(key)
         }
     }
-    unsafe { delete scan }
+    drop_object(scan)
     let t_scan = get_time_usec(t0)
     var tainted_globals : table<uint64>
     var callbacks_tainted = false
@@ -534,12 +533,12 @@ def public compute_strict_aliasing_exclusions(funcs : array<FunctionPtr>) {
     }
     let t_total = get_time_usec(t0)
     let untagged = length(g_strict_aliasing_excluded)
-    to_log(LOG_INFO, "LLVM JIT: strict aliasing - {untagged} of {length(funcs)} functions untagged"
-        + " (punning {count.punning}, hinted {count.hinted}, from sources {count.sources},"
-        + " via calls {count.sinks}, via lambdas {count.lambdas}, via globals {count.globals}"
-        + " through {length(tainted_globals)} globals, via callbacks {count.callbacks})"
-        + " in {float(t_total) / 1000000.} sec"
-        + " (scan {float(t_scan) / 1000000.})\n")
+    to_log(LOG_INFO, "LLVM JIT: strict aliasing - {untagged} of {
+        length(funcs)} functions untagged (punning {
+        count.punning}, hinted {count.hinted}, from sources {count.sources}, via calls {
+        count.sinks}, via lambdas {count.lambdas}, via globals {count.globals} through {
+        length(tainted_globals)} globals, via callbacks {count.callbacks}) in {
+        float(t_total) / 1000000.} sec (scan {float(t_scan) / 1000000.})\n")
 }
 
 let public JIT_NEVER_FAST_MATH_ATTR = "das-never-fast-math"
@@ -646,7 +645,7 @@ def public fold_loop_hints(funcs : array<FunctionPtr>; seed : uint64) : uint64 {
         }
     }
     let r = vis.h
-    unsafe { delete vis }
+    drop_object(vis)
     return r
 }
 
@@ -964,21 +963,21 @@ def public get_dll_missing(prog : Program?; fns : array<FunctionPtr>; disabled :
     var disabled_exists = array<Function?>()
     if (dll.handle == null) {
         for (fn in fns) {
-            missing |> push(unsafe(reinterpret<Function?>(fn)))
+            missing |> push(as_mutable(fn))
         }
     } else {
         for (fn in fns) {
             let dll_name = uids.get_dll_fn_name(fn)
             let written_hash = dll.get_function_hash(dll_name)
             if (written_hash == null || get_function_aot_hash(prog, fn) != *written_hash) {
-                missing |> push(unsafe(reinterpret<Function?>(fn)))
+                missing |> push(as_mutable(fn))
             }
         }
         for (fn in disabled) {
             let dll_name = uids.get_dll_fn_name(fn)
             let written_hash = dll.get_function_hash(dll_name)
             if (written_hash != null) {
-                disabled_exists |> push(unsafe(reinterpret<Function?>(fn)))
+                disabled_exists |> push(as_mutable(fn))
             }
         }
     }
@@ -1326,10 +1325,8 @@ def public fold_extern_slot_names(prog : Program?; funcs : array<FunctionPtr>; s
         }
     }
     let res = resolver.slot_name_fold
-    unsafe {
-        delete resolver
-        delete uids
-    }
+    drop_object(resolver)
+    drop_object(uids)
     return res
 }
 
@@ -1380,7 +1377,7 @@ def public fold_solid_globals(funcs : array<FunctionPtr>; seed : uint64) : uint6
         }
     }
     let r = vis.h
-    unsafe { delete vis }
+    drop_object(vis)
     return r
 }
 
@@ -1430,23 +1427,26 @@ def public resolve_dll_externs(prog : Program?; var dll : DLLHandle?; var ctx : 
         }
     }
     var errors <- resolver.errors
-    unsafe {
-        delete resolver
-    }
+    drop_object(resolver)
     return <- errors
+}
+
+//! a null `code` leaves the function interpreted
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
+def public install_jit_code(fun : FunctionPtr; code : void?; var ctx : Context) {
+    let simfun = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), ctx)
+    if (code != null) {
+        unsafe(code |> instrument_jit(simfun, fun.at, ctx))
+    } else {
+        unsafe(remove_jit(simfun))
+    }
 }
 
 //! points every function's sim node at its code in the DLL
 [arch(at = "../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
 def public install_dll_functions(var dll : DLLHandle?; var ctx : Context?; var uids : UidNodes?; funcs : array<FunctionPtr>) {
     for (fun in funcs) {
-        let simfun = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), *ctx)
-        var gen = dll.get_function_address(uids.get_dll_fn_name(fun))
-        if (gen != null) {
-            gen |> unsafe(instrument_jit(simfun, fun.at, *ctx))
-        } else {
-            unsafe(remove_jit(simfun))
-        }
+        install_jit_code(fun, dll.get_function_address(uids.get_dll_fn_name(fun)), *ctx)
     }
 }
 
@@ -1869,10 +1869,9 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
         }
         if (announce) {
             let row = jit_cpu_class_row(plan.baseline)
-            to_log(LOG_INFO, ("LLVM JIT: DAS_JIT_BASELINE={baselineName} - targeting the " +
-                "{baselineName} class (cpu {row.cpu}, " +
-                "features {cpu_features_text(row.features, ";")}) " +
-                "instead of this box\n"))
+            to_log(LOG_INFO, "LLVM JIT: DAS_JIT_BASELINE={baselineName} - targeting the {
+                baselineName} class (cpu {row.cpu}, features {
+                cpu_features_text(row.features, ";")}) instead of this box\n")
         }
     }
     plan.exe_host_cpu = (plan.gen_exe && empty(plan.target_triple) &&

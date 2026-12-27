@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 
 options indenting = 4
 options no_unused_block_arguments = false
@@ -207,7 +208,8 @@ def private define_epilogue(name : string) : LLVMOpaqueValue? {
 
 //! das_float16_to_float (vectypes.h); inlined, so a vector convert vectorizes
 def private define_half_to_float(name : string) : LLVMOpaqueValue? {
-    let fn = ir_function(name, LLVMFunctionType(g_prim_t.t_float, [g_prim_t.t_half]), -1, -1) {
+    let fty = LLVMFunctionType(g_prim_t.t_float, fixed_array(g_prim_t.t_half))
+    let fn = ir_function(name, fty, -1, -1) {
         let h = zext32(ir(LLVMBuildBitCast(ir_builder(), arg(0).v, g_prim_t.t_int16, "")))
         let sign = (h & ir(0x8000u)) << ir(16u)
         let em = h & ir(0x7fffu)
@@ -225,7 +227,8 @@ def private define_half_to_float(name : string) : LLVMOpaqueValue? {
 
 //! das_float_to_float16 (vectypes.h): round to nearest even; inlined, so a vector convert vectorizes
 def private define_float_to_half(name : string) : LLVMOpaqueValue? {
-    let fn = ir_function(name, LLVMFunctionType(g_prim_t.t_half, [g_prim_t.t_float]), -1, -1) {
+    let fty = LLVMFunctionType(g_prim_t.t_half, fixed_array(g_prim_t.t_float))
+    let fn = ir_function(name, fty, -1, -1) {
         let x = as_bits(arg(0))
         let sign = (x >> ir(16u)) & ir(0x8000u)
         let em = x & ir(0x7fffffffu)

@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 
 options indenting = 4
 options no_unused_block_arguments = false
@@ -129,7 +130,7 @@ def return_if(cond, v : Ir) {
 
 //! calls `f`, a function of this module
 def call(f : LLVMOpaqueValue?; args : array<Ir>) : Ir {
-    var vs <- [for (a in args); unsafe(reinterpret<LLVMOpaqueValue?>(a.v))]
+    var vs <- [for (a in args); as_mutable(a.v)]
     return ir(LLVMBuildCall2(g_ir.b, LLVMGlobalGetValueType(f), f, vs, ""))
 }
 
@@ -152,12 +153,12 @@ def intrinsic(name : string; var overload : LLVMOpaqueType?; args : array<Ir>) :
 //! `a` cut toward zero to the integers of `t`, a number past their
 //! range to the nearest one and a NaN to 0
 def to_int_sat(a : Ir; t : LLVMOpaqueType?; signed : bool) : Ir {
-    var types <- [unsafe(reinterpret<LLVMOpaqueType?>(t)), LLVMTypeOf(a.v)]
+    var types <- [as_mutable(t), LLVMTypeOf(a.v)]
     return intrinsic(signed ? "llvm.fptosi.sat" : "llvm.fptoui.sat", types, [a])
 }
 
 def call(t : LLVMOpaqueType?; f : Ir; args : array<Ir>) : Ir {
-    var vs <- [for (a in args); unsafe(reinterpret<LLVMOpaqueValue?>(a.v))]
+    var vs <- [for (a in args); as_mutable(a.v)]
     return ir(LLVMBuildCall2(g_ir.b, t, f.v, vs, ""))
 }
 

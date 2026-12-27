@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 module llvm_dll_utils shared private
 
 require jit
@@ -28,14 +29,25 @@ struct public DllName {
 
 let public JIT_FN_TABLE = "das_jit_fn_table"
 
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#compile-heap")]
+def public drop_object(var object : auto(TT)?) {
+    unsafe {
+        delete object
+    }
+}
+
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#compile-heap")]
+def public as_mutable(object : auto(TT)?) : TT -const? =>
+    unsafe(reinterpret<TT -const?>(object))
+
 // We need unique ids for dll names. Visitor generates this ids.
 class UidGen : AstVisitor {
     uid : uint64
-    id_map : table<void?, uint64>?
+    id_map : table<void?, uint64>
     @do_not_delete thisFunc : Function?
 
     def private add(ptr : void?) {
-        *id_map |> insert(ptr, uid)
+        id_map |> insert(ptr, uid)
         uid++
     }
 
@@ -195,8 +207,7 @@ class public UidNodes {
 }
 
 def public create_uid_nodes(prog : Program?; funcs : array<FunctionPtr>; gen_exe : bool = false) {
-    var res = new table<void?, uint64>()
-    var uids = new UidGen(id_map = res)
+    var uids = new UidGen()
     make_visitor(*uids) $(adapter) {
         for (fun in funcs) {
             visit(fun, adapter)
@@ -218,10 +229,9 @@ def public create_uid_nodes(prog : Program?; funcs : array<FunctionPtr>; gen_exe
             }
         }
     }
-    unsafe {
-        delete uids
-    }
-    return new UidNodes(prog, *res)
+    var nodes = new UidNodes(prog, uids.id_map)
+    drop_object(uids)
+    return nodes
 }
 
 
@@ -246,6 +256,11 @@ class public DLLHandle {
             fn_entries[e.key] = e
             e = unsafe(e + 1)
         }
+    }
+
+    def finalize {
+        //! the entries live in the library
+        unsafe(builtin_collect_local(self, uint(typeinfo sizeof(self))))
     }
 
     def reset() {

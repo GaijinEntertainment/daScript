@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options relaxed_pointer_const   // fixed_array<LLVMTypeRef> with const PrimitiveTypes fields needs it
 
 module llvm_aot shared private

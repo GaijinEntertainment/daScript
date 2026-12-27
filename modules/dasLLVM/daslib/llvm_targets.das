@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 module llvm_targets shared
 require llvm/bindings/llvm_func
 

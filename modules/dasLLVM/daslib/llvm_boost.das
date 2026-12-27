@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 options no_unused_block_arguments = false
 options no_unused_function_arguments = false
@@ -433,10 +434,19 @@ def public intrinsic_id(name : string) : uint {
 }
 
 //! Panics on intrinsic id 0. LLVMLookupIntrinsicID answers 0 only for a name that is no intrinsic - an emitter that built the name wrongly, never a target LLVM lacks - and the C API dereferences the id.
-def LLVMGetIntrinsicDeclaration(mod : LLVMOpaqueModule?; id : uint; var argTypes : array<LLVMOpaqueType?>) : LLVMOpaqueValue? {
+def private declare_intrinsic(mod : LLVMOpaqueModule?; id : uint; var argTypes : LLVMOpaqueType ??;
+                              count : uint64) : LLVMOpaqueValue? {
     panic("LLVM intrinsic id is 0 - the emitter asked for a name LLVM has no intrinsic for") if (id == 0u)
-    return LLVMGetIntrinsicDeclaration(mod, id, array_data_ptr(argTypes), uint64(long_length(argTypes)))
+    return LLVMGetIntrinsicDeclaration(mod, id, argTypes, count)
 }
+
+def LLVMGetIntrinsicDeclaration(mod : LLVMOpaqueModule?; id : uint;
+                                var argTypes : LLVMOpaqueType? []) : LLVMOpaqueValue? =>
+    declare_intrinsic(mod, id, array_data_ptr(argTypes), uint64(length(argTypes)))
+
+def LLVMGetIntrinsicDeclaration(mod : LLVMOpaqueModule?; id : uint;
+                                var argTypes : array<LLVMOpaqueType?>) : LLVMOpaqueValue? =>
+    declare_intrinsic(mod, id, array_data_ptr(argTypes), uint64(long_length(argTypes)))
 
 def describe(typ : LLVMOpaqueType?) {
     return "null" if (typ == null)

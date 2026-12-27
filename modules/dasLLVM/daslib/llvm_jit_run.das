@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 options strict_smart_pointers = false
 options stack = 4_194_304
@@ -43,7 +44,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0x8666af3590b3aa6ful
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x415859720d436988ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -99,8 +100,9 @@ struct private TbaaTree {
 def private tbaa_tree() : TbaaTree {
     var tree : TbaaTree
     let root_name = "daslang TBAA"
-    var root_ops <- [LLVMMDStringInContext2(g_ctx, root_name, uint64(long_length(root_name)))]
-    tree.root = LLVMMDNodeInContext2(g_ctx, unsafe(addr(root_ops[0])), 1ul)
+    let root_length = uint64(long_length(root_name))
+    var root_ops = fixed_array(LLVMMDStringInContext2(g_ctx, root_name, root_length))
+    tree.root = LLVMMDNodeInContext2(g_ctx, array_data_ptr(root_ops), 1ul)
     tree.zero = LLVMValueAsMetadata(LLVMConstInt(LLVMInt64TypeInContext(g_ctx), 0ul, 0))
     return <- tree
 }
@@ -110,10 +112,10 @@ def private tbaa_tag(var tree : TbaaTree; name : string) : LLVMOpaqueValue? {
         return tree.tags[name]
     }
     var name_md = LLVMMDStringInContext2(g_ctx, name, uint64(long_length(name)))
-    var scalar_ops <- [name_md, tree.root, tree.zero]
-    var scalar = LLVMMDNodeInContext2(g_ctx, unsafe(addr(scalar_ops[0])), 3ul)
-    var tag_ops <- [scalar, scalar, tree.zero]
-    var tag = LLVMMetadataAsValue(g_ctx, LLVMMDNodeInContext2(g_ctx, unsafe(addr(tag_ops[0])), 3ul))
+    var scalar_ops = fixed_array(name_md, tree.root, tree.zero)
+    var scalar = LLVMMDNodeInContext2(g_ctx, array_data_ptr(scalar_ops), 3ul)
+    var tag_ops = fixed_array(scalar, scalar, tree.zero)
+    var tag = LLVMMetadataAsValue(g_ctx, LLVMMDNodeInContext2(g_ctx, array_data_ptr(tag_ops), 3ul))
     tree.tags[name] = tag
     return tag
 }
@@ -154,6 +156,7 @@ def private reopen_and_gc_dll(prog : Program?; var dll : DLLHandle?&; output_pat
                               disabled : array<FunctionPtr>; var uids : UidNodes?; dll_hash_basename : string;
                               keep_objs : array<string>; mine : table<string>) {
     dll.reset()
+    drop_object(dll)
     dll = get_dll_by_path(output_path)
     // linked ok but unloadable = eaten between the two; the panic text carries the diagnosis
     if (dll.handle == null) {
@@ -175,40 +178,43 @@ def private reopen_and_gc_dll(prog : Program?; var dll : DLLHandle?&; output_pat
     }
 }
 
+//! empties the globals of the current module, whose engine and
+//! context the caller disposed of or handed over
+[arch(at = "../ARCHITECTURE_JIT_ENTRY.md#compile-heap")]
+def private forget_jit_module() {
+    g_engine = null
+    g_ctx = null
+    g_mod = null
+    unsafe {
+        delete g_str2v
+        delete g_prim_t
+    }
+}
+
 [macro_function]
-def finalize_jit(use_dll : bool; gen_exe : bool; lib_handle : DLLHandle?) : JitState? {
+def finalize_jit(use_dll : bool; gen_exe : bool; lib_handle : DLLHandle?) : JitState {
     verify(!(is_in_completion() || is_compiling_macros()))
     verify(!(g_mod == null))    // prevent double finalize
     if (LLVM_LOG_RESULT) {
         LLVMDumpModule(g_mod)
         fflush(fstderr())
     }
-    var result : JitState? = null;
+    var result : JitState
     if (use_dll || gen_exe) {
         // Note: ExecutionEngine is owner of the g_mod
         LLVMDisposeExecutionEngine(g_engine);
         LLVMContextDispose(g_ctx);
 
-        // JitState is dll only.
         if (use_dll) {
-            result = new JitState(dll = lib_handle.handle, ee = null, ctx = null)
-        } else {
-            // Nothing to finalize.
-            result = new JitState(dll = null, ee = null, ctx = null)
-
+            result.dll = lib_handle.handle
         }
     } else {
         g_engine |> LLVMRunStaticConstructors()
 
-        // JitState is engine + ctx.
-        result = new JitState(dll = null, ee = g_engine, ctx = g_ctx)
+        result.ee = g_engine
+        result.ctx = g_ctx
     }
-    g_engine = null
-    g_ctx = null
-    g_mod = null
-    unsafe {
-        delete g_str2v
-    }
+    forget_jit_module()
     return result
 }
 
@@ -229,14 +235,9 @@ def reset_jit_globals_after_failure() {
     } elif (g_ctx != null) {
         LLVMContextDispose(g_ctx)
     }
-    g_engine = null
-    g_ctx = null
-    g_mod = null
+    forget_jit_module()
     g_failed = false
     g_solid_globals = false
-    unsafe {
-        delete g_str2v
-    }
     // Drain codegen accumulators the skipped generate_global_ctors_dtors would have cleared (stale fileinfo crashes next file)
     reset_codegen_accumulators()
 }
@@ -296,7 +297,7 @@ def private irgen_functions(jit_target : JitTarget; ctx : Context?; var uids : U
 [macro_function, arch(at="../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
 def private emit_jit_fn_table(prog : Program?; uids : UidNodes?; funcs : array<FunctionPtr>) {
     assume t = g_prim_t
-    let entry_t = StructType(t, [t.t_int64, t.t_int64, t.LLVMVoidPtrType()])
+    let entry_t = StructType(t, fixed_array(t.t_int64, t.t_int64, t.LLVMVoidPtrType()))
     var entries : array<LLVMOpaqueValue?>
     entries |> reserve(length(funcs) + 1)
     for (fn in funcs) {
@@ -660,7 +661,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         if (!(buckets |> key_exists(mname))) {
             order |> push(mname)
         }
-        buckets[mname] |> push(unsafe(reinterpret<Function?>(fn)))   // nolint:PERF006 - per-module counts unknown up front, one-shot build
+        buckets[mname] |> push(as_mutable(fn))   // nolint:PERF006 - per-module counts unknown
     }
     let thrTag = split_threads < 0 ? "auto" : "{split_threads}"
     to_log(LOG_INFO, "LLVM JIT: split codegen (--jit-split-modules) - {length(order)} das-module partitions, {thrTag} threads -> one {target.gen_exe ? "exe" : "DLL"}\n")
@@ -728,7 +729,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         }
         first_miss = false
         var inscope slots_before <- g_split_glob_names
-        let attrs = new Attributes(g_ctx)
+        var attrs = new Attributes(g_ctx)
         // eager declare covers OWN pairs only; out-of-partition callees declare-on-reference
         var fake_visitor = new LlvmJitVisitor(prog, ctx, g_prim_t, uids, jit_flags, LlvmJitMode.JIT,
                                               null, attrs, jit_target)
@@ -737,12 +738,11 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
                 fake_visitor->add_llvm_functions(fun)
             }
         }
-        unsafe {
-            delete fake_visitor
-        }
+        drop_object(fake_visitor)
         // the has_externals return is meaningful only on the wasm path, unreachable under split - discard
         irgen_functions(jit_target, ctx, uids, attrs, buckets[pname], jit_flags, LlvmJitMode.JIT,
                         prog)
+        drop_object(attrs)
         if (!target.gen_exe && pi == length(order) - 1) {
             emit_jit_fn_table(prog, uids, funcs)
         }
@@ -768,7 +768,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             add_debug_module_flags(debug_info, target_triple)
         }
         first_miss = false
-        let attrs = new Attributes(g_ctx)
+        var attrs = new Attributes(g_ctx)
         var fake_visitor = new LlvmJitVisitor(prog, ctx, g_prim_t, uids, jit_flags, LlvmJitMode.JIT,
                                               null, attrs, jit_target)
         ast_gc_guard() {
@@ -778,9 +778,8 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
                 }
             }
         }
-        unsafe {
-            delete fake_visitor
-        }
+        drop_object(fake_visitor)
+        drop_object(attrs)
         for (glob in keys(g_split_glob_names)) {
             let decl = LLVMAddGlobal(g_mod, g_prim_t.LLVMVoidPtrType(), glob)
             LLVMSetLinkage(decl, LLVMLinkage.LLVMExternalLinkage)
@@ -1032,9 +1031,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
     if (!empty(g_errors)) {
         let errors = join(g_errors, "\n")
         delete g_errors
-        unsafe {
-            delete disableJitVisitor
-        }
+        drop_object(disableJitVisitor)
         reset_jit_globals_after_failure()
         panic("LLVM JIT cannot compile this program:\n{errors}\n")
     }
@@ -1042,15 +1039,13 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
     var block_leaks <- disableJitVisitor.leaks
     settle_block_leaks(prog, disableJitVisitor.calls, block_leaks)
     var block_light <- {for (f in funcs); f; where !(block_leaks |> key_exists(f))}
-    unsafe {
-        delete disableJitVisitor
-    }
+    drop_object(disableJitVisitor)
     settle_panic_wrappers(prog, funcs)
-    to_log(LOG_INFO, "LLVM JIT: {length(g_panic_wrapped)} of {length(funcs)} functions "
-        + "get a panic wrapper\n")
+    to_log(LOG_INFO, "LLVM JIT: {length(g_panic_wrapped)} of {
+        length(funcs)} functions get a panic wrapper\n")
     settle_partition_local(prog, funcs, jit_split)
-    to_log(LOG_INFO, "LLVM JIT: {length(g_partition_local)} of {length(funcs)} functions "
-        + "stay local to their partition\n")
+    to_log(LOG_INFO, "LLVM JIT: {length(g_partition_local)} of {
+        length(funcs)} functions stay local to their partition\n")
     // emit_aot_object always writes an object even with no functions to emit (a fully-no_aot
     // module): an empty .o with just the fileinfo ctor, so the build always has the file it
     // expects and those functions interpret at load (as Program::linkCppAot skips them).
@@ -1079,8 +1074,12 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         jit_flags.direct_builtins = (lib_static || emit_aot_object) && !gen_lib
         let jit_mode = emit_aot_object ? LlvmJitMode.LLVM_AOT : (gen_exe ? LlvmJitMode.EXE : LlvmJitMode.JIT)
 
-        let attrs = new Attributes(g_ctx)
+        var attrs = new Attributes(g_ctx)
         var uids = create_uid_nodes(prog, funcs, gen_exe)
+        defer() {
+            drop_object(attrs)
+            drop_object(uids)
+        }
         uids.block_light <- block_light
         // split mode declares per partition inside run_split_codegen (eager-declaring all
         // functions into every partition module would be O(funcs x partitions) dead work)
@@ -1092,13 +1091,14 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                     fake_visitor->add_llvm_functions(fun)
                 }
             }
-            unsafe {
-                delete fake_visitor
-            }
+            drop_object(fake_visitor)
         }
         t_declare = get_time_usec(phase_tm) - t_init
         phase_tm = ref_time_ticks()
         var g_dynamic_lib_handle : DLLHandle? = null;
+        defer() {
+            drop_object(g_dynamic_lib_handle)
+        }
         var recompile_prog = true
         if (use_dll) {
             g_dynamic_lib_handle = get_dll_by_path(output_path)
@@ -1154,8 +1154,8 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                     // the entry's object is never cached
                     let entry_index = long_length(sres.objs) - 1l
                     remove_split_link_files([sres.objs[entry_index]], output_path)
-                    record_exe_objects(plan.program_cache_dir, sres.exe_key,
-                        [for (i in range64(entry_index)); sres.objs[i]])
+                    let cached_objs <- [for (i in range64(entry_index)); sres.objs[i]]
+                    record_exe_objects(plan.program_cache_dir, sres.exe_key, cached_objs)
                 } else {
                     remove_split_link_files(sres.objs, output_path)
                 }
@@ -1315,14 +1315,10 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         if (emit_aot_object) {
             LLVMDisposeExecutionEngine(g_engine)
             LLVMContextDispose(g_ctx)
-            g_engine = null
-            g_ctx = null
-            g_mod = null
-            unsafe {
-                delete g_str2v
-            }
+            forget_jit_module()
+            let t_finalize = get_time_usec(phase_tm)
             jit_log_report(funcs, true, opt_level, true, false, 0, debug_info, log_jit_time, totalTime,
-                t_hash, t_init, t_declare, t_probe, t_irgen, t_opt, t_emit, 0, 0)
+                t_hash, t_init, t_declare, t_probe, t_irgen, t_opt, t_emit, 0, t_finalize)
             run.ok = !emit_failed
             return run
         }
@@ -1338,15 +1334,10 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 install_dll_functions(g_dynamic_lib_handle, ctx, uids, funcs)
             } else {
                 for (fun in funcs) {
-                    let simfun = get_function_by_mangled_name_hash(hash(get_mangled_name(fun)), *ctx)
                     let fmna = uids.get_dll_fn_name(fun)
                     var gen = (g_partition_local |> key_exists(intptr(fun)) ? null
                         : generate_llvm_code(g_dynamic_lib_handle, fmna, false))
-                    if (gen != null) {
-                        gen |> unsafe(instrument_jit(simfun, fun.at, *ctx))
-                    } else {
-                        unsafe(remove_jit(simfun))
-                    }
+                    install_jit_code(fun, gen, *ctx)
                 }
             }
         }

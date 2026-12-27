@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 
 module llvm_code_selftest shared private

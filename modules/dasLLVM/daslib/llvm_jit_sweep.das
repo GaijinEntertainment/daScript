@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 
 module llvm_jit_sweep shared private
@@ -30,7 +31,8 @@ def public jit_key_keeps(fname, prefix : string; link_objects : table<string>) :
 
 [arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#jit-cache-sweep")]
 def public jit_write_link_list(artifact : string; objs : array<string>) {
-    fwrite(link_list_path(artifact), join([for (o in objs); base_name(o)], "\n"))
+    let names <- [for (o in objs); base_name(o)]
+    fwrite(link_list_path(artifact), join(names, "\n"))
 }
 
 struct public JitSweepResult {

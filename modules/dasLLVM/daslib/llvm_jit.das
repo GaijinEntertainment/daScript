@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 options no_unused_block_arguments = false
 options no_unused_function_arguments = false
@@ -373,6 +374,7 @@ class public LlvmJitVisitor : AstVisitor {
 
     def finalize {
         LLVMDisposeBuilder(g_builder)
+        unsafe(builtin_collect_local(self, uint(typeinfo sizeof(self))))
     }
 
 // Debug info
@@ -1047,9 +1049,9 @@ class public LlvmJitVisitor : AstVisitor {
                 LLVMDIBuilderCreateDebugLocation(g_ctx, at.line, at.column, wsp, null))
         }
         if (panic_wrapper) {
-            build_exception("{dasName} was called from outside JIT code, and its wrapper is a "
-                + "panic wrapper; --jit-wrappers=wrapper keeps the real one", at,
-                LLVMGetParam(wfunc, 0u))
+            let advice = "panic wrapper; --jit-wrappers=wrapper keeps the real one"
+            build_exception("{dasName} was called from outside JIT code, and its wrapper is a {
+                advice}", at, LLVMGetParam(wfunc, 0u))
             LLVMBuildRet(g_builder, LLVMGetUndef(types.LLVMFloat4Type()))
             clear_builder_location()
             return
@@ -1151,8 +1153,8 @@ class public LlvmJitVisitor : AstVisitor {
     def get_line_info_ptr(at : LineInfo) {
         let void_ptr = types.LLVMVoidPtrType()
         let file_name = at.fileInfo != null ? string(at.fileInfo.name) : "unknown_filename"
-        let name = ("li_ptr_{file_name}_{int(at.line)}_{int(at.column)}"
-            + "_{int(at.last_line)}_{int(at.last_column)}")
+        let name = ("li_ptr_{file_name}_{int(at.line)}_{int(at.column)}_{
+            int(at.last_line)}_{int(at.last_column)}")
         var line_info_ptr_global = LLVMGetNamedGlobal(g_mod, name)
         if (line_info_ptr_global == null) {
             let fi = get_file_info_global(g_builder, types, file_name)
@@ -1292,8 +1294,8 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def build_check_stack(fun : FunctionPtr) {
-        let message = ("stack overflow, jit_max_stack_size {int64(g_jit_max_stack_size)} exceeded "
-            + "in {fun.name}")
+        let message = ("stack overflow, jit_max_stack_size {
+            int64(g_jit_max_stack_size)} exceeded in {fun.name}")
         var params = fixed_array(get_string_constant_ptr(g_builder, message), get_context_param(),
             get_line_info_ptr(fun.at))
         build_jit_runtime_call(g_builder, JitRuntime.jit_check_stack, params)
@@ -1531,31 +1533,27 @@ class public LlvmJitVisitor : AstVisitor {
         return expr
     }
 
+    def type_info_array(expressions : dasvector`ptr`Expression; at : LineInfo) : LLVMOpaqueValue? {
+        //! a constant global array of the expressions' TypeInfo
+        //! pointers, null when there are none
+        let void_ptr = types.LLVMVoidPtrType()
+        let count = uint(length(expressions))
+        return LLVMConstPointerNull(void_ptr) if (count == 0u)
+        var infos <- [for (elem in expressions);
+            create_type_info_global(make_type_info_structure(*jit_context, elem._type))]
+        var ti_arr = LLVMAddGlobal(g_mod, LLVMArrayType(void_ptr, count), "string_node_{at.line:d}")
+        set_globalvar_linkage(ti_arr)
+        LLVMSetInitializer(ti_arr, LLVMConstArray(void_ptr, array_data_ptr(infos), count))
+        return ti_arr
+    }
+
 // ExprStringBuilder
     def override visitExprStringBuilder(expr : ExprStringBuilder?) : ExpressionPtr {
         var args = build_array_of_any_arguments(expr.elements)
         var func = LLVMGetNamedFunction(g_mod, expr.stringBuilderFlags.isTempString ? FN_JIT_STRING_BUILDER_TEMP : FN_JIT_STRING_BUILDER)
         assert(func != null)
-        // Evaluate all elements into a stack vec4f[] array
-        // Build a global array of TypeInfo* for each element
         let nArgs = length(expr.elements) |> uint()
-        let void_ptr = types.LLVMVoidPtrType()
-        var types_arr_ptr : LLVMOpaqueValue?
-        if (nArgs > 0u) {
-            var tinfo_vals : array<LLVMValueRef>
-            for (elem in expr.elements) {
-                let tinfo = make_type_info_structure(*jit_context, elem._type)
-                let tinfo_global = create_type_info_global(tinfo)
-                tinfo_vals |> push <| unsafe(reinterpret<LLVMValueRef>(tinfo_global))
-            }
-            let arr_ty = LLVMArrayType(void_ptr, nArgs)
-            var ti_arr = LLVMAddGlobal(g_mod, arr_ty, "string_node_{expr.at.line:d}")
-            set_globalvar_linkage(ti_arr)
-            ti_arr |> LLVMSetInitializer <| LLVMConstArray(void_ptr, array_data_ptr(tinfo_vals), nArgs)
-            types_arr_ptr = ti_arr
-        } else {
-            types_arr_ptr = LLVMConstPointerNull(void_ptr)
-        }
+        var types_arr_ptr = type_info_array(expr.elements, expr.at)
         var params <- array<LLVMOpaqueValue?>(
             get_context_param(),
             types.ConstU32(nArgs),
@@ -2205,10 +2203,11 @@ class public LlvmJitVisitor : AstVisitor {
             LLVMPositionBuilderAtEnd(g_builder, guard_end)
         }
         // lookup intrinsics first
-        var intrin_call = (has_intrinsic(jit_target, expr)
-            ? lookup_intinsic(jit_target, g_ctx, g_builder, types, expr,
-                              [for (x in expr.arguments); getE(x)])
-            : null)
+        var intrin_call : LLVMOpaqueValue?
+        if (has_intrinsic(jit_target, expr)) {
+            let values <- [for (x in expr.arguments); getE(x)]
+            intrin_call = lookup_intinsic(jit_target, g_ctx, g_builder, types, expr, values)
+        }
         if (intrin_call != null) {
             setE(expr, intrin_call)
             return
@@ -2236,23 +2235,8 @@ class public LlvmJitVisitor : AstVisitor {
                 var args = build_array_of_any_arguments(expr.arguments)
                 var func = register_interop_function(expr)
 
-                var types_arr_ptr : LLVMOpaqueValue?
                 let nArgs = expr.arguments |> length() |> uint
-                if (nArgs > 0u) {
-                    var tinfo_vals : array<LLVMValueRef>
-                    for (elem in expr.arguments) {
-                        let tinfo = make_type_info_structure(*jit_context, elem._type)
-                        let tinfo_global = create_type_info_global(tinfo)
-                        tinfo_vals |> push <| unsafe(reinterpret<LLVMValueRef>(tinfo_global))
-                    }
-                    let arr_ty = LLVMArrayType(types.LLVMVoidPtrType(), nArgs)
-                    var ti_arr = LLVMAddGlobal(g_mod, arr_ty, "string_node_{expr.at.line:d}")
-                    set_globalvar_linkage(ti_arr)
-                    ti_arr |> LLVMSetInitializer <| LLVMConstArray(types.LLVMVoidPtrType(), array_data_ptr(tinfo_vals), nArgs)
-                    types_arr_ptr = ti_arr
-                } else {
-                    types_arr_ptr = LLVMConstPointerNull(types.LLVMVoidPtrType())
-                }
+                var types_arr_ptr = type_info_array(expr.arguments, expr.at)
                 var jit_simnode_interop = LLVMGetNamedFunction(g_mod, "jit_simnode_interop")
                 var simnode_interop_type = g_fn_types["jit_simnode_interop"]
                 var typeinfo_memory : LLVMOpaqueValue?
@@ -2308,8 +2292,9 @@ class public LlvmJitVisitor : AstVisitor {
                     let ccall = build_interop_call(expr.func, typ, func, expr.arguments, params, true, "")
                     setE(expr, cmresEval)
                 } elif (!JIT_HOST_ASAN && has_interop_lowering(expr)) {   //! an interop lowering skips the C++ call, which keeps the asan bookkeeping
+                    let values <- [for (x in expr.arguments); getE(x)]
                     var ccall = lookup_interop_lowering(jit_target, g_ctx, g_builder, types, expr,
-                        [for (x in expr.arguments); getE(x)]) {
+                                                        values) {
                         return build_interop_call(expr.func, typ, func, expr.arguments, params, false, "")
                     }
                     setE(expr, ccall)
@@ -2571,7 +2556,7 @@ class public LlvmJitVisitor : AstVisitor {
         var argTypes <- [ types.t_int8 ]
         let id = intrinsic_id("llvm.cttz.i8")
         var decl = LLVMGetIntrinsicDeclaration(g_mod, id, argTypes)
-        var cttzTy = LLVMFunctionType(types.t_int8, [ types.t_int8, types.t_int1 ])
+        var cttzTy = LLVMFunctionType(types.t_int8, fixed_array(types.t_int8, types.t_int1))
         var cttzArgs <- [ maskI8, LLVMConstInt(types.t_int1, 0ul, 0) ]
         var ctz = LLVMBuildCall2(g_builder, cttzTy, decl, cttzArgs, "lane.cttz")
         var ctz32 = LLVMBuildZExt(g_builder, ctz, types.t_int32, "lane.cttz32")
@@ -2668,7 +2653,7 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "find.idx")
-        LLVMAddIncoming(res, [ idxSmall, idxLarge ], [ smallEnd, largeEnd ])
+        LLVMAddIncoming(res, fixed_array(idxSmall, idxLarge), fixed_array(smallEnd, largeEnd))
         return res
     }
 
@@ -2776,7 +2761,8 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "at.idx")
-        LLVMAddIncoming(res, [ idxFound, idxMiss, idxLarge ], [ packedEnd, missEnd, largeEnd ])
+        LLVMAddIncoming(res, fixed_array(idxFound, idxMiss, idxLarge),
+            fixed_array(packedEnd, missEnd, largeEnd))
         return res
     }
 
@@ -2858,7 +2844,7 @@ class public LlvmJitVisitor : AstVisitor {
         var advEnd = LLVMGetInsertBlock(g_builder)
         LLVMBuildBr(g_builder, bb_loop)
 
-        LLVMAddIncoming(idx, [idx0, idxn], [bb_init, advEnd])
+        LLVMAddIncoming(idx, fixed_array(idx0, idxn), fixed_array(bb_init, advEnd))
 
         LLVMPositionBuilderAtEnd(g_builder, bb_found)
         var foundIdx = LLVMBuildTrunc(g_builder, idx, types.t_int32, "slf.fidx")
@@ -2870,7 +2856,8 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "slf.res")
-        LLVMAddIncoming(res, [foundIdx, types.ConstI32(-1)], [foundEnd, bb_nf])
+        LLVMAddIncoming(res, fixed_array(foundIdx, types.ConstI32(-1)),
+            fixed_array(foundEnd, bb_nf))
         return res
     }
 
@@ -2966,8 +2953,8 @@ class public LlvmJitVisitor : AstVisitor {
         var advEnd = LLVMGetInsertBlock(g_builder)
         LLVMBuildBr(g_builder, bb_loop)
 
-        LLVMAddIncoming(idx, [idx0, idxn], [bb_init, advEnd])
-        LLVMAddIncoming(insI, [neg1, insIn], [bb_init, advEnd])
+        LLVMAddIncoming(idx, fixed_array(idx0, idxn), fixed_array(bb_init, advEnd))
+        LLVMAddIncoming(insI, fixed_array(neg1, insIn), fixed_array(bb_init, advEnd))
 
         LLVMPositionBuilderAtEnd(g_builder, bb_commit)
         var reuse = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntNE, insI, neg1, "sla.reuse")
@@ -2992,7 +2979,8 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "sla.res")
-        LLVMAddIncoming(res, [idxCpp, commitIdx, dedupIdx], [cppEnd, commitEnd, dedupEnd])
+        LLVMAddIncoming(res, fixed_array(idxCpp, commitIdx, dedupIdx),
+            fixed_array(cppEnd, commitEnd, dedupEnd))
         return res
     }
 
@@ -3070,7 +3058,7 @@ class public LlvmJitVisitor : AstVisitor {
         var advEnd = LLVMGetInsertBlock(g_builder)
         LLVMBuildBr(g_builder, bb_loop)
 
-        LLVMAddIncoming(idx, [idx0, idxn], [bb_init, advEnd])
+        LLVMAddIncoming(idx, fixed_array(idx0, idxn), fixed_array(bb_init, advEnd))
 
         LLVMPositionBuilderAtEnd(g_builder, bb_found)
         var foundIdx = LLVMBuildTrunc(g_builder, idx, types.t_int32, "oa.fidx")
@@ -3081,7 +3069,8 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "oa.res")
-        LLVMAddIncoming(res, [foundIdx, types.ConstI32(-1)], [bb_found, bb_nf])
+        LLVMAddIncoming(res, fixed_array(foundIdx, types.ConstI32(-1)),
+            fixed_array(bb_found, bb_nf))
         return res
     }
 
@@ -3183,8 +3172,8 @@ class public LlvmJitVisitor : AstVisitor {
         var advEnd = LLVMGetInsertBlock(g_builder)
         LLVMBuildBr(g_builder, bb_loop)
 
-        LLVMAddIncoming(idx, [idx0, idxn], [bb_init, advEnd])
-        LLVMAddIncoming(insI, [neg1, insIn], [bb_init, advEnd])
+        LLVMAddIncoming(idx, fixed_array(idx0, idxn), fixed_array(bb_init, advEnd))
+        LLVMAddIncoming(insI, fixed_array(neg1, insIn), fixed_array(bb_init, advEnd))
 
         // commit: insert at the first tombstone if one was seen, else the EMPTY slot
         LLVMPositionBuilderAtEnd(g_builder, bb_commit)
@@ -3210,7 +3199,8 @@ class public LlvmJitVisitor : AstVisitor {
 
         LLVMPositionBuilderAtEnd(g_builder, bb_merge)
         var res = LLVMBuildPhi(g_builder, types.t_int32, "iat.res")
-        LLVMAddIncoming(res, [idxCpp, commitIdx, dedupIdx], [cppEnd, commitEnd, dedupEnd])
+        LLVMAddIncoming(res, fixed_array(idxCpp, commitIdx, dedupIdx),
+            fixed_array(cppEnd, commitEnd, dedupEnd))
         return res
     }
 
@@ -3969,7 +3959,8 @@ class public LlvmJitVisitor : AstVisitor {
                 if (decl == null) {
                     failed_E(expr, "failed to get intrinsic {fshr_name}")
                 } else {
-                    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], argTypes[0], argTypes[0]])
+                    var typ = LLVMFunctionType(argTypes[0],
+                        fixed_array(argTypes[0], argTypes[0], argTypes[0]))
                     setE(expr, LLVMBuildCall2(g_builder, typ, decl, args, string(expr.op)))
                 }
             } else {
@@ -3988,7 +3979,8 @@ class public LlvmJitVisitor : AstVisitor {
                 if (decl == null) {
                     failed_E(expr, "failed to get intrinsic {fshr_name}")
                 } else {
-                    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], argTypes[0], argTypes[0]])
+                    var typ = LLVMFunctionType(argTypes[0],
+                        fixed_array(argTypes[0], argTypes[0], argTypes[0]))
                     var cll = LLVMBuildCall2(g_builder, typ, decl, args, string(expr.op))
                     setE(expr, LLVMBuildStoreAligned(g_builder, cll, left, uint(expr.left._type.alignOf)))
                 }
@@ -5804,12 +5796,12 @@ class public LlvmJitVisitor : AstVisitor {
         // Append, don't replace: the interpreter (simulate.cpp SimNode_Assert) and AOT (aot.h)
         // both report "assert failed, <message>", and one failure should not read differently
         // depending on which tier ran it.
-        var message = "assert failed"
-        if (length(expr.arguments) > 1) {
-            message += ", {(expr.arguments[1] as ExprConstString).value}"
-        }
+        let place = describe(expr.at)
+        let message = (length(expr.arguments) > 1
+            ? "assert failed, {(expr.arguments[1] as ExprConstString).value} at {place}"
+            : "assert failed at {place}")
         var params = fixed_array(
-            get_string_constant_ptr(g_builder, message + " at {describe(expr.at)}"),
+            get_string_constant_ptr(g_builder, message),
             get_context_param(),
             get_line_info_ptr(expr.at)
         )
@@ -7427,9 +7419,7 @@ class public LlvmJitVisitor : AstVisitor {
             result = LLVMGetNamedFunction(g_mod, fmna.publ())
             impl = LLVMGetNamedFunction(g_mod, fmna.impl())
         }
-        unsafe {
-            delete astVisitor
-        }
+        drop_object(astVisitor)
         return (func = result, impl = impl)
     }
 
@@ -8422,34 +8412,22 @@ def private add_ctor_dtor_function(target : JitTarget;
     let dtorStructType = StructType(types, dtorTypes)
 
     let n_entries = length(ctor_dtor)
-    var ctorFields, dtorFields : array<LLVMOpaqueValue?>
-    ctorFields |> reserve(n_entries * 3)
-    dtorFields |> reserve(n_entries * 3)
-
     var ctor_entries = array<LLVMOpaqueValue?>()
     var dtor_entries = array<LLVMOpaqueValue?>()
     ctor_entries |> reserve(n_entries)
     dtor_entries |> reserve(n_entries)
 
     // Skip null fn entries — caller passed null to opt out of ctor or dtor (counted independently).
-    var ci = 0
-    var di = 0
     for ((ctor, dtor) in ctor_dtor) {
         if (ctor != null) {
-            ctorFields |> push(types.ConstI32(priority))
-            var c := ctor
-            ctorFields |> push(c)
-            ctorFields |> push(LLVMConstPointerNull(dataPointerType))
-            ctor_entries |> push(LLVMConstNamedStruct(ctorStructType, unsafe(addr(ctorFields[ci])), 3u))
-            ci += 3
+            var fields = fixed_array(types.ConstI32(priority), ctor,
+                LLVMConstPointerNull(dataPointerType))
+            ctor_entries |> push(LLVMConstNamedStruct(ctorStructType, array_data_ptr(fields), 3u))
         }
         if (dtor != null) {
-            dtorFields |> push(types.ConstI32(priority))
-            var d := dtor
-            dtorFields |> push(d)
-            dtorFields |> push(LLVMConstPointerNull(dataPointerType))
-            dtor_entries |> push(LLVMConstNamedStruct(dtorStructType, unsafe(addr(dtorFields[di])), 3u))
-            di += 3
+            var fields = fixed_array(types.ConstI32(priority), dtor,
+                LLVMConstPointerNull(dataPointerType))
+            dtor_entries |> push(LLVMConstNamedStruct(dtorStructType, array_data_ptr(fields), 3u))
         }
     }
 
@@ -8513,9 +8491,7 @@ def public generate_llvm(target : JitTarget; prog : Program?; ctx : Context?;
         g_failed = true
     }
     let has_externals = astVisitor.has_externals
-    unsafe {
-        delete astVisitor
-    }
+    drop_object(astVisitor)
     return has_externals
 }
 
@@ -8545,7 +8521,7 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
     // skip_shared: a CLONED context (sharedOwner==false) re-running init must NOT re-init shared
     // globals — they belong to the owner, and writing them corrupts the parent's shared buffer. Matches
     // the interpreter's `if (sharedOwner || !pv.shared)` gate (context.cpp Context::runInitScript).
-    let attrs = new Attributes(g_ctx)
+    var attrs = new Attributes(g_ctx)
     var visitor = new LlvmJitVisitor(prog, ctx, types, uids, flags, mode, null, attrs, target)
     var globals_fn : LLVMOpaqueValue?
     var globals_fn_type : LLVMOpaqueType?
@@ -8553,7 +8529,7 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
         visitor.adapter = adapter
 
         globals_fn_type = LLVMFunctionType(types.t_void,
-            array<LLVMTypeRef>(types.LLVMVoidPtrType())
+            fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType())
         )
         globals_fn = LLVMAddFunctionWithType(g_mod, fn_name, globals_fn_type)
         if (flags.need_di) {
@@ -8681,9 +8657,8 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
         LLVMBuildBr(visitor.g_builder, body)
     }
     g_failed ||= prog.flags.macroException   // a panic in a visitor callback is caught, not raised
-    unsafe {
-        delete visitor
-    }
+    drop_object(visitor)
+    drop_object(attrs)
     return (globals_fn, globals_fn_type)
 
     // Visit global variables
@@ -8891,7 +8866,7 @@ def public hide_solid_array_bases(mod : LLVMOpaqueModule?; ctx : LLVMOpaqueConte
     var argTypes <- [ ptrT ]
     let launder = intrinsic_id("llvm.launder.invariant.group")
     var decl = LLVMGetIntrinsicDeclaration(mod, launder, argTypes)
-    let fnT = LLVMFunctionType(ptrT, [ ptrT ])
+    let fnT = LLVMFunctionType(ptrT, fixed_array(ptrT))
     var bld = LLVMCreateBuilderInContext(ctx)
     var inscope blocks <- solid_blocks(mod)
     var fn = LLVMGetFirstFunction(mod)
@@ -9090,8 +9065,8 @@ class public DisableJitVisitor : AstVisitor {
         assume leftT = expr.left._type
         if (leftT.isHandle) {
             if (get_jit_clone(leftT.annotation) == null) {
-                decline("clone of handled type `{describe(leftT)}` is not supported " +
-                    "at {describe(expr.at)}")
+                decline("clone of handled type `{describe(leftT)}` is not supported at {
+                    describe(expr.at)}")
             }
         } elif (!leftT.canCopy) {
             decline("clone of `{describe(leftT)}` is not supported at {describe(expr.at)}")
@@ -9108,8 +9083,8 @@ class public DisableJitVisitor : AstVisitor {
     def override preVisitExprForSource(var expr : ExprFor?, var source : ExpressionPtr, last : bool) {
         if (source._type.isHandle && !handle_each_is_jitable(source)) {
             let type_str = describe(source._type)
-            decline("annotation for type {type_str} at {describe(expr.at)} " +
-                "implements no jitGetEach")
+            decline("annotation for type {type_str} at {
+                describe(expr.at)} implements no jitGetEach")
         }
     }
 
@@ -9122,8 +9097,8 @@ class public DisableJitVisitor : AstVisitor {
         let no_intrinsic = !has_intrinsic(jit_target, expr)
         if (expr.func.flags.builtIn && !expr.func.flags.interopFn && get_builtin_function_address(expr.func) == null) {
             if (no_intrinsic && !is_dasbind_extern(expr.func)) {
-                decline("unsupported builtin `{expr.func._module.name}::{expr.func.name}` " +
-                    "at {describe(expr.at)}")
+                decline("unsupported builtin `{expr.func._module.name}::{expr.func.name}` at {
+                    describe(expr.at)}")
             }
         }
         let native_builtin = expr.func.flags.builtIn && !expr.func.flags.interopFn

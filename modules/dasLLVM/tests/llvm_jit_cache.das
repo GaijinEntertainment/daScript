@@ -1007,3 +1007,30 @@ def test_jit_sweep_cli(t : T?) {
         t |> success(find(jit_sweep_summary(res, false), "; 2 could not be deleted") >= 0)
     }
 }
+
+[test(description = "a JIT run leaves nothing on the JIT's heap when it finds its DLL in the cache, and nothing when it compiles the DLL anew", timeout = 1200)]
+def test_jit_dll_reload_leaves_nothing(t : T?) {
+    if (!jit_enabled() || !das_is_dll_build()) {
+        t |> skip("needs -jit and a DLL daslang build")
+        return
+    }
+    var terr : string
+    let work = create_temp_directory("jit_reload_heap", terr)
+    if (empty(work)) {
+        t |> failure("create_temp_directory: {terr}")
+        return
+    }
+    for (f in ["_jit_reload_heap_root.das", "_llvm_cache_common.das"]) {
+        t |> success(copy_fixture(get_this_module_dir(), work, f), "stage {f}")
+    }
+    var output : string
+    let exit_code = run_and_capture(
+                                    [get_command_line_arguments()[0],
+                                     path_join(work, "_jit_reload_heap_root.das")],
+                                    work, ["DAS_LOG_LEVEL=info"], output, 600.0)
+    t |> equal(exit_code, 0, output)
+    t |> success(find(output, "DLL cache hit") >= 0, output)
+    t |> success(find(output, "FOUND: answers 60, deleted 0, grew 0\n") >= 0, output)
+    t |> success(find(output, "ANEW: answers 60, deleted 4, grew 0\n") >= 0, output)
+    rmdir_rec(work)
+}

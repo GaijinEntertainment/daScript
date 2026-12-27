@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 options strict_smart_pointers = false
 options no_global_variables = false

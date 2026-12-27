@@ -1,4 +1,5 @@
 options gen2
+options force_inscope_pod
 options indenting = 4
 options no_unused_block_arguments = false
 options no_unused_function_arguments = false
@@ -632,13 +633,13 @@ def build_string_hash_fast(var ctx : JitCtx; strPtr : LLVMOpaqueValue?) : LLVMOp
     var p2 = LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, p_phi, idx2, "hash.p2")
     LLVMBuildBr(ctx.builder, bb_loop)
 
-    LLVMAddIncoming(h_phi, [basis, hmul], [entry, bb_cont])
-    LLVMAddIncoming(p_phi, [ptr, p2], [entry, bb_cont])
+    LLVMAddIncoming(h_phi, fixed_array(basis, hmul), fixed_array(entry, bb_cont))
+    LLVMAddIncoming(p_phi, fixed_array(ptr, p2), fixed_array(entry, bb_cont))
 
     // merge: pick the hash at whichever exit fired, then clamp h<=1 -> prime
     LLVMPositionBuilderAtEnd(ctx.builder, bb_merge)
     var hres = LLVMBuildPhi(ctx.builder, ctx.types.t_int64, "hash.res")
-    LLVMAddIncoming(hres, [basis, h_phi, hmul], [entry, bb_loop, bb_body])
+    LLVMAddIncoming(hres, fixed_array(basis, h_phi, hmul), fixed_array(entry, bb_loop, bb_body))
     var clamp = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntULE, hres, one64, "hash.clamp")
     return LLVMBuildSelect(ctx.builder, clamp, prime, hres, "hash")
 }
@@ -691,13 +692,13 @@ def build_string_hash_safe(var ctx : JitCtx; strPtr : LLVMOpaqueValue?) : LLVMOp
     var p2 = LLVMBuildGEP2(ctx.builder, ctx.types.t_int8, p_phi, idx2, "hash.p2")
     LLVMBuildBr(ctx.builder, bb_loop)
 
-    LLVMAddIncoming(h_phi, [basis, hmul], [entry, bb_cont])
-    LLVMAddIncoming(p_phi, [ptr, p2], [entry, bb_cont])
+    LLVMAddIncoming(h_phi, fixed_array(basis, hmul), fixed_array(entry, bb_cont))
+    LLVMAddIncoming(p_phi, fixed_array(ptr, p2), fixed_array(entry, bb_cont))
 
     // merge: pick the hash at whichever exit fired, then clamp h<=1 -> prime
     LLVMPositionBuilderAtEnd(ctx.builder, bb_merge)
     var hres = LLVMBuildPhi(ctx.builder, ctx.types.t_int64, "hash.res")
-    LLVMAddIncoming(hres, [basis, h_phi, hmul], [entry, bb_loop, bb_body])
+    LLVMAddIncoming(hres, fixed_array(basis, h_phi, hmul), fixed_array(entry, bb_loop, bb_body))
     var clamp = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntULE, hres, one64, "hash.clamp")
     return LLVMBuildSelect(ctx.builder, clamp, prime, hres, "hash")
 }
@@ -873,10 +874,12 @@ def private cut_lanes(ctx : JitCtx; floats : Ir; n : int) : Ir {
         "llvm.x86.avx.cvtt.ps2dq.256", "llvm.x86.avx512.mask.cvttps2dq.512")
     if (empty(name)) {
         let half = n / 2
-        let low = shuffle(floats, floats, [for (i in range(half)); i])
-        let high = shuffle(floats, floats, [for (i in range(half)); half + i])
-        return shuffle(cut_lanes(ctx, low, half), cut_lanes(ctx, high, half),
-            [for (i in range(n)); i])
+        let low_lanes <- [for (i in range(half)); i]
+        let high_lanes <- [for (i in range(half)); half + i]
+        let all_lanes <- [for (i in range(n)); i]
+        let low = shuffle(floats, floats, low_lanes)
+        let high = shuffle(floats, floats, high_lanes)
+        return shuffle(cut_lanes(ctx, low, half), cut_lanes(ctx, high, half), all_lanes)
     }
     return intrinsic(name, null, [floats]) if (n < 16)
     let zero = const_null(LLVMVectorType(ctx.types.t_int32, uint(n)))
@@ -1137,7 +1140,7 @@ def build_int_minmax_call(var ctx : JitCtx; iname : string; a, b : LLVMOpaqueVal
     var argTypes <- [vecT]
     let id = intrinsic_id(iname)
     var decl = LLVMGetIntrinsicDeclaration(g_mod, id, argTypes)
-    var typ = LLVMFunctionType(vecT, [vecT, vecT])
+    var typ = LLVMFunctionType(vecT, fixed_array(vecT, vecT))
     var args <- [a, b]
     return LLVMBuildCall2(ctx.builder, typ, decl, args, "")
 }
@@ -1247,7 +1250,7 @@ def intrinsic_bit_nzp_op1(var ctx : JitCtx; expr : ExprCallFunc?; arguments : ar
         failed_E(expr, "missing intrinsic {sqrt_name}")
         return null
     }
-    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], ctx.types.t_int1])
+    var typ = LLVMFunctionType(argTypes[0], fixed_array(argTypes[0], ctx.types.t_int1))
     return LLVMBuildCall2(ctx.builder, typ, decl, args, string(expr.name))
 }
 
@@ -1307,7 +1310,7 @@ def intrinsic_op2(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVM
         failed_E(expr, "missing intrinsic {sqrt_name}")
         return null
     }
-    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], argTypes[0]])
+    var typ = LLVMFunctionType(argTypes[0], fixed_array(argTypes[0], argTypes[0]))
     return LLVMBuildCall2(ctx.builder, typ, decl, args, string(expr.name))
 }
 
@@ -1338,7 +1341,7 @@ def build_math_minmax(g_builder : LLVMOpaqueBuilder?; math_op : string; expr : E
         failed_E(expr, "missing intrinsic {sqrt_name}")
         return null
     }
-    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], argTypes[0]])
+    var typ = LLVMFunctionType(argTypes[0], fixed_array(argTypes[0], argTypes[0]))
     return LLVMBuildCall2(g_builder, typ, decl, args, math_op)
 }
 
@@ -1539,7 +1542,8 @@ def intrinsic_math_fmod(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arra
 def private vmath_fma(builder : LLVMOpaqueBuilder?; decl : LLVMOpaqueValue?; fty : LLVMOpaqueType?;
                       a, b, c : LLVMOpaqueValue?) : LLVMOpaqueValue? {
     if (decl != null) {
-        return LLVMBuildCall2(builder, fty, decl, [ a, b, c], "")   // @llvm.fmuladd: a*b+c
+        // @llvm.fmuladd: a*b+c
+        return LLVMBuildCall2(builder, fty, decl, fixed_array(a, b, c), "")
     }
     return LLVMBuildFAdd(builder, LLVMBuildFMul(builder, a, b, ""), c, "")
 }
@@ -1576,7 +1580,7 @@ def private vmath_hyper_gate(target : JitTarget; opType : TypeDeclPtr;
 
 def private vmath_fma_decl(opType : TypeDeclPtr; lt : LLVMOpaqueType?) : LLVMOpaqueValue? {
     let fid = intrinsic_id(build_op_name("fmuladd", opType))
-    return fid != 0u ? LLVMGetIntrinsicDeclaration(g_mod, fid, [ lt]) : null
+    return fid != 0u ? LLVMGetIntrinsicDeclaration(g_mod, fid, fixed_array(lt)) : null
 }
 
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion")]
@@ -1587,12 +1591,13 @@ def private vmath_call1(ctx : JitCtx; opType : TypeDeclPtr; op_name : string; x 
     let lt = type_to_llvm_type(opType)
     let intrin_name = build_op_name(op_name, opType)
     let id = intrinsic_id(intrin_name)
-    let decl = id != 0u ? LLVMGetIntrinsicDeclaration(g_mod, id, [ lt]) : null
+    let decl = id != 0u ? LLVMGetIntrinsicDeclaration(g_mod, id, fixed_array(lt)) : null
     if (decl == null) {
         failed("missing intrinsic {intrin_name}")
         return null
     }
-    return LLVMBuildCall2(ctx.builder, LLVMFunctionType(lt, [ lt]), decl, [ x], "")
+    let fty = LLVMFunctionType(lt, fixed_array(lt))
+    return LLVMBuildCall2(ctx.builder, fty, decl, fixed_array(x), "")
 }
 
 // overloaded on result AND operand type: the declaration takes both, result first (llvm.fptosi.sat.v4i32.v4f32)
@@ -1604,7 +1609,8 @@ def private vmath_call1_2t(ctx : JitCtx; intrin_name : string; resTy, argTy : LL
         failed("missing intrinsic {intrin_name}")
         return null
     }
-    return LLVMBuildCall2(ctx.builder, LLVMFunctionType(resTy, [ argTy]), decl, [ x], "")
+    let fty = LLVMFunctionType(resTy, fixed_array(argTy))
+    return LLVMBuildCall2(ctx.builder, fty, decl, fixed_array(x), "")
 }
 
 // v_min / v_max as the rest of this file already spells them - fcmp + select, not @llvm.minnum:
@@ -1624,7 +1630,7 @@ def private build_vector_expf(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaque
     let bld = ctx.builder
     let dim = opType.vectorDim
     let lt = type_to_llvm_type(opType)
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
+    let fty = LLVMFunctionType(lt, fixed_array(lt, lt, lt))
     let fma_decl = vmath_fma_decl(opType, lt)
     let R = vmath_fsplat(ctx, opType, 12582912.0lf); let LE = vmath_fsplat(ctx, opType, 1.4426950216293335lf)
     let NH = vmath_fsplat(ctx, opType, -0.693145751953125lf); let NL = vmath_fsplat(ctx, opType, -1.428606765330187e-06lf)
@@ -1685,7 +1691,7 @@ def private build_vector_sincos(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaq
     let dim = opType.vectorDim
     let lt = type_to_llvm_type(opType)
     let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
+    let fty = LLVMFunctionType(lt, fixed_array(lt, lt, lt))
     let fma_decl = vmath_fma_decl(opType, lt)
     let TWO_DIV_PI = vmath_fsplat(ctx, opType, 0.63661977lf)
     let KC1 = vmath_fsplat(ctx, opType, -1.57079625129lf); let KC2 = vmath_fsplat(ctx, opType, -7.54978995489e-8lf)
@@ -1752,7 +1758,7 @@ def private build_vector_tan(ctx : JitCtx; opType : TypeDeclPtr; ang : LLVMOpaqu
     let dim = opType.vectorDim
     let lt = type_to_llvm_type(opType)
     let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
+    let fty = LLVMFunctionType(lt, fixed_array(lt, lt, lt))
     let fma_decl = vmath_fma_decl(opType, lt)
     let sgn = LLVMBuildAnd(bld, LLVMBuildBitCast(bld, ang, it, ""), vmath_isplat(ctx, dim,
         0x80000000u), "")
@@ -1901,7 +1907,7 @@ def intrinsic_math_pow_est(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
 def private build_vector_hyper(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaqueValue?; op_name : string) : LLVMOpaqueValue? {
     let bld = ctx.builder
     let lt = type_to_llvm_type(opType)
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
+    let fty = LLVMFunctionType(lt, fixed_array(lt, lt, lt))
     let fma_decl = vmath_fma_decl(opType, lt)
     if (op_name != "tanh") {
         let half = vmath_fsplat(ctx, opType, 0.5lf)
@@ -2047,7 +2053,7 @@ def intrinsic_lattice_idot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
             var rtys <- [v4i32]
             var rdecl = rid != 0u ? LLVMGetIntrinsicDeclaration(g_mod, rid, rtys) : null
             if (rdecl != null) {
-                var rtyp = LLVMFunctionType(ctx.types.t_int32, [v4i32])
+                var rtyp = LLVMFunctionType(ctx.types.t_int32, fixed_array(v4i32))
                 var rargs <- [s]
                 return LLVMBuildCall2(ctx.builder, rtyp, rdecl, rargs, "idot")
             }
@@ -2061,7 +2067,7 @@ def intrinsic_lattice_idot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
             var rtys <- [v4i32]
             var rdecl = rid != 0u ? LLVMGetIntrinsicDeclaration(g_mod, rid, rtys) : null
             if (rdecl != null) {
-                var rtyp = LLVMFunctionType(ctx.types.t_int32, [v4i32])
+                var rtyp = LLVMFunctionType(ctx.types.t_int32, fixed_array(v4i32))
                 var rargs <- [s]
                 return LLVMBuildCall2(ctx.builder, rtyp, rdecl, rargs, "idot")
             }
@@ -2078,7 +2084,7 @@ def intrinsic_lattice_idot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
         failed_E(expr, "idot: llvm.vector.reduce.add unavailable on this LLVM")
         return null
     }
-    var ftyp = LLVMFunctionType(ctx.types.t_int32, [v16i32])
+    var ftyp = LLVMFunctionType(ctx.types.t_int32, fixed_array(v16i32))
     var fargs <- [prod]
     return LLVMBuildCall2(ctx.builder, ftyp, decl, fargs, "idot")
 }
@@ -2088,9 +2094,10 @@ def intrinsic_lattice_idot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
 //! declared for
 def private call_intrinsic(ctx : JitCtx; name : string; arguments : array<LLVMOpaqueValue?>;
                            arity : int; var overload : LLVMOpaqueType? = null) : LLVMOpaqueValue? {
+    let args <- [for (i in range(arity)); ir(arguments[i])]
     var res : LLVMOpaqueValue?
     ir_at(ctx.builder, null, null) {
-        res = intrinsic(name, overload, [for (i in range(arity)); ir(arguments[i])]).v
+        res = intrinsic(name, overload, args).v
     }
     return res
 }
@@ -2479,7 +2486,7 @@ def intrinsic_math_mad_op3(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
         var decl = id != 0u ? LLVMGetIntrinsicDeclaration(g_mod, id, fatys) : null
         if (decl != null) {
             var fargs <- [ a, b, c]
-            var ftyp = LLVMFunctionType(lt, [ lt, lt, lt])
+            var ftyp = LLVMFunctionType(lt, fixed_array(lt, lt, lt))
             return LLVMBuildCall2(ctx.builder, ftyp, decl, fargs, "mad")
         }
         var a_mul_b = LLVMBuildFMul(ctx.builder, a, b, "")   // fallback: fmuladd unavailable
@@ -2543,7 +2550,8 @@ def intrinsic_math_abs_int(abs_name : string; ctx : JitCtx; expr : ExprCallFunc?
         failed_E(expr, "missing intrinsic {abs_name}")
         return null
     }
-    var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], ctx.types.t_int1]) // type : (a, LLVMInt1Type) -> a
+    // type : (a, LLVMInt1Type) -> a
+    var typ = LLVMFunctionType(argTypes[0], fixed_array(argTypes[0], ctx.types.t_int1))
     return LLVMBuildCall2(ctx.builder, typ, decl, args, string(expr.name))
 }
 
@@ -2601,7 +2609,8 @@ def build_fadd(var ctx : JitCtx; opType : TypeDeclPtr; value : LLVMOpaqueValue?;
     ir_at(ctx.builder, null, null) {
         let v = ir(value)
         if (near && target_aarch64(ctx.target)) {
-            sum = intrinsic("llvm.aarch64.neon.faddv", [ctx.types.t_float, lanes], [v]).v
+            var overloads <- [ctx.types.t_float, lanes]
+            sum = intrinsic("llvm.aarch64.neon.faddv", overloads, [v]).v
         } elif (near || order == LaneOrder.crossed) {
             let two = fadd(v, shuffle(v, v, near ? [1, -1, 3, -1] : [2, 3, -1, -1]))
             sum = fadd(element(two, ir(0u)), element(two, ir(near ? 2u : 1u))).v
@@ -2687,7 +2696,7 @@ def intrinsic_math_hminmax(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
         return null
     }
     var args <- [ arguments[0]]
-    var typ = LLVMFunctionType(ctx.types.t_float, [ type_to_llvm_abi_type(opType)])
+    var typ = LLVMFunctionType(ctx.types.t_float, fixed_array(type_to_llvm_abi_type(opType)))
     return LLVMBuildCall2(ctx.builder, typ, decl, args, string(expr.name))
 }
 
@@ -3685,7 +3694,8 @@ def emit_dot64_acc16(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<
     var sv = LLVMGetUndef(v16f32)
     sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[3], ctx.types.ConstI32(0), "")
     sv = LLVMBuildInsertElement(ctx.builder, sv, arguments[4], ctx.types.ConstI32(1), "")
-    sv = LLVMBuildShuffleVector(ctx.builder, ctx.types, sv, sv, [for (j in range(16)); j / 8], "acc16.splat")
+    let halves <- [for (j in range(16)); j / 8]
+    sv = LLVMBuildShuffleVector(ctx.builder, ctx.types, sv, sv, halves, "acc16.splat")
     var scaled = LLVMBuildFMul(ctx.builder, fp, sv, "acc16.scale")
     var sum = LLVMBuildFAdd(ctx.builder, accVec, scaled, "acc16.sum")
     var wrt = LLVMBuildStore(ctx.builder, sum, accPtr)
@@ -3711,10 +3721,14 @@ def intrinsic_mx4_dequant64_x64(var ctx : JitCtx; _expr : ExprCallFunc?; argumen
     var lo = LLVMBuildAnd(ctx.builder, nvec, splat_v32i8(ctx, 15), "mx4z.nib.lo")
     var hi = LLVMBuildLShr(ctx.builder, nvec, splat_v32i8(ctx, 4), "mx4z.nib.hi")
     // idx byte j: 128-bit lane j/16 alternates lo/hi, advancing 16 source bytes every 2 lanes
-    var idx = LLVMBuildShuffleVector(ctx.builder, ctx.types, lo, hi,
-        [for (j in range(64)); ((j / 16) % 2 == 0 ? 0 : 32) + (j / 32) * 16 + (j % 16)], "mx4z.idx")
-    var tbl = LLVMBuildShuffleVector(ctx.builder, ctx.types, tvec, tvec,
-        [for (j in range(64)); j % 16], "mx4z.tbl")
+    let nibble_lanes <- [for (j in range(64));
+        ((j / 16) % 2 == 0 ? 0 : 32) + (j / 32) * 16 + (j % 16)]
+    let table_lanes <- [for (j in range(64)); j % 16]
+    var idx, tbl : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        idx = shuffle(ir(lo), ir(hi), nibble_lanes).v
+        tbl = shuffle(ir(tvec), ir(tvec), table_lanes).v
+    }
     // w = VPSHUFB(tbl, idx) : v64i8 — all four 128-bit lanes index the same 16 LUT bytes
     let shuf_id = LLVMLookupIntrinsicID("llvm.x86.avx512.pshuf.b.512")
     var noTypes : array<LLVMOpaqueType?>

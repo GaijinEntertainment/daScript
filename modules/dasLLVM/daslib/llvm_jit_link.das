@@ -1,4 +1,6 @@
 options gen2
+options force_inscope_pod
+options intern_strings
 options indenting = 4
 options strict_smart_pointers = false
 options stack = 4_194_304
@@ -40,10 +42,8 @@ def private run_jit_codegen(prog : Program?; var ctx : Context?; log_jit_time : 
 
 def private drop_probe(var dll : DLLHandle?; var uids : UidNodes?) {
     dll.reset()
-    unsafe {
-        delete dll
-        delete uids
-    }
+    drop_object(dll)
+    drop_object(uids)
 }
 
 //! the hit path: plan, probe the DLL the plan names, bind what it holds; anything else is the
@@ -98,9 +98,8 @@ def public run_jit_linked(prog : Program?; var ctx : Context?) : bool {
     let t_install = get_time_usec(phase_tm)
     phase_tm = ref_time_ticks()
     set_jit_state(*ctx, dll.handle, null, null)
-    unsafe {
-        delete uids
-    }
+    drop_object(dll)
+    drop_object(uids)
     let t_finalize = get_time_usec(phase_tm)
     jit_log_report(probe.bound, false, plan.opt_level, !empty(plan.dll_hash_basename), plan.jit_split, 0, plan.debug_info, plan.log_jit_time, totalTime,
         t_hash, 0, 0, t_probe, 0, 0, 0, t_install, t_finalize)
