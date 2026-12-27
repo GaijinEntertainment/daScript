@@ -5,7 +5,7 @@ options persistent_heap   // a dastest root frees what it deletes only on this h
 
 require dastest/testing_boost public
 require dasllama/dasllama_tower
-require dasllama/dasllama_qwen3v   // interpolate_grid_bilinear_corners: the tower's position-table resize
+require dasllama/dasllama_vision   // interpolate_grid_bilinear_corners: a tower's position-table resize
 require dasllama/dasllama_audio
 require dasllama/dasllama_tts_blocks
 require dasllama/dasllama_math
@@ -534,7 +534,7 @@ def private interp_case(t : T?; sw : int64; sh : int64; dw : int64; dh : int64; 
     var want, env : array<double>
     interp_corners_ref(src, src_off, sw, sh, dw, dh, d, want, env)
     var out <- nan_plane(int(dw * dh * d))
-    interpolate_grid_bilinear_corners(out, borrowed(src), src_off, sw, sh, dw, dh, d)
+    interpolate_grid_bilinear_corners(unsafe(addr(out[0])), unsafe(addr<float const?>(src[src_off])), sw, sh, dw, dh, d)
     held_env(t, "interpolate_grid_bilinear_corners {sw}x{sh} -> {dw}x{dh} d={d} at plane offset {src_off}", out, want, env, IG_REL, IG_FLOOR, 0.01lf)
     let first <- [for (c in range64(d)); out[c]]
     let corner <- [for (c in range64(d)); src[src_off + c]]
@@ -546,7 +546,7 @@ def private interp_same_size(t : T?; side, d : int64) {
     var src : array<float>
     fill(src, side * side * d, 2.0)
     var out <- nan_plane(int(side * side * d))
-    interpolate_grid_bilinear_corners(out, borrowed(src), 0l, side, side, side, side, d)
+    interpolate_grid_bilinear_corners(unsafe(addr(out[0])), unsafe(addr<float const?>(src[0])), side, side, side, side, d)
     held_exact(t, "interpolate_grid_bilinear_corners {side}x{side} -> its own size", out, src, 0.01)
 }
 
