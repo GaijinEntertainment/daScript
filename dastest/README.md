@@ -163,6 +163,9 @@ let compiled = compile_issues("{get_das_root()}/tests/typer_errors/_alias_arg_mi
 t |> success(!compiled.ok && find(compiled.issues, "error[30341]") >= 0, compiled.issues)
 ```
 
+`simulate_issues(file_path)` compiles the file and simulates it, which runs its init code: the way
+to test an error of the simulate or a simulate macro.
+
 ## External checks a test asks for
 
 A test that hands generated output to an external validator (`glslangValidator`, `spirv-val`)

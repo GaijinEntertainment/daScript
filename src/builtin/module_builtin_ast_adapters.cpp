@@ -353,6 +353,7 @@ namespace das {
         bool timed = depth==0 && bound->g_Program && bound->g_Program->thisModuleGroup;
         auto timeM = timed ? ref_time_ticks() : 0;
         depth ++;
+        context->insideContext ++;  // src/ast/ARCHITECTURE_SIMULATE.md#macro-collect
         if ( !context->runWithCatch(subexpr) ) {
             if (bound->g_Program) {
                 bound->g_Program->error(
@@ -367,6 +368,7 @@ namespace das {
             }
             context->clearException();
         }
+        context->insideContext --;
         depth --;
         if (timed && bound->g_Program && bound->g_Program->thisModuleGroup) {
             bound->g_Program->thisModuleGroup->compileTimes.macroTicks += ref_time_ticks() - timeM;

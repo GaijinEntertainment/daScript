@@ -42,21 +42,14 @@ def test_get_das_exe_host_not_named_daslang(t : T?) {
 
 [test(description = "a simulate macro still has its program after an init function compiled another script")]
 def test_simulate_macros_run_after_a_compile_in_init(t : T?) {
-    var inscope access <- make_file_access("")
-    using() $(var mg : ModuleGroup) {
-        using() $(var cop : CodeOfPolicies) {
-            compile_file("{get_das_root()}/tests/daslib/_nested_compile_outer.das", access,
-                         unsafe(addr(mg)), cop) $(ok; program; issues) {
-                t |> success(ok, "the outer program compiles: {issues}")
-                if (!ok) {
-                    return
-                }
-                simulate(program) $(sok; _context; serrors) {
-                    t |> success(sok, "a simulate macro still has its program after an [init] compiled another script: {serrors}")
-                }
-            }
-        }
-    }
+    let outer = simulate_issues("{get_das_root()}/tests/daslib/_nested_compile_outer.das")
+    t |> success(outer.ok, "a simulate macro still has its program: {outer.issues}")
+}
+
+[test(description = "a simulate macro keeps its locals when it compiles and simulates another program that asks the same macro, also when that compile collects the macro contexts")]
+def test_nested_simulate_keeps_macro_locals(t : T?) {
+    let outer = simulate_issues("{get_das_root()}/tests/daslib/_nested_simulate_program.das")
+    t |> success(outer.ok, "the outer callback has its array and string: {outer.issues}")
 }
 
 let HEADER_TEXT = ("#define TCG_HEX 0x10\n" +

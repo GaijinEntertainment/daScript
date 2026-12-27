@@ -3,6 +3,10 @@
 #include "daScript/misc/das_root.h"
 #include "daScript/simulate/aot_builtin_jit.h"
 
+#include <chrono>
+#include <future>
+#include <thread>
+
 using namespace das;
 
 namespace {
@@ -206,4 +210,110 @@ TEST_CASE("simulate owner: a das macro that answers true from simulateFunctions 
         CHECK_NE(ctx.getFunction(0), g_first->table);
         CHECK_EQ(callInt(ctx, "answer"), 1);
     }
+}
+
+static const pair<string, string> COLLECT_SOURCES[] = {
+        { "test_collected_macro", R"(
+options gen2
+module test_collected_macro public
+require daslib/ast_boost
+require daslib/rtti
+[simulate_macro]
+class FailsForRefused : AstSimulateMacro {
+    def override simulate(prog : Program?; ctx : Context?) : bool {
+        return prog.thisModuleName != "test_refused_root"
+    }
+}
+)" },
+        { "test_uncollected_macro", R"(
+options gen2
+module test_uncollected_macro public
+require daslib/ast_boost
+require test_collected_macro
+[function_macro(name = "left_alone")]
+class LeftAlone : AstFunctionAnnotation {}
+)" },
+        { "test_accepted_root", R"(
+options gen2
+module test_accepted_root
+require test_uncollected_macro
+def private twice(value : int) => value * 2
+[export, left_alone]
+def run() : int => twice(21)
+)" },
+        { "test_refused_root", R"(
+options gen2
+module test_refused_root
+require test_uncollected_macro
+[export]
+def run() : int => 1
+)" },
+        { "test_init_cycle_root", R"(
+options gen2
+module test_init_cycle_root
+require test_uncollected_macro
+[init(tag = "first", after = "second")]
+def first() {
+    pass
+}
+[init(tag = "second", after = "first")]
+def second() {
+    pass
+}
+)" } };
+
+static ProgramPtr compileCollectRoot ( const string & rootName, ModuleGroup & libGroup, TextWriter & logs ) {
+    auto dir = getDasRoot() + "/tests-cpp/small/";
+    auto fAccess = make_smart<FsFileAccess>();
+    for ( auto & [name, text] : COLLECT_SOURCES ) {
+        fAccess->setFileInfo(dir + name + ".das", make_unique<TextFileInfo>(text.c_str(), uint32_t(text.size()), false));
+    }
+    auto program = compileDaScript(dir + rootName + ".das", fAccess, logs, libGroup);
+    REQUIRE_MESSAGE(!program->failed(), logs.str());
+    return program;
+}
+
+static Context & macroContextOf ( ModuleGroup & libGroup, const char * name ) {
+    auto mod = libGroup.findModule(name);
+    REQUIRE(mod);
+    REQUIRE(mod->macroContext);
+    return *mod->macroContext;
+}
+
+TEST_CASE("simulate macros: a simulate collects the heap of their macro context once, on success, on a macro that fails and on an init cycle, and a compile does not") {
+    for ( string rootName : { "test_accepted_root", "test_refused_root", "test_init_cycle_root" } ) {
+        CAPTURE(rootName);
+        TextWriter logs;
+        ModuleGroup libGroup;
+        auto program = compileCollectRoot(rootName, libGroup, logs);
+        auto & collected = macroContextOf(libGroup, "test_collected_macro");
+        CHECK_EQ(collected.gcCollections, 0);
+        Context ctx(program->getContextStackSize());
+        CHECK_EQ(program->simulate(ctx, logs), rootName == "test_accepted_root");
+        CHECK_EQ(collected.gcCollections, 1);
+        CHECK_EQ(macroContextOf(libGroup, "test_uncollected_macro").gcCollections, 0);
+    }
+}
+
+TEST_CASE("simulate macros: a collect leaves alone a macro context that code is inside of, on this thread or on another, and does not wait for it") {
+    TextWriter logs;
+    ModuleGroup libGroup;
+    auto program = compileCollectRoot("test_accepted_root", libGroup, logs);
+    auto mod = libGroup.findModule("test_collected_macro");
+    auto & macros = macroContextOf(libGroup, "test_collected_macro");
+    macros.threadlock_context([&]() { mod->collectMacroHeap(); });
+    CHECK_EQ(macros.gcCollections, 0);
+    std::promise<void> held, tried;
+    std::thread holder([&]() {
+        lock_guard<recursive_mutex> guard(*macros.contextMutex);
+        held.set_value();
+        tried.get_future().wait_for(std::chrono::seconds(5));
+    });
+    held.get_future().wait();
+    mod->collectMacroHeap();
+    CHECK_EQ(macros.gcCollections, 0);
+    tried.set_value();
+    holder.join();
+    mod->collectMacroHeap();
+    CHECK_EQ(macros.gcCollections, 1);
 }
