@@ -11,6 +11,7 @@ require dasllama/dasllama_par
 require dasllama/dasllama_convert   // quantize_q8_0_into — the prefill activation quant
 require math
 
+//! with no runs `kpk` and `vpk` hold the head's keys and values packed already, every tile of them one after another
 def private attn_head_flash(qp : float const?; kcp, vcp : auto const?; var xbp : float?; // nolint:STYLE037,STYLE038 — online-softmax tiling: the KV-format arms and the running max/sum state are one register-coupled loop nest
                             var qpk, kpk, vpk, kqp, vkqp, tmpp : float?; runs : KVRun const?;
                             nrun, npos, start_pos, uniform_lo, uniform_end, head_size, qd, kdim, khoff, vdim, vhoff, qoff : int64;
@@ -51,6 +52,7 @@ def private attn_head_flash(qp : float const?; kcp, vcp : auto const?; var xbp :
             var kt0 = kstart_min
             while (kt0 < kend) {
                 let kvalid = min(KV, kend - kt0)
+                let tile_at = nrun == 0l ? kt0 * head_size : 0l
                 // pack Kᵀ tile [head_size × KV] and V tile [KV × head_size] by physical run: each
                 // cached row dequants ONCE via kv_row_to_f32 (the dequant seam — the GEMMs read f32
                 // scratch), V straight into its tile row, K through tmpp then transpose-scattered
@@ -67,7 +69,7 @@ def private attn_head_flash(qp : float const?; kcp, vcp : auto const?; var xbp :
                         }
                     }
                 }
-                for (kt in range64(kvalid, KV)) {   // zero-pad the tail columns
+                for (kt in range64(nrun == 0l ? KV : kvalid, KV)) {   // zero-pad the tail columns
                     for (d in range64(head_size)) {
                         kpk[d * KV + kt] = 0.0
                         vpk[kt * head_size + d] = 0.0
@@ -77,7 +79,7 @@ def private attn_head_flash(qp : float const?; kcp, vcp : auto const?; var xbp :
                 for (i in range64(tile_rows * KV)) {
                     kqp[i] = 0.0
                 }
-                gemm_f32(kqp, qpk, kpk, tile_rows, head_size, KV)
+                gemm_f32(kqp, qpk, kpk + tile_at, tile_rows, head_size, KV)
                 // tile-wide decomposition: scale — then soft-cap — the whole score tile
                 // in one vectorized sweep each, replacing the scalar per-element multiply in the mask branch.
                 scale_inplace(kqp, scale, tile_rows * KV)
@@ -125,7 +127,7 @@ def private attn_head_flash(qp : float const?; kcp, vcp : auto const?; var xbp :
                     srun[int(qt)] += sum4.x + sum4.y + sum4.z + sum4.w
                 }
                 // accumulate output: vkq[tile_rows × head_size] += P[tile_rows × KV] · V[KV × head_size]
-                gemm_f32(vkqp, kqp, vpk, tile_rows, KV, head_size)
+                gemm_f32(vkqp, kqp, vpk + tile_at, tile_rows, KV, head_size)
                 kt0 += KV
             }
             // normalize by the running sum and write the qd-strided output slice
