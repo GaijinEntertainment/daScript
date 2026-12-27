@@ -262,6 +262,60 @@ def private run_uneven_cuts(t : T?; k : MetalKit; f : KqFmt; rows, d0, d1, n : i
     metal_release(scratch.buf)
 }
 
+//! two planes of half floats over one x, against the CPU's sums, in rows no format of blocks has
+def run_half_forms(t : T?) {
+    var inscope k <- make_kit()
+    if (k.dev == null || !metal4_tensor_available(k.dev)) {
+        t->skip("no device that compiles the matrix unit's kernels")
+        return
+    }
+    kit_add_halves(k)
+    t |> equal(k.err, "")
+    run_half_cell(t, k, 40l, 192l, 320l, BoxPicks(), [MulForm.unpack_split])
+    run_half_cell(t, k, 40l, 1152l, 1152l, BoxPicks(split_unpack = 0l), [MulForm.unpack])
+    run_half_cell(t, k, 300l, 2048l, 1152l, BoxPicks(), [MulForm.unpack128, MulForm.unpack])
+    run_half_cell(t, k, 256l, 4352l, 576l, BoxPicks(), [MulForm.unpack128])
+}
+
+def private run_half_cell(t : T?; k : MetalKit; rows, d, n : int64; box : BoxPicks; want : array<MulForm>) {
+    let say = "half floats: {rows} rows of {n} by {d}"
+    let plans <- [for (_ in range(2)); pick_half_mul(d, n, rows, box)]
+    t |> equal(join([for (q in plans[0].parts); "{q.form}"], " "), join([for (w in want); "{w}"], " "), say)
+    let pad = (rows + 127l) / 128l * 128l
+    let ws <- [for (salt in [7u, 99u]); [for (v in make_rows(d, n, salt)); f16_to_f32(f32_to_f16(v))]]
+    var x <- make_rows(rows, n, 5u)
+    x |> resize(pad * n)
+    let f32 = span_of(k, uint64(pad * n) * 4ul)
+    let half = span_of(k, uint64(pad * n) * 2ul)
+    let mx = MulX(f32 = f32 + 0ul, half = half + 0ul)
+    fill(f32, x)
+    let planes <- [for (_w in ws); span_of(k, uint64(d * n) * 2ul)]
+    for (p, w in planes, ws) {
+        fill(p, [for (v in w); uint16(f32_to_f16(v))])
+    }
+    let ys <- [for (_ in range(2)); span_of(k, uint64(pad * d) * 4ul)]
+    let scratch = span_of(k, muls_scratch(plans) + 256ul)
+    let sites <- [for (p, y in planes, ys); mul_site(metal_half_plane(p), d, y, d)]
+    in_pass(k) $(enc) {
+        encode_convert(enc, k, plans[0], pad, n, mx)
+        fence(enc)
+        encode_muls(enc, k, plans, sites, n, mx, scratch)
+    }
+    for (w, y in ws, ys) {
+        let off = worst(w, d, n, x, rows, d, floats(y))
+        t |> success(off < 5.0e-3, "{say}: off by {off}")
+    }
+    let miss = worst(ws[1], d, n, x, 1l, d, floats(ys[0]))
+    t |> success(miss > 5.0e-3 && miss < INFINITE_DIFF, "{say}: the control, the other plane's sums, by {miss}")
+    metal_release(f32.buf)
+    metal_release(half.buf)
+    metal_release(scratch.buf)
+    for (p, y in planes, ys) {
+        metal_release(p.buf)
+        metal_release(y.buf)
+    }
+}
+
 //! every form the picker names for any other format, its slower ways where a kernel is missing
 def run_forms(t : T?; f : KqFmt) {
     with_kit(t, f) $(k) {

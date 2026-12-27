@@ -21,12 +21,12 @@ let private VERSION = 1ul
 
 def needs_image(f : WeightFile) : bool {
     for (p in f.planes) {
-        return true if (is_baked(p) || p.floats >= 0)
+        return true if (is_baked(p) || p.floats >= 0 || p.wide)
     }
     return false
 }
 
-def private is_baked(p : FilePlane) : bool => !p.norm && !metal_reads_disk(p.fmt)
+def private is_baked(p : FilePlane) : bool => !p.norm && !p.wide && !metal_reads_disk(p.fmt)
 
 def lay_image(f : WeightFile) : ImageLayout {
     var lay = ImageLayout(version = VERSION, bytes = IMAGE_HEAD)
@@ -61,13 +61,13 @@ def bake_image(f : WeightFile; source : string; kind : ImageKind) : string {
     return write_image(lay, source, kind) $(var w) {
         for (p, to in f.planes, lay.planes) {
             break if (w.failed)
-            let from = plane_blocks(f, p, room)
+            let from = is_half(p) ? plane_halves(f, p, room) : plane_blocks(f, p, room)
             if (is_baked(p)) {
                 bake_metal_plane(p.fmt, from, p.values, quants, scales, p.book)
                 put_at(w, to.off, quants)
                 put_at(w, to.scales, scales)
             } else {
-                put_at(w, to.off, unsafe(temp_array(from, int64(stored_bytes(p)), type<uint8>)))
+                put_at(w, to.off, unsafe(temp_array(from, p.norm ? p.values * 4l : int64(stored_bytes(p)), type<uint8>)))
             }
         }
     }

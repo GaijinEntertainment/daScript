@@ -103,11 +103,3 @@ def cpu_plane_at(box : CpuBox; f : WeightFile; plane : int) : CpuPlane {
         return cpu_plane(box, p.fmt, p.values / p.n, p.n, base + int64(p.off), base + int64(p.scales), p.scale)
     }
 }
-
-//! an F32 plane, where it is mapped
-def cpu_floats_at(f : WeightFile; plane : int) : float const? {
-    let p & = unsafe(f.planes[plane])
-    unsafe {
-        return reinterpret<float const?>(reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off))
-    }
-}

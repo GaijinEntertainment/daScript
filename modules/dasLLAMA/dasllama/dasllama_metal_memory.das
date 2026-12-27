@@ -52,13 +52,13 @@ def host_at(s : MetalSpan) : float? {
 }
 
 //! the formats a file's weights are stored in
-def formats_of(f : WeightFile) : array<KqFmt> => <- [for (x in metal_formats()); x; where any(f.planes) $(p) => !p.norm && p.fmt == x]
+def formats_of(f : WeightFile) : array<KqFmt> => <- [for (x in metal_formats()); x; where any(f.planes) $(p) => !p.norm && !p.wide && p.fmt == x]
 
 //! "" = there are kernels for every plane the file multiplies by: its format, its size, and no scale beside it. Of a codebook only the scale
 //! is looked at: whoever walks it answers for its format
 def refuse_planes(f : WeightFile) : string {
     for (p in f.planes) {
-        continue if (p.norm || (p.book && p.scale == 1.0))
+        continue if (p.norm || p.wide || (p.book && p.scale == 1.0))
         return "no Metal kernels multiply {format_name(p.fmt)} weights" if (!metal_serves(p.fmt))
         return "the weights have scales of their own beside them, which this home's planes have no place for" if (p.scale != 1.0)
         return "no Metal kernel multiplies {p.values / p.n} rows of {p.n} weights" if (!metal_takes(p.values / p.n, p.n))
@@ -127,6 +127,8 @@ def map_weights(var w : MetalWeights; dev : MetalDevice?; f : WeightFile) : stri
             w.planes |> push(MetalPlane(w = at))
         } elif (p.book) {
             w.planes |> push(MetalPlane(fmt = p.fmt, w = at + 0ul, strips = p.scales > 0ul ? scales + 0ul : at + 0ul))      // a block of its own has its scale in it
+        } elif (p.wide) {
+            w.planes |> push(metal_half_plane(at))
         } else {
             w.planes |> push(metal_plane(p.fmt, at, scales, p.values))
         }

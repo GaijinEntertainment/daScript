@@ -10,7 +10,9 @@ require dasllama/dasllama_metal_memory
 require dasllama/dasllama_metal_mul
 require dasllama/dasllama_weight_file
 require dasllama/dasllama_metal_weight_image
+require daslib/f16_cvt
 require daslib/fio
+require daslib/math_bits
 require strings
 
 // The image k-quant weights are served from, over a made-up file in two parts: no model, no GPU work.
@@ -26,7 +28,11 @@ def private put_file(path : string; bytes : array<uint8>) {
 
 def private random_bytes(n : int64; salt : uint) : array<uint8> => <- [for (i in range64(n)); uint8(((uint(i) + salt) * 2654435761u) >> 23u & 255u)]
 
-//! a norm row, a plane of each format and the first of them once more as a codebook mapped from `path`, a norm row and a plane in floats from `more`
+let private WIDE_ROWS = 90l
+let private WIDE_ROW = 100l
+
+//! a norm row, a plane of each format and the first of them once more as a codebook mapped from `path`, a norm row and a plane in floats from
+//! `more`, and there a plane and a row of floats that are neither whole 64s
 def private open_planes(path : string; more : string) : WeightFile {
     var f = WeightFile()
     f.shards |> reserve(2)
@@ -35,7 +41,7 @@ def private open_planes(path : string; more : string) : WeightFile {
         var base = unsafe(fmap_open(p, unsafe(addr(bytes))))
         f.shards |> push(MappedShard(base = base, bytes = bytes))
     }
-    f.planes |> reserve(7)
+    f.planes |> reserve(9)
     f.planes |> push(FilePlane(norm = true, values = 100l, n = 100l, off = 32ul))
     var at = 432ul
     for (fmt in [KqFmt.k4, KqFmt.q8, KqFmt.k6]) {
@@ -44,7 +50,9 @@ def private open_planes(path : string; more : string) : WeightFile {
     }
     f.planes |> push_from([FilePlane(norm = true, values = 100l, n = 100l, shard = 1, off = 64ul),
         FilePlane(fmt = KqFmt.q8, floats = GGML_TYPE_BF16, values = WEIGHTS, n = 1024l, shard = 1, off = 512ul),
-        FilePlane(fmt = KqFmt.k4, values = WEIGHTS, n = 1024l, off = 432ul, book = true)])
+        FilePlane(fmt = KqFmt.k4, values = WEIGHTS, n = 1024l, off = 432ul, book = true),
+        FilePlane(floats = GGML_TYPE_BF16, values = WIDE_ROWS * WIDE_ROW, n = WIDE_ROW, shard = 1, off = 512ul, wide = true),
+        FilePlane(norm = true, values = WIDE_ROW, n = WIDE_ROW, shard = 1, off = 64ul, wide = true)])
     return <- f
 }
 
@@ -66,7 +74,9 @@ def private planes_on_device(t : T?; k : MetalKit; f : WeightFile) {
     t |> equal(w.bytes, (f.shards[0].bytes - IMAGE_HEAD + 16383ul) / 16384ul * 16384ul)
     for (p, i in f.planes, count()) {
         t |> equal(norm_at(w, i).off, p.off - IMAGE_HEAD)
-        if (!p.norm) {
+        if (is_half(p)) {
+            t |> equal(plane_at(w, i).w.off, p.off - IMAGE_HEAD)
+        } elif (!p.norm) {
             t |> equal(plane_at(w, i).fmt, p.fmt)
             t |> equal(plane_at(w, i).strips.off, (p.fmt == KqFmt.q8 ? p.off : p.scales) - IMAGE_HEAD)
         }
@@ -112,6 +122,10 @@ def private planes_refused(t : T?) {
     var inscope book = WeightFile()
     book.planes |> push(FilePlane(values = 256l * 32l, n = 256l, book = true))
     t |> equal(refuse_planes(book), "", "a codebook is not multiplied")
+    var inscope halves = WeightFile()
+    halves.planes |> push(FilePlane(floats = GGML_TYPE_F16, values = 90l * 100l, n = 100l, wide = true))
+    t |> equal(refuse_planes(halves), "", "rows of any size are whole tiles as an image has them")
+    t |> equal(length(formats_of(halves)), 0, "half floats are no format of blocks")
 }
 
 def buffer_lines(t : T?) {
@@ -162,6 +176,24 @@ def private other_images(t : T?; source, more : string; var disk : array<uint8>)
     put_file(image, cut)
     t |> success(!image_stands(other, source, KIND), "a file that is no image")
     t |> success(!empty(bake_image(other, path_join(path_join(dir_name(source), "nowhere"), "x.gguf"), KIND)), "a folder that is not there")
+}
+
+//! `p` of the image against the BF16 values at `from`: half floats in 128 rows of 128, zeros past the file's rows and past its values of a row
+def private wide_plane_stands(t : T?; f : WeightFile; p : FilePlane; from : array<uint8>; off : int64) {
+    t |> equal(stored_bytes(p), 128ul * 128ul * 2ul)
+    var out, zeros = 0
+    unsafe {
+        let have = reinterpret<uint16 const?>(reinterpret<uint8 const?>(f.shards[0].base) + int64(p.off))
+        for (i in range64(128l * 128l)) {
+            let (row, col) = (i / 128l, i % 128l)
+            let inside = row < WIDE_ROWS && col < WIDE_ROW
+            let at = off + (row * WIDE_ROW + col) * 2l
+            let want = inside ? uint_bits_to_float((uint(from[at]) << 16u) | (uint(from[at + 1l]) << 24u)) : 0.0
+            zeros += inside ? 0 : 1
+            out += f16_to_f32(uint(have[i])) == f16_to_f32(f32_to_f16(want)) ? 0 : 1
+        }
+    }
+    t |> equal([out, zeros], [0, 128 * 128 - 90 * 100], "a plane of floats as half floats, and its zeros")
 }
 
 def image_round(t : T?) {
@@ -215,7 +247,13 @@ def image_round(t : T?) {
     t |> equal(serve_image(f, source, KIND), "")
     for (p, was in f.planes, old) {
         t |> equal(p.off % 256ul, 0ul)
-        if (was.floats >= 0) {
+        if (is_half(p)) {
+            wide_plane_stands(t, f, p, halves, int64(was.off))
+        } elif (p.wide) {
+            var inscope row <- [for (i in range64(512l)); i < WIDE_ROW * 4l ? halves[int64(was.off) + i] : 0u8]
+            t |> equal(stored_bytes(p), 512ul)
+            same_bytes(t, f, p.off, row, 0l, 512l, "a row of floats, and its zeros")
+        } elif (was.floats >= 0) {
             same_bytes(t, f, p.off, blocks, 0l, long_length(blocks), "floats as Q8_0")
         } elif (was.shard == 1) {
             same_bytes(t, f, p.off, halves, int64(was.off), p.values * 4l, "a norm of the second part")

@@ -82,7 +82,7 @@ struct MulPlan {
     convert : bool              //!< x is f32 and takes a dispatch of its own into `x` first
     parts : array<MulPart>      //!< in order, they cover every row; none = not served
     slices : int64 = 1l         //!< past one, the weights' rows are cut into as many equal slices, and each goes through every part
-    unpacked : uint64           //!< bytes of the weights unpacked ahead of the parts, one slice's
+    unpacked : uint64           //!< bytes of the weights unpacked ahead of the parts, one slice's; 0 = none: a plane of half floats is read as it lies
     partial : uint64            //!< bytes of the partial sums, one slice's
     missing : MulHas            //!< the kernels this plan would have named, and the format has none of: the parts are a slower way
 }
@@ -235,6 +235,14 @@ def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
         p.convert = half && !a.x_free
         pick_window(a, half, box, p)
     }
+    return <- p
+}
+
+//! ... over a plane that is half floats already: `rows` rows of a window, `d` and `n` whole 64s
+def pick_half_mul(d, n, rows : int64; box : BoxPicks) : MulPlan {
+    var p = MulPlan(x = XForm.half, convert = true)
+    pick_unpacked(MulAsk(d = d, n = n, rows = rows), round_up(rows, 32l), 1l, box, p)
+    p.unpacked = 0ul
     return <- p
 }
 

@@ -316,7 +316,7 @@ class Qwen35Cpu : LlmModel {
     }
 
     def const plane(i : int) : CpuPlane => cpu_plane_at(box, file.weights, i)
-    def const floats(i : int) : float const? => cpu_floats_at(file.weights, i)
+    def const floats(i : int) : float const? => f32_at(file.weights, i)
 
     //! x's first `rows` rows under `weight` into `s.normed`, and into the forms the planes of a layer read
     def norm(weight : float const?; rows : int64) {

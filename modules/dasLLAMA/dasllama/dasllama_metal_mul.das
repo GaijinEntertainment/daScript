@@ -254,6 +254,11 @@ def private kit_add_common(var k : MetalKit) {
     race_stems(kit_add, k, metal_copy_row_msl)
 }
 
+//! ... and what a plane of half floats takes
+def kit_add_halves(var k : MetalKit) {
+    kit_add_common(k)
+}
+
 //! every kernel there is over planes of format `f`
 def kit_add_format(var k : MetalKit; f : KqFmt) {
     if (!metal_serves(f) && empty(k.err)) {
@@ -295,6 +300,9 @@ def metal_plane(f : KqFmt; w, scales : MetalSpan; weights : int64) : MetalPlane 
     let tail_at = kq_sb(f) && kq_scale_d_tail(f) != 0l ? uint64(weights / KQ_SB_ELEMS * METAL_KQ_SCALE_ROW) : 0ul
     return MetalPlane(fmt = f, w = w + 0ul, strips = scales + 0ul, tail = scales + tail_at)
 }
+
+//! a plane of half floats, `pick_half_mul`'s: its rows and the values of a row are whole 64s
+def metal_half_plane(w : MetalSpan) : MetalPlane => MetalPlane(w = w + 0ul, strips = w + 0ul, tail = w + 0ul)
 
 //! the kernels bind the format's GGUF blocks as they lie: a plane of it is served from the mapped file, and `bake_metal_plane` has none
 def metal_reads_disk(f : KqFmt) : bool => f == KqFmt.q8
@@ -390,7 +398,7 @@ def private encode_window(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan;
     var slot = 1
     if (int(q.form) >= int(MulForm.unpack)) {
         use_kernel(enc, k, unpacked_kernel(q.form))
-        bind(enc, 0, unpacked)
+        bind(enc, 0, p.unpacked == 0ul ? s.w.w : unpacked)
     } else {
         use_cell(enc, k, s.w.fmt, window_role(q.form, half))
         slot = bind_plane(enc, s.w)
@@ -463,12 +471,17 @@ def private encode_eight(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; 
     go(enc, 256l, s.d, 16l)
 }
 
+//! `n` floats of `x` into half floats at `to`
+def encode_halves(enc : MetalComputeEncoder?; k : MetalKit; x, to : MetalSpan; n : int64) {
+    use_kernel(enc, k, "metal_half_rows")
+    bind(enc, 0, (x, to, gk_f16_rows_args(uint(n))))
+    go(enc, 64l, n / 4l, 64l)
+}
+
 //! x's f32 rows into the form the plan reads
 def encode_convert(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; rows, n : int64; x : MulX) {
     if (p.x == XForm.half) {
-        use_kernel(enc, k, "metal_half_rows")
-        bind(enc, 0, (x.f32, x.half, gk_f16_rows_args(uint(rows * n))))
-        go(enc, 64l, rows * n / 4l, 64l)
+        encode_halves(enc, k, x.f32, x.half, rows * n)
     } elif (p.x == XForm.grouped8) {
         use_kernel(enc, k, "MetalRows8Prep_metal_rows8_prep")
         bind(enc, 0, (x.f32, x.grouped, x.sums, uint(n), uint(ROWS_A_PASS)))
