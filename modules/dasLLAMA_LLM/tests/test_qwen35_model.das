@@ -641,9 +641,15 @@ def private says(var m : LlmModel?; id, from, rows, window : int64; words : Mode
     return colour_of(m, id, words, tokens)
 }
 
-//! the colours stream `id` names in its next `n` tokens
+//! the colours stream `id` names in its next `n` tokens, up to the end of its turn: past that it says what it likes
 def private colour_of(var m : LlmModel?; id : int64; words : ModelText; n : int = 24) : string {
-    let said = to_lower(decode(words, go_on(m, id, -1l, n)))
+    let over = special_id(words, "<|im_end|>")
+    var ids <- go_on(m, id, -1l, n)
+    let end = find_index(ids, over)
+    if (end >= 0) {
+        ids |> resize(end)
+    }
+    let said = to_lower(decode(words, ids))
     let named = join([for (c in ["red", "green"]); c; where find(said, c) >= 0], " and ")
     return empty(named) ? said : named
 }
@@ -697,27 +703,24 @@ def test_qwen35_pictures(t : T?) {
                 m->end(1l, StreamEnd())
             }
         }
-        // one of two colours, which has to stand in the same rows however it is cut
-        var inscope both_ways : array<array<int64>>
-        for (window in [2048l, 100l, 33l]) {
-            var ask <- ask_of_picture(m, 1l, words, colours[0], colours[1], none)
-            let rows = long_length(ask.prompt)
-            m->cache_clear()
-            m->begin(ask)
-            for (at in range64((rows + window - 1l) / window)) {
-                var inscope asks <- [PrefillAsk(id = 1l, rows = min(window, rows - at * window))]
-                m->prefill(asks)
+        // one of two colours, each where it stands however the picture is cut
+        for (opening, name in ["The top half is", "The bottom half is"], ["red", "green"]) {
+            for (window in [2048l, 100l, 33l]) {
+                var ask <- ask_of_picture(m, 1l, words, colours[0], colours[1], none)
+                ask.prompt |> push_from(encode(words, opening, false))
+                let rows = long_length(ask.prompt)
+                m->cache_clear()
+                t |> equal(m->begin(ask).state, BeginState.ok)
+                t |> equal(says(m, 1l, 0l, rows, window, words, 1), name, "{opening}, windows of {window}")
+                m->end(1l, StreamEnd())
             }
-            both_ways |> emplace(go_on(m, 1l, -1l, 8))
-            m->end(1l, StreamEnd())
         }
-        t |> equal([for (i in range(1, 3)); join(both_ways[i], " ")], [for (_ in range(2)); join(both_ways[0], " ")], "red over green, cut: '{decode(words, both_ways[0])}'")
         // two at once in one window, then one behind the other's picture in one prompt
         var red <- ask_of_picture(m, 1l, words, colours[0], colours[0], none)
         var green <- ask_of_picture(m, 2l, words, colours[1], colours[1], none)
         let rows = long_length(red.prompt)
         var inscope answered := red.prompt
-        answered |> push_from(encode(words, "Red.<|im_end|>\n", false, true))
+        answered |> push_from(chat_tokens(words, ["Red.", "<|im_end|>", "\n"]))
         m->begin(red)
         m->begin(green)
         var inscope both <- [PrefillAsk(id = 1l, rows = rows, keep_at <- [KeepAt(at = rows)]), PrefillAsk(id = 2l, rows = rows)]
