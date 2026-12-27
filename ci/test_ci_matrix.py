@@ -252,6 +252,14 @@ class ExtendedMatrix(unittest.TestCase):
         isolated = text.split("das_lane_group(run_build_isolated ", 1)[1].split(")", 1)[0]
         self.assertIn("${DAS_BUILD_LANE_DASASM}", isolated)
 
+    def test_the_math_bits_check_rides_the_build_lane(self):
+        text = open(os.path.join(os.path.dirname(HERE), "ci", "CMakeLists.txt"), encoding="utf-8").read()
+        block = text.split("set(DAS_BUILD_LANE_MATH_BITS", 1)[1].split("das_lane_group(run_build ", 1)
+        self.assertIn("run_tests_math_bits)", block[0])
+        self.assertIn("${DAS_BUILD_LANE_MATH_BITS}", block[1].split(")", 1)[0])
+        isolated = text.split("das_lane_group(run_build_isolated ", 1)[1].split(")", 1)[0]
+        self.assertIn("${DAS_BUILD_LANE_MATH_BITS}", isolated)
+
     def test_every_cell_names_a_runner(self):
         for cells in EXTENDED_LANES:
             for cell in cells:

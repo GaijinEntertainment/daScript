@@ -215,6 +215,7 @@ if(TARGET test_aot_subset)
 endif()
 
 add_subdirectory(standalone-sweep)
+add_subdirectory(math_bits)
 
 if(NOT DAS_TOOLS_DISABLED)
 

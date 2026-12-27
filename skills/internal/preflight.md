@@ -143,10 +143,11 @@ rest) -> interpreter sweep -> `ctest -L small` -> JIT cache sweep. A cell that r
 (`run_tests_aot_subset`); the full AOT suite is the nightly's.
 
 **On the build lane a cell runs `run_build` (`run_tests_sweeps`, `test-small`,
-`run_tests_aot_subset`, `check_aot_prebuilt`, on darwin Release `run_tests_llvm_vector_math`, and in a
-cell that sweeps the dasAsm JIT `run_tests_dasasm`), retried as
-`run_build_isolated` (the same with `run_tests_sweeps_isolated`, and `test-small_isolated`, which
-replays the first pass's ctest result instead of rerunning it) when it fails. On the nightly
+`run_tests_aot_subset`, `check_aot_prebuilt`, on darwin Release `run_tests_llvm_vector_math`, in a
+cell that sweeps the dasAsm JIT `run_tests_dasasm`, and in a cell that is neither Debug nor
+fast-math `run_tests_math_bits`), retried as `run_build_isolated` (the same with
+`run_tests_sweeps_isolated`, and `test-small_isolated`, which replays the first pass's ctest result
+instead of rerunning it) when it fails. On the nightly
 lane the per-PR Release cells run `run_build_nightly` (`run_tests_slow`, `run_backend_sweeps`,
 `test_aot_subset`, `run_tests_watchdog`) instead, the fast-math cell runs `run_build`, and a
 sanitizer cell's `tests` job runs `run_build_sanitizers` (`run_tests_interpreter`,
@@ -210,6 +211,7 @@ configure.
 | Compile (windows 64 Debug, nightly) | `cmake --build build --config Debug` | the default build as MSVC Debug; no test runs in this cell |
 | AOT sweep (full) | `cmake --build build --config Release --target run_tests_slow` - the full `test_aot` build, the AOT sweep over tests/, then the big C++ tests | nightly + manual dispatch only, so this is the **only** pre-push gate for AOT regressions outside tests/language and tests/optimization - don't skip it; the sweep closes with its 30 slowest files (`--timing-outliers 30`). Under a sanitizer it leaves out `tests/lsp`, `tests/lint`, `tests/module_cache`, `tests/dastest` and `tests/mcp` - compiler and tool tests the cell's interpreter sweep already runs |
 | AOT subset gate | `cmake --build build --config Release --target test_aot_subset` (add `--target run_tests_aot_subset` to sweep tests/language and tests/optimization too) | what every cell that runs `run_build` builds and sweeps |
+| Math bits, every tier against the interpreter | `cmake --build build --config Release --target run_tests_math_bits` | `run_build` runs it outside Debug; it builds `test_aot_subset` first; a fast-math build has no such target |
 | LLVM-AOT sweep | `cmake --build build --config Release --target run_backend_sweeps` runs all three; alone: `cmake --build build --config Release --target run_tests_llvm_aot` | nightly + dispatch. Emits a native `.o` per test through the LLVM backend instead of the C++ proxy, then sweeps tests/ against them - tests/language only under tsan, where the whole corpus outruns the suite watchdog |
 | Standalone sweep - C++ (`-ctx`) | `cmake --build build --config Release --target run_backend_sweeps`; alone: `cmake --build build --config Release --target run_standalone_sweep_aot` | nightly + dispatch. Emits, compiles, links and launches a standalone context per file of test_aot's corpus. `-DDAS_STANDALONE_SWEEP_FILTER=<regex>` narrows it |
 | Standalone sweep - LLVM (`-lib`) | `cmake --build build --config Release --target run_backend_sweeps`; alone: `cmake --build build --config Release --target standalone_sweep_jit` | nightly + dispatch. Same corpus through `daslang -lib`: emits each as a native library, loads it back through its generated bindings and drives it. Needs LLVM |

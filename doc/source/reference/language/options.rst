@@ -181,11 +181,11 @@ Optimization
        (``x*0`` and ``x-x`` to ``0``, division by a constant via reciprocal multiply, ``!(a<b)`` to
        ``a>=b``, constant reassociation), and lets the JIT stamp fast-math flags on all FP
        instructions. ``double`` stays bit-exact unless this is on; ``float`` identities with only
-       sign-of-zero differences (``x+0.0``) fold regardless, since float32 is not bit-exact across
-       execution tiers. Neither type pins the sign or payload of a NaN that an operation produces
-       (``0.0 / 0.0``, ``x * -1.0`` with a NaN ``x``) - IEEE 754 leaves them unspecified, and the
-       interpreter, the JIT, AOT and the constant folder may differ there; a NaN constant keeps its
-       bits in every tier. Also available as ``CodeOfPolicies::fast_math``.
+       sign-of-zero differences (``x+0.0``) fold regardless. Neither type pins the sign or payload
+       of a NaN that an operation produces (``0.0 / 0.0``, ``x * -1.0`` with a NaN ``x``) - IEEE 754
+       leaves them unspecified, and the interpreter, the JIT, AOT and the constant folder may differ
+       there; a NaN constant keeps its bits in every tier. Also available as
+       ``CodeOfPolicies::fast_math``.
    * - ``fusion``
      - bool
      - true

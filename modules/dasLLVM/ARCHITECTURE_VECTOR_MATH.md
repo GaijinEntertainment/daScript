@@ -1,116 +1,111 @@
-# dasLLVM Architecture - the inline-polynomial vector math rail
+# dasLLVM Architecture - the vector math rail
 
 Companion of `ARCHITECTURE.md` (its inline-polynomial rail section routes here). Contract:
 `ARCHITECTURE_COMMON.md` (repo root).
 
-## The inline-polynomial rail {#vector-poly-rail}
+## The runtime's functions, written as IR {#vector-poly-rail}
 
-`math::exp`, `sin`, `cos`, `tan`, `exp2`, `log2`, `log`, `pow` and the three hyperbolics on a
-float VECTOR type are emitted as inline IR by the `build_vector_*` emitters in
-`llvm_jit_intrin.das`. The default lowering is `@llvm.<op>.vNf32`, which scalarizes to N libm
-calls on any target without a vector libm - all of ours. Each emitter replaces that call with
-the SAME polynomial the interpreter and AOT already run (vecmath, `include/vecmath/`), written
-as generic vector IR (`fmuladd`, `trunc`, `floor`, `fptosi.sat`, integer masks and selects)
-that the backend lowers to one vector instruction apiece - so the three rails agree instead of
-merely being close (`#vector-hyperbolic-divergence` is the one family that cannot). sin and cos mirror `v_sincos`
-(quadrant = round(x*2/pi), the two-constant Cody-Waite reduction where the target fuses and three
-unfused constants where it does not, a degree-3-in-x^2 pair); tan
-mirrors `v_tan` (4/pi octants, three reduction constants, its own minimax); exp2, log2, log and
-pow mirror `v_exp2`, `v_log2_est_p5`, `v_log` and `v_pow`. The gates: log2 and log take the
-rail on every target (`vmath_vector_float`) - masks and Horner steps with no guard branch; on
-x64 `log2(float4)` runs in 2.4 ns per vector against 15-20 ns for four scalarized `log2f` calls
-(`log` 2.8 against 17-19) - and pow always did, riding that log2 plus exp2's clamp; the rest
-takes it by measurement, target by target (`vmath_poly_gate`, `vmath_exp_gate`,
-`vmath_hyper_gate`): aarch64 all of it, a wasm target all but `cosh`, x64 all but `sinh` and
-`cosh`. `exp` has two shapes (`vmath_exp_gate`). Where the range guard is cheap - aarch64, and
-x64 with AVX-512 - it is the range-guarded polynomial (`build_vector_expf`), 3.9e-6 relative off the
-interpreter: 2.1 ns per vector on an M1 against 2.2 for the other shape, 1.8 against 2.3 on a
-Zen 4. Every other target takes the interpreter's own: `v_exp` is `exp2(x * log2(e))`, so the
-exp2 emitter serves it and the JIT's bits are the interpreter's - 2.4 ns against the guarded
-shape's 4.4 under the AVX2 class, 3.9 against 8.3 on a Zen 2, 3.3 against 8.0 in wasm.
-In nanoseconds a float4 vector, four scalar calls against the rail - a
-Zen 4 box (glibc) under its own AVX-512 and under the AVX2 class, a Zen 2 box (the MSVC runtime),
-and wasm64 under V8:
+`llvm_jit_vecmath.das` holds the functions of vecmath (`include/vecmath/`, repo root) that `math` is
+made of, each written as the IR of its steps: `v_sin_or_cos`, `v_tan`, `v_tanh`, `v_exp2`, `v_exp`,
+`v_log2_est_p5`, `v_log`, `v_pow`, `v_pow_signed`, the estimates, `v_clamp`, `v_saturate`,
+`v_smoothstep`, `v_sign`, `v_cross3`. A function there has the name and the steps of the vecmath
+one, so a call gives the interpreter's bits, and a reader checks one against the other line by line.
+`vecmath_call` finds one by the name of the `math` function, and `intrinsic_math_vecmath`
+(`llvm_jit_intrin.das`) is the one emitter that calls it.
+
+Every function takes a float or two to four lanes, on every target. A vector is served in place for
+every name but `sinh` and `cosh`; a scalar float is where the runtime itself takes one lane of the
+vector function - `sin`, `cos`, `tan` and `log` - and `#c-library-functions` has the rest.
+`@llvm.sin` and its siblings on a vector are N calls of a C library on every target of ours, and
+give that library's bits.
+
+The code of one call on a float4, in nanoseconds a vector, against four scalar calls - a Zen 4 box
+(glibc) under its own AVX-512 and under the AVX2 class, a Zen 2 box (the MSVC runtime), and wasm64
+under V8:
 
 | entry | Zen 4 calls | AVX-512 | AVX2 class | Zen 2 calls | Zen 2 rail | wasm calls | wasm rail |
 |---|---|---|---|---|---|---|---|
-| `sin` | 8.9 | 3.1 | 3.4 | 21.8 | 5.3 | 20 | 3.8 |
-| `cos` | 9.7 | 3.2 | 3.5 | 20.5 | 5.6 | 20 | 3.7 |
-| `tan` | 15 | 4.4 | 5.4 | 31.4 | 8.2 | 28 | 5.9 |
-| `exp2` | 8.9 | 2.2 | 2.2 | 10.3 | 3.5 | 10.9 | 3.1 |
-| `tanh` | 33 | 3.7 | 8.4 | 39.4 | 11.4 | 34 | 17 |
-| `exp` | 8.9 | 1.8 | 2.4 | 9.0 | 3.9 | 9.1 | 3.3 |
-| `sinh` | 35.5 | 4.6 | 12.9 | 23.8 | 26.8 | 34 | 23 |
-| `cosh` | 17.6 | 3.8 | 11.9 | 22.4 | 24.7 | 17 | 21 |
+| `sin` | 8.9 | 1.5 | 1.7 | 21.8 | 3.2 | 20 | 3.8 |
+| `cos` | 9.7 | 1.6 | 1.9 | 20.5 | 3.5 | 20 | 3.7 |
+| `tan` | 15 | 2.4 | 2.7 | 31.4 | 5.3 | 28 | 5.9 |
+| `exp2`, `exp` | 8.9 | 1.6 | 1.9 | 10.3 | 3.0 | 10.9 | 3.3 |
+| `tanh` | 33 | 2.7 | 3.0 | 36 | 5.1 | | |
+| `log2` | 15-20 | 1.3 | 1.5 | | 2.4 | | |
 
-`sinh` and `cosh` pay the exp polynomial's range guard twice. Those two keep the scalar calls
-on x64: Zen 4 gains on them, Zen 2 is behind, and a class cannot tell the two boxes apart. On a
-wasm target `cosh` loses outright.
-Scalar float and double keep the libm intrinsic on every target: libm is correctly
-rounded and one scalar call carries no scalarization penalty.
+NaN carries lane for lane, and that has to be built in: a clamp or a float-to-int conversion written
+with ordered compares replaces a NaN lane with a number, and no accuracy bound can see it, because a
+bound only reads lanes that produced a number. So `v_tanh` keeps its operand where it does not equal
+itself, over its `[-9,9]` clamp. The quadrant of `v_sin_or_cos` and the octant of `v_tan` convert
+through `v_cvt_vec4i`, never through `fptosi`, whose result for NaN and for input out of range is
+poison: on x64 that is `cvttps2dq`, which answers INT_MIN there as the runtime's does, and on other
+targets `llvm.fptosi.sat`, which saturates as theirs do. `exp` and `exp2` answer inf for a NaN lane,
+as vecmath does. On aarch64 `v_cross3` multiplies with `fmulx`, as vecmath does there: a zero times
+an infinity is 2 with the sign of the product, so a lane that is NaN on x64 can be a number.
 
 ### Fusion is part of the polynomial {#vector-poly-fusion}
 
-A Horner step vecmath writes as `v_add(v_mul(..))` is emitted unfused - `vmath_poly_step`, an
-fmul then an fadd - and only the chains vecmath writes as `v_madd` / `v_nmsub` go through
-`vmath_fma`. The exp2 and log2 chains alternate sign heavily enough that one contracted step
-moves the result by several ulp, so emitting `@llvm.fmuladd` for them costs bit-exact agreement
-with the interpreter and AOT: measured over 200k lanes, unfused is identical and fused is up to
-1.9e-6 apart. Where vecmath does fuse, fusion is load-bearing rather than optional - the sincos
-Cody-Waite reduction rounds `x - qf*KC1` into noise at |x| ~ 1e5 without it, so each side that
-does not fuse reduces with three unfused constants instead, the first two short enough that
-their products with qf are exact for |x| < 1.2e4. Each side takes its own fusion: `v_sincos`
-its build's (`VECMATH_IEEE_FUSED_MADD`), the emitter its target's (aarch64, or x64 with FMA).
+A step vecmath writes as `v_add(v_mul(..))` is an fmul and an fadd, and one it writes as `v_madd` or
+`v_nmsub` goes through `v_madd`, which emits `@llvm.fma` where `target_fuses_math` says so and an
+fmul and an fadd elsewhere. `@llvm.fmuladd` is never emitted for one: it leaves the choice to the
+backend. The exp2 and log2 chains alternate sign heavily enough that one contracted step moves the
+result by several ulp. Where vecmath does fuse, fusion carries the result - the sincos reduction
+rounds `x - q * KC1` into noise at |x| near 1e5 without it, so code that does not fuse reduces with
+three constants, the first two short enough that their products with q are exact for |x| < 1.2e4.
 
-A target with no fused multiply-add - wasm, an x64 class without FMA - emits `@llvm.fmuladd` as a
-multiply and an add. There `sin` and `cos` stay within 1.2e-7 of libm for |x| up to 1e4 and
-within 9.6e-7 up to 1e5, 9.7e-7 from the fused result, and
-`tan`, `exp2` and the hyperbolics hold their aarch64 bounds. An x64 target with FMA fuses, and its
-`sin` and `cos` are within one ulp of libm over |x| up to 1e5.
+`target_fuses_math(target)` is true on aarch64 and on an x64 target with FMA when the runtime of
+this process fuses (`math_is_fused()`), or when this box cannot say: it has no FMA, or is not an
+aarch64 one. A runtime compiled with `VECMATH_NO_FMA` fuses on neither. The runtime fuses by its
+CPU, so a program and the interpreter beside it agree on every box but in two cases. One is a class
+built without FMA (`DAS_JIT_BASELINE=x86-base`, `-exe` for such a class). The other is `sin` and
+`cos` of |x| above 3.37e9 beside a runtime compiled for AVX that does not fuse: vecmath cuts the
+quadrant as a float there, both JITs cut it as an int, and past the range of int neither answer is a
+sine. wasm fuses nowhere. Unfused, `sin` and `cos` stay within 1.2e-7 of libm for |x| up to 1e4 and
+within 9.6e-7 up to 1e5; fused, within one ulp up to 1e5.
 
-The interpreter's fusion is its build's: vecmath's `v_madd` is an FMA on aarch64 and in an MSVC x64
-build with AVX2, a multiply and an add in a clang or gcc x64 build. The emitted `sin`, `cos` and
-`tan` are the interpreter's bit for bit where the two fuse alike; where they do not, they differ
-by the unfused side's error. `exp2`, which fuses nowhere, is bit for bit on every pairing.
+The interpreter's side of the agreement holds because no build of the runtime contracts a product
+and a sum its source rounds apart (`-ffp-contract=off` in `CMakeCommon.txt`, repo root). Under
+`options fast_math` the optimizer picks the shapes (`ARCHITECTURE_FAST_MATH.md#never-fast-math`).
 
-The interpreter side of that bit-exactness is a precondition the emitters cannot enforce: it holds
-while the host compiler does not contract vecmath's POLY macros itself. clang's default `-ffp-contract=on`
-contracts only inside one source expression, so the inlined `v_add(v_mul(..))` pair stays two instructions;
-GCC's default `fast` contracts across statements and would fuse them. CMake pins neither flag, so on a
-GCC-built interpreter it is the vecmath rail that moves, not the emitted one.
+### Steps fast math must not reorder {#kept-as-written}
 
-NaN carries lane for lane on this rail, and that has to be built in: a clamp or a float-to-int
-conversion written with ordered compares replaces a NaN lane with a number, and no accuracy bound
-can see the substitution because a bound only reads lanes that produced a number. So `tanh` selects
-its operand back over its `[-9,9]` clamp through `fcmp uno`, and the sincos quadrant and the tan
-octant convert through `llvm.fptosi.sat` rather than `fptosi`, whose result for NaN and for
-out-of-range input is poison. The guarded `exp` is the one member of the rail that still
-diverges on NaN: it answers NaN for `exp(NaN)` where the interpreter, and the exp2-shaped `exp`
-of every other target, answers inf.
+`v_tanh` rounds to a whole number by adding 12582912 and taking it off again, and the reductions of
+`v_tanh`, `v_sin_or_cos` and `v_tan` take a constant off in two or three parts. Fast math reads the
+first as no change and the second as one product: `tanh(0.25)` is 0.333 then. So `as_written` gives
+those steps the `afn` flag alone, and the stamp of `options fast_math` passes by an instruction that
+has flags. vecmath takes the same steps from `vecmath_ieee` (`dag_vecMath_ieee.h`). Code that fuses
+hides the fault, so the tests of it build for `x86-base` and with `VECMATH_NO_FMA`.
 
 ### log2 is an estimate, and its specials are not IEEE {#vector-log2-estimate}
 
-`build_vector_log2` mirrors vecmath's `v_log2_est_p5`: the exponent field gives the integer part,
-the mantissa is forced into [1,2) and fed to a degree-5 minimax, and the `p*(m-1)` shape is what
-makes log2(1) exactly 0. It is an ESTIMATE (3.7e-5 relative at worst, just below x == 1 where that
-combine cancels) the interpreter and AOT have always used, so the JIT matching it is the point: the
-tiers agreeing is the property that wins, and a better log2 goes into vecmath for every tier, never
-into one rail. `math::log` is it scaled by ln2 and `math::pow` is `exp2(log2_est(x) * y)`, so both
+`v_log2_est_p5` takes the integer part from the exponent field, forces the mantissa into [1,2) and
+feeds it to a degree-5 minimax; the `p*(m-1)` shape is what makes log2(1) exactly 0. It is an
+ESTIMATE (3.7e-5 relative at worst, just below x == 1 where that combine cancels). The tiers
+agreeing is the property that wins, and a better log2 goes into vecmath for every tier, never into
+one. `log` is it scaled by ln2, scalar `log` too, and `pow` is `exp2(log2_est(x) * y)`, so both
 inherit the error, pow amplified by |y|. The estimate reads the exponent through a mask and never
-produces -inf or NaN: log2(0) is -127 and log2(-x) == log2(|x|); `pow_est(-2, 3)` is +8 for the
-same reason, and `pow` puts the sign back for an odd integer exponent (`v_pow_signed`, the
-emitter's XOR) to answer libm's -8 - all on every tier and target, since the three take the rail
-everywhere; a caller that needs IEEE's -inf and NaN has the scalar `log2`.
-`tests/llvm_vector_math.das` pins the bounds and the special values.
+produces -inf or NaN: log2(0) is -127 and log2(-x) == log2(|x|); `pow_est(-2, 3)` is +8 for the same
+reason, and `pow` puts the sign back for an odd integer exponent (`v_pow_signed`) to answer libm's
+-8. A caller that needs IEEE's -inf and NaN has the scalar `log2`. `tests/llvm_vector_math.das` pins
+the bounds and the special values.
 
-### The hyperbolics have no interpreter twin {#vector-hyperbolic-divergence}
+### A function of the C library is the runtime's, called {#c-library-functions}
 
-vecmath carries no vector sinh/cosh/tanh, so `SimPolicy` binds `vsinh`/`vcosh`/`vtanh`
-(`aot_builtin_math.h`), which call libm once per lane. `build_vector_hyper` builds all three on
-`build_vector_expf` instead, so on this one family the JIT diverges from interp and AOT by the
-exp polynomial's error rather than agreeing with them - the opposite trade from every other
-emitter on the rail, taken because the consumer (GELU over float4 rows) otherwise pays four
-libm calls per vector. `tests/llvm_vector_math.das` asserts the size of that divergence.
+In the interpreter `exp`, `exp2`, `log2`, `pow` and `tanh` of a float, `sinh` and `cosh` of a float
+and of a vector, and all of these with `sin`, `cos`, `tan` and `log` of a double are calls of the C
+library the runtime is linked with (`calls_c_library`). Their last bits belong to that library.
+LLVM's intrinsics for them become calls of the library the DLL is linked with, and on Windows the
+two differ by an ulp or two. So the JIT has no intrinsic for them (`has_intrinsic`), and the call
+goes to the runtime's own function, as any other builtin's does.
+
+Under `options fast_math` the `@llvm.*` intrinsics stay: the program asks for speed over bits, and
+the optimizer knows them - `pow(x, 2.0)` becomes a product.
+
+### The reciprocal estimates {#reciprocal-estimates}
+
+`rcp_est` and `rsqrt_est` start from an instruction whose table is the CPU's, so their bits are
+those of one box and no constant folds them. On x64 both tiers take `rcpps` / `rsqrtps` and one
+Newton step, on aarch64 `frecpe` / `frsqrte` and the step instructions `frecps` / `frsqrts` twice,
+and on wasm, which has no such instruction, a division.
 
 ## A float2 is emitted lane by lane {#float2-lanes}
 
@@ -175,5 +170,7 @@ compiles; `jit_env_salt` folds it, so two builds in one checkout share no DLL. A
 x86-64 takes the level of the compiling binary too. Under fast math the sum carries the stamp and
 the optimizer picks the order (`ARCHITECTURE_FAST_MATH.md#never-fast-math`).
 
-`normalize` and `fast_normalize` take the runtime's length, then multiply by its reciprocal where
-vecmath divides by it, so a lane of theirs can differ in the last bit.
+`normalize` and `fast_normalize` divide each lane by the length, as vecmath does. `normalize`
+answers zero for a length whose square is below 4e-19. On x86-64 below SSE4 the sum of products of
+`normalize` for three and four lanes is that of `v_dot_sse2`, which adds x + w and y + z for four;
+`fast_normalize` keeps the order of `dot`.

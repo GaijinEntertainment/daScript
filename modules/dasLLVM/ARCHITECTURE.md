@@ -161,7 +161,7 @@ correctly; the `llvm_boost` wrapper's `inbounds` default rides that builder.
 ## The inline-polynomial rail
 
 Moved to `ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail` (the rail), with its subsections on fusion,
-the log2 estimate and the hyperbolics' divergence.
+the log2 estimate, the C library's functions and the reciprocal estimates.
 
 ## The idot family's target lowerings
 

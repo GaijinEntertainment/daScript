@@ -96,10 +96,14 @@ def private expect_unstamped(t : T?; ir, what : string) {
     t |> equal(-1, find(ir, "reassoc"), "{what} carries no fast-math flag:\n{ir}")
 }
 
-[test(description = "under options fast_math an unmarked function's multiply is stamped reassoc nsz contract, while a [never_fast_math] function and a block literal in it carry no flag", timeout = 1200)]
+[test(description = "under options fast_math an unmarked function's multiply is stamped reassoc nsz contract, while a [never_fast_math] function and a block literal in it carry no flag, and pow(x, 2.0) is a product, not a call of the C library", timeout = 1200)]
 def test_never_fast_math_keeps_flags_off(t : T?) {
     let out = jit_dump(t, "modules/dasLLVM/tests/_never_fast_math_root.das", [])
     t |> success(find(out, "MACS 4 4 4") >= 0, "the fixture printed its three results: {tail(out)}")
+    t |> success(find(out, "SQUARE 9") >= 0, "the fixture printed the square: {tail(out)}")
+    let square = function_ir(out, "`fast_square Cf implementation")
+    t |> success(find(square, "fmul reassoc nsz contract float") >= 0,
+        "pow(x, 2.0) is a product:\n{square}")
     let fast = function_ir(out, "`fast_mac Cd Cd Cd implementation")
     t |> success(!empty(fast), "the dump carries fast_mac: {tail(out)}")
     t |> success(find(fast, "fmul reassoc nsz contract double") >= 0, "an unmarked function is stamped under options fast_math:\n{fast}")
@@ -120,6 +124,15 @@ def test_fast_math_keeps_every_conversion_rounding(t : T?) {
     t |> success(!empty(wide), "the dump carries widened: {tail(out)}")
     t |> success(find(wide, "fpext float") >= 0, "the float-to-double conversion stays:\n{wide}")
     t |> equal(-1, find(wide, "fpext reassoc"), "no widening carries a fast-math flag:\n{wide}")
+}
+
+[test(description = "under options fast_math tanh of a float4 built for a class without FMA is a tanh: the constant it rounds by is not cancelled", timeout = 1200)]
+def test_fast_math_keeps_the_rounding_of_tanh(t : T?) {
+    let x64 = get_architecture_name() == "x86_64"
+    with_env_variables([(name = "DAS_JIT_BASELINE", value = x64 ? "x86-base" : "")]) {
+        let out = jit_dump(t, "modules/dasLLVM/tests/_fast_math_tanh_root.das", [])
+        t |> success(find(out, "CLOSE true") >= 0, "tanh is within 1e-6: {tail(out)}")
+    }
 }
 
 [test(description = "[never_fast_math] sets the function's neverInline flag, so no AST splice moves its arithmetic into an unmarked caller")]

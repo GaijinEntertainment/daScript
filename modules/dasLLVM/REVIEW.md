@@ -21,18 +21,20 @@ answers to it wherever the diff puts it under this module, and to this checklist
   (`tests-cpp/small/test_jit_emitter_pin.cpp`, repo root) names also runs
   `dastest/dastest.das -jit -- --test tests` (repo root).**
 
-- **A diff that adds or changes a branch keyed on what `get_platform_name()`,
-  `get_architecture_name()`, `cpu_supports()`, `cpu_features_native()` or `LLVMGetHostCPUFeatures()`
-  returns, directly or through a value built from it - a host target's `JitTarget.features`, `klass`
-  or `os_linux` - in a file outside `tests/`, runs the module-owned suite on a machine that takes
-  that branch, when a build that targets the machine it runs on can take that branch, and names in
-  the PR body the cell of that run that executed the changed arm.** A child run under a forced CPU
-  feature (`DAS_JIT_ARM64_FORCE_FEATURES`, `DAS_JIT_X64_FORCE_FEATURES`) that reaches the branch's
-  code counts as a machine that takes that branch.
+- **A diff that adds or changes, in a file outside `tests/`, a branch keyed on a fact of the machine
+  or of the running binary - what `get_platform_name()`, `get_architecture_name()`,
+  `cpu_supports()`, `cpu_features_native()`, `math_is_fused()` or `LLVMGetHostCPUFeatures()`
+  returns, `HOST_FAST_MATH`, a constant of the `jit` module, or a value built from one of these, a
+  host target's `JitTarget` fields included - runs the module-owned suite with a binary and on a
+  machine that take that branch, when a build whose target is its own host can take that branch, and
+  names in the PR body the cell of that run that executed the changed arm.** A child run under a
+  forced CPU feature (`DAS_JIT_ARM64_FORCE_FEATURES`, `DAS_JIT_X64_FORCE_FEATURES`) that reaches the
+  branch's code counts as such a run.
 
-- **A diff that adds or changes such a host-keyed branch in a file under `tests/` runs that file on
-  a machine that takes each arm, when the branch does more than skip a test.** A child run under a
-  forced CPU feature that reaches the arm counts as such a machine.
+- **A diff that adds or changes, in a file under `tests/`, a branch keyed on a fact of the machine
+  or of the running binary runs that file with a binary and on a machine that take each arm, when
+  the branch does more than skip a test.** A child run under a forced CPU feature that reaches the
+  arm counts as such a run.
 
 - **A diff that changes which arm a non-host triple selects in a branch keyed on the target
   triple (a key added, changed or removed), or changes code only a cross target's arm reaches,
@@ -167,21 +169,30 @@ answers to it wherever the diff puts it under this module, and to this checklist
   wrote.** The dispatch tables key off the declaration, so a call site can still spell itself
   module-qualified.
 
-- **A diff that adds or changes a `build_vector_*` emitter (`daslib/llvm_jit_intrin.das`) emits
-  each Horner step unfused, through `vmath_poly_step`, and calls `vmath_fma` only for the steps
-  vecmath itself writes fused** (`ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion`). One fused
-  step in a sign-alternating chain moves the last few bits of the result, and the interpreter
-  and AOT answers do not move with it.
+- **A diff that adds or changes an emitter of a `math` function in `daslib/llvm_jit_vecmath.das` or
+  `daslib/llvm_jit_intrin.das` fuses a product that can round with the sum that takes it, through
+  `v_madd` of the first file, where the runtime's body writes the two as one `math_mad`, `v_madd` or
+  `v_nmsub`, as one `madd` or `nmsub` of `vecmath_ieee` (also spelled `op::`), or, on x86-64 alone,
+  as one `v_msub`, and nowhere else** (`ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion`). A step
+  fused on one side only moves the last bits of the result, and the interpreter's and AOT's answers
+  do not move with it; aarch64 writes `v_msub` as a product and a difference.
 
-- **A diff that changes the machine code a twinned emitter produces - its body, which of its
-  arms a call selects, or the feature set its output is lowered under - leaves it covered by a
-  `[test]` comparing the emitted result with the interpreted result, or both bit for bit with
-  one expected value, over the operand range that emitter serves (every vector width for a
-  vector emitter, every operand value for one over 8-bit operands, each operand class its arms
-  branch on otherwise), adding the comparison when none covers that range.** A twinned emitter -
-  a `daslib/llvm_jit_intrin.das` table row, a `build_vector_*` emitter, an `[llvm_code]`
-  generator, a template stamp - emits a call the interpreter also answers, so the two can drift
-  apart.
+- **A diff that adds to `daslib/llvm_jit_vecmath.das` or `daslib/llvm_jit_intrin.das` an emitter of
+  a function whose runtime body has a `v_madd`, `v_nmsub` or `v_msub`, or a `madd` or `nmsub` of
+  `vecmath_ieee` (also spelled `op::`), with a product that can round leaves that function with a
+  `math_*` wrapper in `include/daScript/simulate/fused_math.h` (repo root).** `math_is_fused()`, by
+  which this module fuses on x86-64, answers only for the functions with a wrapper; any other fuses
+  as the runtime was compiled. A product by a power of two never rounds.
+
+- **A diff that changes the machine code a twinned emitter produces - its body, which of its arms a
+  call selects, or the feature set its output is lowered under - leaves that code run, over the
+  operand range it serves (every vector width for a vector emitter, every operand value for one over
+  8-bit operands, each operand class its arms branch on otherwise), by a row of
+  `tests/math_bits/_program.das` (repo root; `../../tests/ARCHITECTURE.md#math-bits`), which runs no
+  fast-math code, or by a `[test]` comparing its result with the interpreted one, or both bit for
+  bit with one expected value, adding what is missing.** A twinned emitter - a
+  `daslib/llvm_jit_intrin.das` table row, a `daslib/llvm_jit_vecmath.das` function, an
+  `[llvm_code]` generator, a template stamp - emits a call the interpreter also answers.
 
 - **A diff that lets a class copy - a callee `generate_class_copies` (`daslib/llvm_jit.das`)
   compiles again for a fat clone's class - be emitted in a compile the JIT cache serves (the DLL

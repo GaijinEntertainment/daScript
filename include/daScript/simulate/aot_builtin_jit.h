@@ -3,6 +3,7 @@
 #include "daScript/misc/vectypes.h"
 #include "daScript/misc/arraytype.h"
 #include "daScript/misc/smart_ptr.h"
+#include "daScript/simulate/fused_math.h"
 
 namespace das {
 

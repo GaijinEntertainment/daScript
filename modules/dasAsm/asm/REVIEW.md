@@ -14,13 +14,21 @@ of the pool, and the fifth take fails the function there.
 Those two files compile every exported function for Windows on any host, the one run that shows
 an author on Linux or a Mac what the Windows registers allow.
 
-**A diff that adds or changes a handler written to give the bits of a runtime vecmath function
-emits one FMA instruction for each `v_madd`, `v_nmsub` and `v_msub` step of that function where
-the program's `vecmath_fma` is set, and a separate product and sum for each where it is not.** A
-runtime that MSVC builds for AVX2 rounds those steps once, and one that gcc or clang builds
-rounds them twice.
+**A diff that adds or changes a handler for a call the runtime makes through a `math_*` wrapper of
+`include/daScript/simulate/fused_math.h` (repo root) emits one FMA instruction for a float or double
+`mad`, and for each `v_madd`, `v_nmsub` or `v_msub`, and each `madd` or `nmsub` of `vecmath_ieee`,
+in the other functions, where `JitProgram.vecmath_fma` is set, and a separate product and sum for
+each where it is not.** `vecmath_fma` is `math_is_fused()`: whether this build of the runtime, on
+this CPU, rounds those steps once.
 
-**A diff that adds a handler for a builtin whose runtime vecmath function has a `v_madd`,
-`v_nmsub` or `v_msub` step never lowers its call in code built without FMA while the program's
-`vecmath_fma` is set - leave the call to the runtime.** Code without FMA cannot round a product
-and a sum once.
+**A diff that adds or changes a handler never lowers a call the runtime makes through a `math_*`
+wrapper of `include/daScript/simulate/fused_math.h` (repo root) in code built without FMA while
+`JitProgram.vecmath_fma` is set - leave the call to the runtime.** Code without FMA cannot round a
+product and a sum once.
+
+**A diff that adds a handler, or a branch to one, for a function whose runtime body has a `v_madd`,
+`v_nmsub` or `v_msub`, or a `madd` or `nmsub` of `vecmath_ieee` (also spelled `op::`), with a
+product that can round leaves that function with a `math_*` wrapper in
+`include/daScript/simulate/fused_math.h` (repo root).** `vecmath_fma` answers only for the functions
+with a wrapper; any other fuses as the runtime was compiled. A product by a power of two never
+rounds.

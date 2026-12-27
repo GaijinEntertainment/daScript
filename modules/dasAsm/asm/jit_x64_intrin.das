@@ -241,13 +241,19 @@ def is_isa_verb(func : Function const?) : bool {
             || origin.name == "jit_converts_halves" || origin.name == "jit_asm_features")))
 }
 
-//! the rows of `math` whose handlers take vectors of floats alone:
-//! a scalar, a double or a wide vector of one stays a call
-let private FLOAT_LANES_ALONE <- {
-    intrinsic_key("math", "pow_est"), intrinsic_key("math", "pow"), intrinsic_key("math", "exp"),
-    intrinsic_key("math", "exp2"), intrinsic_key("math", "log"), intrinsic_key("math", "log2"),
-    intrinsic_key("math", "sin"), intrinsic_key("math", "cos"), intrinsic_key("math", "tan"),
-    intrinsic_key("math", "tanh")
+//! the rows of `math` whose handlers take a vector of floats and
+//! nothing else: the runtime calls the C library for a float
+let private FLOAT_LANES_ONLY <- {
+    intrinsic_key("math", "pow_est"), intrinsic_key("math", "pow"),
+    intrinsic_key("math", "exp"), intrinsic_key("math", "exp2"),
+    intrinsic_key("math", "log2"), intrinsic_key("math", "tanh")
+}
+
+//! the rows whose handlers take a float too: the runtime gives it one
+//! lane of its vector function
+let private FLOAT_OR_LANES <- {
+    intrinsic_key("math", "log"), intrinsic_key("math", "sin"),
+    intrinsic_key("math", "cos"), intrinsic_key("math", "tan")
 }
 
 //! true for a builtin that converts between half floats and lanes of
@@ -267,23 +273,30 @@ def private mixes_halves(func : Function const?) : bool {
     return false
 }
 
-//! true for a row of `FLOAT_LANES_ALONE` called with anything but a
-//! vector of floats: no handler takes it
-def private lanes_alone_declines(row : uint64; func : Function const?) : bool =>
-    (FLOAT_LANES_ALONE |> key_exists(row)
-        && math_shape(func.arguments[0]._type) != MathShape.lanes)
-
-//! the rows of `math` whose runtime functions are sums of products
-//! that a runtime built with FMA rounds once each
-let private FUSED_BY_RUNTIME <- {
-    intrinsic_key("math", "sin"), intrinsic_key("math", "cos"), intrinsic_key("math", "tan")
+//! true for a row of the two sets called with a value its handler
+//! does not take, such as a double or a wide vector
+def private shape_declines(row : uint64; func : Function const?) : bool {
+    let takes_float = key_exists(FLOAT_OR_LANES, row)
+    return false if (!takes_float && !key_exists(FLOAT_LANES_ONLY, row))
+    let shape = math_shape(func.arguments[0]._type)
+    return shape != MathShape.lanes && !(takes_float && shape == MathShape.f32)
 }
 
-//! true for a row of `FUSED_BY_RUNTIME` where the runtime fuses and
-//! the code is built without FMA: no code here gives the runtime's
-//! bits, and the call stays the runtime's
-def private fused_declines(row : uint64; features : CpuFeatures; fused_runtime : bool) : bool =>
-    fused_runtime && !features.fma && FUSED_BY_RUNTIME |> key_exists(row)
+//! the rows of `math` whose runtime functions are sums of products
+//! that a runtime which fuses rounds once each
+let private FUSED_BY_RUNTIME <- {
+    intrinsic_key("math", "sin"), intrinsic_key("math", "cos"), intrinsic_key("math", "tan"),
+    intrinsic_key("math", "tanh"), intrinsic_key("math", "mad")
+}
+
+//! true for a row of `FUSED_BY_RUNTIME` called with floats where the
+//! runtime fuses and the code is built without FMA: no code here
+//! gives the runtime's bits, and the call stays the runtime's
+def private fused_declines(row : uint64; func : Function const?; features : CpuFeatures;
+                           fused_runtime : bool) : bool =>
+    (fused_runtime && !features.fma && FUSED_BY_RUNTIME |> key_exists(row)
+        && (math_shape(func.arguments[0]._type) != MathShape.none
+            || wide_floats(func.arguments[0]._type)))
 
 //! true for a verb whose handler works in ymm registers whatever the
 //! types of its arguments, in code built for `features`
@@ -299,8 +312,8 @@ def is_ymm_verb(func : Function const?; features : CpuFeatures) : bool {
 //! das_string; the half float conversions of `daslib/f16_cvt` and
 //! every builtin that converts or compares half floats have theirs
 //! under F16C alone, the 32-byte verbs of `daslib/x64_avx` under
-//! AVX2, and sin, cos and tan of vectors under FMA where the runtime
-//! fuses, which `fused_runtime` says
+//! AVX2, and the rows of `FUSED_BY_RUNTIME` under FMA where the
+//! runtime fuses, which `fused_runtime` says
 def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
                      fused_runtime : bool) : bool {
     return false if (!empty(func.arguments) && func.arguments[0]._type.isHandle)
@@ -311,7 +324,7 @@ def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
     return false if ((halves && !features.f16c)
                      || (mod == "x64_avx" && !verb_is_built(name, features)))
     let row = intrinsic_key(mod, name)
-    return (!lanes_alone_declines(row, func) && !fused_declines(row, features, fused_runtime)
+    return (!shape_declines(row, func) && !fused_declines(row, func, features, fused_runtime)
         && INTRINSICS |> key_exists(row))
 }
 
@@ -321,8 +334,8 @@ def jit_intrinsic(var f : JitFrame; expr : ExprCall const?) : bool {
     var taken = false
     let origin = named_by(expr.func)
     let row = intrinsic_key(string(origin._module.name), string(origin.name))
-    return false if (lanes_alone_declines(row, expr.func)
-                     || fused_declines(row, f.prog.features, f.prog.vecmath_fma))
+    return false if (shape_declines(row, expr.func)
+                     || fused_declines(row, expr.func, f.prog.features, f.prog.vecmath_fma))
     INTRINSICS |> get(row) $(handler) {
         taken = invoke(handler, f, expr)
     }

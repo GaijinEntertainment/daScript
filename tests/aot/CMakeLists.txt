@@ -654,6 +654,12 @@ DAS_AOT_PCH(test_aot_subset)
 if(DAS_FAST_MATH)
     target_sources(test_aot_subset PRIVATE ${MATH_AOT_GENERATED_SRC} ${MATH_MODULES_AOT_GENERATED_SRC})
     add_dependencies(test_aot_subset test_aot_math test_aot_math_modules)
+else()
+    # tests/ARCHITECTURE.md#math-bits
+    add_custom_target(test_aot_math_bits)
+    DAS_AOT("tests/math_bits/_program.das" MATH_BITS_AOT_GENERATED_SRC test_aot_math_bits ${DAS_TEST_AOT_TOOL})
+    target_sources(test_aot_subset PRIVATE ${MATH_BITS_AOT_GENERATED_SRC})
+    add_dependencies(test_aot_subset test_aot_math_bits)
 endif()
 
 ### AOT bench host — the nightly benchmark stand's aot lane

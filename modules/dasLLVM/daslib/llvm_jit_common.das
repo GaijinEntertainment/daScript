@@ -618,6 +618,15 @@ def public target_wasm(target : JitTarget) : bool =>
 def public target_has_half_converts(target : JitTarget) =>
     target_aarch64(target) || target.features.f16c
 
+//! code for `target` rounds a `mad` once, as the runtime beside it
+//! does
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion")]
+def public target_fuses_math(target : JitTarget) : bool {
+    if (target_x64(target)) return target.features.fma && (math_is_fused() || !cpu_supports("fma"))
+    let on_arm = cpu_arch_of(get_architecture_name()) == CpuClass.arm_generic
+    return target_aarch64(target) && (math_is_fused() || !on_arm)
+}
+
 def private force_env(target : JitTarget) : string =>
     (target_x64(target) ? g_env_jit.jit_x64_force_features
         : (target_aarch64(target) ? g_env_jit.jit_arm64_force_features : ""))

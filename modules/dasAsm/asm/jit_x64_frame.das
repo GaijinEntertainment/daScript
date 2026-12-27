@@ -387,11 +387,11 @@ struct JitProgram {
     //! the SIMD level whose order of additions the lane sums follow: the
     //! runtime's own, so that they give its bits; a test sets another
     vecmath_sse : int = DAS_VECMATH_SSE
-    //! the runtime rounds a product and a sum of its `v_madd` once, as
-    //! one FMA instruction: its sin, cos and tan of vectors are sums of
-    //! those, and code that gives their bits fuses the same ones
-    vecmath_fma : bool = DAS_VECMATH_FMA
-    //! the runtime's sin and cos of vectors, where it does not fuse, take
+    //! the runtime rounds a product and a sum once, as one FMA
+    //! instruction, in `mad` and in the `v_madd` steps of sin, cos, tan
+    //! and tanh; code that gives their bits fuses the same ones
+    vecmath_fma : bool = math_is_fused()
+    //! the runtime's sin and cos, where it does not fuse, take
     //! q * pi/2 off in three steps, not two
     vecmath_sincos_split : bool = DAS_VECMATH_SINCOS_SPLIT
     vec3_ldu : bool = false

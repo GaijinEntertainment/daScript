@@ -69,6 +69,7 @@ namespace das {
         }
     #endif
 
+    // include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#cpu-query
     static bool das_arm64_feature ( const char * f ) {
     #if defined(__APPLE__)
         if ( strcmp(f, "dotprod")==0 )  return das_sysctl_flag("hw.optional.arm.FEAT_DotProd");
@@ -130,6 +131,7 @@ namespace das {
     }
 #endif
 
+    // include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#cpu-query
     bool das_cpu_supports ( const char * feature ) {
         if ( !feature ) return false;
 #if defined(DAS_ARCH_ARM64)

@@ -668,11 +668,6 @@ namespace das {
 #else
             addConstant<int>(*this, "DAS_VECMATH_SSE", 0);
 #endif
-#if defined(VECMATH_FUSED_MADD)
-            addConstant<bool>(*this, "DAS_VECMATH_FMA", true);
-#else
-            addConstant<bool>(*this, "DAS_VECMATH_FMA", false);
-#endif
 #if defined(_SINCOS_DP1)
             addConstant<bool>(*this, "DAS_VECMATH_SINCOS_SPLIT", true);
 #else
@@ -680,6 +675,8 @@ namespace das {
 #endif
             addBuiltinDependency(lib, Module::require("rtti_core"));
             addBuiltinDependency(lib, Module::require("ast_core"));
+            addExternInline<DAS_BIND_FUN(das_math_is_fused)>(*this, lib, "math_is_fused",
+                SideEffects::accessExternal, "das_math_is_fused");
             addExternInline<DAS_BIND_FUN(das_invoke_code)>(*this, lib, "invoke_code",
                 SideEffects::worstDefault, "das_invoke_code")
                     ->args({"code","arguments","cmres","context"})->unsafeOperation = true;

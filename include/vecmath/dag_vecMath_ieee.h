@@ -23,6 +23,13 @@ VECTORCALL VECMATH_FINLINE vec4f keep(vec4f r)
 #endif
   return r;
 }
+#elif defined(__GNUC__) && !defined(__clang__) && defined(__FAST_MATH__)
+// the scalar backend's vec4f is four floats in memory
+VECTORCALL VECMATH_FINLINE vec4f keep(vec4f r)
+{
+  __asm__("" : "+m"(r));
+  return r;
+}
 #else
 VECTORCALL VECMATH_FINLINE vec4f keep(vec4f r) { return r; }
 #endif
