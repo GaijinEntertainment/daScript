@@ -465,27 +465,18 @@ class Qwen35Metal : LlmModel {
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
-    def override const picture_grid(width, height : int64) : int2 =>
-        tower == null ? int2(0) : qwen35_tower::picture_grid(width, height, min(tower.cap, plan.ctx / 2l))
+    def const picture_most : int64 => tower == null ? 0l : min(tower.cap, plan.ctx / 2l)
+    def override const picture_grid(width, height : int64) : int2 => qwen35_tower::picture_grid(width, height, picture_most())
 
     // ===== streams =====
 
     def override begin(var ask : StreamAsk) : BeginAnswer {
         let had = empty(ask.spans) || ask.no_cache ? 0l : best_opening(book, ask.prompt).rows
-        for (s in ask.spans) {
-            return BeginAnswer(state = BeginState.refused, why = "this model takes no audio") if (!s.non_causal)
-            return BeginAnswer(state = BeginState.refused, why = "this model is served with no tower to see through") if (tower == null)
-            let why = refuse_picture(s, picture_grid(int64(s.picture.width), int64(s.picture.height)))
-            return BeginAnswer(state = BeginState.refused, why = why) if (!empty(why))
-            return BeginAnswer(state = BeginState.need_media) if (empty(s.picture.rgb) && s.at + s.n > had)
-        }
+        let taken = admit_pictures(ask.spans, picture_most(), had)
+        return taken if (taken.state != BeginState.ok)
         var inscope s <- begin_stream(book, ask)
         if (s.answer.state == BeginState.ok) {
-            for (p in book.slots[s.slot].ask.spans) {
-                if (p.at + p.n <= s.from.rows) {        // its rows stand
-                    delete p.picture
-                }
-            }
+            drop_cached_pixels(book.slots[s.slot].ask.spans, s.from.rows)
             take_opening(s)
         }
         return s.answer

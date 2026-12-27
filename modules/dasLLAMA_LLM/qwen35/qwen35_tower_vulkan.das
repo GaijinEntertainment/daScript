@@ -29,14 +29,6 @@ let private WIDEST_HEAD = 128l
 let private KEY_ROWS = 256l             //!< a multiple of every tile the attention's kernels read keys in
 let private PICTURE_WORK = 8_388_608l   //!< a picture's command ends past so many times a patch meets a patch
 
-enum private DeskPart {
-    pixels
-    places
-    cosines
-    sines
-    end
-}
-
 struct private TowerMuls {              //! the names are `TowerLayer`'s; a row of floats is the first of its floats in `numbers`
     qkv : VulMul = VulMul()
     out : VulMul = VulMul()
@@ -100,43 +92,19 @@ class Qwen35TowerVulkan {
     made : RailBuf                      //! the last picture's rows, as the trunk reads them
     muls : RailBuf                      //! the trunk's driver's
     desk : HostBuf                      //! the pixels, the places and the rope of a picture on their way to the card
-    @scratch cos_rows : array<float>
-    @scratch sin_rows : array<float>
-    @scratch place_rows : array<float>
+    laid : DeskRows = DeskRows()        //! the host's rows of a picture, on their way to the desk
 
     //! the values of a head as the attention's kernel takes them, zeros behind the head's own
     def const wide_head : int64 => head_of(shape) <= 64l ? 64l : WIDEST_HEAD
     def const most_patches : int64 => cap * BLOCK * BLOCK
     def const pairs : int64 => head_of(shape) / 2l
 
-    //! where the desk has a part, in floats
-    def const desk_at(part : DeskPart) : int64 {
-        let turns = PATCH_FLOATS + shape.dim
-        let of_a_patch = fixed_array(0l, PATCH_FLOATS, turns, turns + pairs(), turns + 2l * pairs())
-        return most_patches() * of_a_patch[int(part)]
-    }
-
     //! the picture on the desk; how many patches it is
-    def to_desk(picture : VisionImage; grid : int2) : int64 {
-        tower_rope(file, grid, cos_rows, sin_rows)
-        unsafe {
-            var to = reinterpret<float?>(desk.mapped)
-            patches_into(to + desk_at(DeskPart.pixels), picture, grid)
-            ordered_places_into(to + desk_at(DeskPart.places), file, grid, place_rows)
-            memcpy(to + desk_at(DeskPart.cosines), addr(cos_rows[0]), long_length(cos_rows) * 4l)
-            memcpy(to + desk_at(DeskPart.sines), addr(sin_rows[0]), long_length(sin_rows) * 4l)
-        }
-        return patches_in(grid)
-    }
+    def to_desk(picture : VisionImage; grid : int2) : int64 =>
+        picture_to_desk(unsafe(reinterpret<float?>(desk.mapped)), file, cap, picture, grid, laid)
 
     //! the most rows one launch may take over the keys of a picture of `n` patches
     def const slice_rows(n : int64) : int64 => vk_pf_window_rows(WINDOW, n, shape.heads * wide_head())
-
-    def const each_slice(n, most : int64; blk : block<(row, rows : int64) : void>) {
-        for (i in range64((n + most - 1l) / most)) {
-            invoke(blk, i * most, min(most, n - i * most))
-        }
-    }
 
     //! a slice's place in what has a row a patch. It is as long whatever the picture's size, and on a card with memory of its own
     //! starts where every picture's does, so there its bindings are made once
@@ -150,7 +118,7 @@ class Qwen35TowerVulkan {
         var work = 0l
         for (l in range64(shape.layers)) {
             turn_heads(s, k, l, n)
-            each_slice(n, slice_rows(n)) $(row, rows) {
+            each_row_tile(n, slice_rows(n)) $(row, rows) {
                 attend_and_feed(s, k, l, row, rows, n)
                 work += rows * n
                 if (work >= PICTURE_WORK) {
@@ -167,9 +135,9 @@ class Qwen35TowerVulkan {
     def stem(var s : VulCmd; k : VulKit; n : int64) {
         let d = shape.dim
         for (to, part, row in [t.pixels, t.places, t.cosines, t.sines], [DeskPart.pixels, DeskPart.places, DeskPart.cosines, DeskPart.sines], [PATCH_FLOATS, d, pairs(), pairs()]) {
-            carry(s, RailBuf(dev = desk.buf, bytes = n * row * 4l, off = desk_at(part) * 4l), to, n * row * 4l)
+            carry(s, RailBuf(dev = desk.buf, bytes = n * row * 4l, off = desk_at(shape, cap, part) * 4l), to, n * row * 4l)
         }
-        each_slice(n, slice_rows(n)) $(row, rows) {
+        each_row_tile(n, slice_rows(n)) $(row, rows) {
             let run = window_rows(rows)
             var x = t.patches
             x.floats = slice_at(t.pixels, row, PATCH_FLOATS * 4l)
@@ -190,7 +158,7 @@ class Qwen35TowerVulkan {
         let y & = unsafe(layers[l])
         let d = shape.dim
         let wide = shape.heads * wide_head()
-        each_slice(n, slice_rows(n)) $(row, rows) {
+        each_row_tile(n, slice_rows(n)) $(row, rows) {
             let run = window_rows(rows)
             run_mul(s, k, y.qkv, run, normed_rows(s, y.qkv, row, run), [VulY(at = t.qkv, stride = 3l * d)], muls)
             add_bias(s, t.qkv, y.qkv_bias, 3l * d, rows, BIAS_ACT_NONE)
@@ -240,7 +208,7 @@ class Qwen35TowerVulkan {
     //! `n` blocks, each its four normed rows side by side, into rows of the trunk's
     def join_blocks(var s : VulCmd; k : VulKit; n : int64) {
         let d = BLOCK * BLOCK * shape.dim
-        each_slice(n, WINDOW) $(row, rows) {
+        each_row_tile(n, WINDOW) $(row, rows) {
             let run = window_rows(rows)
             var x = t.blocks
             x.floats = slice_at(t.normed, row, d * 4l)
@@ -334,9 +302,6 @@ class Qwen35TowerVulkan {
         let ffn = wide_of(shape.ffn)
         let run = window_rows(WINDOW)
         let own & = unsafe(layers[0])
-        cos_rows |> reserve(most_patches() * pairs())
-        sin_rows |> reserve(most_patches() * pairs())
-        place_rows |> reserve(most_patches() * d)
         t.cosines = take_floats(m, n, pairs())
         t.sines = take_floats(m, n, pairs())
         t.x = take_floats(m, n, d)
@@ -367,9 +332,10 @@ class Qwen35TowerVulkan {
 
     //! the host's side of a picture; "" = the card's driver gave it
     def take_desk : string {
-        let bytes = desk_at(DeskPart.end) * 4l
+        laid <- desk_rows(shape, cap)
+        let bytes = desk_bytes(shape, cap)
         desk = make_host_buf(bytes, false, [soft = true])
-        return desk.buf == 0ul ? "no {bytes >> 20l} MB of memory both sides reach for a picture" : ""
+        return desk.buf == 0ul ? no_desk(bytes) : ""
     }
 }
 
