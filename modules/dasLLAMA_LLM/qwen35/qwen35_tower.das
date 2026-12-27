@@ -182,7 +182,29 @@ def patches_in(grid : int2) : int64 => rows_of(grid) * BLOCK * BLOCK
 //! the rows a picture of that size takes, across and down, `cap` in all at the most; its shape is kept as near as whole rows allow
 def picture_grid(width, height, cap : int64) : int2 {
     let side = int(PATCH * BLOCK)
-    return width < 1l || height < 1l ? int2(0) : vision_target_size(int(width), int(height), side, int(min(FEWEST, cap)), int(cap)) / side
+    return width < 1l || height < 1l || cap < 1l ? int2(0) : vision_target_size(int(width), int(height), side, int(min(FEWEST, cap)), int(cap)) / side
+}
+
+//! Whether the pictures of an ask are ones the family takes, `cap` rows each at the most, 0 = it has no tower; the rows of the prompt's first `had`
+//! entries are cached, and need no pixels
+def admit_pictures(spans : array<MediaSpan>; cap, had : int64) : BeginAnswer {
+    for (p in spans) {
+        return BeginAnswer(state = BeginState.refused, why = "this model takes no audio") if (!p.non_causal)
+        return BeginAnswer(state = BeginState.refused, why = "this model is served with no tower to see through") if (cap == 0l)
+        let why = refuse_picture(p, picture_grid(int64(p.picture.width), int64(p.picture.height), cap))
+        return BeginAnswer(state = BeginState.refused, why = why) if (!empty(why))
+        return BeginAnswer(state = BeginState.need_media) if (empty(p.picture.rgb) && p.at + p.n > had)
+    }
+    return BeginAnswer(state = BeginState.ok)
+}
+
+//! frees the pixels of every picture that lies whole in the prompt's first `rows` entries: its rows are cached
+def drop_cached_pixels(var spans : array<MediaSpan>; rows : int64) {
+    for (p in spans) {
+        if (p.at + p.n <= rows) {
+            delete p.picture
+        }
+    }
 }
 
 //! the patch row `r` of the tower is, across and down: blocks go left to right, then down
@@ -245,6 +267,57 @@ def ordered_places_into(var to : float?; f : TowerFile; grid : int2; @exact_size
 def tower_rope(f : TowerFile; grid : int2; var cosines, sines : array<float>) {
     var inscope at <- [for (r in range64(patches_in(grid))); patch_at(r, grid).yx]
     build_rope_tabs_vision(cosines, sines, THETA, at, long_length(at), head_of(f.shape))
+}
+
+// ===== the desk: a picture on its way to a card =====
+
+//! The desk is the memory of the host's a card copies a picture from. Its parts lie in this order, each with room for a row a patch of the largest
+//! picture; `end` = its length
+enum DeskPart {
+    pixels
+    places
+    cosines
+    sines
+    end
+}
+
+//! what a picture's rope and places are worked out in, before they are copied to the desk
+struct DeskRows {
+    @scratch cosines : array<float>
+    @scratch sines : array<float>
+    @scratch places : array<float>
+}
+
+def desk_rows(s : TowerShape; cap : int64) : DeskRows {
+    let n = cap * BLOCK * BLOCK
+    var rows : DeskRows
+    rows.cosines |> reserve(n * head_of(s) / 2l)
+    rows.sines |> reserve(n * head_of(s) / 2l)
+    rows.places |> reserve(n * s.dim)
+    return <- rows
+}
+
+//! where the desk of a tower of `cap` rows a picture has a part, in floats
+def desk_at(s : TowerShape; cap : int64; part : DeskPart) : int64 {
+    let turns = PATCH_FLOATS + s.dim
+    let pairs = head_of(s) / 2l
+    let of_a_patch = fixed_array(0l, PATCH_FLOATS, turns, turns + pairs, turns + 2l * pairs)
+    return cap * BLOCK * BLOCK * of_a_patch[int(part)]
+}
+
+def desk_bytes(s : TowerShape; cap : int64) : int64 => desk_at(s, cap, DeskPart.end) * 4l
+def no_desk(bytes : int64) : string => "no {bytes >> 20l} MB of memory both sides reach for a picture"
+
+//! the picture on the desk at `to`; how many patches it is
+def picture_to_desk(var to : float?; f : TowerFile; cap : int64; picture : VisionImage; grid : int2; var rows : DeskRows) : int64 {
+    tower_rope(f, grid, rows.cosines, rows.sines)
+    unsafe {
+        patches_into(to + desk_at(f.shape, cap, DeskPart.pixels), picture, grid)
+        ordered_places_into(to + desk_at(f.shape, cap, DeskPart.places), f, grid, rows.places)
+        memcpy(to + desk_at(f.shape, cap, DeskPart.cosines), addr(rows.cosines[0]), long_length(rows.cosines) * 4l)
+        memcpy(to + desk_at(f.shape, cap, DeskPart.sines), addr(rows.sines[0]), long_length(rows.sines) * 4l)
+    }
+    return patches_in(grid)
 }
 
 // ===== a picture's rows in the trunk =====
