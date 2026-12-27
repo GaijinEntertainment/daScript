@@ -14,6 +14,7 @@ require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots   // Draws
 require qwen35/qwen35_dflash
 require qwen35/qwen35_file
+require qwen35/qwen35_tower   // a picture's rows in a prompt
 require daslib/fio
 require daslib/linq
 require daslib/math_boost   // round_up
@@ -233,4 +234,22 @@ def rope_table(f : Qwen35File; ctx : int64) : array<float> {
         }
     }
     return <- out
+}
+
+//! the rope's rows of rows `at .. at + rows` of a prompt, its pictures' own among them, to `to`; `cossin` is `rope_table`'s
+def prompt_rope(var to : float?; cossin : array<float>; rope : int64; spans : array<MediaSpan>; at, rows : int64) {
+    let half = rope / 2l
+    each_run(spans, at, rows) $(span, row, n) {
+        unsafe {
+            var into = to + (row - at) * rope
+            if (span < 0l) {
+                memcpy(into, addr(cossin[text_place(spans, row) * rope]), n * rope * 4l)
+                return
+            }
+            let place = text_place(spans, spans[span].at)
+            for (i in range64(n)) {
+                picture_rope(into + i * rope, into + i * rope + half, addr(cossin[0]), addr(cossin[half]), rope, half, place, spans[span].grid, row + i - spans[span].at)
+            }
+        }
+    }
 }

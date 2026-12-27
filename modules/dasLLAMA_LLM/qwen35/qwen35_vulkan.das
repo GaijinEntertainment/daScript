@@ -22,6 +22,7 @@ require dasllama_llm/dasllama_slots
 require qwen35/qwen35_card
 require qwen35/qwen35_dflash_vulkan
 require qwen35/qwen35_file
+require qwen35/qwen35_tower_vulkan
 require daslib/linq
 require daslib/strings_boost
 require math
@@ -133,6 +134,10 @@ class Qwen35Vulkan : LlmModel {
     depth : DraftDepth = DraftDepth()   //! ... in the next round
     head : bool                         //! the file's own drafting head drafts them
     block_drafter : Qwen35DflashVulkan? //! ... or a DFlash file does; null = none
+    tower : Qwen35TowerVulkan?          //! what makes a picture into rows; null = the model takes none
+    shown : int64                       //! the first prompt entry of the picture whose rows `tower.made` has; 0 = none
+    seen : RailBuf                      //! a window's rows that are pictures', each where the window has it
+    seen_at : array<range64>            //! ... which those are
     attentions : int64                  //! the layers with K/V rows, the head's among them where it drafts
     likely : VulMul = VulMul()          //! the rows of the output table a draft is picked from, the head's or a block drafter's: the lowest ids alone
     join : VulMul = VulMul()            //! the head's: a token's row and the model's before it into one
@@ -179,6 +184,8 @@ class Qwen35Vulkan : LlmModel {
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
+    def override const picture_grid(width, height : int64) : int2 =>
+        tower == null ? int2(0) : qwen35_tower::picture_grid(width, height, min(tower.cap, plan.ctx / 2l))
 
     //! every launch of a command sees what the ones ahead of it wrote
     def open_cmd {
@@ -217,16 +224,26 @@ class Qwen35Vulkan : LlmModel {
 
     def const gone_kernels : string => join([for (what in keys(s.gone)); what], ", ")
 
-    //! `bytes` from one place to another between two launches
     def carry(from, to : RailBuf; bytes : int64) {
-        vhz_dep(s.raw, s.h, from.bit, to.bit, true)
-        cmd_copy_range(s.raw, from.dev, from.off, to.dev, to.off, bytes)
+        dasllama_vulkan_mul::carry(s, from, to, bytes)
     }
 
     def override begin(var ask : StreamAsk) : BeginAnswer {
-        return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
+        let had = empty(ask.spans) || ask.no_cache ? 0l : best_opening(book, ask.prompt).rows
+        for (p in ask.spans) {
+            return BeginAnswer(state = BeginState.refused, why = "this model takes no audio") if (!p.non_causal)
+            return BeginAnswer(state = BeginState.refused, why = "this model is served with no tower to see through") if (tower == null)
+            let why = refuse_picture(p, picture_grid(int64(p.picture.width), int64(p.picture.height)))
+            return BeginAnswer(state = BeginState.refused, why = why) if (!empty(why))
+            return BeginAnswer(state = BeginState.need_media) if (empty(p.picture.rgb) && p.at + p.n > had)
+        }
         var inscope start <- begin_stream(book, ask)
         if (start.answer.state == BeginState.ok) {
+            for (p in book.slots[start.slot].ask.spans) {
+                if (p.at + p.n <= start.from.rows) {        // its rows stand
+                    delete p.picture
+                }
+            }
             vk_as(k.own) $ {
                 take_opening(start)
             }
@@ -235,8 +252,7 @@ class Qwen35Vulkan : LlmModel {
     }
 
     //! What the slot had goes to the extra cache, then the opening's rows and the state after them into the slot; an empty opening
-    //! starts from nothing. The copies are sent, not waited for: what reads them is sent behind them. Streams that end with none of
-    //! their prompt read leave only such copies: past a stream's worth each, the next is waited for
+    //! starts from nothing
     def take_opening(o : Start) {
         let in_place = o.from.rows != 0l && o.slot == o.from.slot && o.from.save < 0l
         return if (in_place && empty(o.away.rows) && empty(o.away.states))
@@ -276,6 +292,12 @@ class Qwen35Vulkan : LlmModel {
             }
             copy_state(stands, o.slot)
         }
+        send_copy()
+    }
+
+    //! The open command, copies alone, to the card. What reads them is sent behind them, so they are waited for only once as many
+    //! commands are out as there are streams: streams that end with none of their prompt read send nothing else
+    def send_copy {
         let full = long_length(spent) >= plan.streams
         send_cmd(full)
         if (full) {
@@ -462,19 +484,19 @@ class Qwen35Vulkan : LlmModel {
     }
 
     def window(rows : int64) {
+        lay_pictures()
         for (g in segs) {
             let prompt & = unsafe(book.slots[g.slot].ask.prompt)
             unsafe {
                 var toks = reinterpret<uint?>(desk_in.mapped) + g.row0
                 for (j in range64(g.rows)) {
-                    toks[j] = uint(prompt[g.start + j])
+                    toks[j] = uint(max(prompt[g.start + j], 0l))        // a picture's entry is no token: its row is laid over this one's
                 }
-                memcpy(reinterpret<uint8?>(desk_in.mapped) + (WINDOW + g.row0 * shape.rope) * 4l, addr(cossin[g.start * shape.rope]), g.rows * shape.rope * 4l)
-                if (head) {
-                    let skip = first_of(g)
-                    memcpy(reinterpret<uint8?>(desk_in.mapped) + desk_in_bytes(shape) + (g.row0 + skip) * shape.rope * 4l, addr(cossin[(g.start + skip - 1l) * shape.rope]),
-                        (g.rows - skip) * shape.rope * 4l)
-                }
+            }
+            rope_into(WINDOW * 4l, g.row0, g.slot, g.start, g.rows)
+            if (head) {
+                let skip = first_of(g)
+                rope_into(desk_in_bytes(shape), g.row0 + skip, g.slot, g.start + skip - 1l, g.rows - skip)
             }
         }
         vk_as(k.own) $ {
@@ -487,6 +509,64 @@ class Qwen35Vulkan : LlmModel {
             if (g.ends) {
                 keep_logits(book.slots[g.slot], row++)
             }
+        }
+    }
+
+    //! the rope of rows `at .. at + rows` of slot `slot` into rows `row ..` of the table at byte `table_at` of the desk
+    def rope_into(table_at, row, slot, at, rows : int64) {
+        unsafe {
+            prompt_rope(reinterpret<float?>(reinterpret<uint8?>(desk_in.mapped) + table_at) + row * shape.rope, cossin, shape.rope, book.slots[slot].ask.spans, at, rows)
+        }
+    }
+
+    //! the pictures of a window made into its rows, which stand in `seen` for its launches
+    def lay_pictures {
+        seen_at |> clear()
+        for (g in segs) {
+            each_run(book.slots[g.slot].ask.spans, g.start, g.rows) $(span, at, n) {
+                if (span >= 0l) {
+                    lay_picture(book.slots[g.slot], span, at, n, g.row0 + at - g.start)
+                }
+            }
+        }
+    }
+
+    //! Rows `at .. at + n` of a prompt, a picture's, into rows `row ..` of `seen`, the picture encoded first unless `tower.made` has it
+    def lay_picture(var st : Slot; span, at, n, row : int64) {
+        var p & = unsafe(st.ask.spans[span])
+        let bytes = shape.dim * 4l
+        vk_as(k.own) $ {
+            if (shown != st.ask.prompt[p.at]) {
+                shown = 0l
+                encode_picture(tower.to_desk(p.picture, p.grid))
+                shown = st.ask.prompt[p.at]
+            }
+            open_cmd()
+            carry(rows_at(tower.made, at - p.at, n, bytes), rows_at(seen, row, n, bytes), n * bytes)
+            send_copy()
+        }
+        seen_at |> push(range64(row, row + n))
+        if (at + n == p.at + p.n) {
+            delete p.picture
+        }
+    }
+
+    //! the `n` patches on the tower's desk into its rows of the model's
+    def encode_picture(n : int64) {
+        open_cmd()
+        tower->encode(s, k, n) $ {
+            send_cmd(false)
+            open_cmd()
+        }
+        send_cmd(true)
+        await_card()
+    }
+
+    //! a window's pictures over the rows its table gave them, at `to`
+    def lay_pictures_over(to : RailBuf) {
+        let bytes = shape.dim * 4l
+        for (r in seen_at) {
+            carry(rows_at(seen, r.x, r.y - r.x, bytes), rows_at(to, r.x, r.y - r.x, bytes), (r.y - r.x) * bytes)
         }
     }
 
@@ -525,6 +605,7 @@ class Qwen35Vulkan : LlmModel {
             carry(desk(desk_in_bytes(shape), run.rows * shape.rope * 4l), w.head_cossin, run.rows * shape.rope * 4l)
         }
         table_rows(s, k, table_in.fmt, plane_seats(weights, table_in), w.ids, w.x, run.rows, shape.dim)
+        lay_pictures_over(w.x)
         norm_rows(s, w.x, VUL_NONE, layers[0].attn_norm, shape.dim, run, shape.eps, forms_in(0l, run), rows_for(0l, w))
         let last = shape.layers - 1l
         // a card that shares the host's memory has a watchdog: a command of it is no longer than a layer of a full window
@@ -626,7 +707,7 @@ class Qwen35Vulkan : LlmModel {
     def window_head_rows(run : MulRun) {
         let y & = unsafe(layers[shape.layers])
         let kvd = kv_dim(shape)
-        head_input(w.ids, w, run)
+        head_input(w.ids, w, run, true)
         norm_rows(s, w.x, VUL_NONE, y.attn_norm, shape.dim, run, shape.eps, mul_forms(head_kv, run), w.normed)
         run_mul(s, k, head_kv, run, w.normed, [VulY(at = w.keys, stride = kvd), VulY(at = w.values, stride = kvd)], muls)
         var at = seat_qkn_rope_f16_cls(fixed_array(w.rows_in, w.keys, keys_of(y.nth), values_of(y.nth), w.head_cossin, y.head_norms, e.head_tok, all_floats(), w.values))
@@ -642,10 +723,12 @@ class Qwen35Vulkan : LlmModel {
         }
     }
 
-    //! what the drafting head's layer starts from, at `p.x`: the rows of the tokens at `ids`, each joined to the model's before it, there now
-    def head_input(ids : RailBuf; p : PassSpans; run : MulRun) {
+    //! what the drafting head's layer starts from, at `p.x`: the rows of the tokens at `ids`, or with `pictures` a window's pictures', each joined to
+    //! the model's before it, there now
+    def head_input(ids : RailBuf; p : PassSpans; run : MulRun; pictures : bool = false) {
         let dim = shape.dim
         table_rows(s, k, table_in.fmt, plane_seats(weights, table_in), ids, p.y, run.rows, dim)
+        lay_pictures_over(p.y) if (pictures)
         norm_rows(s, p.y, VUL_NONE, token_norm, dim, run, shape.eps, VulForms.floats, VulX(floats = p.gate))
         norm_rows(s, p.x, VUL_NONE, row_norm, dim, run, shape.eps, VulForms.floats, VulX(floats = p.up))
         var at = seat_cat2_cls(fixed_array(p.pairs.floats, p.gate, p.up))
@@ -1063,8 +1146,8 @@ class Qwen35Vulkan : LlmModel {
     def head_row_in(r, slot, at : int64) {
         unsafe {
             *reinterpret<TokMeta?>(reinterpret<uint8?>(desk_in.mapped) + head_desk_tok(r)) = TokMeta(pos = uint(at), cnt = uint(at + 1l), mirbase = region(slot))
-            memcpy(reinterpret<uint8?>(desk_in.mapped) + head_desk_cossin(r), addr(cossin[at * shape.rope]), shape.rope * 4l)
         }
+        rope_into(head_desk_cossin(0l), r, slot, at, 1l)
     }
 
     def top_asks : void? {
@@ -1115,8 +1198,8 @@ class Qwen35Vulkan : LlmModel {
             *row = TokMeta(pos = uint(at), cnt = uint(at + 1l), parity = uint(was), mirbase = region(slot), dnslot = uint(state * layers_of(file, true)))
             var words = reinterpret<uint?>(desk_in.mapped)
             words[STEP_ROWS * TOK_WORDS + r] = uint(tok)
-            memcpy(addr(words[STEP_ROWS * (TOK_WORDS + 1l) + r * shape.rope]), addr(cossin[at * shape.rope]), shape.rope * 4l)
         }
+        rope_into(STEP_ROWS * (TOK_WORDS + 1l) * 4l, r, slot, at, 1l)
     }
 
     //! the command of a step like it, recorded the first time
@@ -1325,11 +1408,13 @@ class Qwen35Vulkan : LlmModel {
                 delete weights
                 unsafe {
                     delete block_drafter
+                    delete tower
                 }
             }
         } else {
             unsafe {
                 delete block_drafter
+                delete tower
             }
         }
         delete kv
@@ -1346,6 +1431,7 @@ class Qwen35Vulkan : LlmModel {
         delete image
         delete cossin
         delete segs
+        delete seen_at
         unsafe {
             delete steps
             delete rounds
@@ -1450,6 +1536,9 @@ def private each_mul(m : Qwen35Vulkan; blk : block<(what : VulMul) : void>) {
     if (m.block_drafter != null) {
         m.block_drafter.each_mul(blk)
     }
+    if (m.tower != null) {
+        m.tower.each_mul(blk)
+    }
     for (y in m.layers) {
         invoke(blk, y.ins)
         if (!empty(y.gates.planes)) {
@@ -1463,7 +1552,16 @@ def private each_mul(m : Qwen35Vulkan; blk : block<(what : VulMul) : void>) {
 
 //! the scratch's bytes, or the spans themselves once `b` has a buffer
 def private lay_scratch(var m : Qwen35Vulkan; var b : VulBump) {
+    let fork = b.bytes
     m.w = lay_pass(b, m, window_rows(WINDOW))
+    if (m.tower != null) {              // a picture is made into rows before anything of a window's stands
+        let end = b.bytes
+        b.bytes = fork
+        m.tower.lay_scratch(b)
+        b.bytes = max(b.bytes, end)
+        m.tower.made = take_floats(b, padded_rows(m.tower.cap), m.shape.dim)
+        m.seen = take_floats(b, WINDOW, m.shape.dim)
+    }
     m.d = lay_pass(b, m, step_rows(STEP_ROWS))
     m.e = lay_step(b, m.shape, m.head)
     var most = 0l
@@ -1474,6 +1572,9 @@ def private lay_scratch(var m : Qwen35Vulkan; var b : VulBump) {
     if (m.block_drafter != null) {
         m.block_drafter.lay_scratch(b, FEW_ROWS, WINDOW, m.likely)
         m.block_drafter.muls = m.muls
+    }
+    if (m.tower != null) {
+        m.tower.muls = m.muls
     }
 }
 
@@ -1523,6 +1624,9 @@ def private lay_layers(var m : Qwen35Vulkan) {
     if (m.block_drafter != null) {
         m.block_drafter.lay_weights(m.k)
     }
+    if (m.tower != null) {
+        m.tower.lay_weights(m.k)
+    }
     if (m.head) {
         let own & = unsafe(f.drafter)
         m.layers |> emplace(lay_layer(m, own.layer))
@@ -1557,10 +1661,11 @@ def private missing_kernels(var m : Qwen35Vulkan) : string {
     m.scan = (vk_dn_chunk_wanted() && ensure_dn_scan_chunk_st16_cls()) ? Scan.chunks : (khr_kq_tile_on() && ensure_dn_scan32_st16_cls()) ? Scan.lanes : Scan.rows
     m.far_ok = khr_kq_tile_on() && ensure_fa_khr_dec_h256_cls()
     m.top_ok = g_gpu.max_wg_invocations >= int64(CLS_SELECT_WG) && ensure_cls_select()
-    for (what, there in ["a prompt's attention", "the rope", "a step's attention", "a deltanet's convolution", "its window", "its gate", "its tail", "its step", "its float gates", "the best token", "the drafting head's rows", "the block drafter"],
+    for (what, there in ["a prompt's attention", "the rope", "a step's attention", "a deltanet's convolution", "its window", "its gate", "its tail", "its step", "its float gates", "the best token", "the drafting head's rows", "a picture's rows", "the block drafter"],
         [m.khr ? khr_kq_tile_on() && fa_stamp_pair_ensure(true, HEAD, true, false, false, true) : fa_stamp_pair_ensure(false, HEAD, true, false, false, true) && fa_stamp_wide_ensure(true, true),
             ensure_qkn_rope_f16_cls(), da_slab_is_g2(kv_mul) ? ensure_da_attn_f16_g2_cls() : ensure_da_attn_f16_cls(), ensure_dn_conv_cls(), m.scan != Scan.rows || ensure_dn_scan_st16_cls(),
             ensure_dn_scan_p3_cls(), ensure_dn_tail_cls(), ensure_dn_step_st16_cls(), ensure_dn_ba_cls() && ensure_router_gemv_cls(), ensure_cls_argmax_part() && ensure_cls_argmax_fin(), !m.head || ensure_cat2_cls(),
+            m.tower == null || tower_kernels_there(*m.tower),
             m.block_drafter == null || dflash_kernels_there()]) {
         if (!there) {
             gone |> push(what)
@@ -1601,6 +1706,10 @@ def private rehearse(var m : Qwen35Vulkan) : string {
     }
     if (m.block_drafter != null) {
         rehearse_block(m)
+    }
+    if (m.tower != null) {              // the largest picture there is: no other takes more commands
+        m->encode_picture(m.tower->most_patches())
+        m.seen_at |> reserve(WINDOW)
     }
     m.segs |> clear()
     for (rows in range64(1l, min(m.plan.streams, STEP_ROWS) + 1l)) {
@@ -1670,6 +1779,22 @@ def private take_streams(var m : Qwen35Vulkan) : string {
     return has_value(m.kv, 0ul) || has_value(m.kept, 0ul) || m.states == 0ul || m.floats == 0ul || !drafting ? "the card refused the {int64(p.gpu_bytes >> 20ul)} MB of the plan" : ""
 }
 
+//! the model's, and those of the files beside it
+def private weight_bytes(m : Qwen35Vulkan) : uint64 => (dev_image_bytes(m.file.weights, VUL_SLAB) + (m.block_drafter == null ? 0ul : dflash_image_bytes(m.block_drafter.file))
+    + (m.tower == null ? 0ul : tower_image_bytes(m.tower.file)))
+
+//! ... and the buffers they go in; false = the card refused them
+def private take_weights(var m : Qwen35Vulkan) : bool {
+    m.weights <- vul_image_room(m.file.weights, IMAGE)
+    if (m.block_drafter != null) {
+        m.block_drafter.weights <- dflash_image_room(m.block_drafter.file)
+    }
+    if (m.tower != null) {
+        m.tower.weights <- tower_image_room(m.tower.file)
+    }
+    return !empty(m.weights.bufs) && (m.block_drafter == null || !empty(m.block_drafter.weights.bufs)) && (m.tower == null || !empty(m.tower.weights.bufs))
+}
+
 //! everything there is to allocate, and the weights onto the card
 def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     var why = refuse_norm(m.shape.dim)
@@ -1677,14 +1802,8 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     why = missing_kernels(m)
     if (!empty(why)) return why
     let free = vul_plan_room()
-    let image = dev_image_bytes(m.file.weights, VUL_SLAB) + (m.block_drafter == null ? 0ul : dflash_image_bytes(m.block_drafter.file))
-    if (image < free) {
-        m.weights <- vul_image_room(m.file.weights, IMAGE)
-        if (m.block_drafter != null) {
-            m.block_drafter.weights <- dflash_image_room(m.block_drafter.file)
-        }
-    }
-    if (empty(m.weights.bufs) || (m.block_drafter != null && empty(m.block_drafter.weights.bufs))) return "the weights take {int64(image >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
+    let image = weight_bytes(m)
+    if (image >= free || !take_weights(m)) return "the weights take {int64(image >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
     lay_layers(m)
     each_mul(m) $(what) {
         why = empty(why) ? refuse_mul(m.k, what, FEW_ROWS) : why
@@ -1702,6 +1821,10 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     m.desk_in = make_host_buf(desk_in_bytes(m.shape) + (m.head ? m->head_desk_bytes() : STEP_ROWS * 4l), false, [soft = true])
     m.desk_out = make_host_buf(desk_out_bytes(m.shape) + 2l * STEP_ROWS * 4l, false, [cached = true, soft = true])
     if (m.scratch == 0ul || m.desk_in.buf == 0ul || m.desk_out.buf == 0ul) return "the card refused the {counted.bytes >> 20l} MB of a pass's scratch"
+    if (m.tower != null) {
+        why = m.tower.take_desk()
+        if (!empty(why)) return why
+    }
     var b = VulBump(dev = m.scratch)
     lay_scratch(m, b)
     why = land_vul_kit(m.k)
@@ -1712,6 +1835,9 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     land_vul_image(m.file.weights, m.weights)
     if (m.block_drafter != null) {
         m.block_drafter.land()
+    }
+    if (m.tower != null) {
+        land_vul_image(m.tower.file.weights, m.tower.weights)
     }
     put_numbers(m)
     return ""
@@ -1752,24 +1878,37 @@ def refuses_qwen35_vulkan(path : string; how : LlmSettings) : string {
     let why = refuse_opened(file, how)
     return why if (!empty(why))
     var inscope drafter <- open_drafter(how, file.shape)
-    return drafter.why
+    return drafter.why if (!empty(drafter.why))
+    var inscope tower <- open_tower_vulkan(how, file.shape)
+    return tower.why
 }
 
-//! the model's image; a drafter's still to bake is named too, and alone where the model's stands
+//! the images still to bake, or the model's where all of them stand
 def qwen35_vulkan_image(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
     return "" if (!empty(file.why))
-    let own = image_path(path, image_of(file))
     var inscope drafter <- open_drafter(how, file.shape)
-    return own if (!empty(drafter.why) || dflash_image_ready(drafter))
-    return dev_image_stands(file.weights, path, image_of(file)) ? dflash_image(drafter) : "{own}, {dflash_image(drafter)}"
+    var inscope tower <- open_tower_vulkan(how, file.shape)
+    let own = image_path(path, image_of(file))
+    var missing : array<string>
+    if (!dev_image_stands(file.weights, path, image_of(file))) {
+        missing |> push(own)
+    }
+    if (empty(drafter.why) && !dflash_image_ready(drafter)) {
+        missing |> push(dflash_image(drafter))
+    }
+    if (empty(tower.why) && !tower_image_ready(tower)) {
+        missing |> push(tower_image(tower))
+    }
+    return empty(missing) ? own : join(missing, ", ")
 }
 
 def qwen35_vulkan_image_ready(path : string; how : LlmSettings) : bool {
     var inscope file <- open_file(path, how, false)
     return false if (!empty(file.why) || !dev_image_stands(file.weights, path, image_of(file)))
     var inscope drafter <- open_drafter(how, file.shape)
-    return empty(drafter.why) && dflash_image_ready(drafter)
+    var inscope tower <- open_tower_vulkan(how, file.shape)
+    return empty(drafter.why) && dflash_image_ready(drafter) && empty(tower.why) && tower_image_ready(tower)
 }
 
 def bake_qwen35_vulkan(path : string; how : LlmSettings) : string {
@@ -1778,11 +1917,14 @@ def bake_qwen35_vulkan(path : string; how : LlmSettings) : string {
     return why if (!empty(why))
     var inscope drafter <- open_drafter(how, file.shape)
     return drafter.why if (!empty(drafter.why))
+    var inscope tower <- open_tower_vulkan(how, file.shape)
+    return tower.why if (!empty(tower.why))
     if (!dev_image_stands(file.weights, path, image_of(file))) {
         let failed = bake_dev_image(file.weights, path, image_of(file))
         return failed if (!empty(failed))
     }
-    return bake_dflash(drafter)
+    let failed = bake_dflash(drafter)
+    return empty(failed) ? bake_tower(tower) : failed
 }
 
 //! the DFlash file the settings name, in place of the model's own drafting head; "" with none too
@@ -1799,6 +1941,17 @@ def private open_block_drafter(var m : Qwen35Vulkan; how : LlmSettings) : string
     return ""
 }
 
+//! the tower of the file the settings name; "" with none too
+def private open_tower(var m : Qwen35Vulkan; how : LlmSettings) : string {
+    var inscope f <- open_tower_vulkan(how, m.shape)
+    return f.why if (!empty(f.why) || empty(f.path))
+    let why = serve_tower(f)
+    return why if (!empty(why))
+    m.tower = new Qwen35TowerVulkan(shape = f.shape, cap = cap_of(how))
+    m.tower.file <- f
+    return ""
+}
+
 //! the file at `path` served from this box's card; null = `why` says what keeps it from it
 def load_qwen35_vulkan(path : string; how : LlmSettings; var why : string&) : Qwen35Vulkan? {
     var file <- open_file(path, how, true)
@@ -1808,6 +1961,9 @@ def load_qwen35_vulkan(path : string; how : LlmSettings; var why : string&) : Qw
     m.file <- file
     if (empty(why)) {
         why = open_block_drafter(*m, how)
+    }
+    if (empty(why)) {
+        why = open_tower(*m, how)
     }
     if (empty(why)) {
         why = serve_dev_image(m.file.weights, path, image_of(m.file))

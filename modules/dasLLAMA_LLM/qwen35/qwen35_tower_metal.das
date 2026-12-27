@@ -15,7 +15,6 @@ require dasllama/dasllama_metal_weight_image
 require dasllama_llm/dasllama_llm
 require qwen35/qwen35_file
 require qwen35/qwen35_tower public
-require daslib/fio
 require daslib/math_boost
 require math
 
@@ -23,6 +22,7 @@ require math
 //! One picture at a time, in passes of its own the trunk's driver waits for: its scratch lies where a prompt's window has its own
 
 let private IMAGE = ImageKind(family = "qwen35-tower", home = "metal", version = 1ul)       //!< the version goes up with the order the file's planes are taken in
+let private WIDEST_HEAD = 96l
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a picture's first layers while the rest is encoded
 
 struct private TowerSpans {             //! the names are `TowerLayer`'s
@@ -97,11 +97,11 @@ class Qwen35TowerMetal {
     @scratch sin_rows : array<float>
 
     //! the values of a head as the attention's kernel takes them, zeros behind the head's own
-    def const wide_head : int64 => head_of(shape) <= 64l ? 64l : 96l
+    def const wide_head : int64 => head_of(shape) <= 64l ? 64l : WIDEST_HEAD
 
     //! the picture's rows into `rows`, one of the trunk's after another; it is over when this returns
     def encode(var gpu : MetalPass; picture : VisionImage; grid : int2) {
-        let n = rows_of(grid) * BLOCK * BLOCK
+        let n = patches_in(grid)
         pixels_into(host_at(s.pixels), picture, grid)
         places_into(host_at(s.places), file, grid)
         fill_ropes(grid)
@@ -364,18 +364,7 @@ def add_tower_kernels(var k : MetalKit; f : TowerFile) {
 }
 
 //! the tower's file the settings name, for `trunk`; `why` = what keeps it from seeing here. With none named `path` is empty
-def open_tower_metal(how : LlmSettings; trunk : Qwen35Shape) : TowerFile {
-    var f : TowerFile
-    return <- f if (empty(how.tower))
-    f <- open_tower(how.tower, trunk)
-    if (empty(f.why) && head_of(f.shape) > 96l) {
-        f.why = "{base_name(how.tower)}: a head of {head_of(f.shape)} values: 96 at the most are served"
-    }
-    if (empty(f.why) && cap_of(how) > TOWER_CAP) {
-        f.why = "pictures of {cap_of(how)} tokens: {TOWER_CAP} at the most are served"
-    }
-    return <- f
-}
+def open_tower_metal(how : LlmSettings; trunk : Qwen35Shape) : TowerFile => <- open_tower_as_asked(how, trunk, WIDEST_HEAD)
 
 def tower_image(f : TowerFile) : string => image_path(f.path, IMAGE)
 def tower_image_ready(f : TowerFile) : bool => empty(f.path) || image_ready(f.weights, f.path, IMAGE)

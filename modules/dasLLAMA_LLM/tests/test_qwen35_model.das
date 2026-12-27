@@ -630,7 +630,7 @@ def test_qwen35_extra_cache(t : T?) {
 }
 
 //! what stream `id` says of its prompt read `window` rows at a time from row `from`
-def private says(var m : LlmModel?; id, from, rows, window : int64; words : ModelText) : string {
+def private says(var m : LlmModel?; id, from, rows, window : int64; words : ModelText; tokens : int = 24) : string {
     var at = from
     while (at < rows) {
         let n = min(window, rows - at)
@@ -638,12 +638,12 @@ def private says(var m : LlmModel?; id, from, rows, window : int64; words : Mode
         m->prefill(asks)
         at += n
     }
-    return colour_of(m, id, words)
+    return colour_of(m, id, words, tokens)
 }
 
-//! the colours stream `id` names in its next words
-def private colour_of(var m : LlmModel?; id : int64; words : ModelText) : string {
-    let said = to_lower(decode(words, go_on(m, id, -1l, 24)))
+//! the colours stream `id` names in its next `n` tokens
+def private colour_of(var m : LlmModel?; id : int64; words : ModelText; n : int = 24) : string {
+    let said = to_lower(decode(words, go_on(m, id, -1l, n)))
     let named = join([for (c in ["red", "green"]); c; where find(said, c) >= 0], " and ")
     return empty(named) ? said : named
 }
@@ -651,7 +651,8 @@ def private colour_of(var m : LlmModel?; id : int64; words : ModelText) : string
 [test(description = "a tower's file with no image keeps the model's from being ready and is what is still to bake; the family bakes it, and refuses the model for a tower that sees for another")]
 def test_qwen35_tower_image(t : T?) {
     let model = path_join(MODELS, "Qwen3.5-0.8B-Q8_0.gguf")
-    if (find_index(homes_here(), "metal") < 0 || !stat(model).is_valid) {
+    let homes <- homes_that_see(homes_here())
+    if (empty(homes) || !stat(model).is_valid) {
         t |> skip("needs a home that sees and {base_name(model)} in {MODELS}")
         return
     }
@@ -659,27 +660,28 @@ def test_qwen35_tower_image(t : T?) {
     let dir_ = create_temp_directory("qwen35_tower_image", err)
     t |> equal(err, "")
     var family = find_llm_family("qwen35")
-    let how = LlmSettings(home = "metal", tower = path_join(dir_, "made_mmproj.gguf"))
-    write_tower(t, how.tower, made_tower_shape(128l, 2l, 200l, 1024l))
-    t |> equal(family->refuses(model, how), "")
-    t |> success(!family->image_ready(model, how), "nothing is baked")
-    t |> success(find(family->image_name(model, how), "made_mmproj.qwen35-tower-metal.dlim") >= 0, "'{family->image_name(model, how)}'")
-    t |> equal(family->bake(model, how), "")
-    t |> success(family->image_ready(model, how) && stat(path_join(dir_, "made_mmproj.qwen35-tower-metal.dlim")).is_valid, "baked")
-    write_tower(t, how.tower, made_tower_shape(128l, 2l, 200l, 192l))
-    t |> success(!family->image_ready(model, how), "another file, and the image of the first is not its")
-    t |> success(find(family->refuses(model, how), "sees for a model of 192 values a row") >= 0, "'{family->refuses(model, how)}'")
+    for (home in homes) {
+        let how = LlmSettings(home = home, tower = path_join(dir_, "made_mmproj.gguf"))
+        let image = "made_mmproj.qwen35-tower-{home}.dlim"
+        write_tower(t, how.tower, made_tower_shape(128l, 2l, 200l, 1024l))
+        t |> equal(family->refuses(model, how), "")
+        t |> success(!family->image_ready(model, how), "{home}: nothing is baked")
+        t |> success(find(family->image_name(model, how), image) >= 0, "'{family->image_name(model, how)}'")
+        t |> equal(family->bake(model, how), "")
+        t |> success(family->image_ready(model, how) && stat(path_join(dir_, image)).is_valid, "{home}: baked")
+        write_tower(t, how.tower, made_tower_shape(128l, 2l, 200l, 192l))
+        t |> success(!family->image_ready(model, how), "{home}: another file, and the image of the first is not its")
+        t |> success(find(family->refuses(model, how), "sees for a model of 192 values a row") >= 0, "'{family->refuses(model, how)}'")
+    }
     rmdir_rec(dir_)
 }
 
 [test(description = "a model with its tower says what colour a picture is, whatever windows cut it, beside another picture's stream and behind another picture; one it has read needs no picture again, one it has not does", timeout = 120)]
 def test_qwen35_pictures(t : T?) {
     let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
-    if (find_index(homes_here(), "metal") < 0 || !stat(tower).is_valid) {
-        t |> skip("needs a home that sees and {base_name(tower)} in {MODELS}")
-        return
-    }
-    with_qwen35(t, LlmSettings(ctx = 2048l, streams = 4l, tower = tower), ["metal"]) $(var m) {
+    let homes <- homes_that_see(homes_here())
+    return if (!can_see(t, tower, homes))
+    with_qwen35(t, LlmSettings(ctx = 2048l, streams = 4l, tower = tower), homes) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         let none : array<int64>
         let colours = [uint3(230u, 20u, 20u), uint3(20u, 200u, 40u)]
@@ -746,12 +748,28 @@ def test_qwen35_pictures(t : T?) {
         t |> success(find(m->begin(wide).why, "the model takes it on 10,8") >= 0, "more rows than the tower has room for")
         m->drop_all()
     }
-    with_qwen35(t, EIGHT, ["metal"]) $(var m) {
+    with_qwen35(t, EIGHT, homes) $(var m) {
         t |> equal(m->picture_grid(320l, 256l), int2(0), "no tower, no pictures")
         var ask = StreamAsk(id = 1l)
         ask.prompt <- [for (r in range64(20l)); media_position_id(1ul, r)]
         ask.spans |> emplace(MediaSpan(at = 0l, n = 4l, grid = int2(2, 2), non_causal = true))
         t |> success(find(m->begin(ask).why, "no tower") >= 0, "a picture for it")
+    }
+}
+
+[test(description = "a picture of more rows than a prompt's window has is seen to its last ones, which are of another colour", timeout = 60)]
+def test_qwen35_large_picture(t : T?) {
+    let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
+    let homes <- homes_that_see(homes_here())
+    return if (!can_see(t, tower, homes))
+    with_qwen35(t, LlmSettings(ctx = 4096l, streams = 1l, tower = tower), homes) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var ask <- ask_of_picture(m, 1l, words, uint3(20u, 200u, 40u), uint3(230u, 20u, 20u), array<int64>(), true, true)
+        let rows = long_length(ask.prompt)
+        t |> equal(ask.spans[0].n, 1280l)
+        t |> equal(m->begin(ask).state, BeginState.ok)
+        t |> equal(says(m, 1l, 0l, rows, 2048l, words, 40), "red and green")
+        m->end(1l, StreamEnd())
     }
 }
 
@@ -764,7 +782,7 @@ def test_qwen35_refusals(t : T?) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "cpu" ? "not on cpu" : "d.gguf") >= 0, "{home}: a drafter")
         t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = home)), "no_such.gguf") >= 0, "{home}: a file")
-        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, tower = "eye.gguf")), home == "metal" ? "eye.gguf" : "not on {home}") >= 0, "{home}: a tower")
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, tower = "eye.gguf")), find_index(homes_that_see(homes_here()), home) >= 0 ? "eye.gguf" : "not on {home}") >= 0, "{home}: a tower")
     }
 }
 

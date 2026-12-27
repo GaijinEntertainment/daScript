@@ -618,7 +618,7 @@ class Qwen35Metal : LlmModel {
                 } else {
                     let place = text_place(spans, spans[span].at)
                     for (i in range64(at, at + n)) {
-                        picture_rope(c + i * half, s + i * half, cosines, sines, half, place, spans[span].grid, i - spans[span].at)
+                        picture_rope(c + i * half, s + i * half, addr(cosines[0]), addr(sines[0]), half, half, place, spans[span].grid, i - spans[span].at)
                     }
                 }
             }
