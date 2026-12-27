@@ -52,6 +52,10 @@ builds that JSON, so you can see the wire format or post it yourself:
    //   "max_tokens": 300
    // }
 
+In a conversation a picture is a field of its message: ``ChatMessage.image_url``
+holds the URL, and ``chat`` and ``chat_stream`` send the message as two parts,
+the picture first and the text after it.
+
 .. note::
 
    To run against a real vision backend, point ``base_url`` at it. Ollama with a

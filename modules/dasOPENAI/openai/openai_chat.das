@@ -51,6 +51,7 @@ struct ChatMessage {
     @optional name : string             //!< Optional author name.
     @optional tool_calls : array<ToolCall> //!< Tool calls the assistant is requesting.
     @optional tool_call_id : string     //!< For ``role`` "tool": the id of the call this message answers.
+    @optional image_url : string        //!< A picture ahead of the text, an http(s) or ``data:`` URL.
 }
 
 struct StreamOptions {
@@ -157,6 +158,7 @@ struct StreamTimings {
     @optional predicted_ms : float //!< llama.cpp-server's name for the reply's generation time.
     @optional draft_n : int     //!< Tokens the turn's speculative rounds drafted; 0 for none.
     @optional draft_n_accepted : int //!< The drafted tokens the model's verify accepted.
+    @optional encode_ms : float //!< What the turn's pictures took their encoder; 0 for none.
 }
 
 struct ChatStreamResult {
@@ -173,15 +175,71 @@ struct ChatStreamResult {
 
 // ===== Chat =====
 
+def vision_text_part(text : string) : JsonValue? {
+    //! ``text`` as a part of a message's content.
+    var tab <- { "type" => JV("text"), "text" => JV(text) }
+    return JV(tab)
+}
+
+def vision_image_part(image_url : string) : JsonValue? {
+    //! A picture as a part of a content: an http(s) or ``data:`` URL.
+    var inner <- { "url" => JV(image_url) }
+    var tab <- { "type" => JV("image_url"), "image_url" => JV(inner) }
+    return JV(tab)
+}
+
+//! `text` with `now` in place of the first `was` it holds
+def private spliced(text, was, now : string) : string {
+    let at = find(text, was)
+    return "{slice(text, 0, at)}{now}{slice(text, at + length(was))}"
+}
+
+//! `m` as JSON, its content two parts where it has a picture
+def private message_json(m : ChatMessage) : string {
+    return sprint_json(m, false) if (empty(m.image_url))
+    var parts = JV([vision_image_part(m.image_url), vision_text_part(m.content)])
+    let content = write_json_compact(parts)
+    unsafe {
+        delete parts
+    }
+    var bare := m
+    bare.image_url = ""
+    bare.content = ""
+    let text = sprint_json(bare, false)
+    delete bare
+    // only the role is written ahead of the content
+    return spliced(text, "\"content\":\"\"", "\"content\":{content}")
+}
+
+def private has_picture(req : ChatCompletionRequest) : bool {
+    for (m in req.messages) {
+        return true if (!empty(m.image_url))
+    }
+    return false
+}
+
+//! `req` as JSON; a picture changes the text of its message's
+//! content alone
+def private request_json(req : ChatCompletionRequest) : string {
+    return sprint_json(req, false) if (!has_picture(req))
+    let messages = join([for (m in req.messages); message_json(m)], ",")
+    var bare := req
+    bare.messages |> clear()
+    let text = sprint_json(bare, false)
+    delete bare
+    // only the model's name, its quotes escaped, is written ahead
+    return spliced(text, "\"messages\":[]", "\"messages\":[{messages}]")
+}
+
 def chat_request_body(req : ChatCompletionRequest) : string {
     //! The JSON body ``chat`` and ``chat_stream`` send for ``req``.
     //! A ``greedy`` request carries ``temperature`` 0 and no ``greedy``
     //! key: the float field's own 0 means unset, so it cannot say it.
-    return sprint_json(req, false) if (!req.greedy)
+    return request_json(req) if (!req.greedy)
     var asked := req
     asked.greedy = false
     asked.temperature = 0.0
-    let rest = sprint_json(asked, false)
+    let rest = request_json(asked)
     delete asked
     return "\{\"temperature\":0,{slice(rest, 1)}"
 }
