@@ -8,6 +8,8 @@ require dasllama/dasllama_lint public
 require math
 require daslib/fio
 require dasllama/dasllama_env
+require dasllama/dasllama_math   // lanes_for_work
+require dasllama/dasllama_par
 
 //! The vision preprocessing rail: dynamic-resolution geometry, the letterbox resize
 //! (aspect-preserving bilinear + center pad on black), and u8→f32 normalize. The conventions -
@@ -169,10 +171,16 @@ def public vision_normalize(img : VisionImage; mean : float = 0.0; std : float =
     var planes : array<float>
     planes |> reserve(length(img.rgb))
     planes |> resize(length(img.rgb))
-    for (d, s in planes, img.rgb) {
-        d = (float(s) / 255.0 - mean) / std
-    }
+    vision_normalize_into(unsafe(addr(planes[0])), img, mean, std) if (!empty(planes))
     return <- planes
+}
+
+//! ... to where the caller has the room
+[no_env, no_io]
+def public vision_normalize_into(var to : float?; img : VisionImage; mean, std : float) {
+    for (s, i in img.rgb, count()) {
+        unsafe(to[i]) = (float(s) / 255.0 - mean) / std
+    }
 }
 
 //! ``vision_normalize``'s per-channel twin (CLIP-normalized families — qwen2.5's image
@@ -187,4 +195,36 @@ def public vision_normalize3(img : VisionImage; mean, std : float3) : array<floa
         planes[i] = (float(img.rgb[i]) / 255.0 - mean[c]) / std[c]
     }
     return <- planes
+}
+
+//! Bilinear resize of a channel-inner grid [sh×sw rows × d] to [dh×dw rows × d] with the corners aligned: output sample i
+//! of a row reads source x = i / scale_x, scale_x = (dw - 1) / (sw - 1), so the first and the last land on the source's own. Single
+//! precision throughout: the scale a float, a coordinate the index divided by it, the four neighbours one summed expression.
+def interpolate_grid_bilinear_corners(var out : float?; src : float const?; sw, sh, dw, dh, d : int64) {
+    let scale_x = dw > 1l && sw > 1l ? float(dw - 1l) / float(sw - 1l) : float(dw) / float(sw)
+    let scale_y = dh > 1l && sh > 1l ? float(dh - 1l) / float(sh - 1l) : float(dh) / float(sh)
+    maybe_parallel_for(0, int(dh), lanes_for_work(dw * dh * d * 8l, 0)) $(yb, ye) {
+        unsafe {
+            for (i1 in range64(int64(yb), int64(ye))) {
+                let y = float(i1) / scale_y
+                let y0 = clamp(int64(floor(y)), 0l, sh - 1l)
+                let y1 = clamp(int64(floor(y)) + 1l, 0l, sh - 1l)
+                let wy = clamp(y - float(y0), 0.0, 1.0)
+                for (i0 in range64(dw)) {
+                    let x = float(i0) / scale_x
+                    let x0 = clamp(int64(floor(x)), 0l, sw - 1l)
+                    let x1 = clamp(int64(floor(x)) + 1l, 0l, sw - 1l)
+                    let wx = clamp(x - float(x0), 0.0, 1.0)
+                    let ra = src + (y0 * sw + x0) * d
+                    let rb = src + (y0 * sw + x1) * d
+                    let rc = src + (y1 * sw + x0) * d
+                    let rd = src + (y1 * sw + x1) * d
+                    var orow = out + (i1 * dw + i0) * d
+                    for (c in range64(d)) {
+                        orow[c] = ra[c] * (1.0 - wx) * (1.0 - wy) + rb[c] * wx * (1.0 - wy) + rc[c] * (1.0 - wx) * wy + rd[c] * wx * wy
+                    }
+                }
+            }
+        }
+    }
 }

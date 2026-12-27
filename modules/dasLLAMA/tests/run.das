@@ -457,7 +457,7 @@ let MODULE_AREAS <- {
     "dasllama_nmt" => "translate", "dasllama_metal_nmt" => "translate", "dasllama_vulkan_nmt" => "translate", "dasllama_translate" => "translate",
     "dasllama_gigaam" => "audio", "dasllama_gigaam_zap" => "audio", "dasllama_rnnt" => "audio", "dasllama_qwen3a" => "audio", "dasllama_vad" => "audio", "dasllama_whisper" => "audio",
     "dasllama_gemma3v" => "vision", "dasllama_gemma4uv" => "vision", "dasllama_gemma4v" => "vision",
-    "dasllama_qwen25v" => "vision", "dasllama_qwen3v" => "vision", "dasllama_vision" => "vision",
+    "dasllama_qwen25v" => "vision", "dasllama_qwen3v" => "vision", "dasllama_vision" => "audio,vision",   // the learned places' resize, which the tower kernels' file runs
     "dasllama_vision_embedder" => "vision", "dasllama_vision_io" => "vision",
     "dasllama_g2p" => "tts", "dasllama_g2p_pack" => "tts", "dasllama_g2p_ru" => "tts", "dasllama_g2p_ru_stress" => "tts", "dasllama_wordpiece" => "tts", "dasllama_kitten" => "tts", "dasllama_kokoro" => "tts", "dasllama_pocket" => "tts", "dasllama_postag" => "tts",
     "dasllama_styletts2" => "tts", "dasllama_textnorm" => "tts", "dasllama_textnorm_ru" => "tts", "dasllama_textnorm_ru_nouns" => "tts", "dasllama_textscan" => "tts", "dasllama_tts" => "tts",
