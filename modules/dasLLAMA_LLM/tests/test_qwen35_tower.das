@@ -1,0 +1,202 @@
+options gen2
+options stack = 1048576
+options _dasllama_internal = true
+
+require dastest/testing_boost public
+require dasllama/dasllama
+require dasllama_llm/dasllama_llm
+require qwen35/qwen35_file
+require qwen35/qwen35_tower
+require _made_tower
+require ?das_metal dasllama/dasllama_metal_memory
+require ?das_metal dasllama/dasllama_metal_mul
+require ?das_metal qwen35/qwen35_tower_metal
+require daslib/fio
+require strings
+require math
+
+// The part that sees, over files made up here: what it reads, where a picture's rows stand in the trunk, and on each home that has it the
+// rows it makes. No model file.
+
+def private in_a_folder(t : T?; body : block<(path : string) : void>) {
+    var err = ""
+    let dir_ = create_temp_directory("qwen35_tower", err)
+    t |> equal(err, "")
+    body |> invoke(path_join(dir_, "made_mmproj.gguf"))
+    rmdir_rec(dir_)
+}
+
+[test(description = "a tower's file reads as its shape and its layers, and is refused by name where it is of another kind, sees for another model, has a tensor too few, too many or of a type not read here, or is cut short")]
+def test_tower_file(t : T?) {
+    in_a_folder(t) $(path) {
+        let trunk = Qwen35Shape(dim = 192l, rope = 64l)
+        let s = made_tower_shape(128l, 2l, 200l, 192l)
+        write_tower(t, path, s)
+        var inscope f <- open_tower(path, trunk)
+        t |> equal(f.why, "")
+        t |> equal([f.shape.layers, f.shape.dim, f.shape.ffn, f.shape.heads, f.shape.out, f.shape.places_a_side], [2l, 128l, 200l, 2l, 192l, 5l])
+        t |> equal(f.shape.eps, 1.0e-6)
+        t |> equal([length(f.layers), length(f.weights.planes)], [2, 34], "twelve planes a layer, ten beside them")
+        unmap(f.weights)            // Windows does not rewrite a file that is mapped
+        for (other, want in [Qwen35Shape(dim = 256l, rope = 64l), Qwen35Shape(dim = 192l, rope = 32l)], ["sees for a model of 192 values a row, and this one has 256", "this one's turns 32"]) {
+            var inscope bad <- open_tower(path, other)
+            t |> success(find(bad.why, want) >= 0 && starts_with(bad.why, "made_mmproj.gguf: "), "'{bad.why}'")
+            unmap(bad.weights)
+        }
+        for (wrong, want in [MadeTowerWrong(sort = "gemma3"), MadeTowerWrong(key = "patch_size", said = 14l), MadeTowerWrong(key = "spatial_merge_size", said = 1l), MadeTowerWrong(key = "block_count"),
+                MadeTowerWrong(key = "attention.head_count", said = 3l), MadeTowerWrong(mean = 0.48), MadeTowerWrong(not_gelu = true), MadeTowerWrong(without = "v.blk.1.ffn_up.bias"),
+                MadeTowerWrong(more = "v.deepstack.5.norm.weight"), MadeTowerWrong(key = "embedding_length", said = 256l), MadeTowerWrong(key = "projection_dim", said = 200l),
+                MadeTowerWrong(typed = "mm.0.weight", ggml = GGML_TYPE_Q8_0), MadeTowerWrong(typed = "v.blk.0.ln1.bias", ggml = GGML_TYPE_F16), MadeTowerWrong(cut = 64l)],
+                ["a gemma3, not a qwen3vl_merger", "patches of 14 pixels", "blocks of 1 by 1", "block_count is 0", "3 heads in a row of 128", "image_mean is 0.48", "not GELU", "no v.blk.1.ffn_up.bias",
+                "does not run: v.deepstack.5.norm.weight", "is not 768 by 256", "multiples of 64 are served",
+                "mm.0.weight is stored as Q8_0, and this family reads floats", "v.blk.0.ln1.bias is stored as F16, and this family reads F32", "the file is cut short: v.blk.1.ffn_down.bias"]) {
+            write_tower(t, path, s, wrong)
+            var inscope bad <- open_tower(path, trunk)
+            t |> success(find(bad.why, want) >= 0, "'{bad.why}'")
+            unmap(bad.weights)
+        }
+    }
+}
+
+[test(description = "a picture takes a row for each 32 by 32 pixels, eight at least and the cap at the most, in its own shape; one of no size takes none")]
+def test_picture_grid(t : T?) {
+    t |> equal([for (w, h in [640l, 32l, 2048l, 4096l, 3000l], [480l, 32l, 2048l, 4096l, 200l]); picture_grid(w, h, TOWER_CAP)], [int2(20, 15), int2(3, 3), int2(64, 64), int2(64, 64), int2(94, 6)])
+    let tight = picture_grid(3000l, 1500l, 256l)
+    t |> success(rows_of(tight) <= 256l && rows_of(tight) > 200l && tight.x > tight.y, "a cap of 256: {tight}")
+    let least = rows_of(picture_grid(640l, 480l, 4l))
+    t |> success(least >= 1l && least <= 4l, "a cap under the least: {least}")
+    t |> equal(picture_grid(0l, 480l, TOWER_CAP), int2(0))
+}
+
+[test(description = "the tower's rows go block by block, the four patches of a block one after another")]
+def test_patch_order(t : T?) {
+    let grid = int2(4, 3)
+    let at <- patches_of(grid)
+    t |> equal([for (r in range64(rows_of(grid) * 4l)); patch_at(r, grid)], at)
+}
+
+[test(description = "text behind a picture goes on from its longer side, a run of a window is all text or one picture's, and a picture's rows turn by the place, the way down and the way across, a pair of each in turn")]
+def test_picture_places(t : T?) {
+    var inscope spans <- [MediaSpan(at = 5l, n = 12l, grid = int2(4, 3), non_causal = true), MediaSpan(at = 20l, n = 10l, grid = int2(2, 5), non_causal = true)]
+    t |> equal([for (row in [0l, 5l, 17l, 19l, 20l, 30l, 31l]); text_place(spans, row)], [0l, 5l, 9l, 11l, 12l, 17l, 18l])
+    for (from, rows, want in [0l, 7l, 5l, 18l, 31l], [40l, 4l, 12l, 12l, 3l],
+            ["-1:0+5 0:5+12 -1:17+3 1:20+10 -1:30+10 ", "0:7+4 ", "0:5+12 ", "-1:18+2 1:20+10 ", "-1:31+3 "]) {
+        var said = ""
+        each_run(spans, from, rows) $(span, at, n) {
+            said += "{span}:{at}+{n} "
+        }
+        t |> equal(said, want, "rows {from} to {from + rows}")
+    }
+    let half = 4l
+    let cosines <- [for (i in range(32 * 4)); float(i)]
+    let sines <- [for (i in range(32 * 4)); -float(i)]
+    var c, s : float[4]
+    unsafe {
+        picture_rope(addr(c[0]), addr(s[0]), cosines, sines, half, 12l, int2(4, 3), 6l)     // the third of the second row
+    }
+    t |> equal([for (v in c); v], [12.0 * 4.0, 13.0 * 4.0 + 1.0, 14.0 * 4.0 + 2.0, 12.0 * 4.0 + 3.0])
+    t |> equal([for (v in s); v], [-48.0, -53.0, -58.0, -51.0])
+}
+
+//! how far `got` is from `want` over all, in parts of the size of `want`
+def private off_by(got : float const?; want : array<float>) : float {
+    var miss, size = 0.0lf
+    for (w, i in want, count()) {
+        let d = double(unsafe(got[i]) - w)
+        miss += d * d
+        size += double(w) * double(w)
+    }
+    return float(sqrt(miss / size))
+}
+
+//! the made tower on the card against the same math in floats
+def private run_metal_tower(t : T?; path : string; s : TowerShape) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let how = LlmSettings(home = "metal", tower = path, picture_cap = 128l)
+        var inscope f <- open_tower_metal(how, Qwen35Shape(dim = s.out, rope = 64l))
+        t |> equal(f.why, "")
+        var inscope own <- open_tower(path, Qwen35Shape(dim = s.out, rope = 64l))        // the file's own floats: once served `f` is the image's
+        t |> equal(bake_tower(f), "", "baked")
+        t |> equal(serve_tower(f), "", "served")
+        var k <- make_kit()
+        add_tower_kernels(k, f)
+        if (!empty(k.err)) {
+            t |> skip("no Metal device whose kernels these are: {k.err}")
+            return
+        }
+        var w : MetalWeights
+        t |> equal(map_weights(w, k.dev, f.weights), "")
+        var tower = new Qwen35TowerMetal(shape = f.shape, cap = cap_of(how), k = unsafe(addr(k)), box = box_picks())
+        tower.file <- f
+        tower.lay_weights(w, 0)
+        var most = 0ul
+        tower.each_plans() $(plans) {
+            most = max(most, muls_scratch(plans))
+            if (!muls_served(plans)) {
+                t |> failure("a multiply with no kernel")
+            }
+        }
+        var size = MetalBump()
+        tower.lay_scratch(size)
+        var b = MetalBump(buf = metal_new_buffer(k.dev, size.top + most + 512ul + uint64(tower.cap * s.out) * 4ul))
+        tower.lay_scratch(b)
+        b.at = b.top
+        tower.muls = take(b, most)
+        tower.rows = take_floats(b, tower.cap, s.out)
+        var gpu : MetalPass
+        gpu.wired = wire_buffers(k.dev, w, b.buf, b.buf)
+        for (px in [int2(128, 96), int2(96, 160), int2(384, 320), int2(100, 70)]) {
+            let picture <- made_picture(px.x, px.y)
+            let grid = picture_grid(int64(px.x), int64(px.y), tower.cap)
+            t |> success(px.x == 100 || grid == px / 32, "a picture of whole blocks is taken as it is, {px} on {grid}")
+            tower->encode(gpu, picture, grid)
+            var inscope whole <- vision_letterbox(picture, grid * 32)
+            var inscope want <- reference_rows(own, whole)
+            let off = off_by(host_at(tower.rows), want)
+            t |> success(off < 0.02, "heads of {head_of(s)}, {grid}: off by {off}")
+            var inscope other <- reference_rows(own, made_picture(grid.x * 32, grid.y * 32, 1))
+            t |> success(off_by(host_at(tower.rows), other) > 0.1, "the control: another picture's rows, {off_by(host_at(tower.rows), other)}")
+        }
+        unmap(own.weights)
+        unsafe {
+            delete tower
+        }
+    }
+}
+
+[test(description = "on Metal a tower whose heads no attention kernel takes, or a cap past the family's, is refused with the reason")]
+def test_tower_metal_refusals(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        in_a_folder(t) $(path) {
+            let trunk = Qwen35Shape(dim = 192l, rope = 64l)
+            write_tower(t, path, made_tower_shape(256l, 2l, 200l, 192l))
+            var inscope wide <- open_tower_metal(LlmSettings(home = "metal", tower = path), trunk)
+            t |> success(find(wide.why, "a head of 128 values: 96 at the most") >= 0, "'{wide.why}'")
+            unmap(wide.weights)
+            write_tower(t, path, made_tower_shape(128l, 2l, 200l, 192l))
+            for (cap, want in [4096l, 5000l], ["", "pictures of 5000 tokens: 4096 at the most are served"]) {
+                var inscope f <- open_tower_metal(LlmSettings(home = "metal", tower = path, picture_cap = cap), trunk)
+                t |> equal(f.why, want)
+                unmap(f.weights)
+            }
+        }
+    } else {
+        t |> skip("a build with no Metal")
+    }
+}
+
+[test(description = "on Metal a picture's rows are those plain floats make of the same file, for a head the attention's kernel takes as it is and for one it takes with zeros behind it, a feed-forward narrower than a row, small pictures, larger ones, and one that is no whole blocks", timeout = 120)]
+def test_tower_metal_rows(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        with_dasllama_jobque() {
+            for (s in [made_tower_shape(128l, 2l, 200l, 192l), made_tower_shape(320l, 4l, 320l, 128l), made_tower_shape(128l, 2l, 64l, 192l)]) {
+                in_a_folder(t) $(path) {
+                    write_tower(t, path, s)
+                    run_metal_tower(t, path, s)
+                }
+            }
+        }
+    } else {
+        t |> skip("a build with no Metal")
+    }
+}

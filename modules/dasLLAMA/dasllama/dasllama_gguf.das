@@ -280,6 +280,14 @@ def gguf_kv_i32_array(var b : array<uint8>; key : string; v : array<int>) {
     gguf_put_i32s(b, v)
 }
 
+//! one GGUF key with an f32-array value, appended to `b`
+def gguf_kv_f32_array(var b : array<uint8>; key : string; v : array<float>) {
+    gguf_kv_head(b, key, GT_ARRAY, GT_F32, long_length(v))
+    for (x in v) {
+        gguf_put_le(b, uint64(unsafe(reinterpret<uint>(x))), 4)
+    }
+}
+
 //! one GGUF tensor info appended to `b`: its name, its dims, its type and its offset in the data
 def gguf_tensor_info(var b : array<uint8>; name : string; dims : array<uint64>; gtype : int; off : uint64) {
     gguf_put_str(b, name)

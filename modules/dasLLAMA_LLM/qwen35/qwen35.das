@@ -110,6 +110,7 @@ def private refuse_settings(how : LlmSettings) : string {
     var inscope served <- homes()
     return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
     return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
+    return "the qwen35 family sees on metal alone, not on {how.home}" if (how.home != "metal" && !empty(how.tower))
     return how.home == "cpu" && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on a GPU, not on {how.home}" : ""
 }
 
