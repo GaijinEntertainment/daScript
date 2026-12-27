@@ -82,6 +82,9 @@ struct private LoopBlock {
     loop_end   : LLVMOpaqueBasicBlock?
     loop_continue : LLVMOpaqueBasicBlock?
     need_loop  : LLVMOpaqueValue?
+    stretch_start : LLVMOpaqueBasicBlock?   //! null when the loop does not run in stretches
+    rounds_in_stretch : LLVMOpaqueValue?
+    rounds_after_stretch : LLVMOpaqueValue?
     parent_while : ExprWhile?   // set in preVisitExprWhile; null for ExprFor — used by preVisitExprContinue
 }
 
@@ -1299,6 +1302,90 @@ class public LlvmJitVisitor : AstVisitor {
         build_jit_runtime_call(g_builder, JitRuntime.jit_check_stack, params)
     }
 
+    def build_count_round() {
+        return if (!g_jit_keep_alive)
+        var params = fixed_array(get_context_param())
+        build_jit_runtime_call(g_builder, JitRuntime.jit_count_round, params)
+    }
+
+    def has_known_rounds(expr : ExprFor?) : bool {
+        var known = false
+        for (ssource in expr.sources) {
+            let ssrc = inline_each_source(ssource)
+            if (has_known_length(ssrc._type)) {
+                known = true
+            } elif (!is_count_or_ucount(ssrc)) {
+                return false
+            }
+        }
+        return known
+    }
+
+    def source_length(ssrc : Expression?) : Ir {
+        let t = ssrc._type
+        if (t.isRange) {
+            let ends = ir(getE(ssrc))
+            let rounds = element(ends, ir(1u)) - element(ends, ir(0u))
+            let is64 = t.baseType == Type.tRange64 || t.baseType == Type.tURange64
+            return is64 ? rounds : zext64(rounds)
+        }
+        return ir(uint64(t.fixedDim)) if (t.baseType == Type.tFixedArray)
+        let sizeP = field(ir(getE(ssrc)), type_to_llvm_type(t), int(JIT_ARRAY.SIZE))
+        return load(sizeP, g_prim_t.t_int64)
+    }
+
+    def rounds_of(expr : ExprFor?) : Ir {
+        var rounds = ir(null)
+        for (ssource in expr.sources) {
+            var ssrc = inline_each_source(ssource)
+            continue if (!has_known_length(ssrc._type))
+            let len = source_length(ssrc)
+            rounds = rounds.v == null ? len : select(below(len, rounds), len, rounds)
+        }
+        return rounds
+    }
+
+    [arch(at="../ARCHITECTURE_KEEP_ALIVE.md#keep-alive-stretches")]
+    def build_stretch(var lblk : LoopBlock; expr : ExprFor?) : LoopBlock {
+        at_function_entry() {
+            ir_at(g_builder, null, null) {
+                lblk.rounds_in_stretch = alloca(g_prim_t.t_int64, "rounds_in_stretch").v
+                lblk.rounds_after_stretch = alloca(g_prim_t.t_int64, "rounds_after_stretch").v
+            }
+        }
+        lblk.stretch_start = append_basic_block("for_stretch")
+        ir_at(g_builder, null, null) {
+            let most = ir(uint64(KEEP_ALIVE_ROUNDS))
+            let rounds = rounds_of(expr)
+            let fits_one_stretch = !above(rounds, most)
+            store(ir(lblk.rounds_after_stretch), rounds)
+            LLVMBuildBr(g_builder, lblk.stretch_start)
+            LLVMPositionBuilderAtEnd(g_builder, lblk.stretch_start)
+            let left = load(ir(lblk.rounds_after_stretch), g_prim_t.t_int64)
+            let taken = select(fits_one_stretch, rounds, select(below(left, most), left, most))
+            store(ir(lblk.rounds_after_stretch), select(fits_one_stretch, ir(0ul), left - taken))
+            store(ir(lblk.rounds_in_stretch), taken)
+            var params = fixed_array(taken.v, types.ConstI64(uncounted_rounds(expr)),
+                get_context_param())
+            build_jit_runtime_call(g_builder, JitRuntime.jit_count_stretch, params)
+        }
+        return lblk
+    }
+
+    def build_stretch_end(lblk : LoopBlock) : LLVMOpaqueValue? {
+        var over = append_basic_block("for_stretch_over")
+        var backedge : LLVMOpaqueValue?
+        ir_at(g_builder, null, null) {
+            let left = load(ir(lblk.rounds_in_stretch), g_prim_t.t_int64) - ir(1ul)
+            store(ir(lblk.rounds_in_stretch), left)
+            backedge = cond_br(left == ir(0ul), over, lblk.loop_start)
+            LLVMPositionBuilderAtEnd(g_builder, over)
+            let after = load(ir(lblk.rounds_after_stretch), g_prim_t.t_int64)
+            cond_br(after == ir(0ul), lblk.loop_end, lblk.stretch_start)
+        }
+        return backedge
+    }
+
     def build_epilogue {
         if (prologue.counts_fast_call) {
             var params = fixed_array(get_context_param())
@@ -2322,6 +2409,9 @@ class public LlvmJitVisitor : AstVisitor {
                 }
             }
         } else {
+            if (expr.func.moreFlags.recursive) {
+                build_count_round()
+            }
             if (is_jit_selected(prog, expr.func)) {
                 var params <- build_call_params(expr)
                 params |> push(get_context_param())
@@ -4296,6 +4386,7 @@ class public LlvmJitVisitor : AstVisitor {
         loop_stack |> push(lblk)
         LLVMBuildBr(g_builder, lblk.loop_start)
         LLVMPositionBuilderAtEnd(g_builder, lblk.loop_start)
+        build_count_round()
     }
 
     def override preVisitExprWhileBody(expr : ExprWhile?; right : ExpressionPtr) : void {
@@ -4918,8 +5009,18 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(ssrc, "unsupported loop source {describe(ssrc._type)}")
             }
         }
-        var needLoop = LLVMBuildLoad2(g_builder, types.t_int1, lblk.need_loop, "")
-        LLVMBuildCondBr(g_builder, needLoop, lblk.loop_start, lblk.loop_end)
+        ir_at(g_builder, null, null) {
+            let need_loop = load(ir(lblk.need_loop), g_prim_t.t_int1)
+            if (g_jit_keep_alive && has_known_rounds(expr)) {
+                var has_rounds = append_basic_block("for_has_rounds")
+                cond_br(need_loop, has_rounds, lblk.loop_end)
+                LLVMPositionBuilderAtEnd(g_builder, has_rounds)
+                loop_stack |> back() = build_stretch(lblk, expr)
+                LLVMBuildBr(g_builder, lblk.loop_start)
+            } else {
+                cond_br(need_loop, lblk.loop_start, lblk.loop_end)
+            }
+        }
         LLVMPositionBuilderAtEnd(g_builder, lblk.loop_start)
     }
 
@@ -4927,18 +5028,13 @@ class public LlvmJitVisitor : AstVisitor {
         var lblk = loop_stack |> back()
         loop_stack |> pop()
         set_builder_location(expr.at)
-        /*
-        LOOP_CONTINUE:
-            for ( int t=0; t!=totalCount; ++t ){
-                if ( !sources[t]->next(context, pi[t]) ) goto loopend
-                if ( context.stopFlags ) goto loopend
-            }
-        LOOP_END:
-        */
         if (!current_block_terminates()) {
             LLVMBuildBr(g_builder, lblk.loop_continue)                           // LOOP CONTINUE
         }
         LLVMPositionBuilderAtEnd(g_builder, lblk.loop_continue)
+        if (lblk.stretch_start == null) {
+            build_count_round()
+        }
         for (svar, ssource in expr.iteratorVariables, expr.sources) {
             let ssrc = inline_each_source(ssource)
             if (ssrc._type.isRange) {// range()->next()
@@ -4954,6 +5050,7 @@ class public LlvmJitVisitor : AstVisitor {
                     svar_v = LLVMBuildNSWAdd(g_builder, svar_v, one, "")
                 }
                 LLVMBuildStore(g_builder, svar_v, getV(svar))
+                continue if (lblk.stretch_start != null)
                 var sto = range2[ssrc]
                 var rcond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, svar_v, sto, "")
                 var nextOk = append_basic_block("for_{svar.name}_next_ok")
@@ -4964,6 +5061,7 @@ class public LlvmJitVisitor : AstVisitor {
                 var svar_v = LLVMBuildLoad2(g_builder, LLVMPointerType(type_to_llvm_type(svar._type), 0u), getV(svar), "")
                 var svar_i = build_array_index(svar_v, types.ConstI32(1), etype, "next_element")
                 LLVMBuildStore(g_builder, svar_i, getV(svar))
+                continue if (lblk.stretch_start != null)
                 // Direct ptr compare — avoids LLVMIntPtrType host/wasm32 width mismatch.
                 var sto = range2[ssrc]
                 var rcond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, svar_v, sto, "")
@@ -4975,6 +5073,7 @@ class public LlvmJitVisitor : AstVisitor {
                 var svar_i = build_array_index(svar_v, types.ConstI32(1), ssrc._type.firstType,
                     "next_element")
                 LLVMBuildStore(g_builder, svar_i, getV(svar))
+                continue if (lblk.stretch_start != null)
                 // Direct ptr compare — avoids LLVMIntPtrType host/wasm32 width mismatch.
                 var sto = range2[ssrc]
                 var rcond = LLVMBuildICmp(g_builder, LLVMIntPredicate.LLVMIntEQ, svar_v, sto, "")
@@ -5025,7 +5124,8 @@ class public LlvmJitVisitor : AstVisitor {
                 failed_E(ssrc, "unsupported loop source {describe(ssrc._type)}")
             }
         }
-        let backedge = LLVMBuildBr(g_builder, lblk.loop_start)
+        let backedge = (lblk.stretch_start != null ? build_stretch_end(lblk)
+            : LLVMBuildBr(g_builder, lblk.loop_start))
         attach_loop_metadata(backedge, expr.annotations)
         /*
         LOOP_END:
@@ -5727,6 +5827,7 @@ class public LlvmJitVisitor : AstVisitor {
 
     [arch(at="../ARCHITECTURE.md#goto-exits")]
     def override visitExprGoto(expr : ExprGoto?) : ExpressionPtr {
+        build_count_round()
         if (expr.subexpr != null) {
             var labI = getE(expr.subexpr)
             var badLab = append_basic_block("invalid_label")
@@ -6074,6 +6175,7 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def override visitExprInvoke(expr : ExprInvoke?) : ExpressionPtr {
+        build_count_round()
         assume blockT = expr.arguments[0]._type
         var cmresEval, cmresEvalPtr : LLVMOpaqueValue?
         if (isCMRESType(expr._type)) {

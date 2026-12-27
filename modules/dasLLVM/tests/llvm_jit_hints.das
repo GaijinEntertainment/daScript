@@ -156,6 +156,21 @@ def test_no_auto_vectors_hint(t : T?) {
         "the unhinted loop vectorizes, at the target's width")
 }
 
+[test(description = "under the keep_alive policy a loop over a range calls the host's hook and still vectorizes, and the log names the policy; without it the same loop calls no hook and the log does not", timeout = 1200)]
+def test_keep_alive_loop_vectorizes(t : T?) {
+    let root = "modules/dasLLVM/tests/_no_auto_vectors_root.das"
+    let loop = "`vector_add 1`Lt`i`Gt`? C1`Lt`Ci`Gt`? Ci implementation"
+    let counted = jit_dump(t, root, array<string>(), ["-policy", "keep_alive"])
+    let ir = function_ir(counted, loop)
+    t |> success(find(counted, "ADDS 6 6") >= 0, "the loop adds: {tail(counted)}")
+    t |> success(find(ir, "@jit_keep_alive") >= 0, "the loop calls the hook:\n{ir}")
+    t |> success(find(ir, "x i32>") >= 0, "and vectorizes, at the target's width:\n{ir}")
+    t |> success(find(counted, "LLVM JIT: keep_alive") >= 0, "the log names the policy")
+    let plain = jit_dump(t, root, array<string>())
+    t |> equal(-1, find(function_ir(plain, loop), "@jit_keep_alive"), "no hook without the policy")
+    t |> equal(-1, find(plain, "LLVM JIT: keep_alive"), "and no line in the log")
+}
+
 let VEC3_LDU_ROOT = "modules/dasLLVM/tests/_vec3_ldu_root.das"
 
 [test(description = "under [hint(vec3_ldu)] a float3 read from an array leaves the emitter as one four-lane load and an x86-avx2 compile keeps it, and without the hint no four-lane load is emitted", timeout = 1200)]

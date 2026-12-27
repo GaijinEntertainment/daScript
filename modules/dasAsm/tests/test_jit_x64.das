@@ -6607,6 +6607,94 @@ def test_debug_labels_rolled_back(t : T?) {
     unsafe(remove_jit(@@debug_neighbour))
 }
 
+[export, sideeffects]
+def counted_rounds(n : int) : int {
+    var sum = 0
+    for (i in range(n)) {
+        sum += i ^ n
+    }
+    return sum
+}
+
+[export, sideeffects, hint(noinline)]
+def runs_block(n : int; blk : block<(k : int) : int>) : int => invoke(blk, n)
+
+//! under keep_alive the loop of the block asks for the routine that
+//! calls the hook, then the string builder is refused
+[export, sideeffects]
+def counted_then_refused(n : int) : int {
+    let sum = runs_block(n) $(k : int) : int {
+        var r = 0
+        for (i in range(k)) {
+            r += i
+        }
+        return r
+    }
+    let s = "{n}"
+    return length(s) + sum
+}
+
+[test(description = "under keep_alive a function refused after its loop asked for the routine that calls the hook takes the routine's label back, and a neighbour compiled after it installs and counts its own rounds")]
+def test_keep_alive_label_rolled_back(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = counted_rounds(600)
+    var prog = JitProgram(keep_alive = true)
+    jit_globals(prog, this_context())
+    this_module() |> for_each_function("counted_then_refused") $(fun) {
+        t |> success(!empty(jit_function(prog, fun)), "the refusal gives a reason")
+    }
+    t |> equal(prog.keep_alive_entry.id, -1, "the refusal took the routine's label back")
+    jit_into(t, prog, ["counted_rounds"])
+    jit_install(prog, this_context())
+    t |> success(is_jit_function(@@counted_rounds), "the neighbour is native")
+    t |> equal(counted_rounds(600), want)
+    unsafe(remove_jit(@@counted_rounds))
+}
+
+//! how many times `bytes` stand in the `size` bytes at `code`
+def private times_in(code : uint8 const?; size : int; bytes : array<uint8>) : int {
+    var times = 0
+    for (at in range(size - length(bytes) + 1)) {
+        var same = true
+        for (b, k in bytes, count()) {
+            same &&= unsafe(code[at + k]) == b
+        }
+        times += same ? 1 : 0
+    }
+    return times
+}
+
+[test(description = "under keep_alive the routine that calls the hook saves whole ymm registers and the stub of a loop with no wide vector clears their upper halves where the code is built for AVX; built for none above SSE4.2 the code holds neither instruction, and both builds count the rounds the interpreter counts")]
+def test_keep_alive_by_features(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let want = counted_rounds(600)
+    let vzeroupper_bytes = [0xc5u8, 0xf8u8, 0x77u8]
+    let save_of_ymm0 = [0xc5u8, 0xfcu8, 0x11u8, 0x44u8, 0x24u8, 0x20u8]
+    for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+        let wide = features.avx ? 1 : 0
+        var prog = JitProgram(keep_alive = true, features = features)
+        jit_globals(prog, this_context())
+        jit_into(t, prog, ["counted_rounds"])
+        let size = length(prog.a.code)
+        unsafe {
+            t |> equal(times_in(addr(prog.a.code[0]), size, vzeroupper_bytes), wide,
+                       "the stub clears the upper halves")
+            let code = jit_install(prog, this_context())
+            let bytes = reinterpret<uint8?>(code.code)
+            t |> equal(times_in(bytes, code.code_size, save_of_ymm0), wide,
+                       "the routine saves whole ymm registers")
+        }
+        t |> equal(counted_rounds(600), want)
+        unsafe(remove_jit(@@counted_rounds))
+    }
+}
+
 struct NewBox {
     value : int
     twice : int

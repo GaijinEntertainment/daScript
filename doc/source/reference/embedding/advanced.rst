@@ -444,6 +444,9 @@ function that can recurse, all together, and calls a hook once in 256 of them.  
 interpreter calls ``os_keepalive_call`` when a ``goto``, an invoke or a call is the 256th,
 and ``os_keepalive_loop`` when a round of a loop is.
 
+JIT code takes from the same count and always calls ``os_keepalive_loop``.  The LLVM JIT
+does not count a small nest of constant loops.
+
 * Check a clock or a flag in the hook.  Do not count its calls as rounds of the script.
 * The time between two calls is up to 256 rounds of the script's own work, so a loop with a
   slow body calls the host less often.

@@ -43,4 +43,16 @@ policy.
 The interpreter counts in `Context::keepAliveDue`. A loop calls `os_keepalive_loop`, any other
 place `os_keepalive_call`.
 
+Native code of both JITs counts in the same places and takes from the same count, so a program
+that runs partly interpreted and partly native reaches zero too. At zero or below it calls
+`jit_keep_alive`, which calls `os_keepalive_loop` for every place. That function adds
+`KEEP_ALIVE_ROUNDS` to the count and does not set it: one step can take the count below zero, and
+those rounds stay counted. dasAsm counts every round. dasLLVM takes a loop of a known length off
+the count a stretch at a time, and a small nest of constant loops not at all
+(`modules/dasLLVM/ARCHITECTURE_KEEP_ALIVE.md`, repo root).
+
 AOT code has no count and calls no hook.
+
+Rejected alternative: native code that reads a flag the host sets. It costs less a round, but the
+flag needs a second thread in the host, where the count needs nothing but the hook the
+interpreter already calls.

@@ -727,6 +727,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_invoke_block_at");
             addExternInline<DAS_BIND_FUN(das_get_jit_single_step)>(*this, lib, "get_jit_single_step",
                 SideEffects::none, "das_get_jit_single_step");
+            addExternInline<DAS_BIND_FUN(das_get_jit_keep_alive)>(*this, lib, "get_jit_keep_alive",
+                SideEffects::none, "das_get_jit_keep_alive");
             addExternInline<DAS_BIND_FUN(das_get_jit_invoke_block_with_cmres)>(*this, lib, "get_jit_invoke_block_with_cmres",
                 SideEffects::none, "das_get_jit_invoke_block_with_cmres");
             addExternInline<DAS_BIND_FUN(das_get_jit_string_builder)>(*this, lib, "get_jit_string_builder",
@@ -922,6 +924,8 @@ namespace das {
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FAST_CALL_DEPTH", uint32_t(offsetof(Context, fastCallDepth)));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_FRAMED_CALL_DEPTH", uint32_t(offsetof(Context, framedCallDepth)));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_JIT_STACK_FLOOR", uint32_t(offsetof(Context, jitStackFloor)));
+            addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_KEEP_ALIVE", uint32_t(offsetof(Context, keepAliveLeft)));
+            addConstant<uint32_t>(*this, "KEEP_ALIVE_ROUNDS", uint32_t(Context::KEEP_ALIVE_ROUNDS));
             addConstant<uint32_t>(*this, "CONTEXT_OFFSET_OF_SINGLE_STEP_MODE", Context::singleStepModeOffset());
             // lets make sure its all aot ready
             verifyAotReady();

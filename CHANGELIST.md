@@ -65,6 +65,7 @@
 #### Stopping a Script That Does Not End
 
 - **Under `CodeOfPolicies::keep_alive` the interpreter calls the host's hooks once in 256 rounds, not on every round** - loop rounds, `goto`s, invokes and calls that can recurse share one count, and the policy costs less. A host that counted the calls of `os_keepalive_loop` or `os_keepalive_call` as rounds of the script now gets 256 times fewer; one that checks a clock or a flag needs no change.
+- **Under the same policy JIT code calls the host's hook** - native code takes from the same count and calls `os_keepalive_loop`, so a host that panics there stops an endless loop in the LLVM JIT and the x86-64 JIT too. Off, the default, native code is unchanged.
 - **ABI: `Context` gains `keepAliveLeft`** - `DAS_ABI_VERSION` is 24; a shared module built against earlier headers is rebuilt.
 
 #### Sealed and Private Class Methods Compile to Direct Calls (#4500, #4559)

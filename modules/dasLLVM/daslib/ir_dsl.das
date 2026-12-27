@@ -99,11 +99,16 @@ def store(p, v : Ir) {
     LLVMBuildStore(g_ir.b, v.v, p.v)
 }
 
+def alloca(t : LLVMOpaqueType?; name : string) : Ir => ir(LLVMBuildAlloca(g_ir.b, t, name))
+
+def cond_br(cond : Ir; yes, no : LLVMOpaqueBasicBlock?) : LLVMOpaqueValue? =>
+    LLVMBuildCondBr(g_ir.b, cond.v, yes, no)
+
 //! branches to a fresh block when `cond` holds; the builder continues in the returned fall-through
 def private split_on(cond : Ir) : LLVMOpaqueBasicBlock? {
     let taken = LLVMAppendBasicBlockInContext(g_ctx, g_ir.fn, "")
     let rest = LLVMAppendBasicBlockInContext(g_ctx, g_ir.fn, "")
-    LLVMBuildCondBr(g_ir.b, cond.v, taken, rest)
+    cond_br(cond, taken, rest)
     LLVMPositionBuilderAtEnd(g_ir.b, taken)
     return rest
 }

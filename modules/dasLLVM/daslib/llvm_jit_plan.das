@@ -204,6 +204,7 @@ var public g_jit_strict_aliasing = true
 
 var public g_jit_max_fast_call_depth = 0u
 var public g_jit_max_stack_size = 0u
+var public g_jit_keep_alive = false
 
 let public JIT_STRICT_ALIASING_ATTR = "das-strict-aliasing"
 let public JIT_NO_STRICT_ALIASING_ATTR = "das-no-strict-aliasing"
@@ -760,6 +761,23 @@ def private fold_host_cpu(seed : uint64; use_host_cpu : bool) : uint64 {
     return result
 }
 
+def private fold_run_limits(salt : uint64) : uint64 {
+    var h = salt
+    if (g_jit_max_fast_call_depth != 0u) {
+        h = (h ^ uint64(g_jit_max_fast_call_depth)) * JIT_FNV_PRIME
+        h = (h ^ uint64(CONTEXT_OFFSET_OF_FAST_CALL_DEPTH)) * JIT_FNV_PRIME
+    }
+    if (g_jit_max_stack_size != 0u) {
+        h = (h ^ uint64(g_jit_max_stack_size)) * JIT_FNV_PRIME
+        h = (h ^ uint64(CONTEXT_OFFSET_OF_JIT_STACK_FLOOR)) * JIT_FNV_PRIME
+    }
+    if (g_jit_keep_alive) {
+        h = (h ^ uint64(KEEP_ALIVE_ROUNDS)) * JIT_FNV_PRIME
+        h = (h ^ uint64(CONTEXT_OFFSET_OF_KEEP_ALIVE)) * JIT_FNV_PRIME
+    }
+    return h
+}
+
 // The environment/config salt shared by the whole-DLL key AND the per-partition obj cache key.
 // ONE helper on purpose: a salt component folded into the DLL key but not the partition key
 // would let a config change reuse stale cached partition objects.
@@ -801,14 +819,7 @@ def public jit_env_salt(opt_level : int; size_level : int; emit_prologue : bool;
     h = (h ^ (JIT_HOST_FAST_INTEGER_MOD ? 1ul : 0ul)) * JIT_FNV_PRIME
     h = (h ^ uint64(DAS_VECMATH_SSE)) * JIT_FNV_PRIME
     h = (h ^ (g_jit_strict_aliasing ? 1ul : 0ul)) * JIT_FNV_PRIME
-    if (g_jit_max_fast_call_depth != 0u) {
-        h = (h ^ uint64(g_jit_max_fast_call_depth)) * JIT_FNV_PRIME
-        h = (h ^ uint64(CONTEXT_OFFSET_OF_FAST_CALL_DEPTH)) * JIT_FNV_PRIME
-    }
-    if (g_jit_max_stack_size != 0u) {
-        h = (h ^ uint64(g_jit_max_stack_size)) * JIT_FNV_PRIME
-        h = (h ^ uint64(CONTEXT_OFFSET_OF_JIT_STACK_FLOOR)) * JIT_FNV_PRIME
-    }
+    h = fold_run_limits(h)
     h = (h ^ uint64(int(g_jit_wrappers))) * JIT_FNV_PRIME
     h = (h ^ ((sanitize.address ? 1ul : 0ul) | (sanitize.undefined ? 2ul : 0ul) | (JIT_HOST_ASAN ? 4ul : 0ul))) * JIT_FNV_PRIME
     // split-built and monolith DLLs differ in inlining — never share a cache entry (bool only: partition count is data-driven)
@@ -939,13 +950,16 @@ def public handle_at_is_jitable(expr : ExprAt?) : bool {
     return get_jit_at(subExprT.annotation, ibt) != null
 }
 
+def public has_known_length(t : TypeDeclPtr) : bool =>
+    t.isRange || t.baseType == Type.tFixedArray || t.isGoodArrayType
+
 def public loop_source_is_jitable(src : ExpressionPtr) : bool {
     assume srcT = src._type
     if (srcT == null) {
         return false
     }
-    return (srcT.isRange || srcT.baseType == Type.tFixedArray || srcT.isGoodArrayType
-        || srcT.isIterator || srcT.isString || handle_each_is_jitable(src))
+    return (has_known_length(srcT) || srcT.isIterator || srcT.isString
+        || handle_each_is_jitable(src))
 }
 
 //! the interpreter's address of `func` in `ctx`; null when the context holds no such function
@@ -1720,6 +1734,14 @@ def private links_aot(prog : Program?; var ctx : Context?) : bool {
     return linked
 }
 
+def private resolve_keep_alive(prog : Program?; announce : bool) {
+    g_jit_keep_alive = prog.policies.keep_alive
+    if (announce && g_jit_keep_alive) {
+        to_log(LOG_INFO, ("LLVM JIT: keep_alive - native code calls the host's hook once in " +
+            "{KEEP_ALIVE_ROUNDS} rounds\n"))
+    }
+}
+
 //! the plan for `prog`; `announce` prints the one-time lines (the baseline class, the exe host
 //! CPU) - the first computation in a run passes true, a recomputation false
 def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool) : JitPlan =>
@@ -1842,6 +1864,7 @@ def public make_jit_plan(prog : Program?; var ctx : Context?; announce : bool; c
     g_jit_max_fast_call_depth = uint(option_cap)
     g_jit_max_stack_size = uint(prog._options |> find_arg("jit_max_stack_size") ?as tInt
         ?? int(prog.policies.jit_max_stack_size))
+    resolve_keep_alive(prog, announce)
     g_jit_wrappers = jit_wrappers_of(cli_opts.wrappers |> unwrap_or(""),
         jit_mode_wrappers(plan.emit_aot_object || plan.aot_host, plan.gen_exe), announce)
     resolve_static_option(plan, cli_opts, announce)

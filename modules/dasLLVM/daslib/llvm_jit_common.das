@@ -27,6 +27,7 @@ require daslib/defer
 require daslib/enum_trait
 require daslib/fio
 require daslib/option
+require math
 require jit
 
 let public LLVM_DEBUG_RESULT = false
@@ -43,6 +44,7 @@ let public LLVM_INLINE_THRESHOLD = 1024u // 225u
 
 // This functions should be extern "C" and their name should match with c-name.
 let public FN_JIT_EXCEPTION         = "jit_exception"
+let public FN_JIT_KEEP_ALIVE        = "jit_keep_alive"
 let public FN_JIT_CALL_OR_FASTCALL  = "jit_call_or_fastcall"
 let public FN_JIT_CALL_WITH_CMRES   = "jit_call_with_cmres"
 let public FN_JIT_CALL_WIDE         = "jit_call_wide"
@@ -153,7 +155,8 @@ def public stamped_kernel_calls(mod : LLVMOpaqueModule?) : array<string> {
                     let name = (LLVMIsAFunction(callee) != null
                         ? LLVMGetValueName2(callee, safe_addr(callee_len)) : "a function pointer")
                     let allowed = ((name |> starts_with("llvm.")) || name == "jit_get_shared_mnh"
-                        || name == "jit_exception" || name == "{kernel} implementation")
+                        || name == FN_JIT_EXCEPTION || name == FN_JIT_KEEP_ALIVE
+                        || name == "{kernel} implementation")
                     if (!allowed) {
                         counts["{kernel} calls {name}"]++
                     }
@@ -907,6 +910,94 @@ def private create_jit_engine(cg_opt_level : uint) {
     }
 }
 
+//! a loop of more rounds is always counted
+let private MAX_UNCOUNTED_ROUNDS = 64ul
+//! the most rounds a nest of constant loops makes uncounted
+let private MAX_UNCOUNTED_NEST = 65536ul
+//! what a length the source does not spell out is taken for
+let private UNKNOWN_LENGTH = 8ul
+
+//! by function, the rounds its loops make; one compile's answers
+var private g_nested_rounds : table<uint64; uint64>
+
+def private estimated_length(src : ExpressionPtr) : uint64 {
+    if (src is ExprConstRange) {
+        let ends = (src as ExprConstRange).value
+        return uint64(max(int64(ends.y) - int64(ends.x), 0l))
+    }
+    if (src is ExprConstRange64) {
+        let ends = (src as ExprConstRange64).value
+        return uint64(max(ends.y - ends.x, 0l))
+    }
+    return uint64(src._type.fixedDim) if (src._type.baseType == Type.tFixedArray)
+    return src._type.isRange && !is_expr_const(src) ? UNKNOWN_LENGTH : MAX_UNCOUNTED_ROUNDS
+}
+
+def private estimated_rounds(expr : ExprFor?) : uint64 {
+    var rounds = MAX_UNCOUNTED_ROUNDS
+    for (src in expr.sources) {
+        rounds = min(rounds, estimated_length(src))
+    }
+    return rounds
+}
+
+class private NestedRounds : AstVisitor {
+    total : uint64 = 0ul
+    around : array<uint64>    //! the totals of the loops around this one
+    def add(rounds : uint64) {
+        total = min(total + rounds, MAX_UNCOUNTED_NEST + 1ul)
+    }
+    def override preVisitExprFor(expr : ExprFor?) : void {
+        around |> push(total)
+        total = 0ul
+    }
+    def override visitExprFor(expr : ExprFor?) : ExpressionPtr {
+        let rounds = estimated_rounds(expr) * (1ul + total)
+        total = back(around)
+        around |> pop()
+        add(rounds)
+        return expr
+    }
+    def override preVisitExprCall(expr : ExprCall?) : void {
+        follow(expr.func)
+    }
+    def override preVisitExprNew(expr : ExprNew?) : void {
+        follow(expr.func)
+    }
+    def override preVisitExprMakeStruct(expr : ExprMakeStruct?) : void {
+        follow(expr.constructor)
+    }
+    def follow(fun : Function?) {
+        return if (fun == null || fun.flags.builtIn)
+        let key = intptr(fun)
+        if (!(g_nested_rounds |> key_exists(key))) {
+            g_nested_rounds |> insert(key, 0ul)
+            let rounds = nested_rounds(fun.body)
+            g_nested_rounds |> insert(key, rounds)
+        }
+        add(g_nested_rounds?[key] ?? 0ul)
+    }
+}
+
+def private nested_rounds(body : ExpressionPtr) : uint64 {
+    var nested = new NestedRounds()
+    make_visitor(*nested) $(adapter) {
+        visit(body, adapter)
+    }
+    let total = nested.total
+    unsafe {
+        delete nested
+    }
+    return total
+}
+
+//! the constant rounds `expr` may run uncounted, 0 in a large nest
+[arch(at = "../ARCHITECTURE_KEEP_ALIVE.md#keep-alive-nests")]
+def public uncounted_rounds(expr : ExprFor?) : uint64 {
+    let rounds = estimated_rounds(expr)
+    return rounds * (1ul + nested_rounds(expr.body)) <= MAX_UNCOUNTED_NEST ? rounds : 0ul
+}
+
 // nolint:STYLE014 - the overwrite-without-disposal contract below is load-bearing
 // One fresh emitter state: context, module (named module_name), MCJIT engine, PrimitiveTypes,
 // per-module caches, and the full runtime-extern declaration set. init_jit guards + delegates here.
@@ -928,6 +1019,7 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     g_failed = false
     g_solid_globals = false
     g_fn_types |> clear()
+    g_nested_rounds |> clear()
     g_handled_field_offset_globals |> clear()
     g_target_wasm = target_wasm(target)
     g_str2v |> clear()
@@ -978,6 +1070,8 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     // cold: opt sinks the failure block off the hot path; pairs with noreturn.
     jit_add_extern(FN_JIT_EXCEPTION, jit_fn_type($(text, ctx, at : void?) : void {}),
         get_jit_exception(), fixed_array(noreturn, cold), (nocapture, [0, 1]))
+    jit_add_extern(FN_JIT_KEEP_ALIVE, jit_fn_type($(ctx : void?) : void {}),
+        get_jit_keep_alive(), fixed_array(cold), (nocapture, [0]))
     g_t_jit_function = jit_fn_type($(ctx, args, cmres : void?) : float4 {})
     jit_add_extern(FN_JIT_CALL_OR_FASTCALL, jit_fn_type($(func, args, ctx : void?) : float4 {}),
         get_jit_call_or_fastcall(), fixed_array(nounwind, willreturn), (nocapture, [0, 1, 2]))
