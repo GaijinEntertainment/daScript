@@ -210,7 +210,7 @@ def private feature_spelling(bit_name : string) : string =>
 //! name no bit carries is dropped.
 def public cpu_features_of(text : string) : CpuFeatures {
     var set : CpuFeatures
-    let parts <- split(replace(text, ",", ";"), ";")
+    var inscope parts <- split(replace(text, ",", ";"), ";")
     for (name, bit in each_bit_name(type<CpuFeatures>), count()) {
         set[bit] = parts |> has_value(feature_spelling(name))
     }

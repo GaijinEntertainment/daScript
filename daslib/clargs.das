@@ -551,7 +551,7 @@ def public count_flag_value_violation(args : array<string>; arg_info : CommandAr
 }
 
 def public find_mutex_violation(args : array<string>; info : CommandInfo) : string {
-    var groups : table<string; array<string>>
+    var inscope groups : table<string; array<string>>
     for (a in info.args) {
         if (empty(a.mutex_group) || !present_in_argv(args, a)) continue
         if (!key_exists(groups, a.mutex_group)) {
@@ -807,7 +807,7 @@ def resolve_env_name(fannotations : AnnotationArgumentList; fname, raw_name, env
 [structure_macro(name=CommandLineArgs)]
 class ArgsMacro : AstStructureAnnotation {
     def override apply(var st : StructurePtr; var group : ModuleGroup; var args : AnnotationArgumentList; var errors : das_string) : bool {
-        let command_info = collect_command_info(st, args, errors)
+        var command_info <- collect_command_info(st, args, errors)
         if (!empty(errors)) return false
 
         var command_info_fn = make_command_info_fn(st, command_info)
@@ -968,10 +968,9 @@ class ArgsMacro : AstStructureAnnotation {
         return <- result
     }
 
-    def make_command_info_fn(var st : StructurePtr; info : CommandInfo) : FunctionPtr {
+    def make_command_info_fn(var st : StructurePtr; var info : CommandInfo) : FunctionPtr {
         var fn = qmacro_function("get_command_info") $(typ : $t(st)) : CommandInfo {
-            var x := $v(info)
-            return <- x
+            return <- $v(info)
         }
         fn.flags.generated = true
         fn.body |> force_at(st.at)
@@ -1176,9 +1175,9 @@ class ArgsMacro : AstStructureAnnotation {
         if (has_positional && has_mutex) {
             var fn = qmacro_function("parse_args") $(typ : $t(st); args : array<string>) : Result<$t(st), string> {
                 var dst = default<$t(st)>
-                let command_info <- get_command_info(type<$t(st)>)
-                let flag_args <- collect_flag_args(args, command_info)
-                let positionals <- collect_positional_args(args, command_info)
+                var inscope command_info <- get_command_info(type<$t(st)>)
+                var inscope flag_args <- collect_flag_args(args, command_info)
+                var inscope positionals <- collect_positional_args(args, command_info)
                 $b(init_exprs)
                 let mutex_err = find_mutex_violation(flag_args, command_info)
                 if (!empty(mutex_err)) {
@@ -1198,9 +1197,9 @@ class ArgsMacro : AstStructureAnnotation {
         if (has_positional) {
             var fn = qmacro_function("parse_args") $(typ : $t(st); args : array<string>) : Result<$t(st), string> {
                 var dst = default<$t(st)>
-                let command_info <- get_command_info(type<$t(st)>)
-                let flag_args <- collect_flag_args(args, command_info)
-                let positionals <- collect_positional_args(args, command_info)
+                var inscope command_info <- get_command_info(type<$t(st)>)
+                var inscope flag_args <- collect_flag_args(args, command_info)
+                var inscope positionals <- collect_positional_args(args, command_info)
                 $b(init_exprs)
                 let missing = missing_required_flag(flag_args,
                     command_info, false)
@@ -1216,8 +1215,8 @@ class ArgsMacro : AstStructureAnnotation {
         if (has_mutex) {
             var fn = qmacro_function("parse_args") $(typ : $t(st); args : array<string>) : Result<$t(st), string> {
                 var dst = default<$t(st)>
-                let command_info <- get_command_info(type<$t(st)>)
-                let flag_args <- collect_flag_args(args, command_info)
+                var inscope command_info <- get_command_info(type<$t(st)>)
+                var inscope flag_args <- collect_flag_args(args, command_info)
                 $b(init_exprs)
                 let mutex_err = find_mutex_violation(flag_args, command_info)
                 if (!empty(mutex_err)) {
@@ -1236,8 +1235,8 @@ class ArgsMacro : AstStructureAnnotation {
         }
         var fn = qmacro_function("parse_args") $(typ : $t(st); args : array<string>) : Result<$t(st), string> {
             var dst = default<$t(st)>
-            let command_info <- get_command_info(type<$t(st)>)
-            let flag_args <- collect_flag_args(args, command_info)
+            var inscope command_info <- get_command_info(type<$t(st)>)
+            var inscope flag_args <- collect_flag_args(args, command_info)
             $b(init_exprs)
             let missing = missing_required_flag(flag_args, command_info, true)
             if (!empty(missing)) {

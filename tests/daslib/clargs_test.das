@@ -1,4 +1,5 @@
 options gen2
+options persistent_heap
 
 require dastest/testing_boost
 require daslib/clargs
@@ -1492,4 +1493,31 @@ def test_optional_value_flag(t : T?) {
         let help = format_help(get_command_info(type<OptionalValueConfig>), "demo")
         t |> success(find(help, "-d, --dump[=STRING]") != -1, "optional-value placeholder")
     }
+}
+
+def private bytes_left_by_parsing(typ : auto(TT); args : array<string>) : int64 {
+    var left = 0l
+    for (_round in range(3)) {
+        let before = int64(heap_bytes_allocated())
+        var inscope parsed <- _::parse_args(type<TT -const -&>, args)
+        if (is_ok(parsed)) {
+            delete parsed
+            left = int64(heap_bytes_allocated()) - before
+        } else {
+            left = -1l
+        }
+    }
+    return left
+}
+
+[test(description = "parse_args leaves nothing on the heap once its result is deleted, for a struct of flags, with positionals, with mutex groups and with both")]
+def test_parse_args_leaves_nothing(t : T?) {
+    var inscope flags <- ["--name", "n", "-v"]
+    var inscope with_command <- ["build", "--name", "n", "--mode", "m"]
+    var inscope with_mutex <- ["--name", "n", "--mode", "m", "--quiet"]
+    var inscope with_both <- ["build", "--name", "n", "--mode", "m", "--quiet"]
+    t |> equal(bytes_left_by_parsing(type<CountValueConfig>, flags), 0l, "flags")
+    t |> equal(bytes_left_by_parsing(type<PositionalValueConfig>, with_command), 0l, "positional")
+    t |> equal(bytes_left_by_parsing(type<MutexValueConfig>, with_mutex), 0l, "mutex")
+    t |> equal(bytes_left_by_parsing(type<PositionalMutexValueConfig>, with_both), 0l, "both")
 }

@@ -38,8 +38,8 @@ class MacroVerifyMacro : AstFunctionAnnotation {
 [macro]
 class CaptureBlock : AstVisitor {
     //! AST visitor that captures variables from a block scope.
-    @do_not_delete scope : table<Variable?>
-    @do_not_delete captured : table<Variable?; ExprVar?>
+    scope : table<Variable?>
+    captured : table<Variable?; ExprVar?>
     def override preVisitExprVar(expr : ExprVar?) : void {
         if (!(expr.varFlags.local || expr.varFlags.argument || expr.varFlags._block)) return
         let vptr = expr.variable
@@ -74,7 +74,8 @@ def public capture_block(expr : ExpressionPtr) : array<CapturedVariable> {
     make_visitor(*astVisitor) $(adapter) {
         visit(expr, adapter)
     }
-    var res := [for (k, v in keys(astVisitor.captured), values(astVisitor.captured)); CapturedVariable(variable=k, expression=v) ]
+    var res <- [for (k, v in keys(astVisitor.captured), values(astVisitor.captured));
+        CapturedVariable(variable=k, expression=v)]
     unsafe {
         delete astVisitor
     }
@@ -84,7 +85,7 @@ def public capture_block(expr : ExpressionPtr) : array<CapturedVariable> {
 [macro]
 class CollectFinally : AstVisitor {
     //! AST visitor that collects finally blocks.
-    @do_not_delete blocks : table<ExprBlock?>
+    blocks : table<ExprBlock?>
     alwaysFor : bool
     skipTryCatch : bool = false
     def override preVisitExprBlock(blk : ExprBlock?) : void {
@@ -109,7 +110,7 @@ def public collect_finally(expr : ExpressionPtr; alwaysFor : bool = false; skipT
     make_visitor(*astVisitor) $(adapter) {
         visit(expr, adapter)
     }
-    var res := [for (k in keys(astVisitor.blocks)); k ]
+    var res <- [for (k in keys(astVisitor.blocks)); k ]
     unsafe {
         delete astVisitor
     }
@@ -137,7 +138,7 @@ def public collect_labels(expr : ExpressionPtr; skipTryCatch : bool = false) {
     make_visitor(*astVisitor) $(adapter) {
         visit(expr, adapter)
     }
-    var res := [for (k in keys(astVisitor.labels)); k ]
+    var res <- [for (k in keys(astVisitor.labels)); k ]
     unsafe {
         delete astVisitor
     }

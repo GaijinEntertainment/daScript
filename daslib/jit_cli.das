@@ -146,11 +146,17 @@ struct public JitCliOptions {
     jit_help : bool
 }
 
+//! `parse_args` for `typ` over the whole command line
+def public parse_command_line(typ : auto(TT)) : Result<TT -const -&; string> {
+    var inscope args <- get_program_args()
+    return <- _::parse_args(type<TT -const -&>, args)
+}
+
 //! The JIT flags of this run, read from the whole command line: the
 //! release flags come ahead of the script, the `--jit-*` flags after
 //! `--`, and no driver flag shares a name with one.
 def public jit_cli_options() : Result<JitCliOptions; string> =>
-    <- parse_args(type<JitCliOptions>, get_program_args())
+    <- parse_command_line(type<JitCliOptions>)
 
 //! `jit_cli_options`, or the defaults when a flag fails to parse; the
 //! JIT entry reports that error
