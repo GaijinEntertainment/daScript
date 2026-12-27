@@ -27,6 +27,17 @@ struct MediaSpan {
 //! the rows a picture on that grid has
 def rows_of(grid : int2) : int64 => int64(grid.x) * int64(grid.y)
 
+//! Why a span's picture is not one a model lays on the grid `taken`, its `picture_grid` for a picture of that size; "" = it is. One with no
+//! pixels, whose rows the cache is counted on to hold, has its own grid's word alone
+def refuse_picture(sp : MediaSpan; taken : int2) : string {
+    let shown = !empty(sp.picture.rgb)
+    let grid = shown ? taken : sp.grid
+    if (sp.grid != grid || grid.x < 1 || grid.y < 1 || rows_of(grid) != sp.n) return "a {sp.n}-row picture on a grid of {sp.grid}: the model takes it on {grid}"
+    let bytes = int64(sp.picture.width) * int64(sp.picture.height) * 3l
+    if (shown && long_length(sp.picture.rgb) != bytes) return "a {sp.picture.width}x{sp.picture.height} picture of {long_length(sp.picture.rgb)} bytes"
+    return ""
+}
+
 struct StreamAsk {
     id : int64
     prompt : array<int64>

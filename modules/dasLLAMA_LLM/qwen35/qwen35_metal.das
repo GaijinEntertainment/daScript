@@ -475,6 +475,8 @@ class Qwen35Metal : LlmModel {
         for (s in ask.spans) {
             return BeginAnswer(state = BeginState.refused, why = "this model takes no audio") if (!s.non_causal)
             return BeginAnswer(state = BeginState.refused, why = "this model is served with no tower to see through") if (tower == null)
+            let why = refuse_picture(s, picture_grid(int64(s.picture.width), int64(s.picture.height)))
+            return BeginAnswer(state = BeginState.refused, why = why) if (!empty(why))
             return BeginAnswer(state = BeginState.need_media) if (empty(s.picture.rgb) && s.at + s.n > had)
         }
         var inscope s <- begin_stream(book, ask)
