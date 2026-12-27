@@ -175,6 +175,25 @@ def test_llvm_tune_stamped_kernel_call(t : T?) {
     rmdir_rec(work)
 }
 
+[test(description = "a template stamp with a loop compiles under the keep_alive policy, where its loop calls the host's hook, and runs, and the build names the policy in its log", timeout = 1200)]
+def test_llvm_tune_stamped_kernel_hook(t : T?) {
+    if (!jit_enabled()) {
+        t |> success(true)
+        return
+    }
+    let client = "{get_this_module_dir()}/_llvm_tune_stamp_loop_client.das"
+    let child = ("{tune_env_prefix("", "", "")}\"{das_exe()}\" -no-module-cache" +
+        " -policy keep_alive -jit -jit-no-cache \"{client}\"")
+    with_child_log_info() {
+        var lines : array<string>
+        let rc = spawn_child(child, lines)
+        let log = join(lines, "\n")
+        t |> equal(rc, 0, "the stamp compiles: {log}")
+        t |> success(lines |> has("LOOP 1"), "and runs the template, k = 1: {log}")
+        t |> success(find(log, "LLVM JIT: keep_alive") >= 0, "the log names the policy: {log}")
+    }
+}
+
 // The same [tune] shape as the grid-mode child fixture
 // _llvm_tune_modes_client.das, compiled here in normal mode: the
 // [test] below checks its fallback contract. The child keeps its own

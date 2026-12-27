@@ -35,6 +35,7 @@ namespace das {
     void * das_get_jit_call_wide_at ();
     void * das_get_jit_invoke_block_at ();
     void * das_get_jit_single_step ();
+    void * das_get_jit_keep_alive ();
     void * das_get_jit_invoke_block ();
     void * das_get_jit_invoke_block_with_cmres ();
     void * das_get_jit_string_builder ();

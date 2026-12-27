@@ -201,6 +201,18 @@ from the array to where the native entry takes it, and writes a ymm result to th
 was given. A call of a function that did not compile lands on a thunk that does the reverse and
 hands the call to the interpreter.
 
+## The routine under `keep_alive` {#keep-alive-routine}
+
+Under the `keep_alive` policy native code counts down to the host's hook
+(`include/daScript/simulate/ARCHITECTURE_JIT_STACK.md`, repo root, the countdown to the host's
+hook). `count_round` emits a count: one `dec` and a branch that is rarely taken. The branch goes to
+a stub past the function's end, and the stub calls a routine the whole program shares. The routine
+keeps every register around the call of the runtime, vector registers at the full width the CPU
+has. So the planner does not treat a count as a call, and a count can stand anywhere the flags are
+free, between the arguments of a call too. The routine loads whole ymm registers back, so the stub
+of a function with no wide vector clears their upper halves again. The debugger's step routine
+keeps the registers the same way (`lay_keeping_call`).
+
 ## Pointers that walk {#loop-walk}
 
 The emitter lowers an index where it stands: `p[y * A + x * B + C]` is its products and sums on

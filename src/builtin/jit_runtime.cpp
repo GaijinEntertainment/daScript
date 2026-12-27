@@ -389,6 +389,12 @@ extern "C" {
         context->singleStep(*at, force != 0);
     }
 
+    // include/daScript/simulate/ARCHITECTURE_JIT_STACK.md#jit-keep-alive
+    DAS_API void jit_keep_alive ( Context * context ) {
+        context->keepAliveLeft += Context::KEEP_ALIVE_ROUNDS;
+        os_keepalive_loop(context);
+    }
+
     DAS_API vec4f jit_call_or_fastcall ( SimFunction * fn, vec4f * args, Context * context ) {
         if ( !fn ) context->throw_error("jit_call_or_fastcall: null function (unresolved LLVM-AOT call target)");
         return jit_call_or_fastcall_at(fn, args, context, nullptr);
@@ -769,6 +775,7 @@ extern "C" {
         if ( strcmp(slot,"tempStringWanted")==0 ) return uint32_t(offsetof(Context, tempStringWanted));
         if ( strcmp(slot,"fastCallDepth")==0 ) return uint32_t(offsetof(Context, fastCallDepth));
         if ( strcmp(slot,"jitStackFloor")==0 ) return uint32_t(offsetof(Context, jitStackFloor));
+        if ( strcmp(slot,"keepAliveLeft")==0 ) return uint32_t(offsetof(Context, keepAliveLeft));
         DAS_FATAL_ERROR("jit: unknown context offset slot %s\n", slot);
         return uint32_t(-1);
     }
@@ -1110,6 +1117,7 @@ extern "C" {
     void *das_get_jit_call_wide_at() { return (void *)&jit_call_wide_at; }
     void *das_get_jit_invoke_block_at() { return (void *)&jit_invoke_block_at; }
     void *das_get_jit_single_step() { return (void *)&jit_single_step; }
+    void *das_get_jit_keep_alive() { return (void *)&jit_keep_alive; }
     void *das_get_jit_string_builder() { return (void *)&jit_string_builder; }
     void *das_get_jit_string_builder_temp() { return (void *)&jit_string_builder_temp; }
     void *das_get_jit_get_global_mnh() { return (void *)&jit_get_global_mnh; }

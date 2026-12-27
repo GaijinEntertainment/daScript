@@ -9,7 +9,8 @@ the candidate-set key), `ARCHITECTURE_EXE.md` (the standalone exe's link decisio
 `ARCHITECTURE_FAST_MATH.md` (`[never_fast_math]`), `ARCHITECTURE_CODEGEN_IDENTITY.md` (the DLL cache key and
 the split obj cache), `ARCHITECTURE_VECTOR_MATH.md` (the inline-polynomial vector math rail),
 `ARCHITECTURE_SOLID_CONTEXT.md` (a solid array's hidden base), `ARCHITECTURE_WIDE_VECTORS.md` (the 32-byte and
-64-byte vector types) and `ARCHITECTURE_STAMPED_KERNELS.md` (the stamped-kernel check, a class clone's callees).
+64-byte vector types), `ARCHITECTURE_STAMPED_KERNELS.md` (the stamped-kernel check, a class clone's callees) and
+`ARCHITECTURE_KEEP_ALIVE.md` (the countdown to the host's hook).
 The CPU classes and the tune framework are daslib's: `../../daslib/ARCHITECTURE_CPU_CLASSES.md`,
 `../../daslib/ARCHITECTURE_TUNE_TEMPLATES.md`.
 
@@ -114,7 +115,7 @@ or age check, and no saver writes that file; `../../daslib/ARCHITECTURE_CPU_CLAS
 `DAS_TUNE_NOISE_CV` (recalibrates the tuner noise gate), `DAS_TUNE_NOISE_OVERRIDE` (mints
 through a failing gate), `--tune` (forced re-mint), `--tune-only` / `DAS_TUNE_ONLY` (re-mints
 only the named families; the policy guard arms it itself for a profile's residue),
-`DAS_TUNE_CONTROL` (a supervisor's stop request - tuners abort between families), `-jit-driver` / `CodeOfPolicies::jit_driver` (names the JIT driver a `-jit` program compiles with; under one other than the LLVM JIT the tune framework stamps nothing and no generator runs, `tune_other_jit_gate`), `DAS_JIT_MANIFEST` (a run records every cached DLL, and every dasAsm blob, it loads or writes, and every split exe it links from cached objects, in that directory; `ARCHITECTURE_CODEGEN_IDENTITY.md#jit-cache-sweep`), `--jit-obj-cache=0` (forces every split
+`DAS_TUNE_CONTROL` (a supervisor's stop request - tuners abort between families), `-jit-driver` / `CodeOfPolicies::jit_driver` (names the JIT driver a `-jit` program compiles with; under one other than the LLVM JIT the tune framework stamps nothing and no generator runs, `tune_other_jit_gate`), `-policy keep_alive` / `CodeOfPolicies::keep_alive` (native code calls the host's hook once in 256 rounds; `ARCHITECTURE_KEEP_ALIVE.md#keep-alive-stretches`), `DAS_JIT_MANIFEST` (a run records every cached DLL, and every dasAsm blob, it loads or writes, and every split exe it links from cached objects, in that directory; `ARCHITECTURE_CODEGEN_IDENTITY.md#jit-cache-sweep`), `--jit-obj-cache=0` (forces every split
 partition to re-emit, bypassing the obj cache), `-jit-no-cache` (no JIT DLL cache, and a split `-exe` takes no object from the cache; `DAS_TUNE_MODE=fat` has the second effect too, `ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache-exe`), `--jit-lto` (a host-target `-exe` links
 with LTO; off by default), `--jit-size-level` (1 or 2 runs LLVM's `O2` pipeline, whatever `--jit-opt-level` says, over functions marked `optsize`, and at 2 `minsize` too), `--jit-wrappers` (names what a JIT function nothing outside JIT code needs gets for a wrapper, over the mode's choice, and with `wrapper` every always-inline copy stays; `ARCHITECTURE_JIT_ENTRY.md#panic-wrappers`), `DAS_JIT_PROBE_LTO` (the DLL path's twin: split partitions emit
 bitcode and the link runs lld LTO - a dev probe artifact), `DAS_JIT_X64_FORCE_FEATURES` /

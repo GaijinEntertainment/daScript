@@ -670,6 +670,14 @@ def test_salt_folds_layouts(t : T?) {
         t |> success(cap65 != cap64)
         t |> equal(uncapped, salt(layouts))
     }
+    t |> run("keep_alive is another salt, and without it the salt is the old one") @(t : T?) {
+        let plain = salt(layouts)
+        g_jit_keep_alive = true
+        let counted = salt(layouts)
+        g_jit_keep_alive = false
+        t |> success(counted != plain)
+        t |> equal(plain, salt(layouts))
+    }
 }
 
 //! one `-jit` run of `client` in `work`, `host_flags` ahead of the

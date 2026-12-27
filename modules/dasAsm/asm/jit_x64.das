@@ -369,6 +369,7 @@ class JitVisitor : JitVec {
     //! them as a break would
     def override visitExprGoto(expr : ExprGoto const?) : void {
         return if (!empty(failed))
+        count_round()
         let computed = expr.subexpr != null
         if (computed) {
             let v = take(expr.subexpr)
@@ -4214,6 +4215,7 @@ class JitVisitor : JitVec {
         return if (!empty(failed))
         let loop = loop_of(key(expr))
         prog.a |> bind(loop.next)
+        count_round()
         if (loop.counts_down) {
             prog.a |> unary(Unary.dec, gp(64, index_of(loop_sources[loop.first].reg)))
             prog.a |> jcc(Cond.ne, loop.top)
@@ -4264,6 +4266,7 @@ class JitVisitor : JitVec {
                         done = new_label(prog.a))
         align_target(loop_align(expr.annotations))
         prog.a |> bind(loop.next)
+        count_round()
         branch_conds |> insert(key(expr.cond), Targets(on_false = loop.done))
         loops |> insert(key(expr), loop)
         loop_stack |> push(key(expr))
@@ -5276,6 +5279,7 @@ class JitVisitor : JitVec {
             fail("invoke of {describe(expr.arguments[0]._type)}", expr.at)
             return
         }
+        count_round()
         return if (pass_arguments(self, expr.arguments, kind == Type.tLambda ? 0 : 1) < 0)
         var built = Loc()
         let wide = isWideValue(expr._type)
@@ -5511,6 +5515,9 @@ class JitVisitor : JitVec {
     def call_function(func : Function const?; built : Loc; site : Expression const?;
                       counted : bool = true; in_registers : bool = false) : bool {
         let at = site.at
+        if (func.moreFlags.recursive) {
+            count_round()
+        }
         if (!in_registers) {
             call_shape = native_entry(*prog, func, call_params)
         }
@@ -5885,6 +5892,35 @@ def private pending_thunk(prog : JitProgram; labels : table<uint64; Label>; k : 
     }
 }
 
+//! nine pushes over the return address leave the stack on 16 bytes
+let private C_CALL_MAY_CHANGE = [Reg.rax, Reg.rcx, Reg.rdx, Reg.rsi, Reg.rdi, Reg.r8, Reg.r9,
+                              Reg.r10, Reg.r11]
+
+//! a routine that calls the runtime's `name` and returns with every
+//! register as it was; `arguments` passes what follows the context
+def private lay_keeping_call(var prog : JitProgram; name : string; arguments : block<void>) {
+    let keeps := C_CALL_MAY_CHANGE
+    let bits = prog.features.avx ? 256 : 128
+    let room = WIN64_SHADOW + 16 * bits / 8
+    open_small_frame(prog, room, keeps)
+    for (x in range(16)) {
+        let slot = mem(Reg.rsp, WIN64_SHADOW + x * bits / 8)
+        prog.a |> sse_store(Sse.movups, slot, vec_of(xmm(x), bits))
+    }
+    invoke(arguments)
+    prog.a |> mov(c_reg(prog, 0), CTX)
+    prog.a |> mov(Reg.rax, prog |> runtime_slot(runtime_extern(name)))
+    if (prog.features.avx) {
+        prog.a |> vzeroupper()
+    }
+    prog.a |> call(Reg.rax)
+    for (x in range(16)) {
+        let slot = mem(Reg.rsp, WIN64_SHADOW + x * bits / 8)
+        prog.a |> sse(Sse.movups, vec_of(xmm(x), bits), slot)
+    }
+    close_small_frame(prog, room, keeps)
+}
+
 //! the step routine: the place of the statement in rax, the context
 //! in CTX. It changes no register; while nobody steps it is one test
 //! of the context's flag. Past the test it keeps every register a C
@@ -5902,32 +5938,23 @@ def private lay_step(var prog : JitProgram) {
     prog.a |> alu(Alu.cmp, flag, 0)
     prog.a |> jcc(Cond.ne, slow)
     prog.a |> ret()
-    let keeps := STEP_KEEPS
     for (force in [false, true]) {
         prog.a |> bind(force ? slow_force : slow)
-        open_small_frame(prog, STEP_ROOM, keeps)
-        for (x in range(16)) {
-            prog.a |> sse_store(Sse.movups, mem(Reg.rsp, 32 + 16 * x), xmm(x))
+        lay_keeping_call(prog, "jit_single_step") {
+            prog.a |> mov(c_reg(prog, 1), Reg.rax)
+            prog.a |> mov(gp(32, index_of(c_reg(prog, 2))), force ? 1 : 0)
         }
-        prog.a |> mov(c_reg(prog, 1), Reg.rax)
-        prog.a |> mov(c_reg(prog, 0), CTX)
-        prog.a |> mov(gp(32, index_of(c_reg(prog, 2))), force ? 1 : 0)
-        prog.a |> mov(Reg.rax, prog |> runtime_slot(runtime_extern("jit_single_step")))
-        prog.a |> call(Reg.rax)
-        for (x in range(16)) {
-            prog.a |> sse(Sse.movups, xmm(x), mem(Reg.rsp, 32 + 16 * x))
-        }
-        close_small_frame(prog, STEP_ROOM, keeps)
     }
 }
 
-//! the registers a C call may change, which the step routine keeps:
-//! nine pushes over the return address leave the stack on 16 bytes
-let private STEP_KEEPS = [Reg.rax, Reg.rcx, Reg.rdx, Reg.rsi, Reg.rdi, Reg.r8, Reg.r9, Reg.r10,
-                         Reg.r11]
-//! the room under them: the callee's 32 bytes of shadow space and the
-//! sixteen xmm registers
-let private STEP_ROOM = 32 + 16 * 16
+[arch(at = "../ARCHITECTURE.md#keep-alive-routine")]
+def private lay_keep_alive(var prog : JitProgram) {
+    prog |> note(MapKind.thunk, "keep alive")
+    prog.a |> bind(prog.keep_alive_entry)
+    lay_keeping_call(prog, "jit_keep_alive") {
+        pass
+    }
+}
 
 //! how much of everything a function adds to there is in the program
 struct private BlobMark {
@@ -5972,6 +5999,9 @@ def private roll_back(var prog : JitProgram; mark : BlobMark; labels : int) {
     if (prog.step_entry.id >= labels) {
         prog.step_entry = Label()
         prog.step_force_entry = Label()
+    }
+    if (prog.keep_alive_entry.id >= labels) {
+        prog.keep_alive_entry = Label()
     }
 }
 
@@ -6180,6 +6210,9 @@ def jit_install(var prog : JitProgram; var ctx : Context) : NativeCode {
     }
     if (prog.step_entry.id >= 0) {
         lay_step(prog)
+    }
+    if (prog.keep_alive_entry.id >= 0) {
+        lay_keep_alive(prog)
     }
     for (c in prog.wide) {
         prog |> note(MapKind.wide, "")

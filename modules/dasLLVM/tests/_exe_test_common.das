@@ -128,12 +128,16 @@ def jit_compile_fails(t : T?; root : string) : string {
     return jit_compile_fails(t, root, noenv)
 }
 
+def jit_dump(t : T?; root : string; extra : array<string>) : string =>
+    jit_dump(t, root, extra, array<string>())
+
 //! the output of `root` run under -jit with --jit-dump and `extra`
-//! after the separator, checked to exit 0; -jit-no-cache, since a
-//! cache hit runs no codegen and prints no dump
-def jit_dump(t : T?; root : string; extra : array<string>) : string {
-    var args <- [das_exe(), "-no-module-cache", "-jit", "-jit-no-cache", root, "--", "--jit-dump"]
-    args |> push_from(extra)
+//! after the separator and `host_flags` ahead of the script, checked
+//! to exit 0; -jit-no-cache, since a cache hit runs no codegen and
+//! prints no dump
+def jit_dump(t : T?; root : string; extra, host_flags : array<string>) : string {
+    var args <- [das_exe(), "-no-module-cache", "-jit", "-jit-no-cache"]
+    args |> push_from(host_flags, [root, "--", "--jit-dump"], extra)
     var out = ""
     var rc = 0
     with_child_log_info() {

@@ -32,6 +32,8 @@ enum public JitRuntime {
     jit_enter_stack
     jit_leave_stack
     jit_check_stack
+    jit_count_round
+    jit_count_stretch
 }
 
 //! calls runtime helper `fn`, defining its body into g_mod on the module's first call
@@ -58,6 +60,8 @@ def private define_jit_runtime_helper(fn : JitRuntime) : LLVMOpaqueValue? {
     if (fn == JitRuntime.jit_enter_stack) return define_enter_stack(name)
     if (fn == JitRuntime.jit_leave_stack) return define_leave_stack(name)
     if (fn == JitRuntime.jit_check_stack) return define_check_stack(name)
+    if (fn == JitRuntime.jit_count_round) return define_count_round(name)
+    if (fn == JitRuntime.jit_count_stretch) return define_count_stretch(name)
     return define_epilogue(name)
 }
 
@@ -188,6 +192,31 @@ def private define_check_stack(name : string) : LLVMOpaqueValue? {
     return ir_function(name, jit_fn_type($(message, ctx, at : void?) : void {}), 1, 2) {
         let floor = address(load_ptr(offset(arg(1), stack_floor_offset())))
         throw_if(below(stack_address(), floor), arg(0))
+    }
+}
+
+def private count_down(rounds, ctx : Ir) {
+    let offs = context_offset_value(ir_builder(), "keepAliveLeft", CONTEXT_OFFSET_OF_KEEP_ALIVE)
+    let leftP = offset(ctx, ir(offs))
+    let left = zext64(load32(leftP))
+    store(leftP, trunc(left - rounds, g_prim_t.t_int32))
+    return_if(below(rounds, left))
+    call(FN_JIT_KEEP_ALIVE, [ctx])
+}
+
+def private define_count_round(name : string) : LLVMOpaqueValue? {
+    return ir_function(name, jit_fn_type($(ctx : void?) : void {}), 0, -1) {
+        count_down(ir(1ul), arg(0))
+    }
+}
+
+[arch(at="../ARCHITECTURE_KEEP_ALIVE.md#keep-alive-stretches")]
+def private define_count_stretch(name : string) : LLVMOpaqueValue? {
+    let fnType = jit_fn_type($(rounds, uncounted : int64; ctx : void?) : void {})
+    return ir_function(name, fnType, 2, -1) {
+        let known = intrinsic("llvm.is.constant", g_prim_t.t_int64, [arg(0)])
+        return_if(known & !above(arg(0), arg(1)))
+        count_down(arg(0), arg(2))
     }
 }
 

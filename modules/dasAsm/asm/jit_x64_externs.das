@@ -69,6 +69,7 @@ def private runtime_helpers() : table<string; void?> {
         "jit_iterator_close" => get_jit_iterator_close(),
         "jit_iterator_first" => get_jit_iterator_first(),
         "jit_iterator_next" => get_jit_iterator_next(),
+        "jit_keep_alive" => get_jit_keep_alive(),
         "jit_make_block" => get_jit_make_block(),
         "jit_simnode_interop" => get_jit_simnode_interop(),
         "jit_single_step" => get_jit_single_step(),

@@ -530,6 +530,10 @@ struct KeepAliveProgram {
 
 vector<string> allTiers () {
     vector<string> drivers = { "" };
+#if defined(DAS_ARCH_X64)
+    drivers.push_back(getDasRoot() + "/modules/dasAsm/asm/just_in_time_x64_asm.das");
+#endif
+    if ( hasLlvmDll(getDasRoot()) ) drivers.push_back(getDasRoot() + "/daslib/just_in_time.das");
     return drivers;
 }
 
@@ -618,6 +622,10 @@ TEST_CASE("keep_alive: every tier counts a round of any loop, dasLLVM a short co
         app.run("count_only", 40);
         CHECK_EQ(Context::KEEP_ALIVE_ROUNDS - app.context->keepAliveLeft, countsRoundThatBreaks ? 41 : 40);
     }
+}
+
+TEST_CASE("keep_alive: a program built for another target finds the count by its name") {
+    CHECK_EQ(jit_get_context_offset("keepAliveLeft"), uint32_t(offsetof(Context, keepAliveLeft)));
 }
 
 TEST_CASE("keep_alive: every kind of loop makes the same rounds with the policy as without") {

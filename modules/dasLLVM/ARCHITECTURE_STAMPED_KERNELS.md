@@ -15,12 +15,14 @@ only runs slow, so nothing else would show it. The emitter makes it a compile fa
 string attribute `das-stamped-kernel` (`STAMPED_KERNEL_ATTR`, `daslib/llvm_jit_common.das`). A
 stamp whose `[hint]` says `cold` gets none: it is a family's witness, which asks the system a
 question, not a kernel. After the optimizer runs, `stamped_kernel_calls` walks every marked
-function and lists each call it still makes, by kernel and callee, with a count. Four calls are
+function and lists each call it still makes, by kernel and callee, with a count. Five calls are
 allowed:
 
 - an LLVM intrinsic (`llvm.*`), which is an instruction;
 - `jit_get_shared_mnh`, a shared global's address;
 - `jit_exception`, a thrown exception;
+- `jit_keep_alive`, which calls the host's hook; under the `keep_alive` policy a loop reaches it
+  once in 256 rounds;
 - a wrapper's call of its own implementation - the optimizer leaves the body in either one.
 
 Any other call fails the compile with the list (`stamped_kernel_call_error`). The one-module rail

@@ -264,8 +264,9 @@ struct Place {
     at : int        //! offset of the LineInfo bytes in `places`
 }
 
-//! a runtime check that failed jumps to `target`, where the function
-//! raises `text` at the source place `at`
+//! a branch out of the code to a stub at its end: a failed check
+//! raises `text` at the source place `at`, a keep-alive count comes
+//! back
 struct Check {
     target : Label = Label()
     text : string
@@ -273,6 +274,9 @@ struct Check {
     //! 1 or 2 for a lock or an unlock that did not fit the array in rcx:
     //! the runtime's own is called for its panic, in place of `text`
     lock : int
+    //! set only for a keep-alive count: where the code goes on after
+    //! the hook
+    back : Label = Label()
 }
 
 //! a way out of the function laid after its code: the value to return
@@ -436,6 +440,10 @@ struct JitProgram {
     //! loop body, laid at install
     step_entry : Label = Label()
     step_force_entry : Label = Label()
+    //! the `keep_alive` policy: native code counts its rounds
+    keep_alive : bool = false
+    //! the routine that calls the host's hook, laid at install
+    keep_alive_entry : Label = Label()
 }
 
 //! the step routine, made on first use: `force` for a statement of a
@@ -446,6 +454,13 @@ def step_routine(var prog : JitProgram; force : bool) : Label {
         prog.step_force_entry = late_label(prog)
     }
     return force ? prog.step_force_entry : prog.step_entry
+}
+
+def private keep_alive_routine(var prog : JitProgram) : Label {
+    if (prog.keep_alive_entry.id < 0) {
+        prog.keep_alive_entry = late_label(prog)
+    }
+    return prog.keep_alive_entry
 }
 
 //! the code that hands a call of `fun` to the interpreter, under the
@@ -3404,6 +3419,16 @@ class JitFrame : AstConstVisitor {
         return l
     }
 
+    [arch(at = "../ARCHITECTURE.md#keep-alive-routine")]
+    def count_round() {
+        return if (!prog.keep_alive)
+        let round = Check(target = new_label(prog.a), back = new_label(prog.a))
+        prog.a |> unary(Unary.dec, sized(mem(CTX, int(CONTEXT_OFFSET_OF_KEEP_ALIVE)), 32))
+        prog.a |> jcc(Cond.e, round.target)
+        prog.a |> bind(round.back)
+        checks |> push(round)
+    }
+
     def begin_frame() {
         let now = length(prog.a.code)
         if (!empty(prog.unwind_ranges) && !empty(unwind_stack)) {
@@ -3822,14 +3847,29 @@ class JitFrame : AstConstVisitor {
         outer |> pop()
     }
 
-    //! the code the failed checks of the frame being closed jump to: each
-    //! raises the interpreter's panic. It sits right after its own
-    //! frame's code - a block body's after the block body - because it
-    //! runs in that frame, and Windows walks the stack by which stretch
-    //! of code the call came from
+    [arch(at = "../ARCHITECTURE.md#keep-alive-routine")]
+    def lay_round(c : Check) {
+        *prog |> note(MapKind.stub, "keep alive")
+        prog.a |> bind(c.target)
+        prog.a |> call(keep_alive_routine(*prog))
+        if (prog.features.avx) {
+            scratch_ymm_done()
+        }
+        prog.a |> jmp(c.back)
+    }
+
+    //! the code the checks of the frame being closed jump to: a failed
+    //! one raises the interpreter's panic, a keep-alive count goes back.
+    //! It sits right after its own frame's code - a block body's after
+    //! the block body - because it runs in that frame, and Windows walks
+    //! the stack by which stretch of code the call came from
     def lay_checks() {
         for (i in range(checks_from, length(checks))) {
             let c & = unsafe(checks[i])
+            if (c.back.id >= 0) {
+                lay_round(c)
+                continue
+            }
             let at = late_label(*prog)
             let named = c.lock == 0 ? c.text : (c.lock == 1 ? "array lock" : "array unlock")
             *prog |> note(MapKind.stub, named)
