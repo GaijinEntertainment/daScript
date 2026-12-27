@@ -168,6 +168,19 @@ def test_mat_let_handle(t : T?) {
     test_transpose(t)
 }
 
+[test(description = "a row of a matrix that a call or a product returns reads as the row of a stored one")]
+def test_row_of_a_temporary_matrix(t : T?) {
+    var m : float4x4
+    for (y in range(4)) {
+        m[y] = float4(float(y), float(y + 1), float(y * 2), 1.0)
+    }
+    let turned = transpose(m)
+    let product = m * m
+    t |> equal(transpose(m)[2], turned[2])
+    t |> equal((m * m)[1], product[1])
+    t |> equal((m * m)[3].y, product[3].y)
+}
+
 struct S { m : float3x4; }
 
 def get_col3(s : S?&) : float3 {

@@ -37,32 +37,28 @@ Companion to `ARCHITECTURE.md` in this folder.
   first. So `das_ref` in `include/daScript/simulate/aot.h` returns the `Block` subobject for a
   `Block`-derived type; the C++ data walker reads that address as a `Block`. The pair moves
   together; nothing but the full `test_aot` lane fails on a mismatch.
-- **A temp string site arms after the arguments**: `find_temp_string_site` (`ast_boost.das`)
-  knows a site by the builtin names `_temp_string_buffered` and `_temp_string_buffered_keep`
-  (`src/builtin/module_builtin_misc_types.cpp`), and `CallFunc_preVisit` writes the call
-  inside it as a lambda that runs `das_temp_string_arm` (`include/daScript/simulate/aot.h`)
-  on its evaluated arguments. The JIT emitter reads sites through the same function.
-  Both pairs move together. A renamed builtin leaves the AOT sites unarmed: the strings go to
-  the heap, which is correct and slower, and no test fails. A renamed arm function fails only
-  the full `test_aot` build.
+- **A temp string site arms after the arguments**: `find_temp_string_site` (`ast_boost.das`) knows a
+  site by the builtin names `_temp_string_buffered` and `_temp_string_buffered_keep`
+  (`src/builtin/module_builtin_misc_types.cpp`), and `CallFunc_preVisit` writes the call inside it
+  as a lambda that runs `das_temp_string_arm` (`include/daScript/simulate/aot.h`) on its evaluated
+  arguments. The JIT emitter reads sites through the same function. Both pairs move together. A
+  renamed builtin leaves the AOT sites unarmed: the strings go to the heap, which is correct and
+  slower, and no test fails. A renamed arm function fails only the full `test_aot` build.
 - **A let that moves out of a reference hands `das_move` the source itself**: `das_move`
-  (`include/daScript/simulate/aot.h`) zeroes its second argument through its address, so a
-  cast around the source gives it a temporary and the source keeps its value. For a `<-`
-  initializer whose source is a reference (`movesOutOfReference`) the let-init emitter writes
-  neither the string cast nor the constant cast. The pair moves together; `test_aot` fails on
-  a mismatch.
+  (`include/daScript/simulate/aot.h`) zeroes its second argument through its address, so a cast
+  around the source gives it a temporary and the source keeps its value. For a `<-` initializer
+  whose source is a reference (`movesOutOfReference`) the let-init emitter writes neither the string
+  cast nor the constant cast. The pair moves together; `test_aot` fails on a mismatch.
 - **A `finally` is a guard, and a panic skips it**: the emitter writes a `finally` as
   `das_finally([&](){...})`, and `das_final_call` in `include/daScript/simulate/aot.h` runs
   nothing when its destructor fires during an unwind
   (`include/daScript/simulate/ARCHITECTURE.md#aot-finally-unwind`). The pair moves together;
   only `test_aot` on a `DAS_ENABLE_EXCEPTIONS` build fails on a mismatch.
-- **A `try`/`recover` restores the caller's fastcall depth**: the emitter
-  writes the pair as `das_try_recover(__context__, [&](){...}, [&](){...})`,
-  whose catch path puts back `fastCallDepth` before the recover body runs,
-  then `abiArg`, `abiCMRES` and the stack watermark after it
-  (`include/daScript/simulate/ARCHITECTURE.md#fastcall-depth-guard`). An AOT
-  run over a capped program whose recursion stays interpreted exercises
-  this restoration.
+- **A `try`/`recover` restores the caller's fastcall depth**: the emitter writes the pair as
+  `das_try_recover(__context__, [&](){...}, [&](){...})`, whose catch path puts back `fastCallDepth`
+  before the recover body runs, then `abiArg`, `abiCMRES` and the stack watermark after it
+  (`include/daScript/simulate/ARCHITECTURE.md#fastcall-depth-guard`). An AOT run over a capped
+  program whose recursion stays interpreted exercises this restoration.
 - **The exits an arm takes past its own end are scanned once for both emitters**:
   `scan_try_exits` (`try_exits.das`) raises its loop depth on `ExprFor` and `ExprWhile` alone,
   so a `break` or `continue` it reports sits at the arm's own level; `CppAot`'s `flowLevel`
@@ -84,11 +80,12 @@ Companion to `ARCHITECTURE.md` in this folder.
   infinities and NaN of `to_cpp_float` / `to_cpp_double` (a `NAN` macro drops the sign; clang warns
   on `INFINITY` under finite math), elaborated `struct X`, double parens around `das_iterator`
   sources (most vexing parse), non-const value loop variables (`first()`/`next()` write into it).
-- **Sequenced binary operands**: any op2 whose operands are not both side-effect-free is
-  emitted as `das_ordered2([&](auto && __lr_left, auto && __lr_right) { return op; },
-  [&]() { return L; }, [&]() { return R; })`. The function lives in
-  `include/daScript/simulate/aot.h` and moves with the emitter's `__lr_left`/`__lr_right`
-  spellings.
+- **Sequenced binary operands**: any op2 whose operands are not both side-effect-free is emitted as
+  `das_ordered2([&](auto && __lr_left, auto && __lr_right) { return op; }, [&]() { return L; },
+  [&]() { return R; })`. The function lives in `include/daScript/simulate/aot.h` and moves with the
+  emitter's `__lr_left`/`__lr_right` spellings.
+- **An index of a temporary matrix**, `(a * b)[1]`: `preVisitExprAt` writes
+  `das_index<M>::at(<temporary>, ..)`, which gcc and clang take only by the `const` `at` (`aot.h`).
 - **Stack-frame `new`/ascend**: per-block storage declared once, the USE site
   re-initializes per evaluation (memset for `new`, whole-value overwrite for ascend) -
   dropping the reinit reuses the previous iteration's value. At scope exit the escape pass
