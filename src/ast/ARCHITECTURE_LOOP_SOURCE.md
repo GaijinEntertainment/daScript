@@ -1,4 +1,4 @@
-# A value made in a loop header or a call argument
+# A value made in a loop header, a call argument or a move
 
 This document follows `ARCHITECTURE_COMMON.md`.
 
@@ -62,6 +62,21 @@ array has no collect to free, and past 1024 bytes, which would otherwise come ou
 function's stack. A generator takes the same rewrite, and the lowering of a loop that yields
 keeps the fixed array in the generator's frame. The test lives in `ast_inscope_pod.cpp`; the
 inliner asks it of a literal argument too (`ARCHITECTURE_INLINE.md#inline-loop-source-argument`).
+
+## A move that frees what its target held (`ast_infer_type_op.cpp`) {#move-collect}
+
+Under `force_inscope_pod` a move onto a value that owns heap becomes a block: a reference is bound
+to the target, the right side goes into a local, the target is collected and zeroed, and the local
+is moved onto the target. The collect comes after the right side because the right side can read
+the target or a part of it - by name, through a reference, a block or a global. The target is
+resolved before the right side, as in a plain move of a call's result: a target that panics, an
+index out of range for one, then finds the source still whole and no value without an owner. The
+local is empty after the move, so it takes no collect of its own; it costs the size of the type on
+the stack.
+
+In a generator the local becomes a field of the capture, and `replaceGeneratorLet`
+(`ast_generate.cpp`) stores into that field with a move that carries `podDelete`, so the store is
+not rewritten again.
 
 ## A stack array literal under a call argument (`ast_inscope_pod.cpp`, `ast_allocate_stack.cpp`) {#stack-array-argument}
 

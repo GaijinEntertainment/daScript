@@ -33,9 +33,9 @@ def private bind_arg_field(var nest : Nest) {
     }
 }
 
-// the inscope-pod lowering rewrites `left <- right` into `var
-// _pod_inscope_temp & = left` plus a collect call, so a move into an
-// argument goes through the same check with no `&` in sight
+// the rewrite of `left <- right` binds a reference to `left`, so a
+// move into an argument goes through the same check with no `&` in
+// sight
 def private fill_arg(var container : Bag) {
     var cpy : Bag
     cpy.xs |> push(42)

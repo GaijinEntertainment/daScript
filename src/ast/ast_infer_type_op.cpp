@@ -899,34 +899,40 @@ namespace das {
                 }
                 *logs << "In-scope POD applied to '" << *expr << "' in function '" << func->module->name << "::" << func->name << "'\n";
             }
-            // we convert left <- right into
-            // var left`temp & = left
-            // builtin_collect_local_and_zero(left`temp, size_of(left))
-            // left`temp <- right // unconvertable
+            // src/ast/ARCHITECTURE_LOOP_SOURCE.md#move-collect
             auto pBlock = new ExprBlock();
             pBlock->at = expr->at;
             pBlock->isCollapseable = true;
             scopes.back()->needCollapse = true;
-            auto pLet = new ExprLet();
-            pLet->at = expr->at;
-            pLet->alwaysSafe = true;
-            pLet->generated = true;
-            auto pVar = new Variable();
-            pVar->at = expr->left->at;
-            pVar->type = new TypeDecl(Type::autoinfer, pVar->at);
-            pVar->type->ref = true;
-            pVar->name = "_pod_inscope_temp_" + to_string(pVar->at.line) + "_" + to_string(pVar->at.column);
-            pVar->init = expr->left->clone();
-            pVar->generated = true;
-            pLet->variables.push_back(pVar);
+            auto suffix = to_string(expr->left->at.line) + "_" + to_string(expr->left->at.column);
+            auto addLocal = [&](const string &name, Expression *init) {
+                auto pLet = new ExprLet();
+                pLet->at = expr->at;
+                pLet->alwaysSafe = true;
+                pLet->generated = true;
+                auto pVar = new Variable();
+                pVar->at = init->at;
+                pVar->type = new TypeDecl(Type::autoinfer, pVar->at);
+                pVar->name = name + suffix;
+                pVar->init = init;
+                pVar->generated = true;
+                pLet->variables.push_back(pVar);
+                pBlock->list.push_back(pLet);
+                return pVar;
+            };
+            auto pTarget = addLocal("_pod_inscope_target_", expr->left->clone());
+            pTarget->type->ref = true;
+            auto pValue = addLocal("_pod_inscope_value_", expr->right->clone());
+            pValue->init_via_move = true;
+            pValue->pod_delete = true;
+            pValue->pod_delete_gen = true;
             auto pCall = new ExprCall(expr->at, "_::builtin_collect_local_and_zero");
             pCall->alwaysSafe = true;
-            pCall->arguments.push_back(new ExprVar(expr->at, pVar->name));
+            pCall->arguments.push_back(new ExprVar(expr->at, pTarget->name));
             pCall->arguments.push_back(new ExprConstUInt(expr->at, expr->left->type->getSizeOf()));
-            auto pMove = new ExprMove(expr->at, new ExprVar(expr->at, pVar->name), expr->right->clone(), expr->no_promotion);
+            auto pMove = new ExprMove(expr->at, new ExprVar(expr->at, pTarget->name), new ExprVar(expr->at, pValue->name), expr->no_promotion);
             pMove->podDelete = true;
             pMove->allowConstantLValue = expr->allowConstantLValue;
-            pBlock->list.push_back(pLet);
             pBlock->list.push_back(pCall);
             pBlock->list.push_back(pMove);
             return pBlock;
