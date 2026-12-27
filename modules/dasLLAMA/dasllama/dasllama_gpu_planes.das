@@ -200,6 +200,31 @@ def bake_dev_plane(f : KqFmt; disk : uint8 const?; d, n : int64; @exact_size var
     }
 }
 
+//! ... of a plane the file has in floats, whose rows go straight into Q8_0's quants and scales; a `wide` one's with their zeros
+[mint_only(description = "this quantizes a tensor of floats into a discrete card's Q8_0 quants and scales")]
+def bake_dev_floats(f : WeightFile; p : FilePlane; @exact_size var quants : array<uint8>; @exact_size var scales : array<uint8>) {
+    let n = stored_row(p)
+    let rows = p.values / p.n
+    let bytes = dev_rows_bytes(KqFmt.q8, n, stored_values(p) / n)
+    if (stored_values(p) != rows * n) {         // the rows that are zeros alone
+        quants |> clear()
+        scales |> clear()
+    }
+    quants |> reserve_resize(bytes.q)
+    scales |> reserve_resize(bytes.s)
+    let at_once = max(FLOATS_AT_ONCE / n, 1l)
+    var inscope @exact_size floats : array<float>
+    var inscope @exact_size whole_scales : array<float>
+    for (piece in range64((rows + at_once - 1l) / at_once)) {
+        let at = piece * at_once
+        let many = min(rows - at, at_once)
+        plane_rows(f, p, at, many, floats)
+        unsafe {
+            quantize_rows_q8_halves(addr<float const?>(floats[0]), n, many, addr<int8?>(quants[at * n]), addr<uint16?>(scales[at * n / 32l * 2l]), whole_scales)
+        }
+    }
+}
+
 //! the rows of one pass: a decode step's, a stream each, or a prefill window's
 struct MulRun {
     rows : int64
@@ -306,9 +331,24 @@ def lay_dev_image(f : WeightFile; most : uint64) : DevImage {
 
 def private multiplied(p : FilePlane) : bool => !p.norm && !p.book
 
+//! plane `p` as an image has it: a `wide` one with its zeros, its weights Q8_0 as those of any other plane the file has in floats
+def private as_stored(p : FilePlane) : FilePlane {
+    var to = p
+    to.values = stored_values(p)
+    to.n = stored_row(p)
+    to.wide = false
+    return to
+}
+
 def private lay_part(var lay : DevImage; f : WeightFile; part : range64; most : uint64) {
     let start = lay.file.bytes
-    var inscope at <- lay_dev_planes([for (i in part); (fmt = f.planes[i].fmt, d = f.planes[i].values / f.planes[i].n, n = f.planes[i].n); where multiplied(f.planes[i])], most)
+    var inscope sizes : array<PlaneSize>
+    sizes |> reserve(part.y - part.x)
+    for (i in part) {
+        let p = as_stored(f.planes[i])
+        sizes |> push((fmt = p.fmt, d = p.values / p.n, n = p.n)) if (multiplied(p))
+    }
+    var inscope at <- lay_dev_planes(sizes, most)
     lay.slabs |> reserve(long_length(lay.slabs) + long_length(at.slabs) + 1l)
     if (at.bytes > 0ul) {
         for (slab in at.slabs) {
@@ -320,7 +360,7 @@ def private lay_part(var lay : DevImage; f : WeightFile; part : range64; most : 
     var nth = 0
     lay.file.planes |> reserve(long_length(lay.file.planes) + part.y - part.x)
     for (i in part) {
-        var to = f.planes[i]
+        var to = as_stored(f.planes[i])
         to.shard = 0
         if (to.norm) {
             to.off = lay.file.bytes
@@ -357,6 +397,12 @@ def bake_dev_image(f : WeightFile; source : string; kind : ImageKind) : string {
     return write_image(lay.file, source, kind) $(var w) {
         for (p, to in f.planes, lay.file.planes) {
             break if (w.failed)
+            if (p.floats >= 0 && multiplied(p)) {
+                bake_dev_floats(f, p, quants, scales)
+                put_at(w, to.off, quants)
+                put_at(w, to.scales, scales)
+                continue
+            }
             let from = plane_blocks(f, p, room)
             if (p.norm) {
                 put_at(w, to.off, unsafe(temp_array(from, p.values * 4l, type<uint8>)))

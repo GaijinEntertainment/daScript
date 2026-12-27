@@ -13,6 +13,7 @@ require dasllama/dasllama_math       // get_dispatch_lanes — the requant wrapp
 require dasllama/dasllama_math_default   // dequant_kq_row_grp - the repacked plane's group gather behind kq_plane_row_f32
 require dasllama/dasllama_kqformat public   // KqFmt + the plane stride truth (K4_QSB et al.) — re-exported down the gguf chain
 require dasllama/dasllama_gemm_schema   // Q8_BLOCK_ELEMS / Q8_BLOCK_BYTES: the interleaved Q8_0 block walk
+require dasllama/dasllama_mint_only public
 require dasllama/dasllama_gpu_math   // ue4m3_half_f32 - one nv4 sub-block scale's scalar decode, shared with the grp row dequant
 require dasllama/dasllama_tune       // [tuned]: the f16 row converts carry per-box loop hints
 require daslib/array_boost  // nolint:STYLE030 — temp_array is a [template] the rule misses
@@ -2258,6 +2259,20 @@ def requant_rows_ptr(sb : bool; xp : float const?; n : int64; var qp : int8?; va
                 quantize_q8_0_into_ptr(xp + pp * n, n, qp, sp, pp * n, pp * (n / 32l))
             }
         }
+    }
+}
+
+//! `rows` rows of `n` floats into Q8_0's quants and its scales as half floats; `room` has the scales on their way
+[mint_only(description = "this quantizes floats into Q8_0 quants and half-float scales")]
+def quantize_rows_q8_halves(values : float const?; n, rows : int64; var quants : int8?; var halves : uint16?; @exact_size var room : array<float>) {
+    let blocks = rows * n / 32l
+    room |> reserve_resize(blocks)
+    unsafe {
+        var scales = addr(room[0])
+        maybe_parallel_for(0, int(rows), lanes_for_work(rows * n, 0)) $(r0, r1) {
+            requant_rows_ptr(false, values, n, quants, scales, null, r0, r1)
+        }
+        cvt_f32_to_f16(halves, addr<float const?>(room[0]), blocks)
     }
 }
 
