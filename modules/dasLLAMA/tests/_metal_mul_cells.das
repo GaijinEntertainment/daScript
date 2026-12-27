@@ -199,6 +199,69 @@ def run_q8_forms(t : T?) {
     }
 }
 
+struct private Loaded {
+    p : Plane
+    w : MetalSpan
+    s : MetalSpan
+}
+
+def private load_plane(k : MetalKit; f : KqFmt; d, n : int64; salt : uint) : Loaded {
+    var l = Loaded(p <- make_plane(f, d, n, salt))
+    l.w = span_of(k, uint64(long_length(l.p.blocks)) + 64ul)
+    l.s = span_of(k, uint64(long_length(l.p.scales)) + 64ul)
+    fill(l.w, l.p.blocks)
+    if (!empty(l.p.scales)) {
+        fill(l.s, l.p.scales)
+    }
+    return <- l
+}
+
+def private plane_of(f : KqFmt; l : Loaded) : MetalPlane => metal_plane(f, l.w, l.s, l.p.d * l.p.n)
+
+def private drop(l : Loaded) {
+    metal_release(l.w.buf)
+    metal_release(l.s.buf)
+}
+
+//! two planes of unlike widths, cut in pieces of unlike sizes: the partial sums of one are added up while the other is unpacked
+def private run_uneven_cuts(t : T?; k : MetalKit; f : KqFmt; rows, d0, d1, n : int64; box : BoxPicks) {
+    let ds = [d0, d1]
+    let say = "{f}: {rows} rows of {n} by {d0} and {d1}, cut"
+    let plans <- [for (d in ds); pick_mul(mul_ask(f, d, n, rows, false), box)]
+    for (p in plans) {
+        t |> success(p.slices > 1l && p.partial != 0ul, "{say}: {p.slices} pieces, {p.partial} bytes of partial sums")
+    }
+    t |> success(plans[0].unpacked != plans[1].unpacked, "{say}: pieces of two sizes")
+    t |> equal(muls_scratch(plans), 2ul * (max(plans[0].unpacked, plans[1].unpacked) + max(plans[0].partial, plans[1].partial)), "{say}: two rooms for the largest of each")
+    let pad = (rows + 127l) / 128l * 128l
+    var x <- make_rows(rows, n, 5u)
+    x |> resize(pad * n)
+    let f32 = span_of(k, uint64(pad * n) * 4ul)
+    let half = span_of(k, uint64(pad * n) * 2ul)
+    let mx = MulX(f32 = f32 + 0ul, half = half + 0ul)
+    fill(f32, x)
+    let ps <- [for (d, salt in ds, [7u, 99u]); load_plane(k, f, d, n, salt)]
+    let ys <- [for (d in ds); span_of(k, uint64(pad * d) * 4ul)]
+    let sites <- [for (p, y, d in ps, ys, ds); mul_site(plane_of(f, p), d, y, d)]
+    let scratch = span_of(k, muls_scratch(plans) + 256ul)
+    in_pass(k) $(enc) {
+        encode_convert(enc, k, plans[0], pad, n, mx)
+        fence(enc)
+        encode_muls(enc, k, plans, sites, n, mx, scratch)
+    }
+    for (p, y, d in ps, ys, ds) {
+        let off = worst(p.p.w, d, n, x, rows, d, floats(y))
+        t |> success(off < 5.0e-3, "{say}: the plane of {d} is off by {off}")
+        let miss = worst(p.p.w, d, n, x, 1l, d, unsafe(floats(y) + d))
+        t |> success(miss > 5.0e-3 && miss < INFINITE_DIFF, "{say}: the control, the plane of {d} a row off, by {miss}")
+        metal_release(y.buf)
+        drop(p)
+    }
+    metal_release(f32.buf)
+    metal_release(half.buf)
+    metal_release(scratch.buf)
+}
+
 //! every form the picker names for any other format, its slower ways where a kernel is missing
 def run_forms(t : T?; f : KqFmt) {
     with_kit(t, f) $(k) {
@@ -236,6 +299,11 @@ def run_forms(t : T?; f : KqFmt) {
             run_cell(t, k, f, 416l, 576l, 512l, false, true, cut, [MulForm.unpack128, MulForm.unpack_split], 3l)
             let plain = BoxPicks(split_kq = 0l, split_unpack = 0l, tall_floor = 1l, unpack_bytes = 200000ul, unpack_min_grid = 1l)
             run_cell(t, k, f, 416l, 512l, 512l, false, true, plain, [MulForm.unpack128, MulForm.unpack], 4l)
+            let uneven = BoxPicks(tall = false, split_kq = 0l, split_unpack = 4096l, unpack_bytes = 1100000ul, unpack_min_grid = 1l)
+            run_uneven_cuts(t, k, f, 416l, 768l, 2048l, 1024l, uneven)
+            if (f == KqFmt.k4) {
+                run_uneven_cuts(t, k, f, 416l, 2048l, 768l, 1024l, uneven)      // the widest first
+            }
         }
         let deep = BoxPicks(tall_kq_bytes = 1ul)
         run_cell(t, k, f, 150l, 512l, 512l, false, true, deep, [MulForm.tile128, MulForm.tile])
@@ -258,30 +326,6 @@ def run_every_format(t : T?) {
             }
         }
     }
-}
-
-struct private Loaded {
-    p : Plane
-    w : MetalSpan
-    s : MetalSpan
-}
-
-def private load_plane(k : MetalKit; f : KqFmt; d, n : int64; salt : uint) : Loaded {
-    var l = Loaded(p <- make_plane(f, d, n, salt))
-    l.w = span_of(k, uint64(long_length(l.p.blocks)) + 64ul)
-    l.s = span_of(k, uint64(long_length(l.p.scales)) + 64ul)
-    fill(l.w, l.p.blocks)
-    if (!empty(l.p.scales)) {
-        fill(l.s, l.p.scales)
-    }
-    return <- l
-}
-
-def private plane_of(f : KqFmt; l : Loaded) : MetalPlane => metal_plane(f, l.w, l.s, l.p.d * l.p.n)
-
-def private drop(l : Loaded) {
-    metal_release(l.w.buf)
-    metal_release(l.s.buf)
 }
 
 //! rows of a token table against the same rows read as floats

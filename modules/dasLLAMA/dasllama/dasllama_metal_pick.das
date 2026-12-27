@@ -6,6 +6,7 @@ module dasllama_metal_pick shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_kqformat
+require daslib/math_boost   // round_up
 
 //! Which kernel form multiplies a weight plane by some rows on a Metal box with a matrix unit: y = W * x. Arithmetic alone - no
 //! device, no model. A driver asks before it encodes, since the answer says which form of x the dispatch ahead has to write.
@@ -237,5 +238,8 @@ def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
     return <- p
 }
 
-//! the scratch one multiply takes, each piece on a 256-byte line; slices take turns in two of them
-def mul_scratch(p : MulPlan) : uint64 => ((p.unpacked + 255ul & ~255ul) + (p.partial + 255ul & ~255ul)) * (p.slices > 1l ? 2ul : 1ul)
+//! the bytes a piece of a scratch takes: the next one starts 256 apart
+def scratch_aligned(bytes : uint64) : uint64 => round_up(bytes, 256ul)
+
+//! the scratch one multiply takes; a cut plan's slices take turns in two rooms
+def mul_scratch(p : MulPlan) : uint64 => (scratch_aligned(p.unpacked) + scratch_aligned(p.partial)) * (p.slices > 1l ? 2ul : 1ul)

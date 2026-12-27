@@ -511,16 +511,27 @@ def private scratch_at(plans : array<MulPlan>; i : int) : uint64 {
     return at
 }
 
-def private slices_scratch(plans : array<MulPlan>) : uint64 {
-    var most = 0ul
+//! One of the cut plans' two rooms, sized for the largest: one plan's sums are added up while another's piece is unpacked in it
+struct private SliceRoom {
+    unpacked : uint64
+    bytes : uint64          //! ... and behind them the partial sums
+}
+
+def private slice_room(plans : array<MulPlan>) : SliceRoom {
+    var r = SliceRoom()
+    var partial = 0ul
     for (p in plans) {
-        most = max(most, p.slices > 1l ? mul_scratch(p) : 0ul)
+        if (p.slices > 1l) {
+            r.unpacked = max(r.unpacked, scratch_aligned(p.unpacked))
+            partial = max(partial, scratch_aligned(p.partial))
+        }
     }
-    return most
+    r.bytes = r.unpacked + partial
+    return r
 }
 
 //! the scratch bytes one `encode_muls` over these plans takes
-def muls_scratch(plans : array<MulPlan>) : uint64 => scratch_at(plans, length(plans)) + slices_scratch(plans)
+def muls_scratch(plans : array<MulPlan>) : uint64 => scratch_at(plans, length(plans)) + 2ul * slice_room(plans).bytes
 
 //! there is a kernel for each
 def muls_served(plans : array<MulPlan>) : bool {
@@ -555,17 +566,17 @@ def missing_lines(formats : array<KqFmt>; gaps : table<KqFmt; MulHas>) : array<s
     return <- out
 }
 
-def private part_out(p : MulPlan; q : MulPart; at : int; s : MulSite; scratch : MetalSpan) : MetalSpan {
+def private part_out(p : MulPlan; q : MulPart; at : int; s : MulSite; partials : MetalSpan) : MetalSpan {
     return s.y + uint64(q.row0 * s.stride) * 4ul if (q.ways == 1l)
-    var off = p.unpacked + 255ul & ~255ul
+    var off = 0ul
     for (j in range(at)) {
         let o & = unsafe(p.parts[j])
         off += o.ways > 1l ? uint64(o.ways * o.rows) * uint64(s.d) * 4ul : 0ul
     }
-    return scratch + off
+    return partials + off
 }
 
-def private encode_parts(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; n : int64; x : MulX; scratch : MetalSpan) {
+def private encode_parts(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; n : int64; x : MulX; unpacked, partials : MetalSpan) {
     for (q, j in p.parts, count()) {
         if (q.form == MulForm.gemv) {
             encode_row(enc, k, q, s, n, x)
@@ -574,15 +585,15 @@ def private encode_parts(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; 
         } elif (q.form == MulForm.rows8) {
             encode_eight(enc, k, p, s, n, x)
         } else {
-            encode_window(enc, k, p, q, s, n, x, scratch, part_out(p, q, j, s, scratch))
+            encode_window(enc, k, p, q, s, n, x, unpacked, part_out(p, q, j, s, partials))
         }
     }
 }
 
-def private encode_reduces(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; scratch : MetalSpan) {
+def private encode_reduces(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; partials : MetalSpan) {
     for (q, j in p.parts, count()) {
         if (q.ways > 1l) {
-            encode_reduce(enc, k, q, s, part_out(p, q, j, s, scratch), s.y + uint64(q.row0 * s.stride) * 4ul)
+            encode_reduce(enc, k, q, s, part_out(p, q, j, s, partials), s.y + uint64(q.row0 * s.stride) * 4ul)
         }
     }
 }
@@ -606,7 +617,7 @@ struct private Slice {
     s : MulSite
 }
 
-//! The plans that cut their weights, slice after slice through two buffers: while one multiplies, the next is unpacked beside it
+//! The plans that cut their weights, slice after slice through two rooms: while one multiplies, the next is unpacked beside it
 //! and the partial sums of the one before are added up
 def private encode_slices(enc : MetalComputeEncoder?; k : MetalKit; plans : array<MulPlan>; sites : array<MulSite>; n : int64; x : MulX;
                           scratch : MetalSpan) {
@@ -620,20 +631,21 @@ def private encode_slices(enc : MetalComputeEncoder?; k : MetalKit; plans : arra
             }
         }
     }
-    let room = slices_scratch(plans) / 2ul
+    let room = slice_room(plans)
     let last = length(turns)
     for (step in range(last + 2)) {
         if (step > 0) {
             fence(enc)
         }
         if (step >= 1 && step <= last) {
-            encode_parts(enc, k, plans[turns[step - 1].plan], turns[step - 1].s, n, x, scratch + uint64((step - 1) % 2) * room)
+            let own = scratch + uint64((step - 1) % 2) * room.bytes
+            encode_parts(enc, k, plans[turns[step - 1].plan], turns[step - 1].s, n, x, own, own + room.unpacked)
         }
         if (step < last) {
-            encode_unpack(enc, k, turns[step].s, n, scratch + uint64(step % 2) * room)
+            encode_unpack(enc, k, turns[step].s, n, scratch + uint64(step % 2) * room.bytes)
         }
         if (step >= 2) {
-            encode_reduces(enc, k, plans[turns[step - 2].plan], turns[step - 2].s, scratch + uint64(step % 2) * room)
+            encode_reduces(enc, k, plans[turns[step - 2].plan], turns[step - 2].s, scratch + uint64(step % 2) * room.bytes + room.unpacked)
         }
     }
 }
@@ -659,14 +671,15 @@ def encode_muls(enc : MetalComputeEncoder?; k : MetalKit; plans : array<MulPlan>
     }
     for (p, s, i in plans, sites, count()) {
         if (p.slices == 1l) {
-            encode_parts(enc, k, p, s, n, x, scratch + scratch_at(plans, i))
+            let own = scratch + scratch_at(plans, i)
+            encode_parts(enc, k, p, s, n, x, own, own + scratch_aligned(p.unpacked))
         }
     }
     if (reduces) {
         fence(enc)
         for (p, s, i in plans, sites, count()) {
             if (p.slices == 1l) {
-                encode_reduces(enc, k, p, s, scratch + scratch_at(plans, i))
+                encode_reduces(enc, k, p, s, scratch + scratch_at(plans, i) + scratch_aligned(p.unpacked))
             }
         }
     }
