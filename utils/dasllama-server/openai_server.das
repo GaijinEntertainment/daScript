@@ -297,6 +297,18 @@ def private slot_family(s : ModelSlot) : LlmModel? {
     return of_family ? unsafe(reinterpret<LlmModel?>(served)) : null
 }
 
+//! whether the family that serves the slot makes a picture into rows itself: the server only decodes the file
+def private family_sees(s : ModelSlot) : bool {
+    let family = slot_family(s)
+    return family != null && sees(family)
+}
+
+//! whether the slot's chat route takes pictures, through a vision arm of the server's or its family's own tower
+def private slot_sees(s : ModelSlot) : bool => s.vision.kind != VisionKind.none || family_sees(s)
+
+//! whether the slot's chat template or its vocabulary lacks the marks a picture stands between
+def private lacks_image_marks(text : ModelText; tmpl : ChatTemplate) : bool => empty(tmpl.image_pre.parts) || !image_vocab_ok(text, tmpl)
+
 //! whether the default model drafts, as the family that serves it says; `otherwise` with none
 def default_family_drafts(otherwise : bool) : bool {
     let served = empty(g_slots) ? null : slot_family(g_slots[g_default_slot])
@@ -514,7 +526,11 @@ def add_model(var m : Model; name : string; opts : SlotOpts = SlotOpts(); path :
     // reporting the raw template default would show the page a checked box for a family whose
     // vocab cannot think
     slot.think_default = probe.enable_thinking && probe.think_vocab
+    let blind = family_sees(slot) && lacks_image_marks(slot_text(slot), probe.tmpl)
     delete probe
+    if (blind) {
+        panic("dasllama-server: {name}'s chat template or vocab carries no image span markers - it takes no pictures")
+    }
     g_slots |> emplace(slot)
     if (was_gpu) {
         g_gpu_owner = length(g_slots) - 1
@@ -811,7 +827,7 @@ def private arm_slot_vision(mi : int; path : string) : string {
         return "{base_name(path)} carries {vision_deepstack(emb)} deepstack slices but {g_slots[mi].name} expects {g_slots[mi].model.config.n_deepstack} - mismatched pair"
     }
     var probe <- create_chat_renderer(slot_text(g_slots[mi]), "", 1l)
-    let no_markers = empty(probe.tmpl.image_pre.parts) || !image_vocab_ok(slot_text(g_slots[mi]), probe.tmpl)
+    let no_markers = lacks_image_marks(slot_text(g_slots[mi]), probe.tmpl)
     delete probe
     if (no_markers) {
         return "{g_slots[mi].name}'s chat template or vocab carries no image span markers - it has no vision arm"
@@ -3098,7 +3114,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     preq.call_close_tok = call_marks.close
     var encoded_rows = 0l
     for (sp in spans) {
-        encoded_rows += empty(sp.rows) ? 0l : sp.n
+        encoded_rows += empty(sp.rows) && empty(sp.picture.rgb) ? 0l : sp.n
     }
     preq.prompt <- prompt
     preq.stop_ids <- stop_ids
@@ -3459,8 +3475,12 @@ struct private MediaRef {
     n_rows : int64
     grid : int2
     rows : array<float>
+    picture : VisionImage       // in place of `rows`, where the slot's family makes them
     want_rows : bool            // known, but the prefix cache does not hold its span under this prompt: encode it
 }
+
+//! whether the part brings what its span is made of
+def private has_media(r : MediaRef) : bool => !empty(r.rows) || !empty(r.picture.rgb)
 
 //! what a slot remembers of media it encoded: the span's shape, which a transcript needs to lay the span out
 struct private MediaSeen {
@@ -3511,7 +3531,7 @@ def private collect_media_refs(msgs_v : JsonValue?; var refs : array<MediaRef>) 
 //! encoded; a job's id maps back to its ref. False with `why` when a part does not decode.
 def private encode_media_refs(rid : int64; var wire : MediaWire; force : bool; var why : string&) : bool {
     for (r, ri in wire.refs, count()) {
-        continue if (!empty(r.rows) || (!force && !r.want_rows && r.n_rows > 0l))
+        continue if (has_media(r) || (!force && !r.want_rows && r.n_rows > 0l))
         r.want_rows = false
         var inscope file_bytes : array<uint8>
         let decoded = (r.is_audio ? decode_base64_bytes(r.payload, file_bytes, why)
@@ -3522,7 +3542,7 @@ def private encode_media_refs(rid : int64; var wire : MediaWire; force : bool; v
         }
         let jid = next_id()
         var vjob = MediaJob(id = jid, name = g_slots[wire.slot].name, file_bytes <- file_bytes, tag = "req{rid}",
-                            is_audio = r.is_audio,
+                            is_audio = r.is_audio, decode_only = !r.is_audio && family_sees(g_slots[wire.slot]),
                             max_audio_frames = r.is_audio ? audio_decode_frame_cap(g_slots[wire.slot].model.config.seq_len) : 0)
         g_media_jobs |> push_clone(vjob)
         delete vjob
@@ -3549,7 +3569,7 @@ def private park_media_request(srv : FrontLink; writer : WriterRef;
     for (r in refs) {
         if (r.is_audio && !g_slots[g_cur].audio_armed) {
             refusal = "model '{cur_name()}' has no audio arm — start the server with --audio-mmproj (or an --image-mmproj that carries an audio tower) for it to accept input_audio parts"
-        } elif (!r.is_audio && g_slots[g_cur].vision.kind == VisionKind.none) {
+        } elif (!r.is_audio && !slot_sees(g_slots[g_cur])) {
             refusal = "model '{cur_name()}' has no vision arm — start the server with an image mmproj for it to accept image_url parts"
         }
         let seen = g_media_seen?[r.key] ?? MediaSeen()
@@ -3854,7 +3874,7 @@ def private uncovered_media(prompt : array<int64>; var refs : array<MediaRef>; n
         }
         continue if (at >= long_length(prompt))
         from = at + r.n_rows
-        if (empty(r.rows) && from > covered) {
+        if (!has_media(r) && from > covered) {
             r.want_rows = true
             any = true
         }
@@ -3874,7 +3894,7 @@ def private media_spans(prompt : array<int64>; var refs : array<MediaRef>) : arr
             at++
         }
         continue if (at >= long_length(prompt))
-        spans |> emplace(MediaSpan(at = at, n = r.n_rows, non_causal = !r.is_audio, grid = r.grid, rows <- r.rows))
+        spans |> emplace(MediaSpan(at = at, n = r.n_rows, non_causal = !r.is_audio, grid = r.grid, rows <- r.rows, picture <- r.picture))
         from = at + r.n_rows
     }
     return <- spans
@@ -4518,7 +4538,7 @@ def private handle_stats(var resp : Reply) : http_status {
         tts_done_jobs = g_tts_done_jobs, tts_audio_s = g_tts_audio_s,
         // DEFAULT slot, not g_active: these two gate the page's request UI, and a page request
         // carries no model field, so it lands on the default slot - the UI must show ITS truth
-        vision = g_slots[g_default_slot].vision.kind != VisionKind.none,
+        vision = slot_sees(g_slots[g_default_slot]),
         audio = g_slots[g_default_slot].audio_armed,
         thinking_default = g_slots[g_default_slot].think_default,
         media_pending = g_media_pending, media_rows = g_media_rows,
@@ -4534,7 +4554,7 @@ def private handle_stats(var resp : Reply) : http_status {
             name = s.name, file = base_name(s.path), is_default = s.is_default, is_active = i == g_active,
             holds_gpu = holds_gpu,
             backend = s.opts.backend, backend_effective = s.backend_effective,
-            flavor = slot_flavor(s), vision = s.vision.kind != VisionKind.none,
+            flavor = slot_flavor(s), vision = slot_sees(s),
             audio = s.audio_armed,
             thinking_default = s.think_default,
             ctx = s.model.config.seq_len,
@@ -4676,14 +4696,14 @@ let private CONFIG_KEY_KINDS <- {
     "extra_cache" => "i", "extra_checkpoints" => "i", "checkpoints" => "i", "flat" => "b",
     "prewarm" => "b", "turn_close" => "b", "kv_fixed" => "b",
     "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "token_table" => "s", "qsa_indexer" => "s", "recurrent_state" => "s",
-    "models_dir" => "s", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "family" => "s", "models" => "a",
+    "models_dir" => "s", "image_mmproj" => "s", "image_tokens" => "i", "audio_mmproj" => "s", "drafter" => "s", "family" => "s", "models" => "a",
     "exchange_url" => "s", "exchange_accept" => "s", "exchange_submit" => "s", "host" => "s"
 }
 
 let private MODEL_KEY_KINDS <- {
     "name" => "s", "path" => "s", "backend" => "s", "ctx" => "i", "quant" => "s",
     "kv_dtype" => "s", "streams" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i",
-    "extra_cache" => "i", "extra_checkpoints" => "i", "checkpoints" => "i", "mtp" => "b", "default" => "b", "image_mmproj" => "s", "audio_mmproj" => "s", "drafter" => "s", "family" => "s",
+    "extra_cache" => "i", "extra_checkpoints" => "i", "checkpoints" => "i", "mtp" => "b", "default" => "b", "image_mmproj" => "s", "image_tokens" => "i", "audio_mmproj" => "s", "drafter" => "s", "family" => "s",
     "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i"
 }
 
@@ -6802,6 +6822,7 @@ struct private MediaJob {
     file_bytes : array<uint8>   // the base64-decoded media FILE (image or audio); the worker decodes + encodes
     tag : string                // DASLLAMA_VISION_DUMP artifact name (image jobs)
     is_audio : bool             // audio job: decode to 16 kHz PCM, encode via the slot's audio embedder
+    decode_only : bool         // the slot's family makes the picture's rows itself: it goes back as pixels
     max_audio_frames : int
 }
 
@@ -6818,6 +6839,7 @@ struct private MediaEvent {
     why : string
     n_media : int64
     rows : array<float>
+    picture : VisionImage       // the pixels of a `decode_only` job
     width : int
     height : int
     grid : int2                 // qwen mrope: the merged image grid; (0,0) = sequential positions (gemma, audio)
@@ -6887,7 +6909,7 @@ def private media_encode_one(job : MediaJob; var embs : table<string; VisionEmbe
         out.why = "this slot has no audio encoder in the worker (armed after init_server, or its load failed at boot)"
         return <- out
     }
-    if (!job.is_audio && !key_exists(embs, job.name)) {
+    if (!job.is_audio && !job.decode_only && !key_exists(embs, job.name)) {
         out.why = "this slot has no vision embedder in the worker (armed after init_server, or its load failed at boot)"
         return <- out
     }
@@ -6907,13 +6929,17 @@ def private media_encode_one(job : MediaJob; var embs : table<string; VisionEmbe
         } else {
             var inscope img <- decode_image_bytes(job.file_bytes, out.why)
             if (img.width != 0) {
-                let t0 = ref_time_ticks()
-                out.n_media = encode_image(embs[job.name], states[job.name], img, job.tag, out.rows)
                 out.ok = true
                 out.width = img.width
                 out.height = img.height
-                out.grid = vision_mrope_grid(embs[job.name], states[job.name])
-                out.enc_ms = get_time_nsec(t0) / 1000000l
+                if (job.decode_only) {
+                    out.picture <- img
+                } else {
+                    let t0 = ref_time_ticks()
+                    out.n_media = encode_image(embs[job.name], states[job.name], img, job.tag, out.rows)
+                    out.grid = vision_mrope_grid(embs[job.name], states[job.name])
+                    out.enc_ms = get_time_nsec(t0) / 1000000l
+                }
             }
         }
     }
@@ -7008,7 +7034,9 @@ def private start_media_worker() {
     g_media_armed = false
     var arms : array<string>
     defer() { delete arms }
+    var sees = false            // some family takes pictures: the worker decodes them with no arm of its own
     for (s in g_slots) {
+        sees ||= family_sees(s)
         let home = slot_on_cpu_home(s) ? "C" : "G"
         if (s.vision.kind != VisionKind.none) {
             arms |> push("{s.name}\tV{home}\t{s.vision_path}")
@@ -7017,7 +7045,7 @@ def private start_media_worker() {
             arms |> push("{s.name}\tA{home}\t{s.audio_path}")
         }
     }
-    if (empty(arms)) {
+    if (empty(arms) && !sees) {
         return
     }
     g_media_armed = true
@@ -7080,7 +7108,11 @@ def private drain_media_events(srv : FrontLink) {
             if (!ev.ok) {
                 wire.failed = empty(wire.failed) ? ev.why : wire.failed
             } else {
-                if (ev.is_audio) {
+                if (!empty(ev.picture.rgb)) {
+                    ev.grid = slot_family(g_slots[wire.slot])->picture_grid(int64(ev.width), int64(ev.height))
+                    ev.n_media = rows_of(ev.grid)
+                    to_log(LOG_INFO, "[req {jr.wire}] image {ev.width}x{ev.height} -> {ev.n_media} soft tokens, which the family makes\n")
+                } elif (ev.is_audio) {
                     to_log(LOG_INFO, "[req {jr.wire}] audio {float(ev.audio_cs) / 100f}s -> {ev.n_media} soft tokens in {ev.enc_ms}ms off-thread\n")
                 } else {
                     to_log(LOG_INFO, "[req {jr.wire}] image {ev.width}x{ev.height} -> {ev.n_media} soft tokens in {ev.enc_ms}ms off-thread\n")
@@ -7089,6 +7121,8 @@ def private drain_media_events(srv : FrontLink) {
                 wire.refs[jr.at].grid = ev.grid
                 delete wire.refs[jr.at].rows
                 wire.refs[jr.at].rows <- ev.rows
+                delete wire.refs[jr.at].picture
+                wire.refs[jr.at].picture <- ev.picture
                 if (length(g_media_seen) >= MEDIA_SEEN_LIMIT) {
                     g_media_seen |> clear()
                 }

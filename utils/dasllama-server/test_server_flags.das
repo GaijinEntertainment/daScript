@@ -1028,9 +1028,13 @@ def test_family_settings(t : T?) {
     let a = family_settings(ModelEntry(path = "m.gguf"), flat, "cuda", 0l, 4l, "d.gguf")
     t |> equal([a.ctx, a.streams, a.extra_tokens, a.extra_checkpoints, a.checkpoints], [AUTO, 4l, 9000l, 12l, 3l], "the flat keys")
     t |> equal([a.home, a.drafter], ["cuda", "d.gguf"])
+    t |> success(empty(a.tower) && a.picture_cap == 0l, "no tower, and a picture takes what the family picks")
     let own = ModelEntry(path = "m.gguf", streams = 2, extra_cache = 0, extra_checkpoints = 0, checkpoints = 1)
     let b = family_settings(own, flat, "metal", 8192l, 4l, "")
     t |> equal([b.ctx, b.streams, b.extra_tokens, b.extra_checkpoints, b.checkpoints], [8192l, 2l, 0l, 0l, 1l], "the entry's own, a zero among them")
+    let capped = ServerArgs(image_tokens = 1024)
+    t |> equal([for (n in [-1, 0, 256]); family_settings(ModelEntry(path = "m.gguf", image_tokens = n), capped, "metal", 0l, 1l, "", "eye.gguf").picture_cap], [1024l, 0l, 256l], "the most tokens a picture takes")
+    t |> equal(family_settings(own, capped, "metal", 0l, 1l, "", "eye.gguf").tower, "eye.gguf")
     let deep = ServerArgs(mtp_depth = 2)
     t |> equal([for (mtp in [-1, 0, 1]); family_settings(ModelEntry(path = "m.gguf", mtp = mtp), deep, "metal", 0l, 1l, "").drafts], [2l, 0l, 2l], "drafts: the depth asked for, none with mtp off")
     t |> equal([for (mtp in [-1, 0, 1]); family_settings(ModelEntry(path = "m.gguf", mtp = mtp), deep, "metal", 0l, 1l, "").must_draft], [false, false, true], "a depth alone asks for no more than there is")
@@ -1053,7 +1057,7 @@ def test_slot_chunks(t : T?) {
 [test(description = "`family` is a config key and a [[models]] key: both read off the TOML and show on the GET /config surface, and a name this build has no family for is refused by name")]
 def test_family_config_key(t : T?) {
     let path = path_join(test_temp_dir(), "family_key.toml")
-    t |> success(fwrite(path, "family = \"llama\"\n[[models]]\npath = \"a.gguf\"\nfamily = \"nobody\"\n"), "wrote the config")
+    t |> success(fwrite(path, "family = \"llama\"\nimage_tokens = 512\n[[models]]\npath = \"a.gguf\"\nfamily = \"nobody\"\nimage_tokens = 256\n"), "wrote the config")
     var cfg = ServerArgs(config = path)
     t |> success(apply_config(cfg), "the config reads")
     t |> equal(cfg.family, "llama", "the default model's family is the config's")
@@ -1061,6 +1065,7 @@ def test_family_config_key(t : T?) {
     var js = read_json(build_config_surface(cfg, ""), err)
     t |> equal(js?["config"]?["family"] ?? "", "llama", "the family is on the surface")
     t |> equal(js?["sources"]?["family"] ?? "", "toml", "its source is the config")
+    t |> equal([js?["config"]?["image_tokens"] ?? 0l, js?["models"]?[0]?["image_tokens"] ?? 0l], [512l, 256l], "the pictures' cap, and the entry's own")
     unsafe {
         delete js
     }
@@ -1073,26 +1078,36 @@ def test_family_config_key(t : T?) {
     t |> success(apply_config(bare), "the control reads")
     t |> equal(boot_spellings_refusal(bare), "", "control: an entry that names no family is no refusal")
     set_cli_source("family", false)   // the sources are a process's own: the next config is another life's
+    set_cli_source("image_tokens", false)
     remove(path)
 }
 
-[test(description = "An extra cache setting nothing would read is refused naming the model or the key: an entry the engine or an embedder serves, a flat key with no family anywhere")]
-def test_extra_cache_refusal(t : T?) {
+[test(description = "A family's setting nothing would read is refused naming the model or the key: an entry the engine or an embedder serves, a flat key with no family anywhere, a cap on pictures with no tower")]
+def test_family_key_refusal(t : T?) {
     let engine = ModelEntry(path = "old.gguf")
     let family = ModelEntry(path = "new.gguf", family = "llama", extra_cache = 4096)
     let mine = ModelEntry(path = "mine.gguf", extra_cache = 4096)
     let states = ModelEntry(path = "states.gguf", checkpoints = 0)
     let flag = ServerArgs(family = "llama")
-    t |> equal(extra_cache_refusal([engine, family], [false, false], 0, ServerArgs()), "", "an entry's own family takes it")
-    t |> equal(extra_cache_refusal([mine, engine], [false, false], 0, flag), "", "the flat family serves the default model")
-    t |> success(find(extra_cache_refusal([engine, mine], [false, false], 0, flag), "mine.gguf") >= 0, "and no other: the engine serves the second")
-    t |> success(find(extra_cache_refusal([states], [false], 0, ServerArgs()), "states.gguf") >= 0, "no family, and 0 is a setting too")
-    t |> success(find(extra_cache_refusal([family], [true], -1, flag), "new.gguf") >= 0, "an embedder")
+    t |> equal(family_key_refusal([engine, family], [false, false], 0, ServerArgs()), "", "an entry's own family takes it")
+    t |> equal(family_key_refusal([mine, engine], [false, false], 0, flag), "", "the flat family serves the default model")
+    t |> success(find(family_key_refusal([engine, mine], [false, false], 0, flag), "mine.gguf") >= 0, "and no other: the engine serves the second")
+    t |> success(find(family_key_refusal([states], [false], 0, ServerArgs()), "states.gguf") >= 0, "no family, and 0 is a setting too")
+    t |> success(find(family_key_refusal([family], [true], -1, flag), "new.gguf") >= 0, "an embedder")
     set_cli_source("extra_cache", true)
-    t |> success(find(extra_cache_refusal([engine], [false], 0, ServerArgs(extra_cache = 4096)), "extra_cache is set") >= 0, "a flat key no model takes")
-    t |> equal(extra_cache_refusal([engine, family], [false, false], 0, ServerArgs(extra_cache = 4096)), "", "one that some model takes")
-    t |> equal(extra_cache_refusal(array<ModelEntry>(), array<bool>(), -1, ServerArgs(extra_cache = 4096)), "", "a server of speech alone")
+    t |> success(find(family_key_refusal([engine], [false], 0, ServerArgs(extra_cache = 4096)), "extra_cache is set") >= 0, "a flat key no model takes")
+    t |> equal(family_key_refusal([engine, family], [false, false], 0, ServerArgs(extra_cache = 4096)), "", "one that some model takes")
+    t |> equal(family_key_refusal(array<ModelEntry>(), array<bool>(), -1, ServerArgs(extra_cache = 4096)), "", "a server of speech alone")
     set_cli_source("extra_cache", false)
+    let sees = ModelEntry(path = "sees.gguf", family = "qwen35", image_mmproj = "eye.gguf", image_tokens = 256)
+    let blind = ModelEntry(path = "blind.gguf", family = "qwen35", image_tokens = 256)
+    t |> equal(family_key_refusal([engine, sees], [false, false], 0, ServerArgs()), "", "a cap on what a model sees")
+    t |> success(find(family_key_refusal([sees, blind], [false, false], 0, ServerArgs(image_mmproj = "eye.gguf")), "blind.gguf") >= 0, "a cap on one that sees nothing: the flat tower is the default model's")
+    t |> success(find(family_key_refusal([ModelEntry(path = "old.gguf", image_tokens = 256)], [false], 0, ServerArgs(image_mmproj = "eye.gguf")), "old.gguf") >= 0, "the engine takes no cap")
+    set_cli_source("image_tokens", true)
+    t |> success(find(family_key_refusal([family], [false], 0, ServerArgs(image_tokens = 256)), "there is none") >= 0, "a flat cap and no tower")
+    t |> equal(family_key_refusal([family], [false], 0, ServerArgs(image_tokens = 256, image_mmproj = "eye.gguf")), "", "and with one")
+    set_cli_source("image_tokens", false)
 }
 
 [test(description = "The save endpoint takes every config key the server reads: the control page sends back the ones it has no field for")]
