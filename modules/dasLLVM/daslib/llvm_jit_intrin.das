@@ -16,6 +16,7 @@ require daslib/cpu_class
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_jit_runtime
 require llvm/daslib/ir_dsl
+require llvm/daslib/llvm_jit_vecmath
 require daslib/ast_boost
 require jit
 require strings
@@ -171,38 +172,38 @@ let g_intrin_lookup <- {
         "$::variant_index" => @@intrinsic_builtin_variant_index,
 // math
     "math::sign" => @@intrinsic_math_sign,
-    "math::saturate" => @@intrinsic_math_saturate,
+    "math::saturate" => @@intrinsic_math_vecmath,
     "math::abs" => @@intrinsic_math_abs,
     "math::mad" => @@intrinsic_math_mad_op3,
     "math::lerp" => @@intrinsic_math_lerp_op3,
     "math::rcp" => @@intrinsic_math_rcp,
-    "math::rcp_est" => @@intrinsic_math_rcp,
-    "math::exp" => @@intrinsic_math_exp,
-    "math::log" => @@intrinsic_math_log,
-    "math::exp2" => @@intrinsic_math_exp2,
-    "math::log2" => @@intrinsic_math_log2,
+    "math::rcp_est" => @@intrinsic_math_vecmath,
+    "math::exp" => @@intrinsic_math_vecmath,
+    "math::log" => @@intrinsic_math_vecmath,
+    "math::exp2" => @@intrinsic_math_vecmath,
+    "math::log2" => @@intrinsic_math_vecmath,
     "math::sqrt" => @@intrinsic_math_float_op1,
     "math::rsqrt" => @@intrinsic_math_rsqrt,
-    "math::rsqrt_est" => @@intrinsic_math_rsqrt,
-    "math::tan" => @@intrinsic_math_tan,
-    "math::sin" => @@intrinsic_math_sincos,
-    "math::cos" => @@intrinsic_math_sincos,
-    "math::pow" => @@intrinsic_math_pow,
-    "math::pow_est" => @@intrinsic_math_pow_est,
+    "math::rsqrt_est" => @@intrinsic_math_vecmath,
+    "math::tan" => @@intrinsic_math_vecmath,
+    "math::sin" => @@intrinsic_math_vecmath,
+    "math::cos" => @@intrinsic_math_vecmath,
+    "math::pow" => @@intrinsic_math_vecmath,
+    "math::pow_est" => @@intrinsic_math_vecmath,
     "math::min" => @@intrinsic_math_minmax,
     "math::max" => @@intrinsic_math_minmax,
-    "math::hmin" => @@intrinsic_math_hminmax,
-    "math::hmax" => @@intrinsic_math_hminmax,
+    "math::hmin" => @@intrinsic_math_vecmath,
+    "math::hmax" => @@intrinsic_math_vecmath,
     "math::hadd" => @@intrinsic_math_hadd,
     "math::clamp" => @@intrinsic_math_clamp,
     "math::step" => @@intrinsic_math_step,
-    "math::smoothstep" => @@intrinsic_math_smoothstep,
-    "math::radians" => @@intrinsic_math_radians,
-    "math::degrees" => @@intrinsic_math_degrees,
+    "math::smoothstep" => @@intrinsic_math_vecmath,
+    "math::radians" => @@intrinsic_math_vecmath,
+    "math::degrees" => @@intrinsic_math_vecmath,
     "math::fmod" => @@intrinsic_math_fmod,
-    "math::sinh" => @@intrinsic_math_sinh_cosh_tanh,
-    "math::cosh" => @@intrinsic_math_sinh_cosh_tanh,
-    "math::tanh" => @@intrinsic_math_sinh_cosh_tanh,
+    "math::sinh" => @@intrinsic_math_vecmath,
+    "math::cosh" => @@intrinsic_math_vecmath,
+    "math::tanh" => @@intrinsic_math_vecmath,
     "math::round" => @@intrinsic_math_float_op1,
     "math::fract" => @@intrinsic_math_fract,
     "math::floor" => @@intrinsic_math_float_op1,
@@ -214,7 +215,7 @@ let g_intrin_lookup <- {
     "math::length" => @@intrinsic_math_length,
     "math::length_sq" => @@intrinsic_math_length_sq,
     "math::dot" => @@intrinsic_math_dot,
-    "math::cross" => @@intrinsic_math_cross,
+    "math::cross" => @@intrinsic_math_vecmath,
     "math::distance" => @@intrinsic_math_distance,
     "math::distance_sq" => @@intrinsic_math_distance_sq,
     "math::inv_distance" => @@intrinsic_math_inv_distance,
@@ -490,7 +491,28 @@ def private moves_as_one_value(t : TypeDeclPtr) : bool {
         && !is_three_lanes(raw.baseType))
 }
 
-[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows")]
+def private is_float_or_float_vec(t : TypeDeclPtr) : bool =>
+    t.isFloatOrDouble || (t.isVectorType && t.vectorBaseType == Type.tFloat)
+
+let private g_c_library <- {"sinh", "cosh"}
+let private g_c_library_of_scalar <- {"exp", "exp2", "log2", "pow", "tanh"}
+let private g_c_library_of_double <- {"sin", "cos", "tan", "log"}
+
+//! true for an elementary function the runtime takes from the C
+//! library, not from vecmath
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#c-library-functions")]
+def private calls_c_library(expr : ExprCallFunc?) : bool {
+    return false if (expr.func._module.name != "math")
+    let name = string(expr.func.name)
+    return true if (key_exists(g_c_library, name))
+    let of_scalar = key_exists(g_c_library_of_scalar, name)
+    return false if (!of_scalar && !key_exists(g_c_library_of_double, name))
+    let argType = expr.arguments[0]._type
+    return argType.baseType == Type.tDouble || (of_scalar && argType.baseType == Type.tFloat)
+}
+
+[arch(at = "../ARCHITECTURE_WIDE_VECTORS.md#wide-intrinsic-rows"),
+    arch(at = "../ARCHITECTURE_VECTOR_MATH.md#c-library-functions")]
 def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
     return true if (is_wide_join(expr))
     let call_name = intrinsic_name(expr)
@@ -509,6 +531,7 @@ def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
         || (call_name == "$::hash" && !hashes_in_place(expr))
         || (call_name == "builtin::vload" && !moves_as_one_value(expr._type))
         || (call_name == "builtin::vstore" && !moves_as_one_value(expr.arguments[1]._type))
+        || (!g_jit_fast_math && calls_c_library(expr))
         || (!expr.arguments |> empty() && argType.isHandle)) return false
     return get_intrinsic(target, call_name) != null
 }
@@ -1128,10 +1151,11 @@ def intrinsic_builtin_lattice_vec(var ctx : JitCtx; expr : ExprCallFunc?; argume
     return vres
 }
 
-def build_const_int_splat(elemT : LLVMOpaqueType?; lanes : int; value : int) : LLVMOpaqueValue? {
-    var elems <- [for (_i in range(lanes)); LLVMConstInt(elemT, uint64(value), 1)]
-    return LLVMConstVector(array_data_ptr(elems), uint(lanes))
-}
+def build_const_int_splat(elemT : LLVMOpaqueType?; lanes, value : int) : LLVMOpaqueValue? =>
+    const_int(LLVMVectorType(elemT, uint(lanes)), value).v
+
+def private splat_int8(ctx : JitCtx; lanes, value : int) : LLVMOpaqueValue? =>
+    build_const_int_splat(ctx.types.t_int8, lanes, value)
 
 def build_int_minmax_call(var ctx : JitCtx; iname : string; a, b : LLVMOpaqueValue?; vecT : LLVMOpaqueType?) : LLVMOpaqueValue? {
     var argTypes <- [vecT]
@@ -1314,10 +1338,12 @@ def intrinsic_op2(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVM
 def build_math_minmax(g_builder : LLVMOpaqueBuilder?; math_op : string; expr : ExprCallFunc?; arg0, arg1 : LLVMOpaqueValue?) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     var op_name : string
-    if (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-        let pred = math_op == "min" ? LLVMRealPredicate.LLVMRealOLT : LLVMRealPredicate.LLVMRealOGT
-        var cond = LLVMBuildFCmp(g_builder, pred, arg0, arg1, "")
-        return LLVMBuildSelect(g_builder, cond, arg0, arg1, "{math_op}")
+    if (is_float_or_float_vec(opType)) {
+        var picked : LLVMOpaqueValue?
+        ir_at(g_builder, null, null) {
+            picked = (math_op == "min" ? smaller(ir(arg0), ir(arg1)) : larger(ir(arg0), ir(arg1))).v
+        }
+        return picked
     } elif (opType.isInteger || (opType.isVectorType && (opType.vectorBaseType == Type.tInt || opType.vectorBaseType == Type.tUInt))) {
         op_name = math_op == "min" ? "min" : "max"
         if (opType.isSignedIntegerOrIntVec) {
@@ -1345,9 +1371,27 @@ def build_math_minmax(g_builder : LLVMOpaqueBuilder?; math_op : string; expr : E
 def intrinsic_math_minmax(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? =>
     build_math_minmax(ctx.builder, string(expr.func.name), expr, arguments[0], arguments[1])
 
-def intrinsic_math_clamp(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    var mini = build_math_minmax(ctx.builder, "max", expr, arguments[0], arguments[1])
-    return build_math_minmax(ctx.builder, "min", expr, mini, arguments[2])
+//! with `low` above `high`, scalars and vectors differ, as the
+//! runtime's do
+def intrinsic_math_clamp(var ctx : JitCtx; expr : ExprCallFunc?;
+                         arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    assume opType = expr.arguments[0]._type
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let x = ir(arguments[0])
+        let low = ir(arguments[1])
+        if (is_float_or_float_vec(opType)) {
+            res = v_clamp(x, low, ir(arguments[2])).v
+        } else {
+            let capped = build_math_minmax(ctx.builder, "min", expr, x.v, arguments[2])
+            let above_low = (opType.isSignedIntegerOrIntVec ? LLVMIntPredicate.LLVMIntSGT
+                : LLVMIntPredicate.LLVMIntUGT)
+            res = (opType.isVectorType
+                ? build_math_minmax(ctx.builder, "max", expr, capped, low.v)
+                : select(icmp(x, low, above_low), ir(capped), low).v)
+        }
+    }
+    return res
 }
 
 // intrinsics, math
@@ -1478,54 +1522,6 @@ def intrinsic_math_step(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arra
     }
 }
 
-def intrinsic_math_smoothstep(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume argType = expr.arguments[0]._type
-    if (argType.baseType == Type.tFloat || (argType.isVectorType && argType.vectorBaseType == Type.tFloat)) {
-        var zero = build_broadcast_vector(ctx.builder, argType, LLVMConstReal(ctx.types.t_float, 0.0lf))
-        var one = build_broadcast_vector(ctx.builder, argType, LLVMConstReal(ctx.types.t_float, 1.0lf))
-        var two = build_broadcast_vector(ctx.builder, argType, LLVMConstReal(ctx.types.t_float, 2.0lf))
-        var three = build_broadcast_vector(ctx.builder, argType, LLVMConstReal(ctx.types.t_float, 3.0lf))
-        // t = clamp((x-e0)/(e1-e0), 0, 1)
-        var x_minus_e0 = LLVMBuildFSub(ctx.builder, arguments[2], arguments[0], "")
-        var e1_minus_e0 = LLVMBuildFSub(ctx.builder, arguments[1], arguments[0], "")
-        var t_raw = LLVMBuildFDiv(ctx.builder, x_minus_e0, e1_minus_e0, "")
-        var cmp_lo = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOGT, t_raw, zero, "")
-        var t_lo = LLVMBuildSelect(ctx.builder, cmp_lo, t_raw, zero, "")
-        var cmp_hi = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOLT, t_lo, one, "")
-        var t = LLVMBuildSelect(ctx.builder, cmp_hi, t_lo, one, "")
-        // t*t*(3 - 2*t)
-        var two_t = LLVMBuildFMul(ctx.builder, two, t, "")
-        var three_minus_two_t = LLVMBuildFSub(ctx.builder, three, two_t, "")
-        var t_sq = LLVMBuildFMul(ctx.builder, t, t, "")
-        return LLVMBuildFMul(ctx.builder, t_sq, three_minus_two_t, "smoothstep")
-    } else {
-        failed_E(expr, "{expr.name}({describe(argType)}) is not supported (yet?)")
-        return null
-    }
-}
-
-def intrinsic_math_radians(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume argType = expr.arguments[0]._type
-    if (argType.baseType == Type.tFloat || (argType.isVectorType && argType.vectorBaseType == Type.tFloat)) {
-        let k = build_broadcast_vector(ctx.builder, argType, LLVMConstReal(ctx.types.t_float, 3.14159265358979323846lf / 180.0lf))
-        return LLVMBuildFMul(ctx.builder, arguments[0], k, "radians")
-    } else {
-        failed_E(expr, "{expr.name}({describe(argType)}) is not supported (yet?)")
-        return null
-    }
-}
-
-def intrinsic_math_degrees(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume argType = expr.arguments[0]._type
-    if (argType.baseType == Type.tFloat || (argType.isVectorType && argType.vectorBaseType == Type.tFloat)) {
-        let k = build_broadcast_vector(ctx.builder, argType, LLVMConstReal(ctx.types.t_float, 180.0lf / 3.14159265358979323846lf))
-        return LLVMBuildFMul(ctx.builder, arguments[0], k, "degrees")
-    } else {
-        failed_E(expr, "{expr.name}({describe(argType)}) is not supported (yet?)")
-        return null
-    }
-}
-
 def intrinsic_math_fmod(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {   // nolint:LINT014 — table-uniform signature required by g_intrin_lookup
     assume argType = expr.arguments[0]._type
     if (argType.baseType == Type.tFloat || argType.baseType == Type.tDouble || (argType.isVectorType && argType.vectorBaseType == Type.tFloat)) {
@@ -1536,411 +1532,21 @@ def intrinsic_math_fmod(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arra
     }
 }
 
-def private vmath_fma(builder : LLVMOpaqueBuilder?; decl : LLVMOpaqueValue?; fty : LLVMOpaqueType?;
-                      a, b, c : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    if (decl != null) {
-        return LLVMBuildCall2(builder, fty, decl, [ a, b, c], "")   // @llvm.fmuladd: a*b+c
+//! a function of `vecmath_call`, or LLVM's own where the runtime
+//! calls the C library
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail")]
+def intrinsic_math_vecmath(var ctx : JitCtx; expr : ExprCallFunc?;
+                           arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+    let name = string(expr.func.name)
+    if (calls_c_library(expr)) {
+        return intrinsic_op2(ctx, expr, arguments) if (name == "pow")
+        return intrinsic_math_any_float_op1(name, ctx.builder, expr, arguments)
     }
-    return LLVMBuildFAdd(builder, LLVMBuildFMul(builder, a, b, ""), c, "")
-}
-
-def private vmath_isplat(ctx : JitCtx; dim : int; v : uint) : LLVMOpaqueValue? {
-    var res = LLVMGetUndef(LLVMVectorType(ctx.types.t_int32, uint(dim)))
-    let cv = ctx.types.ConstU32(v)
-    for (d in range(dim)) {
-        res = LLVMBuildInsertElement(ctx.builder, res, cv, ctx.types.ConstI32(d), "")
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        res = vecmath_call(ctx.target, name, [for (a in arguments); ir(a)]).v
     }
     return res
-}
-
-// ===== the inline-polynomial rail =====
-def private vmath_vector_float(opType : TypeDeclPtr) : bool =>
-    opType.isVectorType && opType.vectorBaseType == Type.tFloat
-
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail")]
-def private vmath_poly_gate(target : JitTarget; opType : TypeDeclPtr) : bool =>
-    vmath_vector_float(opType) && cpu_class_arch(target.klass) != CpuClass.none
-
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail")]
-def private vmath_exp_gate(target : JitTarget; opType : TypeDeclPtr) : bool =>
-    (vmath_vector_float(opType)
-        && (target_aarch64(target) || x64_tiers(target.features).avx512bw))
-
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail")]
-def private vmath_hyper_gate(target : JitTarget; opType : TypeDeclPtr;
-                             name : string) : bool {
-    if (name == "cosh") return vmath_vector_float(opType) && target_aarch64(target)
-    if (name == "sinh" && target_x64(target)) return false
-    return vmath_poly_gate(target, opType)
-}
-
-def private vmath_fma_decl(opType : TypeDeclPtr; lt : LLVMOpaqueType?) : LLVMOpaqueValue? {
-    let fid = intrinsic_id(build_op_name("fmuladd", opType))
-    return fid != 0u ? LLVMGetIntrinsicDeclaration(g_mod, fid, [ lt]) : null
-}
-
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion")]
-def private vmath_poly_step(bld : LLVMOpaqueBuilder?; a, b, c : LLVMOpaqueValue?) : LLVMOpaqueValue? =>
-    LLVMBuildFAdd(bld, LLVMBuildFMul(bld, a, b, ""), c, "")
-
-def private vmath_call1(ctx : JitCtx; opType : TypeDeclPtr; op_name : string; x : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let lt = type_to_llvm_type(opType)
-    let intrin_name = build_op_name(op_name, opType)
-    let id = intrinsic_id(intrin_name)
-    let decl = id != 0u ? LLVMGetIntrinsicDeclaration(g_mod, id, [ lt]) : null
-    if (decl == null) {
-        failed("missing intrinsic {intrin_name}")
-        return null
-    }
-    return LLVMBuildCall2(ctx.builder, LLVMFunctionType(lt, [ lt]), decl, [ x], "")
-}
-
-// overloaded on result AND operand type: the declaration takes both, result first (llvm.fptosi.sat.v4i32.v4f32)
-def private vmath_call1_2t(ctx : JitCtx; intrin_name : string; resTy, argTy : LLVMOpaqueType?; x : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let id = intrinsic_id(intrin_name)
-    var declTypes <- [ resTy, argTy]
-    let decl = id != 0u ? LLVMGetIntrinsicDeclaration(g_mod, id, declTypes) : null
-    if (decl == null) {
-        failed("missing intrinsic {intrin_name}")
-        return null
-    }
-    return LLVMBuildCall2(ctx.builder, LLVMFunctionType(resTy, [ argTy]), decl, [ x], "")
-}
-
-// v_min / v_max as the rest of this file already spells them - fcmp + select, not @llvm.minnum:
-// build_math_minmax lowers math::min the same way, so the NaN edge stays one behaviour per binary
-def private vmath_fminmax(ctx : JitCtx; wantMin : bool; a, b : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let pred = wantMin ? LLVMRealPredicate.LLVMRealOLT : LLVMRealPredicate.LLVMRealOGT
-    return LLVMBuildSelect(ctx.builder, LLVMBuildFCmp(ctx.builder, pred, a, b, ""), a, b, "")
-}
-
-// Vectorized expf emitted as inline IR — ggml_v_expf (ARM optimized-routines), max rel err ~2 ulp.
-// The default lowering (@llvm.exp.vNf32) scalarizes to N libm expf calls on targets without a vector
-// libm (Darwin-ARM, most others) — ~7x slower. The |n|>126 overflow/underflow path is a branchless
-// select tree (correct inf/0), so this is a full-range drop-in: callers need no clamp. The always-
-// computed guard costs ~2.4x of the throughput (~2.9x vs M1 scalar).
-// A ggml-style fast-path branch over the |n|>126 mask would recover ~7x on the common case (unclaimed).
-def private build_vector_expf(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let bld = ctx.builder
-    let dim = opType.vectorDim
-    let lt = type_to_llvm_type(opType)
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
-    let fma_decl = vmath_fma_decl(opType, lt)
-    let R = vmath_fsplat(ctx, opType, 12582912.0lf); let LE = vmath_fsplat(ctx, opType, 1.4426950216293335lf)
-    let NH = vmath_fsplat(ctx, opType, -0.693145751953125lf); let NL = vmath_fsplat(ctx, opType, -1.428606765330187e-06lf)
-    let C0 = vmath_fsplat(ctx, opType, 0.9999994039535522lf); let C1 = vmath_fsplat(ctx, opType, 0.4999912679195404lf)
-    let C2 = vmath_fsplat(ctx, opType, 0.16668395698070526lf); let C3 = vmath_fsplat(ctx, opType, 0.04189976677298546lf)
-    let C4 = vmath_fsplat(ctx, opType, 0.008247390389442444lf)
-    let z = vmath_fma(bld, fma_decl, fty, x, LE, R)                          // x*log2e + magic
-    let n = LLVMBuildFSub(bld, z, R, "")                                     // round(x*log2e)
-    let bred = vmath_fma(bld, fma_decl, fty, n, NL, vmath_fma(bld, fma_decl, fty, n, NH, x))  // x - n*ln2
-    let u = LLVMBuildFMul(bld, bred, bred, "")
-    let inner = vmath_fma(bld, fma_decl, fty, vmath_fma(bld, fma_decl, fty, C4, bred, C3), u,
-        vmath_fma(bld, fma_decl, fty, C2, bred, C1))
-    let poly = vmath_fma(bld, fma_decl, fty, inner, u, LLVMBuildFMul(bld, C0, bred, ""))
-    let e = LLVMBuildShl(bld, LLVMBuildBitCast(bld, z, LLVMVectorType(ctx.types.t_int32, uint(dim)), ""),
-        vmath_isplat(ctx, dim, 23u), "")                                   // exponent field of 2^n
-    let k = LLVMBuildBitCast(bld, LLVMBuildAdd(bld, e, vmath_isplat(ctx, dim, 0x3f800000u), ""), lt,
-        "")
-    let fast = vmath_fma(bld, fma_decl, fty, poly, k, k)                     // k*(1+poly), normal range
-    let nabs = vmath_call1(ctx, opType, "fabs", n)
-    let c126 = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOGT, nabs, vmath_fsplat(ctx, opType, 126.0lf), "")
-    let c192 = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOGT, nabs, vmath_fsplat(ctx, opType, 192.0lf), "")
-    let nlez = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOLE, n, vmath_fsplat(ctx, opType, 0.0lf), "")
-    let d = LLVMBuildSelect(bld, nlez, vmath_isplat(ctx, dim, 0x82000000u), vmath_isplat(ctx, dim,
-        0u), "")
-    let s1 = LLVMBuildBitCast(bld, LLVMBuildAdd(bld, d, vmath_isplat(ctx, dim, 0x7f000000u), ""),
-        lt, "")
-    let s2 = LLVMBuildBitCast(bld, LLVMBuildSub(bld, e, d, ""), lt, "")
-    let mid = LLVMBuildFMul(bld, vmath_fma(bld, fma_decl, fty, s2, poly, s2), s1, "")  // |n|>126 underflow/overflow
-    let big = LLVMBuildFMul(bld, s1, s1, "")                                 // |n|>192 saturates to inf/0
-    return LLVMBuildSelect(bld, c192, big, LLVMBuildSelect(bld, c126, mid, fast, ""), "")
-}
-
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail")]
-def intrinsic_math_exp(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    if (vmath_exp_gate(ctx.target, opType)) {
-        return build_vector_expf(ctx, opType, arguments[0])
-    }
-    if (vmath_poly_gate(ctx.target, opType)) {
-        let log2e = vmath_fsplat(ctx, opType, 1.4426950408889634lf)
-        return build_vector_exp2(ctx, opType, LLVMBuildFMul(ctx.builder, arguments[0], log2e, ""))
-    }
-    return intrinsic_math_any_float_op1("exp", ctx.builder, expr, arguments)
-}
-
-// Vectorized sinf/cosf emitted as inline IR — the same v_sincos the interpreter and AOT run
-// (vecmath, include/vecmath/dag_vecMath_trig.h): quadrant q = round(x*2/pi), a two-constant
-// Cody-Waite reduction where the target fuses (KC1 + KC2 sums to
-// pi/2 within 1.8e-15, so the reduction still holds at |x| = 1e5)
-// and an unfused three-constant one where it does not, a
-// degree-3-in-x^2 minimax pair for sin and cos of the reduced
-// argument, and a
-// branchless quadrant select. Both polynomials are always evaluated — the select is per lane —
-// so sin and cos cost the same.
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion")]
-def private build_vector_sincos(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaqueValue?; wantCos : bool) : LLVMOpaqueValue? {
-    let bld = ctx.builder
-    let dim = opType.vectorDim
-    let lt = type_to_llvm_type(opType)
-    let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
-    let fma_decl = vmath_fma_decl(opType, lt)
-    let TWO_DIV_PI = vmath_fsplat(ctx, opType, 0.63661977lf)
-    let KC1 = vmath_fsplat(ctx, opType, -1.57079625129lf); let KC2 = vmath_fsplat(ctx, opType, -7.54978995489e-8lf)
-    let DP1 = vmath_fsplat(ctx, opType, -1.5703125lf)
-    let DP2 = vmath_fsplat(ctx, opType, -4.837512969970703125e-4lf)
-    let CC0 = vmath_fsplat(ctx, opType, -0.0013602249lf); let CC1 = vmath_fsplat(ctx, opType, 0.0416566950lf)
-    let CC2 = vmath_fsplat(ctx, opType, -0.4999990225lf)
-    let SC0 = vmath_fsplat(ctx, opType, -0.0001950727lf); let SC1 = vmath_fsplat(ctx, opType, 0.0083320758lf)
-    let SC2 = vmath_fsplat(ctx, opType, -0.1666665247lf)
-    let sgn = LLVMBuildAnd(bld, LLVMBuildBitCast(bld, x, it, ""), vmath_isplat(ctx, dim,
-        0x80000000u), "")
-    let half = LLVMBuildBitCast(bld, LLVMBuildOr(bld, sgn, vmath_isplat(ctx, dim, 0x3f000000u), ""),
-        lt, "")
-    let xl = LLVMBuildFAdd(bld, LLVMBuildFMul(bld, x, TWO_DIV_PI, ""), half, "")  // x*2/pi + copysign(0.5,x)
-    let q = vmath_call1_2t(ctx, "llvm.fptosi.sat", it, lt, xl)                    // round(x*2/pi), the quadrant
-    let qf = vmath_call1(ctx, opType, "trunc", xl)
-    var xr = x                                                                    // x - q*pi/2
-    if (target_aarch64(ctx.target) || ctx.target.features.fma) {
-        xr = vmath_fma(bld, fma_decl, fty, qf, KC2, vmath_fma(bld, fma_decl, fty, qf, KC1, x))
-    } else {
-        for (k in [DP1, DP2, KC2]) {
-            let p = LLVMBuildFMul(bld, qf, k, "")
-            xr = LLVMBuildFAdd(bld, xr, p, "")
-            LLVMSetFastMathFlags(p, 0x40u)   // afn: no stamp, no reassoc or contract
-            LLVMSetFastMathFlags(xr, 0x40u)
-        }
-    }
-    let x2 = LLVMBuildFMul(bld, xr, xr, "")
-    let x3 = LLVMBuildFMul(bld, x2, xr, "")
-    let ct = vmath_fma(bld, fma_decl, fty, vmath_fma(bld, fma_decl, fty, CC0, x2, CC1), x2, CC2)
-    let st = vmath_fma(bld, fma_decl, fty, vmath_fma(bld, fma_decl, fty, SC0, x2, SC1), x2, SC2)
-    let cx = vmath_fma(bld, fma_decl, fty, ct, x2, vmath_fsplat(ctx, opType, 1.0lf))
-    let sx = vmath_fma(bld, fma_decl, fty, st, x3, xr)
-    var off = LLVMBuildAnd(bld, q, vmath_isplat(ctx, dim, 3u), "")
-    if (wantCos) {                                                                // cos(x) == sin(x + pi/2)
-        off = LLVMBuildAdd(bld, off, vmath_isplat(ctx, dim, 1u), "")
-    }
-    let zero = vmath_isplat(ctx, dim, 0u)
-    let even = LLVMBuildICmp(bld, LLVMIntPredicate.LLVMIntEQ,
-        LLVMBuildAnd(bld, off, vmath_isplat(ctx, dim, 1u), ""), zero, "")
-    let res = LLVMBuildSelect(bld, even, sx, cx, "")
-    let pos = LLVMBuildICmp(bld, LLVMIntPredicate.LLVMIntEQ,
-        LLVMBuildAnd(bld, off, vmath_isplat(ctx, dim, 2u),
-            ""), zero, "")  // offsets 2,3 flip the sign
-    return LLVMBuildSelect(bld, pos, res, LLVMBuildFNeg(bld, res, ""), "")
-}
-
-def intrinsic_math_sincos(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    let func_name = string(expr.func.name)
-    if (vmath_poly_gate(ctx.target, opType)) {
-        return build_vector_sincos(ctx, opType, arguments[0], func_name == "cos")
-    }
-    return intrinsic_math_any_float_op1(func_name, ctx.builder, expr, arguments)
-}
-
-// Vectorized tanf as inline IR - vecmath v_tan (dag_vecMath_trig.h), NOT sin/cos then divide:
-// v_tan has its own reduction (octant q = trunc(|x|*4/pi) rounded up to even, a three-constant
-// Cody-Waite split DP1/DP2/DP3) and its own degree-6-in-x^2 minimax, so dividing the sin/cos
-// polynomials would give a different answer than the interpreter. Odd octants take -1/y; the
-// |x| <= 1e-4 lane keeps the reduced argument, which is what tan(x) == x means here.
-def private build_vector_tan(ctx : JitCtx; opType : TypeDeclPtr; ang : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let bld = ctx.builder
-    let dim = opType.vectorDim
-    let lt = type_to_llvm_type(opType)
-    let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
-    let fma_decl = vmath_fma_decl(opType, lt)
-    let sgn = LLVMBuildAnd(bld, LLVMBuildBitCast(bld, ang, it, ""), vmath_isplat(ctx, dim,
-        0x80000000u), "")
-    let ax = vmath_call1(ctx, opType, "fabs", ang)
-    let big = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOGT, ax, vmath_fsplat(ctx, opType, 1.0e-4lf), "")
-    let oct = vmath_call1_2t(ctx, "llvm.fptosi.sat", it, lt,
-        LLVMBuildFMul(bld, ax, vmath_fsplat(ctx, opType, 1.27323954lf), ""))
-    let q = LLVMBuildAnd(bld, LLVMBuildAdd(bld, oct, vmath_isplat(ctx, dim, 1u), ""),
-        vmath_isplat(ctx, dim, 0xfffffffeu), "")  // round the octant up to even
-    let qf = LLVMBuildSIToFP(bld, q, lt, "")
-    let r1 = vmath_fma(bld, fma_decl, fty, qf, vmath_fsplat(ctx, opType, -0.78515625lf), ax)
-    let r2 = vmath_fma(bld, fma_decl, fty, qf, vmath_fsplat(ctx, opType, -2.4187564849853515625e-4lf), r1)
-    let xr = vmath_fma(bld, fma_decl, fty, qf, vmath_fsplat(ctx, opType, -3.77489497744594108e-8lf), r2)
-    let x2 = LLVMBuildFMul(bld, xr, xr, "")
-    var y = vmath_fma(bld, fma_decl, fty, x2, vmath_fsplat(ctx, opType, 9.38540185543e-3lf), vmath_fsplat(ctx, opType, 3.11992232697e-3lf))
-    y = vmath_fma(bld, fma_decl, fty, y, x2, vmath_fsplat(ctx, opType, 2.44301354525e-2lf))
-    y = vmath_fma(bld, fma_decl, fty, y, x2, vmath_fsplat(ctx, opType, 5.34112807005e-2lf))
-    y = vmath_fma(bld, fma_decl, fty, y, x2, vmath_fsplat(ctx, opType, 1.33387994085e-1lf))
-    y = vmath_fma(bld, fma_decl, fty, y, x2, vmath_fsplat(ctx, opType, 3.33331568548e-1lf))
-    y = vmath_fma(bld, fma_decl, fty, LLVMBuildFMul(bld, y, x2, ""), xr, xr)
-    let poly = LLVMBuildSelect(bld, big, y, xr, "")
-    let even = LLVMBuildICmp(bld, LLVMIntPredicate.LLVMIntEQ,
-        LLVMBuildAnd(bld, q, vmath_isplat(ctx, dim, 2u), ""), vmath_isplat(ctx, dim, 0u), "")
-    let recip = LLVMBuildFDiv(bld, vmath_fsplat(ctx, opType, -1.0lf), poly, "")
-    let res = LLVMBuildSelect(bld, even, poly, recip, "")
-    return LLVMBuildBitCast(bld, LLVMBuildXor(bld, LLVMBuildBitCast(bld, res, it, ""), sgn, ""), lt, "")
-}
-
-def intrinsic_math_tan(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    if (vmath_poly_gate(ctx.target, opType)) {
-        return build_vector_tan(ctx, opType, arguments[0])
-    }
-    var sin_a = intrinsic_math_any_float_op1("sin", ctx.builder, expr, arguments)
-    var cos_a = intrinsic_math_any_float_op1("cos", ctx.builder, expr, arguments)
-    return LLVMBuildFDiv(ctx.builder, sin_a, cos_a, "tan")
-}
-
-// Vectorized exp2f as inline IR - vecmath v_exp2 (dag_vecMath_common.h): clamp to the
-// representable exponent window, split off the integer part with
-// floor, build 2^i straight into the exponent field, and take a
-// degree-5 minimax of 2^f on [0, 1). The final
-// select is vecmath's, not an optimization: it forces exp2(integer) to be exact.
-def private build_vector_exp2(ctx : JitCtx; opType : TypeDeclPtr; x0 : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let bld = ctx.builder
-    let dim = opType.vectorDim
-    let lt = type_to_llvm_type(opType)
-    let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let hi = vmath_fminmax(ctx, true, x0, vmath_fsplat(ctx, opType, 128.5lf))
-    let x = vmath_fminmax(ctx, false, hi, vmath_fsplat(ctx, opType, -126.99999lf))
-    let whole = vmath_call1(ctx, opType, "floor", x)
-    let ipart = LLVMBuildFPToSI(bld, whole, it, "")
-    let fpart = LLVMBuildFSub(bld, x, whole, "")
-    let expipart = LLVMBuildBitCast(bld, LLVMBuildShl(bld,
-        LLVMBuildAdd(bld, ipart, vmath_isplat(ctx, dim, 127u), ""), vmath_isplat(ctx, dim,
-            23u), ""), lt, "")
-    var p = vmath_poly_step(bld, vmath_fsplat(ctx, opType, 1.8775767e-3lf), fpart, vmath_fsplat(ctx, opType, 8.9893397e-3lf))
-    p = vmath_poly_step(bld, p, fpart, vmath_fsplat(ctx, opType, 5.5826318e-2lf))
-    p = vmath_poly_step(bld, p, fpart, vmath_fsplat(ctx, opType, 2.4015361e-1lf))
-    p = vmath_poly_step(bld, p, fpart, vmath_fsplat(ctx, opType, 6.9315308e-1lf))
-    p = vmath_poly_step(bld, p, fpart, vmath_fsplat(ctx, opType, 9.9999994e-1lf))
-    let isInt = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOEQ, fpart, vmath_fsplat(ctx, opType, 0.0lf), "")
-    return LLVMBuildSelect(bld, isInt, expipart, LLVMBuildFMul(bld, expipart, p, ""), "")
-}
-
-def intrinsic_math_exp2(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    if (vmath_poly_gate(ctx.target, opType)) {
-        return build_vector_exp2(ctx, opType, arguments[0])
-    }
-    return intrinsic_math_any_float_op1("exp2", ctx.builder, expr, arguments)
-}
-
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-log2-estimate")]
-def private build_vector_log2(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let bld = ctx.builder
-    let dim = opType.vectorDim
-    let lt = type_to_llvm_type(opType)
-    let it = LLVMVectorType(ctx.types.t_int32, uint(dim))
-    let i = LLVMBuildBitCast(bld, x, it, "")
-    let e = LLVMBuildSIToFP(bld, LLVMBuildSub(bld,
-        LLVMBuildLShr(bld, LLVMBuildAnd(bld, i, vmath_isplat(ctx, dim, 0x7f800000u), ""),
-            vmath_isplat(ctx, dim, 23u), ""),
-        vmath_isplat(ctx, dim, 127u), ""), lt, "")
-    let m = LLVMBuildBitCast(bld, LLVMBuildOr(bld,
-        LLVMBuildAnd(bld, i, vmath_isplat(ctx, dim, 0x007fffffu), ""), vmath_isplat(ctx, dim,
-            0x3f800000u), ""), lt, "")
-    var p = vmath_poly_step(bld, vmath_fsplat(ctx, opType, -3.4436006e-2lf), m, vmath_fsplat(ctx, opType, 3.1821337e-1lf))
-    p = vmath_poly_step(bld, p, m, vmath_fsplat(ctx, opType, -1.2315303lf))
-    p = vmath_poly_step(bld, p, m, vmath_fsplat(ctx, opType, 2.5988452lf))
-    p = vmath_poly_step(bld, p, m, vmath_fsplat(ctx, opType, -3.3241990lf))
-    p = vmath_poly_step(bld, p, m, vmath_fsplat(ctx, opType, 3.1157899lf))
-    return vmath_poly_step(bld, p, LLVMBuildFSub(bld, m, vmath_fsplat(ctx, opType, 1.0lf), ""), e)
-}
-
-def intrinsic_math_log2(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    if (vmath_vector_float(opType)) {
-        return build_vector_log2(ctx, opType, arguments[0])
-    }
-    return intrinsic_math_any_float_op1("log2", ctx.builder, expr, arguments)
-}
-
-// v_log is v_log2_est_p5 scaled by ln2 - the natural log inherits the estimate's error
-def intrinsic_math_log(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    if (vmath_vector_float(opType)) {
-        return LLVMBuildFMul(ctx.builder, build_vector_log2(ctx, opType, arguments[0]),
-            vmath_fsplat(ctx, opType, 0.6931471805599453lf), "")
-    }
-    return intrinsic_math_any_float_op1("log", ctx.builder, expr, arguments)
-}
-
-// v_pow: exp2(log2_est_p5(x) * y), with vecmath's y == 0 guard on top (0^0 and inf^0 give 1).
-// Inherits the log2 estimate's error, amplified by |y|.
-def private build_vector_pow(ctx : JitCtx; opType : TypeDeclPtr; x, y : LLVMOpaqueValue?) : LLVMOpaqueValue? {
-    let l2 = build_vector_log2(ctx, opType, x)
-    let r = build_vector_exp2(ctx, opType, LLVMBuildFMul(ctx.builder, l2, y, ""))
-    let y0 = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOEQ, y, vmath_fsplat(ctx, opType, 0.0lf), "")
-    return LLVMBuildSelect(ctx.builder, y0, vmath_fsplat(ctx, opType, 1.0lf), r, "")
-}
-
-def intrinsic_math_pow(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    if (!vmath_vector_float(opType)) {
-        return intrinsic_op2(ctx, expr, arguments)
-    }
-    let bld = ctx.builder
-    let it = LLVMVectorType(ctx.types.t_int32, uint(opType.vectorDim))
-    let odd = LLVMBuildShl(bld, LLVMBuildAnd(bld, vmath_call1_2t(ctx, "llvm.fptosi.sat", it, type_to_llvm_type(opType), arguments[1]),
-        vmath_isplat(ctx, opType.vectorDim, 1u), ""), vmath_isplat(ctx, opType.vectorDim, 31u), "")
-    let sgn = LLVMBuildAnd(bld, odd, LLVMBuildBitCast(bld, arguments[0], it, ""), "")
-    let r = build_vector_pow(ctx, opType, arguments[0], arguments[1])
-    return LLVMBuildBitCast(bld, LLVMBuildXor(bld, LLVMBuildBitCast(bld, r, it, ""), sgn, ""), type_to_llvm_type(opType), "")
-}
-
-def intrinsic_math_pow_est(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    return build_vector_pow(ctx, opType, arguments[0], arguments[1])
-}
-
-// Near zero the exp forms of sinh and tanh cancel catastrophically, so |x| < 0.25 takes the odd
-// Taylor series instead; cosh is well conditioned everywhere and needs no such arm. tanh clamps
-// to +-9 first: exp(18) cannot overflow, and (t-1)/(t+1) there already rounds to exactly +-1.
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-hyperbolic-divergence")]
-def private build_vector_hyper(ctx : JitCtx; opType : TypeDeclPtr; x : LLVMOpaqueValue?; op_name : string) : LLVMOpaqueValue? {
-    let bld = ctx.builder
-    let lt = type_to_llvm_type(opType)
-    let fty = LLVMFunctionType(lt, [ lt, lt, lt])
-    let fma_decl = vmath_fma_decl(opType, lt)
-    if (op_name != "tanh") {
-        let half = vmath_fsplat(ctx, opType, 0.5lf)
-        let ep = build_vector_expf(ctx, opType, x)
-        let en = build_vector_expf(ctx, opType, LLVMBuildFNeg(bld, x, ""))
-        if (op_name == "cosh") {
-            return LLVMBuildFMul(bld, LLVMBuildFAdd(bld, ep, en, ""), half, "")
-        }
-        let u = LLVMBuildFMul(bld, x, x, "")
-        var s = vmath_fma(bld, fma_decl, fty, vmath_fsplat(ctx, opType, 2.7557319223985893e-6lf), u, vmath_fsplat(ctx, opType, 1.984126984126984e-4lf))
-        s = vmath_fma(bld, fma_decl, fty, s, u, vmath_fsplat(ctx, opType, 8.333333333333333e-3lf))
-        s = vmath_fma(bld, fma_decl, fty, s, u, vmath_fsplat(ctx, opType, 0.16666666666666666lf))
-        s = vmath_fma(bld, fma_decl, fty, s, u, vmath_fsplat(ctx, opType, 1.0lf))
-        let near = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOLT, vmath_call1(ctx, opType, "fabs", x), vmath_fsplat(ctx, opType, 0.25lf), "")
-        return LLVMBuildSelect(bld, near, LLVMBuildFMul(bld, x, s, ""),
-            LLVMBuildFMul(bld, LLVMBuildFSub(bld, ep, en, ""), half, ""), "")
-    }
-    let cl = vmath_fminmax(ctx, false, vmath_fminmax(ctx, true, x, vmath_fsplat(ctx, opType, 9.0lf)), vmath_fsplat(ctx, opType, -9.0lf))
-    let t = build_vector_expf(ctx, opType, LLVMBuildFAdd(bld, cl, cl, ""))
-    let one = vmath_fsplat(ctx, opType, 1.0lf)
-    let far = LLVMBuildFDiv(bld, LLVMBuildFSub(bld, t, one, ""), LLVMBuildFAdd(bld, t, one, ""), "")
-    let u = LLVMBuildFMul(bld, x, x, "")
-    var s = vmath_fma(bld, fma_decl, fty, vmath_fsplat(ctx, opType, 0.021869488536155203lf), u, vmath_fsplat(ctx, opType, -0.05396825396825397lf))
-    s = vmath_fma(bld, fma_decl, fty, s, u, vmath_fsplat(ctx, opType, 0.13333333333333333lf))
-    s = vmath_fma(bld, fma_decl, fty, s, u, vmath_fsplat(ctx, opType, -0.3333333333333333lf))
-    s = vmath_fma(bld, fma_decl, fty, s, u, one)
-    let near = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealOLT, vmath_call1(ctx, opType, "fabs", x), vmath_fsplat(ctx, opType, 0.25lf), "")
-    let res = LLVMBuildSelect(bld, near, LLVMBuildFMul(bld, x, s, ""), far, "")
-    let unord = LLVMBuildFCmp(bld, LLVMRealPredicate.LLVMRealUNO, x, x, "")
-    return LLVMBuildSelect(bld, unord, x, res, "")
-}
-
-def intrinsic_math_sinh_cosh_tanh(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    let func_name = string(expr.func.name)
-    if (vmath_hyper_gate(ctx.target, opType, func_name)) {
-        return build_vector_hyper(ctx, opType, arguments[0], func_name)
-    }
-    return intrinsic_math_any_float_op1(func_name, ctx.builder, expr, arguments)
 }
 
 // ===== the idot family: exact integer dots on the 8-bit lattice =====
@@ -2027,7 +1633,7 @@ def private idot_vnni(ctx : JitCtx; a, b : LLVMOpaqueValue?; a_unsigned : bool) 
         if (a_unsigned) {
             sums = ir_dpbusd(4, zero, ia, ib)
         } else {
-            var bias = ir(build_const_int_splat(ctx.types.t_int8, 16, -128))
+            var bias = ir(splat_int8(ctx, 16, -128))
             sums = ir_dpbusd(4, zero, ia + bias, ib) - ir_dpbusd(4, zero, bias, ib)
         }
         res = intrinsic("llvm.vector.reduce.add", v4i32, [sums]).v
@@ -2441,7 +2047,7 @@ def private wide_shuffle(ctx : JitCtx; expr : ExprCallFunc?;
                          arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     let lanes = expr._type.vectorDim
     var idx = LLVMBuildAnd(ctx.builder, arguments[1],
-        build_const_int_splat(ctx.types.t_int8, lanes, 15), "shuffle_idx")
+        splat_int8(ctx, lanes, 15), "shuffle_idx")
     let callArgs <- [arguments[0], idx]
     let name = x64_width_name(ctx.target, lanes, "", "llvm.x86.avx2.pshuf.b",
         "llvm.x86.avx512.pshuf.b.512")
@@ -2454,7 +2060,7 @@ def intrinsic_lattice_shuffle(var ctx : JitCtx; // nolint:LINT014 — g_intrin_l
                               expr : ExprCallFunc?;
                               arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     return wide_shuffle(ctx, expr, arguments) if (expr._type.isWideVectorType)
-    var idx = LLVMBuildAnd(ctx.builder, arguments[1], splat_v16i8(ctx, 15), "shuffle_idx")
+    var idx = LLVMBuildAnd(ctx.builder, arguments[1], splat_int8(ctx, 16, 15), "shuffle_idx")
     let callArgs <- [arguments[0], idx]
     return call_intrinsic(ctx, "llvm.aarch64.neon.tbl1", callArgs, 2,
         LLVMTypeOf(idx)) if (target_aarch64(ctx.target))
@@ -2471,19 +2077,12 @@ def intrinsic_math_mad_op3(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
     }
     var c = arguments[2]
     assume rt = expr._type
-    if (rt.isFloatOrDouble || (rt.isVectorType && rt.vectorBaseType == Type.tFloat)) {
-        // a*b+c as @llvm.fmuladd — the backend fuses to one fmla (mad is a MAC by contract)
-        let lt = type_to_llvm_abi_type(expr._type)
-        let id = intrinsic_id(build_op_name("fmuladd", expr._type))
-        var fatys <- [ lt]
-        var decl = id != 0u ? LLVMGetIntrinsicDeclaration(g_mod, id, fatys) : null
-        if (decl != null) {
-            var fargs <- [ a, b, c]
-            var ftyp = LLVMFunctionType(lt, [ lt, lt, lt])
-            return LLVMBuildCall2(ctx.builder, ftyp, decl, fargs, "mad")
+    if (is_float_or_float_vec(rt)) {
+        var res : LLVMOpaqueValue?
+        ir_at(ctx.builder, null, null) {
+            res = v_madd(ctx.target, ir(a), ir(b), ir(c)).v
         }
-        var a_mul_b = LLVMBuildFMul(ctx.builder, a, b, "")   // fallback: fmuladd unavailable
-        return LLVMBuildFAdd(ctx.builder, a_mul_b, c, "mad")
+        return res
     } else {
         var a_mul_b = LLVMBuildMul(ctx.builder, a, b, "")
         return LLVMBuildAdd(ctx.builder, a_mul_b, c, "mad")
@@ -2545,27 +2144,6 @@ def intrinsic_math_abs_int(abs_name : string; ctx : JitCtx; expr : ExprCallFunc?
     }
     var typ = LLVMFunctionType(argTypes[0], [ argTypes[0], ctx.types.t_int1]) // type : (a, LLVMInt1Type) -> a
     return LLVMBuildCall2(ctx.builder, typ, decl, args, string(expr.name))
-}
-
-def intrinsic_math_saturate(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    if (opType.isFloatOrDouble || (opType.isVectorType && opType.vectorBaseType == Type.tFloat)) {
-        let lane = base_type_to_llvm_type(opType.isFloatOrDouble
-            ? opType.baseType : opType.vectorBaseType)
-        var v_0 = LLVMConstReal(lane, 0.0lf)
-        var v_1 = LLVMConstReal(lane, 1.0lf)
-        if (!opType.isFloatOrDouble) {
-            v_0 = expand_scalar(ctx.builder, v_0, opType)
-            v_1 = expand_scalar(ctx.builder, v_1, opType)
-        }
-        var cond_max = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOGT, arguments[0], v_0, "")
-        var val_max  = LLVMBuildSelect(ctx.builder, cond_max, arguments[0], v_0, "")
-        var cond_min = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOLT, val_max, v_1, "")
-        return LLVMBuildSelect(ctx.builder, cond_min, val_max, v_1, "saturate")
-    } else {
-        failed_E(expr, "missing intrinsic {expr.name}({describe(opType)})")
-        return null
-    }
 }
 
 //! the order the runtime's vecmath adds a float vector's lanes in
@@ -2673,88 +2251,55 @@ def intrinsic_math_dot(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array
     return build_dot(ctx, opType, arguments[0], arguments[1], "dot")
 }
 
-// hmin/hmax: horizontal min/max via llvm.vector.reduce.fmin/fmax (one IR op, no extern call).
-def intrinsic_math_hminmax(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    assert(opType.isVectorType)
-    let op = expr.func.name == "hmin" ? "fmin" : "fmax"
-    let iname = "llvm.vector.reduce.{op}.v{opType.vectorDim}f32"
-    var argTypes <- [ type_to_llvm_abi_type(opType)]
-    let id = intrinsic_id(iname)
-    var decl = LLVMGetIntrinsicDeclaration(g_mod, id, argTypes)
-    if (decl == null) {
-        failed("missing intrinsic {iname}")
-        return null
-    }
-    var args <- [ arguments[0]]
-    var typ = LLVMFunctionType(ctx.types.t_float, [ type_to_llvm_abi_type(opType)])
-    return LLVMBuildCall2(ctx.builder, typ, decl, args, string(expr.name))
-}
-
 def intrinsic_math_hadd(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
     return build_fadd(ctx, opType, arguments[0], false, "hadd")
 }
 
-def intrinsic_math_fast_normalize(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    assume opType = expr.arguments[0]._type
-    assert(opType.isVectorType)
-    let len_sq = build_dot(ctx, opType, arguments[0], arguments[0], "")
-    let len = build_fsqrt(ctx, len_sq, "")
-    let ilen = build_frcp(ctx, len, "")
-    let vilen = build_broadcast_vector(ctx.builder, opType, ilen)
-    return build_float_op(ctx, opType, LLVMOpcode.LLVMFMul, arguments[0], vilen, "fast_normalize")
+//! `v`, a vector of type `opType`, over the root of `length_sq`
+def private over_root(var ctx : JitCtx; opType : TypeDeclPtr; v, length_sq : LLVMOpaqueValue?;
+                      name : string) : LLVMOpaqueValue? {
+    let length = build_fsqrt(ctx, length_sq, "")
+    return build_float_op(ctx, opType, LLVMOpcode.LLVMFDiv, v,
+        build_broadcast_vector(ctx.builder, opType, length), name)
 }
 
-
-def intrinsic_math_normalize(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+def intrinsic_math_fast_normalize(var ctx : JitCtx; expr : ExprCallFunc?;
+                                  arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
     assert(opType.isVectorType)
-    let len_sq = build_dot(ctx, opType, arguments[0], arguments[0], "")
-    let len = build_fsqrt(ctx, len_sq, "")
-
-    let zero_val = LLVMConstNull(ctx.types.t_float)
-    let is_zero = ctx.builder |> LLVMBuildFCmp(LLVMRealPredicate.LLVMRealOEQ, len_sq, zero_val, "isVecZero")
-
-    let ffunc       = LLVMGetBasicBlockParent(LLVMGetInsertBlock(ctx.builder))
-    let if_zero     = LLVMAppendBasicBlockInContext(ctx.ctx, ffunc, "if.zero")
-    let if_not_zero = LLVMAppendBasicBlockInContext(ctx.ctx, ffunc, "if.notzero")
-    let merge_bb    = LLVMAppendBasicBlockInContext(ctx.ctx, ffunc, "merge")
-    LLVMBuildCondBr(ctx.builder, is_zero, if_zero, if_not_zero)
-
-    LLVMPositionBuilderAtEnd(ctx.builder, if_zero)
-    let zero_vec = build_broadcast_vector(ctx.builder, opType, zero_val)
-    LLVMBuildBr(ctx.builder, merge_bb)
-
-    LLVMPositionBuilderAtEnd(ctx.builder, if_not_zero)
-    let ilen     = build_frcp(ctx, len, "")
-    let vilen    = build_broadcast_vector(ctx.builder, opType, ilen)
-    let norm_vec = build_float_op(ctx, opType, LLVMOpcode.LLVMFMul, arguments[0], vilen,
-        "normalize")
-    LLVMBuildBr(ctx.builder, merge_bb)
-
-    LLVMPositionBuilderAtEnd(ctx.builder, merge_bb)
-    let phi = LLVMBuildPhi(ctx.builder, type_to_llvm_type(opType), "result")
-    LLVMAddIncoming(phi, fixed_array(norm_vec, zero_vec), fixed_array(if_not_zero, if_zero))
-
-    return phi
+    let length_sq = build_dot(ctx, opType, arguments[0], arguments[0], "")
+    return over_root(ctx, opType, arguments[0], length_sq, "fast_normalize")
 }
 
-def intrinsic_math_cross(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
-    //! a.yzx * b.zxy - a.zxy * b.yzx
+//! zero where the squared length is below 4e-19
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#lane-sum-order")]
+def intrinsic_math_normalize(var ctx : JitCtx; expr : ExprCallFunc?;
+                             arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     assume opType = expr.arguments[0]._type
-    assert(opType.isVectorType && opType.vectorDim == 3)
-    let a = arguments[0]
-    let b = arguments[1]
-    var a_yzx = LLVMBuildShuffleVector(ctx.builder, ctx.types, a, a, [ 1, 2, 0, -1], "a_yzx")
-    var b_zxy = LLVMBuildShuffleVector(ctx.builder, ctx.types, b, b, [ 2, 0, 1, -1], "b_zxy")
-    var a_yzx_b_zxy = LLVMBuildFMul(ctx.builder, a_yzx, b_zxy, "a_yzx_b_zxy")
-    var a_zxy = LLVMBuildShuffleVector(ctx.builder, ctx.types, a, a, [ 2, 0, 1, -1], "a_zxy")
-    var b_yzx = LLVMBuildShuffleVector(ctx.builder, ctx.types, b, b, [ 1, 2, 0, -1], "b_yzx")
-    var a_zxy_b_yzx = LLVMBuildFMul(ctx.builder, a_zxy, b_yzx, "a_zxy_b_yzx")
-    var cross = LLVMBuildFSub(ctx.builder, a_yzx_b_zxy, a_zxy_b_yzx, "cross")
-    return LLVMBuildShuffleVector(ctx.builder, ctx.types, cross, cross, [ 0, 1, 2], "cross")
+    assert(opType.isVectorType)
+    let v = arguments[0]
+    let TINY = 4e-19lf
+    var res : LLVMOpaqueValue?
+    ir_at(ctx.builder, null, null) {
+        let zero = const_null(type_to_llvm_type(opType))
+        if (target_x64(ctx.target) && DAS_VECMATH_SSE < 4 && opType.vectorDim > 2) {
+            let sums = v_dot_sse2(fmul(ir(v), ir(v)))
+            let unit = ir(over_root(ctx, opType, v, element(sums, ir(0u)).v, "normalize"))
+            let tiny = const_real(LLVMTypeOf(sums.v), TINY)
+            res = select(fcmp(sums, tiny, LLVMRealPredicate.LLVMRealOLT), zero, unit).v
+        } else {
+            let length_sq = ir(build_dot(ctx, opType, v, v, ""))
+            let tiny = const_real(ctx.types.t_float, TINY)
+            let is_tiny = fcmp(length_sq, tiny, LLVMRealPredicate.LLVMRealOLT)
+            let unit = if_value(is_tiny, $ : Ir => zero) {
+                return ir(over_root(ctx, opType, v, length_sq.v, "normalize"))
+            }
+            res = unit.v
+        }
+    }
+    return res
 }
 
 def intrinsic_math_distance_sq(var ctx : JitCtx; expr : ExprCallFunc?;
@@ -3254,18 +2799,6 @@ def intrinsic_sdot4_laneq_w(var ctx : JitCtx; _expr : ExprCallFunc?; arguments :
     return LLVMBuildCall2(ctx.builder, fnTy, decl, callArgs, "sdot4_laneq_w")
 }
 
-// v16i8 splat of a small constant (AND mask / shift amount for the nibble ops)
-def private splat_v16i8(ctx : JitCtx; v : int) : LLVMOpaqueValue? {
-    var elems <- [for (_i in range(16)); LLVMConstInt(ctx.types.t_int8, uint64(v), 0)]
-    return LLVMConstVector(array_data_ptr(elems), 16u)
-}
-
-// v32i8 twin (the mx4_dequant64 two-block nibble ops)
-def private splat_v32i8(ctx : JitCtx; v : int) : LLVMOpaqueValue? {
-    var elems <- [for (_i in range(32)); LLVMConstInt(ctx.types.t_int8, uint64(v), 0)]
-    return LLVMConstVector(array_data_ptr(elems), 32u)
-}
-
 // aarch64_neon::tbl16_lo / tbl16_hi — one @llvm.aarch64.neon.tbl1 nibble-LUT lookup; the int8
 // result is bitcast to v4i32 so it flows as a das int4 straight into sdot4_w. The masked/shifted
 // index is always 0..15, so TBL's out-of-range-to-zero path never fires.
@@ -3280,9 +2813,9 @@ def intrinsic_tbl16(var ctx : JitCtx; _expr : ExprCallFunc?; arguments : array<L
     LLVMSetAlignment(nvec, 1u)
     var idx : LLVMOpaqueValue?
     if (_expr.func.name == "tbl16_lo") {
-        idx = LLVMBuildAnd(ctx.builder, nvec, splat_v16i8(ctx, 15), "nib.lo")
+        idx = LLVMBuildAnd(ctx.builder, nvec, splat_int8(ctx, 16, 15), "nib.lo")
     } else {
-        idx = LLVMBuildLShr(ctx.builder, nvec, splat_v16i8(ctx, 4), "nib.hi")
+        idx = LLVMBuildLShr(ctx.builder, nvec, splat_int8(ctx, 16, 4), "nib.hi")
     }
     let id = LLVMLookupIntrinsicID("llvm.aarch64.neon.tbl1")
     var declTypes <- [v16i8]
@@ -3489,8 +3022,8 @@ def emit_mx4_dequant_v(var ctx : JitCtx; _expr : ExprCallFunc?; lutArg, wnArg : 
     LLVMSetAlignment(tvec, 1u)
     var nvec = LLVMBuildLoad2(ctx.builder, v16i8, nptr, "mx4.nib")
     LLVMSetAlignment(nvec, 1u)
-    var lo = LLVMBuildAnd(ctx.builder, nvec, splat_v16i8(ctx, 15), "mx4.nib.lo")
-    var hi = LLVMBuildLShr(ctx.builder, nvec, splat_v16i8(ctx, 4), "mx4.nib.hi")
+    var lo = LLVMBuildAnd(ctx.builder, nvec, splat_int8(ctx, 16, 15), "mx4.nib.lo")
+    var hi = LLVMBuildLShr(ctx.builder, nvec, splat_int8(ctx, 16, 4), "mx4.nib.hi")
     var idx = LLVMBuildShuffleVector(ctx.builder, ctx.types, lo, hi,
         [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
          16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31], "mx4.idx")
@@ -3708,8 +3241,8 @@ def intrinsic_mx4_dequant64_x64(var ctx : JitCtx; _expr : ExprCallFunc?; argumen
     LLVMSetAlignment(tvec, 1u)
     var nvec = LLVMBuildLoad2(ctx.builder, v32i8, nptr, "mx4z.nib")
     LLVMSetAlignment(nvec, 1u)
-    var lo = LLVMBuildAnd(ctx.builder, nvec, splat_v32i8(ctx, 15), "mx4z.nib.lo")
-    var hi = LLVMBuildLShr(ctx.builder, nvec, splat_v32i8(ctx, 4), "mx4z.nib.hi")
+    var lo = LLVMBuildAnd(ctx.builder, nvec, splat_int8(ctx, 32, 15), "mx4z.nib.lo")
+    var hi = LLVMBuildLShr(ctx.builder, nvec, splat_int8(ctx, 32, 4), "mx4z.nib.hi")
     // idx byte j: 128-bit lane j/16 alternates lo/hi, advancing 16 source bytes every 2 lanes
     var idx = LLVMBuildShuffleVector(ctx.builder, ctx.types, lo, hi,
         [for (j in range(64)); ((j / 16) % 2 == 0 ? 0 : 32) + (j / 32) * 16 + (j % 16)], "mx4z.idx")
@@ -3763,11 +3296,17 @@ def intrinsic_math_sign(var ctx : JitCtx; expr : ExprCallFunc?; arguments : arra
         var cond = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntEQ, arguments[0], zero, "")
         var res = LLVMBuildSelect(ctx.builder, cond, zero, one, "")
         return res
-    } elif (resType.isFloatOrDouble || (resType.isVectorType && resType.vectorBaseType == Type.tFloat)) {
-        var ftype = base_type_to_llvm_type(resType.isFloatOrDouble ? resType.baseType : resType.vectorBaseType)
-        var zero = build_broadcast_vector(ctx.builder, resType, LLVMConstReal(ftype, 0.0lf))
-        var one = build_broadcast_vector(ctx.builder, resType, LLVMConstReal(ftype, 1.0lf))
-        var minus_one = build_broadcast_vector(ctx.builder, resType, LLVMConstReal(ftype, -1.0lf))
+    } elif (resType.isVectorType && resType.vectorBaseType == Type.tFloat) {
+        var res : LLVMOpaqueValue?
+        ir_at(ctx.builder, null, null) {
+            res = v_sign(ir(arguments[0])).v
+        }
+        return res
+    } elif (resType.isFloatOrDouble) {
+        var ftype = base_type_to_llvm_type(resType.baseType)
+        var zero = LLVMConstReal(ftype, 0.0lf)
+        var one = LLVMConstReal(ftype, 1.0lf)
+        var minus_one = LLVMConstReal(ftype, -1.0lf)
         var cond_z = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOEQ, arguments[0], zero, "")
         var cond_gt = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOGT, arguments[0], zero, "")
         var res = LLVMBuildSelect(ctx.builder, cond_gt, one, minus_one, "")

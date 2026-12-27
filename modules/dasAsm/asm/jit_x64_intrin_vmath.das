@@ -10,8 +10,7 @@ require asm/jit_x64_intrin_math
 require daslib/ast_boost
 
 //! the functions of `math` the runtime computes by polynomial: each
-//! follows the runtime's own steps, so that it gives the same bits.
-//! `tanh` alone has no polynomial there and follows the LLVM JIT's
+//! follows the runtime's own steps, so that it gives the same bits
 
 let private SIGN = 0x80000000u
 let private MAGNITUDE = 0x7fffffffu
@@ -80,9 +79,9 @@ def power_estimate(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `exp2`, `exp`, `log2` and `log` of float vectors, as the runtime's
-//! v_exp2, v_exp - 2 to the power of x * log2(e) - v_log2_est_p5 and
-//! v_log, that estimate times ln 2
+//! `exp2`, `exp`, `log2` and `log` of float vectors, `log` of a float
+//! too, as the runtime's v_exp2, v_exp - 2 to the power of
+//! x * log2(e) - v_log2_est_p5 and v_log, that estimate times ln 2
 def exponent_logarithm(var f : JitFrame; expr : ExprCall const?) : bool {
     assume a = f.prog.a
     let name = string(expr.func.name)
@@ -106,13 +105,14 @@ def exponent_logarithm(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `sin` and `cos` of float vectors, as the runtime's v_sincos: the
+//! `sin` and `cos` of floats, as the runtime's v_sincos: the
 //! quadrant q of x * 2/pi rounded away from zero, x less q * pi/2 in
 //! the runtime's steps, a polynomial of its square for the sine and
 //! one for the cosine, and by q - one further for `cos` - which of
 //! the two it is and its sign. The whole part of the scaled x is cut
-//! the way the runtime's build cuts it, and each product and sum of
-//! its v_madd and v_nmsub is rounded once where that build fuses them
+//! as a float where the runtime fuses and as an int elsewhere, and
+//! each product and sum of its v_madd and v_nmsub is rounded once
+//! where the runtime fuses
 def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     assume a = f.prog.a
     let x = own(f, expr, f->take(expr.arguments[0]))
@@ -174,16 +174,14 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `tan` of float vectors, as the runtime's v_tan: the octant q of
-//! |x| * 4/pi rounded up to even, |x| less q * pi/4 in three steps, a
-//! polynomial of its square - the reduced x itself up to 1e-4 - its
-//! negated reciprocal in every second octant pair, and the sign of x.
-//! |x| is x with its sign bit cleared, the LLVM JIT's too: a build of
-//! the runtime that takes the larger of x and -x differs at -0. The
-//! reduced x takes the sign, and every step after it is odd in x, so
-//! the answer has it; four registers of the pool are all Windows has.
+//! `tan`, as the runtime's v_tan: the octant q of |x| * 4/pi rounded
+//! up to even, |x| less q * pi/4 in three steps, a polynomial of its
+//! square - the reduced x itself up to 1e-4 - its negated reciprocal
+//! in every second octant pair, and the sign of x. The reduced x
+//! takes the sign, and every step after it is odd in x, so the answer
+//! has it; four registers of the pool are all Windows has.
 //! Each product and sum of its v_madd is rounded once where the
-//! runtime's build fuses them
+//! runtime fuses
 def tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     assume a = f.prog.a
     let x = own(f, expr, f->take(expr.arguments[0]))
@@ -232,14 +230,12 @@ def tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `tanh` of float vectors, the LLVM JIT's: (t - 1) / (t + 1) for t
-//! the polynomial e to the power of 2x, x held to [-9, 9] where the
-//! quotient is already 1 or -1; x times a polynomial of its square
-//! where |x| is below 1/4, since the quotient cancels there; and a
-//! NaN as it is. The runtime calls C's tanh a lane, so the answers
-//! differ from its by the error of the polynomials. Each product and
-//! sum rounds on its own, where the LLVM JIT fuses them on a host
-//! that can
+//! `tanh` of float vectors, as the runtime's v_tanh: (t - 1) / (t +
+//! 1) for t the polynomial e to the power of 2x, x held to [-9, 9]
+//! where the quotient is already 1 or -1; x times a polynomial of its
+//! square where |x| is below 1/4, since the quotient cancels there;
+//! and a NaN as it is. Each product and sum of its v_madd is rounded
+//! once where the runtime fuses them
 def hyperbolic_tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     assume a = f.prog.a
     let x = own(f, expr, f->take(expr.arguments[0]))
@@ -250,43 +246,44 @@ def hyperbolic_tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.minps, Reg.xmm0, 0x41100000u)
     by(f, Sse.maxps, Reg.xmm0, 0xc1100000u)
     a |> sse(Sse.addps, Reg.xmm0, Reg.xmm0)
+    let fused = f.prog.vecmath_fma
     //! z: the power times log2(e), plus the number that rounds the sum
     //! to a whole one and leaves it in the low bits; n: that whole number
     a |> sse(Sse.movaps, z, Reg.xmm0)
-    by(f, Sse.mulps, z, 0x3fb8aa3bu)
-    by(f, Sse.addps, z, 0x4b400000u)
+    f->spread(n, f->every(0x4b400000u))
+    f->spread(Reg.xmm1, f->every(0x3fb8aa3bu))
+    times_plus(f, z, Reg.xmm1, n, fused)
     a |> sse(Sse.movaps, n, z)
     by(f, Sse.subps, n, 0x4b400000u)
     //! n: the power less n * ln 2, taken in two parts
     a |> sse(Sse.movaps, u, n)
-    by(f, Sse.mulps, u, 0xbf317200u)
-    a |> sse(Sse.addps, u, Reg.xmm0)
-    by(f, Sse.mulps, n, 0xb5bfbe8eu)
-    a |> sse(Sse.addps, n, u)
-    //! the square of n waits in xmm1 between two constants, so the
-    //! four registers of the pool Windows has are enough
-    polynomial(f, u, n, [0x3e2aaf33u, 0x3efffedbu])
-    polynomial(f, Reg.xmm0, n, [0x3c072010u, 0x3d2b9f17u])
+    f->spread(Reg.xmm1, f->every(0xbf317200u))
+    times_plus(f, u, Reg.xmm1, Reg.xmm0, fused)
+    f->spread(Reg.xmm1, f->every(0xb5bfbe8eu))
+    times_plus(f, n, Reg.xmm1, u, fused)
+    // the square of n moves from xmm1 to u once u is spent, so the
+    // four registers of the pool Windows has are enough
+    polynomial(f, u, n, [0x3e2aaf33u, 0x3efffedbu], fused)
+    polynomial(f, Reg.xmm0, n, [0x3c072010u, 0x3d2b9f17u], fused)
     a |> sse(Sse.movaps, Reg.xmm1, n)
     a |> sse(Sse.mulps, Reg.xmm1, Reg.xmm1)
-    a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm1)
-    a |> sse(Sse.addps, Reg.xmm0, u)
-    a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm1)
+    times_plus(f, Reg.xmm0, Reg.xmm1, u, fused)
+    a |> sse(Sse.movaps, u, Reg.xmm1)
     by(f, Sse.mulps, n, 0x3f7ffff6u)
-    a |> sse(Sse.addps, Reg.xmm0, n)
+    times_plus(f, Reg.xmm0, u, n, fused)
     //! z: 2 to the power n, built in the exponent bits; xmm0: e to the
     //! power, then the quotient
     a |> pshift(Sse.pslld, z, 23)
     by(f, Sse.paddd, z, ONE)
-    a |> sse(Sse.mulps, Reg.xmm0, z)
-    a |> sse(Sse.addps, Reg.xmm0, z)
+    times_plus(f, Reg.xmm0, z, z, fused)
     a |> sse(Sse.movaps, n, Reg.xmm0)
     by(f, Sse.addps, n, ONE)
     by(f, Sse.subps, Reg.xmm0, ONE)
     a |> sse(Sse.divps, Reg.xmm0, n)
     a |> sse(Sse.movaps, u, x)
     a |> sse(Sse.mulps, u, u)
-    polynomial(f, n, u, [0x3cb327a4u, 0xbd5d0dd1u, 0x3e088889u, 0xbeaaaaabu, ONE])
+    polynomial(f, n, u, [0x3cb327a4u, 0xbd5d0dd1u, 0x3e088889u, 0xbeaaaaabu, ONE],
+               fused)
     a |> sse(Sse.mulps, n, x)
     a |> sse(Sse.movaps, z, x)
     by(f, Sse.andps, z, MAGNITUDE)
@@ -306,7 +303,7 @@ def hyperbolic_tangent(var f : JitFrame; expr : ExprCall const?) : bool {
 //! the polynomial `coefficients` of `at`, highest first, into `d`:
 //! each step a product and a sum rounded on their own, as the
 //! runtime's POLY macros evaluate it, or with `fused` rounded once,
-//! as its v_madd is where the runtime is built with FMA
+//! as its v_madd is where the runtime fuses
 def private polynomial(var f : JitFrame; d, at : Reg; coefficients : array<uint>;
                        fused : bool = false) {
     f->spread(d, f->every(coefficients[0]))

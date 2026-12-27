@@ -2,10 +2,20 @@
 
 #include "daScript/misc/vectypes.h"
 #include "daScript/simulate/cast.h"
+#include "daScript/simulate/fused_math.h"
 #include <dag_noise/dag_uint_noise.h>
 #if defined(__GNUC__) || defined(__clang__)
 #include <cstring> // memcpy
 #include <cstdint>
+#endif
+
+// include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#sine-cosine-apart
+#if defined(__APPLE__)
+extern "C" double das_libm_sin ( double x ) __asm__("_sin") __attribute__((const));
+extern "C" double das_libm_cos ( double x ) __asm__("_cos") __attribute__((const));
+#else
+__forceinline double das_libm_sin ( double x ) { return sin(x); }
+__forceinline double das_libm_cos ( double x ) { return cos(x); }
 #endif
 
 namespace das {
@@ -80,7 +90,7 @@ namespace das {
 
     __forceinline vec4f cross3(vec4f a, vec4f b){vec4f v = v_cross3(a,b); return v;}
 
-    __forceinline vec4f lerp_vec_float(vec4f a, vec4f b, float t) { return v_madd(v_sub(b, a), v_splats(t), a); }
+    __forceinline vec4f lerp_vec_float(vec4f a, vec4f b, float t) { return v_add(v_mul(v_sub(b, a), v_splats(t)), a); }
 
     __forceinline float step_float(float edge, float x) { return x < edge ? 0.0f : 1.0f; }
     __forceinline float smoothstep_float(float e0, float e1, float x) {
@@ -147,8 +157,8 @@ namespace das {
     __forceinline double dpow  (double a, double b){return pow(a,b);}
     __forceinline double dexp2 (double a){return exp2(a);}
     __forceinline double dlog2 (double a){return log2(a);}
-    __forceinline double dsin  (double a){return sin(a);}
-    __forceinline double dcos  (double a){return cos(a);}
+    __forceinline double dsin  (double a){return das_libm_sin(a);}
+    __forceinline double dcos  (double a){return das_libm_cos(a);}
     __forceinline double dasin (double a){return asin(a);}
     __forceinline double dacos (double a){return acos(a);}
     __forceinline double dsafe_asin (double a){return asin(a >= -1.0 ? (a <= 1.0 ? a : 1.0) : -1.0);}
@@ -220,14 +230,7 @@ namespace das {
             cosh(v_extract_w(a))
         );
     }
-    __forceinline vec4f vtanh(vec4f a){
-        return v_make_vec4f(
-            tanh(v_extract_x(a)),
-            tanh(v_extract_y(a)),
-            tanh(v_extract_z(a)),
-            tanh(v_extract_w(a))
-        );
-    }
+    __forceinline vec4f vtanh(vec4f a){return math_tanh(a);}
     __forceinline vec4f vasinh(vec4f a){
         return v_make_vec4f(
             asinh(v_extract_x(a)),
@@ -312,14 +315,14 @@ namespace das {
 
     __forceinline void sincosF ( float a, float & sv, float & cv ) {
         vec4f s,c;
-        v_sincos_x(v_set_x(a), s, c);
+        math_sincos(v_set_x(a), s, c);
         sv = v_extract_x(s);
         cv = v_extract_x(c);
     }
 
     __forceinline void sincosD ( double a, double & sv, double & cv ) {
-        sv = sin(a);
-        cv = cos(a);
+        sv = das_libm_sin(a);
+        cv = das_libm_cos(a);
     }
 
     // def reflect(v,n:float3)

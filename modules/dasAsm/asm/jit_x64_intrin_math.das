@@ -376,11 +376,9 @@ def saturate_of(var f : JitFrame; expr : ExprCall const?) : bool {
 }
 
 //! `mad(a, b, c)`: a * b + c, wrapped for integers. Of floats it is
-//! one fused instruction where the code is built for FMA, the sum
-//! rounded once, as under the LLVM JIT; elsewhere the product is
-//! rounded before the sum, as a runtime built without FMA rounds it.
-//! Either is the builtin's answer. A scalar `b` with vectors is every
-//! lane; wide vectors go a step at a time
+//! one fused instruction where the runtime fuses, the sum rounded
+//! once; elsewhere the product is rounded before the sum. A scalar
+//! `b` with vectors is every lane; wide vectors go a step at a time
 def mad_of(var f : JitFrame; expr : ExprCall const?) : bool {
     let t = expr.arguments[0]._type
     return wide_mad(f, expr) if (isWideValue(t))
@@ -395,7 +393,7 @@ def mad_of(var f : JitFrame; expr : ExprCall const?) : bool {
     if (whole) {
         f->imul_loc(d, b)
         f->alu_loc(Alu.add, d, c)
-    } elif (s != MathShape.none && f.prog.features.fma) {
+    } elif (s != MathShape.none && f.prog.vecmath_fma) {
         var by = Reg.xmm1
         if (by_lanes) {
             by = f->read_reg(b, 1)
@@ -437,7 +435,7 @@ def private wide_mad(var f : JitFrame; expr : ExprCall const?) : bool {
     let floats = wide_floats(expr.arguments[0]._type)
     let wide_b = isWideValue(expr.arguments[1]._type)
     return f->lanewise(expr, !wide_b, 0u, f->wide_step(floats)) $(ops, c, t) {
-        if (floats && f.prog.features.fma) {
+        if (floats && f.prog.vecmath_fma) {
             f->read_lanes(ops[2], c, f.x0)
             let lanes = f->lane_reg(ops[0], c, f.x1)
             if (wide_b && ops[1].placed) {
@@ -460,8 +458,7 @@ def private wide_mad(var f : JitFrame; expr : ExprCall const?) : bool {
 }
 
 //! `lerp(a, b, t)`: (b - a) * t + a, each step rounded on its own; a
-//! scalar `t` with vectors is every lane. As with `mad`, a runtime
-//! built with FMA rounds the multiply-add of its vectors once
+//! scalar `t` with vectors is every lane
 def lerp_of(var f : JitFrame; expr : ExprCall const?) : bool {
     let s = math_shape(expr.arguments[0]._type)
     return false if (s == MathShape.none)
@@ -501,8 +498,8 @@ def step_of(var f : JitFrame; expr : ExprCall const?) : bool {
 //! `smoothstep(e0, e1, x)`: t = (x - e0) / (e1 - e0) held to [0, 1],
 //! then t * t * (3 - 2 * t). The runtime's scalar holds t as `t < 0 ?
 //! 0 : (t > 1 ? 1 : t)`, which keeps a NaN, its vectors as max(min(t,
-//! 1), 0), which make a NaN 1. A runtime built with FMA fuses the
-//! vectors' 3 - 2 * t, as with `mad`
+//! 1), 0), which make a NaN 1. The product 2 * t is exact, so a
+//! runtime that fuses it into the sum gives the same bits
 def smoothstep_of(var f : JitFrame; expr : ExprCall const?) : bool {
     let s = math_shape(expr.arguments[0]._type)
     return false if (s != MathShape.f32 && s != MathShape.lanes)

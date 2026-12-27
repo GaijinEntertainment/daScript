@@ -1198,6 +1198,8 @@ src/simulate/runtime_table.cpp
 src/simulate/runtime_profile.cpp
 src/simulate/standalone_ctx_utils.cpp
 src/simulate/cpu_supports.cpp
+src/simulate/fused_math.cpp
+src/simulate/fused_math_kernels.cpp
 src/simulate/simulate_exceptions.cpp
 src/simulate/simulate_gc.cpp
 src/simulate/simulate_gc_pod.cpp
@@ -2087,6 +2089,7 @@ SET(DAS_SIMULATE_INCLUDES
     include/daScript/simulate/for_each.h
     include/daScript/simulate/for_loop_hooks.h
     include/daScript/simulate/fs_file_info.h
+    include/daScript/simulate/fused_math.h
     include/daScript/simulate/hash.h
     include/daScript/simulate/heap.h
     include/daScript/simulate/interop.h
@@ -2187,9 +2190,12 @@ install(FILES
     ${PROJECT_SOURCE_DIR}/src/simulate/aot_library.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/builtin_array_ops.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/builtin_runtime_ops.cpp
+    ${PROJECT_SOURCE_DIR}/src/simulate/cpu_supports.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/data_walker.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/debug_info.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/escape_string.cpp
+    ${PROJECT_SOURCE_DIR}/src/simulate/fused_math.cpp
+    ${PROJECT_SOURCE_DIR}/src/simulate/fused_math_kernels.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/heap.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/name_lookup.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/runtime_array.cpp

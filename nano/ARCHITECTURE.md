@@ -99,7 +99,7 @@ The header is upstream and unmodified; only fmt had to go, and it was reached th
 
 ## What nano reuses verbatim
 
-Fifteen sources compile straight out of `src/`, listed in `nano/CMakeLists.txt`. Adding one is a
+`NANO_SHARED_SRC` (`nano/sources.cmake`) lists what compiles straight out of `src/`. Adding one is a
 decision: it must compile with no edit to the shared tree. When it needs an edit, the fix goes
 upstream as a **carve** - splitting the runtime half of a file away from its compiler half - not
 into a fork here. `src/simulate/simulate_gc_pod.cpp`, `src/simulate/annotation_arguments.cpp`,

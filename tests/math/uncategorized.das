@@ -1,6 +1,7 @@
 options gen2
 require dastest/testing_boost
 require math
+require jit
 require daslib/math_bits
 require UnitTest
 
@@ -115,4 +116,22 @@ def test_tan_of_a_zero(t : T?) {
     }
     let zeros = tan(float4(-0.0, 0.0, -0.0, 0.0))
     t |> equal(float_bits_to_uint(zeros), uint4(0x80000000u, 0u, 0x80000000u, 0u))
+}
+
+[never_inline]
+def private waves(x : float) : float3 => float3(sin(x), cos(x), tan(x))
+
+[test(description = "sin, cos and tan of a large float stay within 0.0005 of the exact value where the runtime fuses a product and a sum, and sincos of it is within 1e-6 of sin and cos")]
+def test_waves_of_a_large_float(t : T?) {
+    let got = waves(1e6)
+    var s, c : float
+    sincos(1e6, s, c)
+    t |> success(abs(s - got.x) < 1e-6 && abs(c - got.y) < 1e-6, "sincos(1e6) = {s}, {c}")
+    if (!math_is_fused()) {
+        t |> skip("this runtime rounds the product of the range reduction")
+        return
+    }
+    t |> success(abs(got.x + 0.349994) < 5e-4, "sin(1e6) = {got.x}")
+    t |> success(abs(got.y - 0.936752) < 5e-4, "cos(1e6) = {got.y}")
+    t |> success(abs(got.z + 0.373624) < 5e-4, "tan(1e6) = {got.z}")
 }

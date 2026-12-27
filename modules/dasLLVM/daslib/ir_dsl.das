@@ -59,17 +59,30 @@ def fpext(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPExt(g_ir.b, a.v, t,
 def ptrtoint(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildPtrToInt(g_ir.b, a.v, t, ""))
 def fadd(a, b : Ir) : Ir => ir(LLVMBuildFAdd(g_ir.b, a.v, b.v, ""))
 def fsub(a, b : Ir) : Ir => ir(LLVMBuildFSub(g_ir.b, a.v, b.v, ""))
+def fmul(a, b : Ir) : Ir => ir(LLVMBuildFMul(g_ir.b, a.v, b.v, ""))
+def fdiv(a, b : Ir) : Ir => ir(LLVMBuildFDiv(g_ir.b, a.v, b.v, ""))
 def icmp(a, b : Ir; p : LLVMIntPredicate) : Ir => ir(LLVMBuildICmp(g_ir.b, p, a.v, b.v, ""))
 def fcmp(a, b : Ir; p : LLVMRealPredicate) : Ir => ir(LLVMBuildFCmp(g_ir.b, p, a.v, b.v, ""))
 def element(v, i : Ir) : Ir => ir(LLVMBuildExtractElement(g_ir.b, v.v, i.v, ""))
 def with_element(v, e, i : Ir) : Ir => ir(LLVMBuildInsertElement(g_ir.b, v.v, e.v, i.v, ""))
-def const_int(t : LLVMOpaqueType?; v : int) : Ir => ir(LLVMConstInt(t, uint64(v), 1))
+//! `v` as the integer type `t`, or in every lane of a vector of one
+def const_int(t : LLVMOpaqueType?; v : int) : Ir {
+    let is_vector = LLVMGetTypeKind(t) == LLVMTypeKind.LLVMVectorTypeKind
+    return ir(LLVMConstInt(t, uint64(v), 1)) if (!is_vector)
+    var lane = LLVMConstInt(LLVMGetElementType(t), uint64(v), 1)
+    var lanes <- [for (_i in urange(LLVMGetVectorSize(t))); lane]
+    return ir(LLVMConstVector(array_data_ptr(lanes), uint(length(lanes))))
+}
 def const_real(t : LLVMOpaqueType?; v : double) : Ir => ir(LLVMConstReal(t, v))
 def const_null(t : LLVMOpaqueType?) : Ir => ir(LLVMConstNull(t))
 def shuffle(a, b : Ir; mask : array<int>) : Ir => ir(LLVMBuildShuffleVector(g_ir.b, g_prim_t,
     a.v, b.v, mask, ""))
 //! the float of an unsigned 32-bit value
 def to_float(a : Ir) : Ir => ir(LLVMBuildUIToFP(g_ir.b, a.v, g_prim_t.t_float, ""))
+//! signed integers as the floats of `t`
+def from_int(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildSIToFP(g_ir.b, a.v, t, ""))
+//! `a` cut toward zero to the signed integers of `t`, which hold it
+def to_int(a : Ir; t : LLVMOpaqueType?) : Ir => ir(LLVMBuildFPToSI(g_ir.b, a.v, t, ""))
 //! the bits of a float as a 32-bit value, and back
 def as_bits(a : Ir) : Ir => ir(LLVMBuildBitCast(g_ir.b, a.v, g_prim_t.t_int32, ""))
 def as_float(a : Ir) : Ir => ir(LLVMBuildBitCast(g_ir.b, a.v, g_prim_t.t_float, ""))

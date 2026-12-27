@@ -68,6 +68,15 @@
 - **Under the same policy JIT code calls the host's hook** - native code takes from the same count and calls `os_keepalive_loop`, so a host that panics there stops an endless loop in the LLVM JIT and the x86-64 JIT too. Off, the default, native code is unchanged.
 - **ABI: `Context` gains `keepAliveLeft`** - `DAS_ABI_VERSION` is 24; a shared module built against earlier headers is rebuilt.
 
+#### Math Gives the Same Bits in Every Tier of One Box
+
+- **The interpreter, the LLVM JIT and the x86-64 JIT agree on every function of `math`** - on one box, without `options fast_math`, a program prints the same digits in each. AOT code built by CMake agrees too. Two boxes may still differ: a CPU without a fused multiply-add rounds twice where another rounds once, and `exp`, `pow` and the `double` functions are the platform's C library.
+- **`mad`, `sin`, `cos`, `tan` round once on a CPU that can** - a gcc or clang build of the runtime targets plain x86-64 and rounded each product; it now asks the CPU, as the JITs do. `sin` and `cos` of a large float are closer to the true value there: `sin(1e6)` is -0.35, not -0.379.
+- **`tanh` of a float vector is vecmath's `v_tanh`** - within 4 ulp of the exact value, 1 and -1 past 9; it was four calls of the C library in the interpreter and another polynomial in each JIT.
+- **`floor`, `ceil`, `fract` and `trunc` of a float past the range of int are right in an SSE2 build** - `floor(1e10)` answered -2147483648.0; a zero keeps its sign.
+- **The LLVM JIT calls the runtime's C library functions** - `exp`, `exp2`, `log2`, `pow`, `tanh` of a float, `sinh`, `cosh`, and the `double` functions gave the bits of the library the DLL links. `options fast_math` keeps LLVM's own forms.
+- **C++: `math_is_fused()` of module `jit` replaces the constant `DAS_VECMATH_FMA`**, and gcc and clang builds of the tree set `-ffp-contract=off`.
+
 #### Sealed and Private Class Methods Compile to Direct Calls (#4500, #4559)
 
 - **A call to a method a sealed class declares is a direct call** - `p->method()` through a `class sealed`, for a method no ancestor declares, compiles to a call of that function instead of a load from the instance's method field, so the JIT and AOT can inline it; a `def sealed` override and an inherited method stay virtual, since their base field can still be assigned

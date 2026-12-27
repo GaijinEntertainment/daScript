@@ -3,6 +3,7 @@ options indenting = 4
 
 module _jit_x64_common
 
+require jit
 require dastest/testing_boost
 require asm/asm_x64
 require asm/jit_x64
@@ -40,11 +41,14 @@ def jit_these(t : T?; names : array<string>; vec3_ldu : bool = false; align : in
 //! built for `features`, each expected to compile, and not installed.
 //! With `dump` the program keeps the names of what it calls; with
 //! `debug` it is built as under the debugger; `win64` picks the
-//! calling convention
+//! calling convention, `vecmath_fma` whether the runtime it is for
+//! fuses
 def compiled(t : T?; names : array<string>; features : CpuFeatures = host_features();
              dump : bool = false; debug : bool = false;
-             win64 : bool = host_is_win64()) : JitProgram {
-    var prog = JitProgram(dump = dump, features = features, debug_frames = debug, win64 = win64)
+             win64 : bool = host_is_win64();
+             vecmath_fma : bool = math_is_fused()) : JitProgram {
+    var prog = JitProgram(dump = dump, features = features, debug_frames = debug, win64 = win64,
+                          vecmath_fma = vecmath_fma)
     jit_globals(prog, this_context())
     jit_into(t, prog, names)
     return <- prog
@@ -179,6 +183,9 @@ def jit_in_place(t : T?; names : array<string>; builtins : array<string>;
     }
     return jit_install(prog, this_context())
 }
+
+//! true where code built for `features` can fuse if the runtime does
+def fuses_like_runtime(features : CpuFeatures) : bool => features.fma || !math_is_fused()
 
 //! floats every math test walks: zeros of both signs, ties, values
 //! out of the range of int, the extremes, an infinity and a NaN

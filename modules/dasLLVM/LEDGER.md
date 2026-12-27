@@ -23,12 +23,6 @@ leaves when it lands or is refuted.
   modules - and keep the objects in one folder shared by every program, written to a temp name
   and renamed, swept by age instead of the per-program keep-set.
 
-- **The vector `log` returns finite values for zero and negative inputs on an AVX2 box.**
-  `tests/llvm_vector_math.das`'s `test_vector_log_special_values` reads `log(0) = -127` and
-  `log(-x) = 2` where the scalar answers are `-inf` and NaN - the shape of an exponent-field
-  extraction with no special-value select on that lane path (a Zen 2 3990X; CI's lane reads the
-  cell green). Its own small change: the select over the special inputs in the vector rail's
-  `log`, proven by the same cell on an AVX2 box.
 - **The released `-exe`'s default form.** An `-exe` builds split (`--jit-split-modules`) and
   split with LTO (`--jit-lto`) on request; its default stays the one-unit form, which the records
   rig measures. The change: the rig re-profiles a released exe built one unit against one built

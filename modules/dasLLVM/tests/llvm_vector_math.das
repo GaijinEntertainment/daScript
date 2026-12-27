@@ -5,41 +5,25 @@ require math
 require daslib/cpu_class
 require daslib/jit_cli
 require daslib/jit_env
+require jit
 require llvm/daslib/llvm_jit_common
 
-// Accuracy and rail-consistency contract for the inline vector transcendentals the JIT emits
-// instead of @llvm.<op>.vNf32 (which scalarize to N libm calls on every target of ours) - the
-// build_vector_* emitters in daslib/llvm_jit_intrin.das. Every one
-// takes the rail on aarch64; on x64 all but exp, sinh and cosh do.
-// Two questions per function, and they are different questions:
-//   - vs libm: how good is the ALGORITHM. Several of these mirror vecmath estimates that are far
-//     from correctly rounded; the bound records what the algorithm actually delivers, it is not
-//     a quality target. log2/log/pow are the loose ones and their bounds say so.
-//   - vs the interpreter: does the JIT agree with the rail the same program takes without -jit.
-//     That is the property the emitters exist to preserve, so it is asserted separately. For
-//     sin, cos, tan, exp2, log2, log and pow the bound is ZERO - the emitters reproduce vecmath
-//     bit for bit, including where vecmath is wrong. tanh/sinh/cosh cannot reach zero and say why
-//     at their cell. Each worker pair - apply_op / apply_op_interp, apply_sincos /
-//     apply_sincos_interp - carries the SAME body; only [no_jit] separates the two.
-//   - NaN in, NaN out: a clamp or a conversion written with ordered compares replaces a NaN lane
-//     with a number, which no accuracy bound above can see. Asserted on both rails per emitter.
-// Arguments arrive through runtime arrays on purpose: a compile-time-constant argument is
-// const-folded by the AST and never reaches the intrinsic, so a folded test proves nothing.
-// The tight bounds need a fused a*b+c on whichever rail runs. The JIT
-// fuses on aarch64 and on an x64 target with FMA; the interpreter
-// fuses on aarch64 and in an MSVC x64 build with AVX2, and not in a
-// clang or gcc x64 build. A rail that does not fuse takes the coarse
-// bound, which still catches structural failures; the sin and cos
-// cells pass the unfused error instead. The bit-for-bit
-// cells of sin, cos and tan run where the two rails fuse alike, and
-// where they do not, sin and cos are held to the unfused side's
-// error; exp2, log2, log and pow fuse nowhere, so their cells never
-// wait on fusion.
+//! How far the vector functions of `math` are from libm, and that the
+//! JIT gives them the interpreter's bits: `apply_op` and
+//! `apply_op_interp`, and every other pair, carry the SAME body, and
+//! only [no_jit] separates the two. A NaN lane stays a NaN, which no
+//! accuracy bound can see. Arguments arrive through runtime arrays,
+//! since the AST folds a constant one before the JIT sees it.
+//! Several of the functions are estimates: their bounds say what they
+//! deliver. tan, tanh, sin and cos are sums of products that hold
+//! their bound where each is rounded once.
 
-let private COARSE_REL = 1.0e-2         // unfused / non-polynomial rails: catches sign, branch and NaN failures
+let private UNFUSED_REL = 1.0e-2        // catches sign, branch and NaN failures
 let private SINCOS_ABS = 3.0e-7         // measured 1.1920929e-07 (1 ulp) over |x| <= 1e5
 // over |x| <= 1e5 unfused is 9.6e-7 off libm, 9.7e-7 off fused
 let private UNFUSED_SINCOS_ABS = 2.0e-6
+
+let private C_LIBRARY_REL = 2.0e-7      // the C library's own
 
 // which: the op selector shared by the jitted and the interpreted worker
 let private OP_TAN = 0
@@ -64,47 +48,14 @@ struct private ErrReport {
 // written before sampling so the samples cannot fold to constants at compile time
 var private g_offset = 0.0
 
-def private on_aarch64 : bool => get_architecture_name() == "arm64"
-
-def private on_x64 : bool => get_architecture_name() == "x86_64"
-
-def private named_baseline : CpuClass =>
-    cpu_class_of(jit_baseline_class(jit_cli_options_or_default(), g_env_jit.jit_baseline))
-
 def private jit_fuses : bool {
-    return true if (on_aarch64())
-    return false if (!on_x64())
-    let named = named_baseline()
-    return (named == CpuClass.none ? cpu_features_native() : jit_cpu_class_row(named).features).fma
+    let named = cpu_class_of(jit_baseline_class(jit_cli_options_or_default(),
+                                                g_env_jit.jit_baseline))
+    return target_fuses_math(make_jit_target("", named))
 }
 
-//! probed on sin at 1e6, where the unfused reduction lands 0.03 off
-//! libm and the fused 2.5e-8
-def private interp_fuses : bool {
-    return true if (on_aarch64())
-    let far = 1000000.0
-    let xs <- [float4(far)]
-    let got <- apply_sincos_interp(xs, 4, false)
-    return abs(got[0].x - float(sin(double(far)))) < 1.0e-4
-}
-
-def private rails_fuse_alike : bool => jit_fuses() == interp_fuses()
-
-//! true where the JIT's exp has the interpreter's shape
-def private jit_exp_mirrors_interp : bool =>
-    on_x64() && !x64_tiers(make_jit_target("", named_baseline()).features).avx512bw
-
-def private op_comparable_to_interp(which : int) : bool {
-    if (which == OP_LOG2 || which == OP_LOG || which == OP_POW) return true
-    if (which == OP_SINH || which == OP_COSH) return on_aarch64()
-    if (which == OP_EXP) return on_aarch64() || on_x64()
-    return which == OP_TAN ? rails_fuse_alike() : (on_aarch64() || on_x64())
-}
-
-def private bound(tightValue : float; unfusedValue : float = COARSE_REL) : float {
-    let fused = jit_enabled() ? jit_fuses() : on_aarch64()
-    return fused ? tightValue : unfusedValue
-}
+def private bound(fusedValue : float; unfusedValue : float = UNFUSED_REL) : float =>
+    (jit_enabled() ? jit_fuses() : math_is_fused()) ? fusedValue : unfusedValue
 
 def private ramp(lo, hi : float; n : int) : array<float4> {
     var xs : array<float4>
@@ -138,6 +89,17 @@ def private track(var r : ErrReport; got, ref, x, relFloor : float) {
             r.maxRel = rel
             r.atRel = x
         }
+    }
+}
+
+//! a difference of -0 and 0, or of a NaN and a number, is as large as
+//! any
+def private track_same(var r : ErrReport; got, ref, x : float) {
+    r.lanes++
+    return if (is_nan(got) && is_nan(ref))
+    if (unsafe(reinterpret<uint>(got)) != unsafe(reinterpret<uint>(ref))) {
+        r.maxAbs = max(r.maxAbs, max(abs(got - ref), FLT_MIN))
+        r.at = x
     }
 }
 
@@ -221,13 +183,13 @@ def private op_error(xs, ys : array<float4>; which : int; relFloor : float = 1.0
     return r
 }
 
-def private op_divergence(xs, ys : array<float4>; which : int; relFloor : float) : ErrReport {
+//! the first `dim` lanes of the JIT's `got` against the interpreter's
+//! `ref`, the results for `xs`
+def private divergence(got, ref, xs : array<float4>; dim : int = 4) : ErrReport {
     var r : ErrReport
-    let got <- apply_op(xs, ys, which)
-    let ref <- apply_op_interp(xs, ys, which)
     for (g, e, x in got, ref, xs) {
-        for (l in range(4)) {
-            track(r, g[l], e[l], x[l], relFloor)
+        for (l in range(dim)) {
+            track_same(r, g[l], e[l], x[l])
         }
     }
     return r
@@ -239,27 +201,33 @@ def private report_rel(t : T?; what : string; r : ErrReport; relBound : float; w
     t |> success(r.maxRel <= relBound, "{what}: max rel error {r.maxRel} at x = {r.atRel} (bound {relBound}); max abs {r.maxAbs} at {r.at}")
 }
 
-// the JIT must agree with the rail the same program takes without -jit. Off the polynomial rail
-// the two run different algorithms by design (JIT keeps @llvm.*, interp keeps vecmath), and
-// without -jit BOTH workers are the interpreter, so the comparison only says something where the
-// emitters actually run - everywhere else it is reported as not applicable rather than green.
-def private rail_applicable(onRail : bool) : bool => jit_enabled() && onRail
+//! a JIT built for a named CPU class without FMA does not fuse where
+//! the interpreter of this box does
+def private fuses_unlike : bool => jit_enabled() && jit_fuses() != math_is_fused()
 
 def private not_applicable_reason(what : string) : string =>
-    (jit_enabled() ? "{what}: the rails' arithmetic differs on {get_architecture_name()}"
+    (jit_enabled() ? "{what}: the named CPU class does not fuse as this box does"
         : "{what}: not jitted")
 
-def private report_div(t : T?; what : string; r : ErrReport; relBound : float; wantLanes : int) {
-    t |> equal(r.lanes, wantLanes, "{what}: lanes compared")
-    t |> success(r.maxRel <= relBound, "{what}: JIT vs interpreter max rel diff {r.maxRel} at x = {r.atRel} (bound {relBound}); max abs {r.maxAbs} at {r.at}")
-}
-
-def private report_divergence(t : T?; what : string; xs, ys : array<float4>; which : int; relBound : float; relFloor : float = 1.0e-20) {
-    if (!rail_applicable(op_comparable_to_interp(which))) {
+//! `fuses` is true for a function with a fused step
+def private report_same_bits(t : T?; what : string; wantLanes : int; fuses : bool;
+                             measure : block<() : ErrReport>) {
+    if (!jit_enabled() || (fuses && fuses_unlike())) {
         t |> success(true, "rail consistency not applicable: {not_applicable_reason(what)}")
         return
     }
-    report_div(t, what, op_divergence(xs, ys, which, relFloor), relBound, length(xs) * 4)
+    let r = invoke(measure)
+    t |> equal(r.lanes, wantLanes, "{what}: lanes compared")
+    t |> success(r.maxAbs == 0.0,
+        "{what}: JIT vs interpreter max abs diff {r.maxAbs} at x = {r.at}")
+}
+
+def private report_divergence(t : T?; what : string; xs, ys : array<float4>; which : int) {
+    report_same_bits(t, what, length(xs) * 4, which == OP_TAN || which == OP_TANH) $ {
+        let got <- apply_op(xs, ys, which)
+        let ref <- apply_op_interp(xs, ys, which)
+        return divergence(got, ref, xs)
+    }
 }
 
 // ===== sin / cos =====
@@ -355,29 +323,15 @@ def private apply_sincos_interp(xs : array<float4>; dim : int; wantCos : bool) :
     return <- r
 }
 
-def private sincos_divergence(xs : array<float4>; dim : int; wantCos : bool) : ErrReport {
-    var r : ErrReport
+def private report_sincos_divergence(t : T?; what : string; xs : array<float4>; dim : int; wantCos : bool) {
     let got <- apply_sincos(xs, dim, wantCos)
     let ref <- apply_sincos_interp(xs, dim, wantCos)
-    for (g, e, x in got, ref, xs) {
-        for (l in range(dim)) {
-            track(r, g[l], e[l], x[l], 1.0e-20)
-        }
-    }
-    return r
-}
-
-def private report_sincos_divergence(t : T?; what : string; xs : array<float4>; dim : int; wantCos : bool) {
-    if (!jit_enabled()) {
-        t |> success(true, "rail consistency not applicable: {not_applicable_reason(what)}")
+    if (fuses_unlike()) {
+        report_abs(t, "{what} against an interpreter that fuses unlike the JIT",
+            divergence(got, ref, xs, dim), UNFUSED_SINCOS_ABS, length(xs) * dim)
         return
     }
-    if (!rails_fuse_alike()) {
-        report_abs(t, "{what} against the unlike-fusing interpreter",
-            sincos_divergence(xs, dim, wantCos), UNFUSED_SINCOS_ABS, length(xs) * dim)
-        return
-    }
-    report_div(t, what, sincos_divergence(xs, dim, wantCos), 0.0, length(xs) * dim)
+    report_same_bits(t, what, length(xs) * dim, true) $ => divergence(got, ref, xs, dim)
 }
 
 [test(description = "the JIT's float4 sin stays within one ulp of libm over |x| up to 1e5")]
@@ -391,8 +345,6 @@ def test_vector_sin_matches_libm(t : T?) {
         bound(SINCOS_ABS, UNFUSED_SINCOS_ABS), length(xs) * 4)
 }
 
-// sin and cos mirror v_sincos instruction for instruction at every width the emitter serves, so the
-// two rails agree exactly - the zero bound tan carries, at float4, float3 and float2.
 [test(description = "the JIT's sin and cos agree bit for bit with the interpreter at float4, float3 and float2")]
 def test_vector_sin_cos_rail_consistency(t : T?) {
     g_offset = 0.0
@@ -456,9 +408,8 @@ def test_vector_tan(t : T?) {
     report_rel(t, "tan(float4) >0.17 from a pole", op_error(clean, cys, OP_TAN), bound(5.0e-7), length(clean) * 4)
     let xs <- ramp(-1000.0, 1000.0, 50000)
     report_rel(t, "tan(float4) unfiltered |x|<1000", op_error(xs, ys, OP_TAN), bound(3.0e-6), length(xs) * 4)
-    // vecmath's v_tan is mirrored instruction for instruction, so the two rails agree exactly
-    report_divergence(t, "tan(float4) >0.17 from a pole", clean, cys, OP_TAN, 0.0)
-    report_divergence(t, "tan(float4) unfiltered |x|<1000", xs, ys, OP_TAN, 0.0)
+    report_divergence(t, "tan(float4) >0.17 from a pole", clean, cys, OP_TAN)
+    report_divergence(t, "tan(float4) unfiltered |x|<1000", xs, ys, OP_TAN)
 }
 
 [test(description = "within 1e-3 of a pole the JIT's float4 tan still holds its bound and agrees bit for bit with the interpreter")]
@@ -476,7 +427,7 @@ def test_vector_tan_near_poles(t : T?) {
     }
     let ys <- ramp(-4.0, 4.0, length(xs))
     report_rel(t, "tan(float4) within 1e-3 of a pole", op_error(xs, ys, OP_TAN), bound(1.0e-5), length(xs) * 4)
-    report_divergence(t, "tan(float4) within 1e-3 of a pole", xs, ys, OP_TAN, 0.0)
+    report_divergence(t, "tan(float4) within 1e-3 of a pole", xs, ys, OP_TAN)
 }
 
 // ===== exp2 / log2 / log =====
@@ -486,8 +437,8 @@ def test_vector_exp2(t : T?) {
     g_offset = 0.0
     let xs <- ramp(-125.0, 128.0, 50000)
     let ys <- ramp(-4.0, 4.0, 50000)
-    report_rel(t, "exp2(float4)", op_error(xs, ys, OP_EXP2), bound(4.0e-7), length(xs) * 4)
-    report_divergence(t, "exp2(float4)", xs, ys, OP_EXP2, 0.0)
+    report_rel(t, "exp2(float4)", op_error(xs, ys, OP_EXP2), 4.0e-7, length(xs) * 4)
+    report_divergence(t, "exp2(float4)", xs, ys, OP_EXP2)
 }
 
 [test(description = "exp2 of 128 and more is inf on both rails, below it is finite, and a NaN lane agrees, at each width")]
@@ -517,32 +468,15 @@ def test_vector_exp2_overflow(t : T?) {
     }
 }
 
-[test(description = "float4 exp stays within 8e-6 of libm; off AVX-512 x64 has the interpreter's bits")]
+[test(description = "the JIT's float4 exp stays within 8e-6 relative of libm and agrees bit for bit with the interpreter")]
 def test_vector_exp(t : T?) {
     g_offset = 0.0
     let xs <- ramp(-86.0, 88.0, 50000)
     let ys <- ramp(-4.0, 4.0, 50000)
     report_rel(t, "exp(float4)", op_error(xs, ys, OP_EXP), 8.0e-6, length(xs) * 4)
-    let shapeBound = jit_exp_mirrors_interp() ? 0.0 : 8.0e-6
-    report_divergence(t, "exp(float4)", xs, ys, OP_EXP, shapeBound)
-}
-
-[test(description = "where exp has the interpreter's shape a NaN lane answers inf on both rails")]
-def test_vector_exp_nan_lane(t : T?) {
-    if (!rail_applicable(jit_exp_mirrors_interp())) {
-        t |> success(true, "not applicable: {not_applicable_reason("exp(NaN)")}")
-        return
-    }
-    g_offset = 0.0
-    let xs <- nan_samples()
-    let ys <- ramp(-4.0, 4.0, length(xs))
-    let got <- apply_op(xs, ys, OP_EXP)
-    let ref <- apply_op_interp(xs, ys, OP_EXP)
-    for (g, e, x in got, ref, xs) {
-        for (l in range(4)) {
-            t |> success(g[l] == e[l], "exp({x[l]}): JIT {g[l]}, interpreter {e[l]}")
-        }
-    }
+    report_divergence(t, "exp(float4)", xs, ys, OP_EXP)
+    let nans <- nan_samples()
+    report_divergence(t, "exp(float4) NaN lanes", nans, ramp(-4.0, 4.0, length(nans)), OP_EXP)
 }
 
 // v_log2_est_p5's error is a function of the MANTISSA, so it repeats identically in every binade
@@ -571,12 +505,13 @@ def test_vector_log2_and_log(t : T?) {
     let xs <- log_mantissa_sweep()
     let ys <- ramp(-4.0, 4.0, length(xs))
     // absolute first, because it is the bound that holds across the zero crossing at x == 1
-    report_abs(t, "log2(float4)", op_error(xs, ys, OP_LOG2), bound(3.0e-5), length(xs) * 4)
-    report_abs(t, "log(float4)", op_error(xs, ys, OP_LOG), bound(3.0e-5), length(xs) * 4)
-    report_rel(t, "log2(float4) |log2| > 0.1", op_error(xs, ys, OP_LOG2, 0.1), bound(8.0e-5), length(xs) * 4)
-    report_rel(t, "log(float4) |log| > 0.1", op_error(xs, ys, OP_LOG, 0.1), bound(8.0e-5), length(xs) * 4)
-    report_divergence(t, "log2(float4)", xs, ys, OP_LOG2, 0.0)
-    report_divergence(t, "log(float4)", xs, ys, OP_LOG, 0.0)
+    report_abs(t, "log2(float4)", op_error(xs, ys, OP_LOG2), 3.0e-5, length(xs) * 4)
+    report_abs(t, "log(float4)", op_error(xs, ys, OP_LOG), 3.0e-5, length(xs) * 4)
+    report_rel(t, "log2(float4) |log2| > 0.1", op_error(xs, ys, OP_LOG2, 0.1),
+        8.0e-5, length(xs) * 4)
+    report_rel(t, "log(float4) |log| > 0.1", op_error(xs, ys, OP_LOG, 0.1), 8.0e-5, length(xs) * 4)
+    report_divergence(t, "log2(float4)", xs, ys, OP_LOG2)
+    report_divergence(t, "log(float4)", xs, ys, OP_LOG)
 }
 
 // v_log2_est_p5 reads the exponent through a mask, so it never yields -inf or NaN: log2(0) is
@@ -594,8 +529,8 @@ def test_vector_log_special_values(t : T?) {
     t |> equal(got[0][2], 2.0, "log2(-4) reads the magnitude")
     t |> equal(got[1][0], 0.0, "log2(1) is exactly 0")
     t |> equal(got[1][1], 1.0, "log2(2) is exactly 1")
-    report_divergence(t, "log2(float4) special values", xs, ys, OP_LOG2, 0.0)
-    report_divergence(t, "log(float4) special values", xs, ys, OP_LOG, 0.0)
+    report_divergence(t, "log2(float4) special values", xs, ys, OP_LOG2)
+    report_divergence(t, "log(float4) special values", xs, ys, OP_LOG)
 }
 
 // the emitter is width-generic, so float2 and float3 are emissions of their own; each pair below
@@ -635,31 +570,18 @@ def private apply_log_narrow_interp(xs, ys : array<float4>; which, dim : int) : 
     return <- r
 }
 
-def private log_divergence_narrow(xs, ys : array<float4>; which, dim : int) : ErrReport {
-    var r : ErrReport
-    let got <- apply_log_narrow(xs, ys, which, dim)
-    let ref <- apply_log_narrow_interp(xs, ys, which, dim)
-    for (g, e, x in got, ref, xs) {
-        for (l in range(dim)) {
-            track(r, g[l], e[l], x[l], 1.0e-20)
-        }
-    }
-    return r
-}
-
-[test(description = "the JIT's float2 and float3 log2, log and pow agree bit for bit with the interpreter where the polynomial rail applies")]
+[test(description = "the JIT's float2 and float3 log2, log and pow agree bit for bit with the interpreter")]
 def test_vector_log_narrow_widths(t : T?) {
     g_offset = 0.0
     let xs <- log_mantissa_sweep()
     let ys <- ramp(-4.0, 4.0, length(xs))
     for (which, name in [OP_LOG2, OP_LOG, OP_POW], ["log2", "log", "pow"]) {
         for (dim in [2, 3]) {
-            let what = "{name}(float{dim})"
-            if (!rail_applicable(op_comparable_to_interp(which))) {
-                t |> success(true, "rail consistency not applicable: {not_applicable_reason(what)}")
-                continue
+            report_same_bits(t, "{name}(float{dim})", length(xs) * dim, false) $ {
+                var inscope got <- apply_log_narrow(xs, ys, which, dim)
+                var inscope ref <- apply_log_narrow_interp(xs, ys, which, dim)
+                return divergence(got, ref, xs, dim)
             }
-            report_div(t, what, log_divergence_narrow(xs, ys, which, dim), 0.0, length(xs) * dim)
         }
     }
 }
@@ -672,8 +594,8 @@ def test_vector_pow(t : T?) {
     let xs <- log_mantissa_sweep()
     let ys <- ramp(-4.0, 4.0, length(xs))
     // pow is exp2(log2_est(x) * y): it carries the log2 estimate's error scaled by |y|
-    report_rel(t, "pow(float4)", op_error(xs, ys, OP_POW), bound(6.0e-5), length(xs) * 4)
-    report_divergence(t, "pow(float4)", xs, ys, OP_POW, 0.0)
+    report_rel(t, "pow(float4)", op_error(xs, ys, OP_POW), 6.0e-5, length(xs) * 4)
+    report_divergence(t, "pow(float4)", xs, ys, OP_POW)
 }
 
 [test(description = "the JIT's pow(x, 0) is exactly 1 on every lane and agrees with the interpreter")]
@@ -687,7 +609,7 @@ def test_vector_pow_zero_exponent(t : T?) {
     for (l in range(4)) {
         t |> equal(got[0][l], 1.0, "pow(x, 0) is 1 - vecmath's y == 0 guard, lane {l}")
     }
-    report_divergence(t, "pow(float4) zero exponent", xs, ys, OP_POW, 0.0)
+    report_divergence(t, "pow(float4) zero exponent", xs, ys, OP_POW)
 }
 
 [test(description = "the JIT's pow of a negative base flips the sign for an odd exponent, keeps it for an even one, and matches the interpreter lane for lane")]
@@ -706,7 +628,7 @@ def test_vector_pow_negative_base(t : T?) {
     t |> equal(ref[0][1], 64.0, "an even exponent leaves the sign alone")
     t |> equal(ref[0][2], 0.25, "pow(-0.5, 2) is 0.25")
     t |> success(ref[0][3] < 0.0, "a negative odd exponent flips too, got {ref[0][3]}")
-    report_divergence(t, "pow(float4) negative base", xs, ys, OP_POW, 0.0)
+    report_divergence(t, "pow(float4) negative base", xs, ys, OP_POW)
 }
 
 // ===== NaN lanes =====
@@ -739,12 +661,9 @@ def private nan_lane_cell_sincos(t : T?; what : string; xs : array<float4>; want
     report_nan_lanes(t, what, got, ref, xs)
 }
 
-// A clamp or a float-to-int conversion written with ORDERED compares silently replaces a NaN lane -
-// tanh's [-9,9] clamp answered 1.0 for NaN that way - and the replacement is invisible to every
-// accuracy bound above, because a bound only looks at lanes that produced a number. NaN in, NaN out
-// is asserted on both rails instead, and it holds on every target: off the polynomial rail the JIT
-// takes libm, which propagates NaN too. exp is not here: its NaN
-// answer is its shape's, and test_vector_exp_nan_lane holds it.
+// a clamp or a float-to-int conversion written with ordered compares
+// replaces a NaN lane with a number, which no accuracy bound sees.
+// exp is not here: vecmath's answers inf
 [test(description = "a NaN lane stays NaN through tanh, sinh, cosh, tan, sin and cos on both the JIT and the interpreter")]
 def test_vector_nan_lanes(t : T?) {
     g_offset = 0.0
@@ -760,32 +679,29 @@ def test_vector_nan_lanes(t : T?) {
 
 // ===== tanh / sinh / cosh =====
 
-// These three have NO interpreter twin: vecmath carries no vector hyperbolics, so the interpreter
-// and AOT call libm once per lane while the JIT runs the exp polynomial. The divergence bound
-// below is therefore a real behaviour difference between the rails, not rounding noise - it is
-// asserted so the size of that difference stays pinned.
-[test(description = "the JIT's float4 tanh stays within 8e-7 relative of libm, near zero too, and its divergence from the interpreter's libm stays inside that bound")]
+[test(description = "the JIT's float4 tanh stays within 8e-7 relative of libm, near zero too, and agrees bit for bit with the interpreter")]
 def test_vector_tanh(t : T?) {
     g_offset = 0.0
     let xs <- ramp(-20.0, 20.0, 50000)
     let ys <- ramp(-4.0, 4.0, 50000)
     report_rel(t, "tanh(float4)", op_error(xs, ys, OP_TANH), bound(8.0e-7), length(xs) * 4)
-    report_divergence(t, "tanh(float4)", xs, ys, OP_TANH, bound(8.0e-7))
+    report_divergence(t, "tanh(float4)", xs, ys, OP_TANH)
     let near <- ramp(-0.5, 0.5, 50000)
     report_rel(t, "tanh(float4) near zero", op_error(near, ys, OP_TANH), bound(8.0e-7), length(near) * 4)
 }
 
-[test(description = "the JIT's float4 sinh and cosh stay within 8e-7 relative of libm, and their divergence from the interpreter's libm stays inside that bound")]
+[test(description = "the JIT's float4 sinh and cosh are libm's of each lane and agree bit for bit with the interpreter")]
 def test_vector_sinh_cosh(t : T?) {
     g_offset = 0.0
     let xs <- ramp(-20.0, 20.0, 50000)
     let ys <- ramp(-4.0, 4.0, 50000)
-    report_rel(t, "sinh(float4)", op_error(xs, ys, OP_SINH), bound(8.0e-7), length(xs) * 4)
-    report_rel(t, "cosh(float4)", op_error(xs, ys, OP_COSH), bound(8.0e-7), length(xs) * 4)
-    report_divergence(t, "sinh(float4)", xs, ys, OP_SINH, bound(8.0e-7))
-    report_divergence(t, "cosh(float4)", xs, ys, OP_COSH, bound(8.0e-7))
+    report_rel(t, "sinh(float4)", op_error(xs, ys, OP_SINH), C_LIBRARY_REL, length(xs) * 4)
+    report_rel(t, "cosh(float4)", op_error(xs, ys, OP_COSH), C_LIBRARY_REL, length(xs) * 4)
+    report_divergence(t, "sinh(float4)", xs, ys, OP_SINH)
+    report_divergence(t, "cosh(float4)", xs, ys, OP_COSH)
     let near <- ramp(-0.5, 0.5, 50000)
-    report_rel(t, "sinh(float4) near zero", op_error(near, ys, OP_SINH), bound(8.0e-7), length(near) * 4)
+    report_rel(t, "sinh(float4) near zero", op_error(near, ys, OP_SINH), C_LIBRARY_REL,
+        length(near) * 4)
 }
 
 def private unary_of(a : auto(V); which : int) : V {
@@ -834,32 +750,26 @@ def test_vector_unary_narrow_widths(t : T?) {
         report_rel(t, "tan(float{dim})", unary_error_narrow(clean, OP_TAN, dim),
             bound(5.0e-7), length(clean) * dim)
         report_rel(t, "exp2(float{dim})", unary_error_narrow(exps, OP_EXP2, dim),
-            bound(4.0e-7), length(exps) * dim)
+            4.0e-7, length(exps) * dim)
         report_rel(t, "tanh(float{dim})", unary_error_narrow(hyps, OP_TANH, dim),
             bound(8.0e-7), length(hyps) * dim)
         report_rel(t, "sinh(float{dim})", unary_error_narrow(hyps, OP_SINH, dim),
-            bound(8.0e-7), length(hyps) * dim)
+            C_LIBRARY_REL, length(hyps) * dim)
     }
 }
 
-// The clamp inside the tanh emitter must saturate rather than let exp(2x) overflow to inf and turn
-// the quotient into NaN. The two rails saturate to different floats and that is expected: libm
-// returns the largest float below 1 at x = 9, the emitter's (t-1)/(t+1) rounds to exactly 1. Being
-// within one ulp of +-1 is asserted on every rail; exactness only where the emitter runs.
-[test(description = "tanh saturates to within an ulp of +-1 with its sign kept past the clamp edge on every rail, and to exactly +-1 where the emitter runs")]
+// the clamp keeps exp(2x) from an inf that would turn the quotient
+// into a NaN
+[test(description = "tanh past the clamp edge is exactly +-1 with the sign of its argument")]
 def test_vector_tanh_saturates(t : T?) {
     g_offset = 0.0
     let xs <- [float4(9.0, -9.0, 20.0, -20.0),          // the clamp edge and just past it
         float4(88.0, -88.0, 1.0e30, -1.0e30)]           // past where exp(2x) would overflow
     let ys <- ramp(-4.0, 4.0, length(xs))
     let got <- apply_op(xs, ys, OP_TANH)
-    let emitted = rail_applicable(on_aarch64() || on_x64())
     for (g, x in got, xs) {
         for (l in range(4)) {
-            let a = abs(g[l])
-            t |> success(a <= 1.0 && a >= 1.0 - 1.2e-7, "tanh saturates to within a ulp of +-1 at x = {x[l]}, got {g[l]}")
-            t |> success(!emitted || a == 1.0, "the emitted tanh saturates to exactly +-1 at x = {x[l]}, got {g[l]}")
-            t |> equal(g[l] > 0.0, x[l] > 0.0, "tanh keeps the sign at x = {x[l]}")
+            t |> equal(g[l], x[l] > 0.0 ? 1.0 : -1.0, "tanh({x[l]})")
         }
     }
 }

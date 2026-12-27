@@ -139,7 +139,7 @@ in three shapes:
   type (`is_wide_join`, emitted by `intrinsic_wide_join`): they join, low first, as a tree of
   shuffles.
 - A name on the allow-list `g_wide_intrin_rows`. Its rows take their widths from the type or
-  the LLVM value they are given, never from a fixed 4 lanes: `math::mad` (`fmuladd` on
+  the LLVM value they are given, never from a fixed 4 lanes: `math::mad` (`v_madd` on
   every float vector), `math::abs` (`llvm.abs` on 8-bit and 16-bit lanes), the `x64_avx` verbs
   `maddubs`, `sign_apply`, `multishift`, `permute2` and `to_bf16`, `cmp_eq` .. `cmp_ge`, `select`,
   `avg`, `sub_sat`, `idot4`, `idot2`, `shuffle`; `vload` and `vstore` (`#unaligned-access`);

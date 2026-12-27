@@ -185,7 +185,7 @@ subfolder's files are compiled only when a variable lists them. It runs every fi
 `.das_test` skips the file's folder under `--use-aot`, or the build has a sanitizer and
 `_DAS_AOT_SWEEP_EXCLUDE` (`CMakeLists.txt`, beside this file) lists the folder. Per-PR CI builds only the subset binary
 (`test_aot_subset`: `tests/language` and `tests/optimization`, plus `tests/math` in a fast-math
-build, against the few `daslib` modules those tests require); the full `test_aot` runs in the
+build and `math_bits/_program.das` in any other, against the few `daslib` modules those need); the full `test_aot` runs in the
 nightly and under `preflight --full`. A pull request arms the nightly when it changes a file under
 `include/` or `src/` (repo root), carries the `run-nightly` or `nightly-failure` label, closes an
 issue so labelled, or says `#nightly` in its body.
@@ -200,6 +200,20 @@ of a `DAS_AOT_SUITES` folder, or a `tests/<name>/` folder that neither `DAS_AOT_
 variable covers. A file is compiled
 and not run through a `--use-aot` skip of its folder in `.das_test`, or, in a sanitizer build,
 through `_DAS_AOT_SWEEP_EXCLUDE`.
+
+## The math bits check {#math-bits}
+
+`math_bits/` holds no `[test]`. `_program.das` computes the functions of `math` over a fixed set of
+inputs and writes the bits of the results, a file per function and argument type: the elementary
+functions, the roundings, the arithmetic and the geometry of vectors, and the products, the inverse
+and the determinant of matrices, the quaternion ones included. The functions that build a matrix or
+take one apart, and the `float3x4` forms, have no row: every tier calls the runtime for them.
+`_compare.das` starts it on one box in the interpreter and in each tier its command line names -
+LLVM's JIT, dasAsm's, an AOT binary - and fails on every row whose bits differ; a NaN equals any
+other NaN. A process per tier is what a `[test]` cannot give: inside one JIT-compiled test file the
+expected value is compiled by the tier under test. The target `run_tests_math_bits`
+(`math_bits/CMakeLists.txt`) names the tiers the build has, and `run_build` runs it outside Debug.
+A fast-math build has no such target: there the compiler may reorder the sums of any one tier.
 
 ## What the web lane can read {#web-lane}
 

@@ -143,6 +143,11 @@ MACRO(SETUP_COMPILER)
             MESSAGE(STATUS "Enabling fast math (-ffast-math)")
             ADD_COMPILE_OPTIONS(-ffast-math)
         ENDIF()
+    # include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#no-contraction
+    ELSEIF("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang" AND MSVC)
+        ADD_COMPILE_OPTIONS(/clang:-ffp-contract=off)
+    ELSEIF(NOT MSVC)
+        ADD_COMPILE_OPTIONS(-ffp-contract=off)
     ENDIF()
     # a host's das_config.h can print vector lanes with its own separator, so a lane builds with one;
     # the value is the C literal with its quotes, because cmake trims the space off a bare ", "

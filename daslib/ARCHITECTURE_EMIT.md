@@ -86,6 +86,9 @@ Companion to `ARCHITECTURE.md` in this folder.
   emitter's `__lr_left`/`__lr_right` spellings.
 - **An index of a temporary matrix**, `(a * b)[1]`: `preVisitExprAt` writes
   `das_index<M>::at(<temporary>, ..)`, which gcc and clang take only by the `const` `at` (`aot.h`).
+- **A `math` function gives the bits both JITs give**: the C++ name written for it
+  (`SimPolicy<T>::Mad`, `vtanh`) pairs with `intrinsic_math_vecmath` (`modules/dasLLVM/daslib/`) and
+  the `math` handlers of `modules/dasAsm/asm/`; only `run_tests_math_bits` fails on a mismatch.
 - **Stack-frame `new`/ascend**: per-block storage declared once, the USE site
   re-initializes per evaluation (memset for `new`, whole-value overwrite for ascend) -
   dropping the reinit reuses the previous iteration's value. At scope exit the escape pass

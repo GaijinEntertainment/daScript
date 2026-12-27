@@ -12,9 +12,12 @@ set(NANO_SHARED_SRC
     ${DASLANG_NANO_ROOT}/src/simulate/aot_library.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/builtin_array_ops.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/builtin_runtime_ops.cpp
+    ${DASLANG_NANO_ROOT}/src/simulate/cpu_supports.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/data_walker.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/debug_info.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/escape_string.cpp
+    ${DASLANG_NANO_ROOT}/src/simulate/fused_math.cpp
+    ${DASLANG_NANO_ROOT}/src/simulate/fused_math_kernels.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/heap.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/name_lookup.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/runtime_array.cpp

@@ -129,7 +129,7 @@ def test_math_bounds(t : T?) {
 }
 
 [export, sideeffects, no_jit]
-def math_mad_lerp(ns : array<int>) : uint64 {
+def math_mad_lerp() : uint64 {
     var h = 14695981039346656037ul
     for (k in range(-8, 9)) {
         let x = float(k) * 0.25
@@ -153,6 +153,12 @@ def math_mad_lerp(ns : array<int>) : uint64 {
         let d = double(k) * 0.375lf
         h = fold(fold(h, mad(d, 1.25lf, 0.5lf)), lerp(d, 2.0lf, 0.25lf))
     }
+    return h
+}
+
+[export, sideeffects, no_jit]
+def math_mad_ints(ns : array<int>) : uint64 {
+    var h = 14695981039346656037ul
     for (n in ns) {
         let a = int4(n, 3, -n, 7)
         h = fold(fold(h, uint(mad(n, 3, -7))), mad(uint(n), 5u, 11u))
@@ -168,18 +174,23 @@ def math_mad_lerp(ns : array<int>) : uint64 {
     return h
 }
 
-[test(description = "mad and lerp compile in place, scalars, vectors with a vector or a scalar operand, doubles, integers and wide vectors, built for SSE4.2 and for the host's features, and give the interpreter's answers where a fused and a separate multiply-add agree; integers wrap")]
+[test(description = "mad and lerp, scalars, vectors with a vector or a scalar operand, doubles, integers and wide vectors, built for SSE4.2 and for the host's features, give the interpreter's bits. They compile in place, but for a mad of floats where the runtime fuses and the code is built without FMA")]
 def test_math_mad_lerp(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
     }
     let ns <- math_ints()
-    let want = math_mad_lerp(ns)
+    let want = math_mad_lerp()
+    let want_ints = math_mad_ints(ns)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["math_mad_lerp"], ["mad", "lerp"], 0, features)
-        t |> equal(math_mad_lerp(ns), want)
+        jit_in_place(t, ["math_mad_lerp"],
+                     fuses_like_runtime(features) ? ["mad", "lerp"] : ["lerp"], 0, features)
+        t |> equal(math_mad_lerp(), want)
         unsafe(remove_jit(@@math_mad_lerp))
+        jit_in_place(t, ["math_mad_ints"], ["mad"], 0, features)
+        t |> equal(math_mad_ints(ns), want_ints)
+        unsafe(remove_jit(@@math_mad_ints))
     }
 }
 
@@ -200,7 +211,7 @@ def private sums_of(single : float; double_sum : double) : uint64 {
     return fold(fold(fold(h, float2(single)), vfloat8(single)), vfloat16(single))
 }
 
-[test(description = "mad of floats and doubles, scalars, vectors and wide vectors, compiles in place and, where the code is built for FMA, rounds the sum once: on operands whose product does not fit a float or a double it keeps the bits the separate product loses, and code built without FMA rounds the product first")]
+[test(description = "mad of floats and doubles, scalars, vectors and wide vectors, rounds the sum once where the runtime fuses and the code is built for FMA: on operands whose product does not fit a float or a double it keeps the bits the separate product loses. For a runtime that does not fuse the product is rounded first, with FMA at hand too, and code built without FMA leaves the call to a runtime that fuses")]
 def test_mad_is_fused(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -212,15 +223,20 @@ def test_mad_is_fused(t : T?) {
     let fused = sums_of(1.0 / 2048.0 + 1.0 / 16777216.0,
                         1.0lf / 536870912.0lf + 1.0lf / 1152921504606846976.0lf)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var prog <- compiled(t, ["fused_sums"], features, true)
-        var inscope called <- called_by(prog)
-        t |> success(!key_exists(called, "mad"), "mad is no call of the runtime")
-        t |> equal(prog.replanned, 0, "the function was planned once")
-        jit_install(prog, this_context())
-        t |> equal(fused_sums(a, a, -1.0, d, d, -1.0lf), features.fma ? fused : separate,
-                   features.fma ? "built for FMA the sum is rounded once"
-            : "built without FMA the product is rounded first")
-        unsafe(remove_jit(@@fused_sums))
+        for (fused_runtime in fixed_array(false, true)) {
+            var prog <- compiled(t, ["fused_sums"], features, true, false, host_is_win64(),
+                                 fused_runtime)
+            let is_call = fused_runtime && !features.fma
+            t |> equal(key_exists(called_by(prog), "mad"), is_call,
+                       "is mad a call of the runtime")
+            t |> equal(prog.replanned, 0, "the function was planned once")
+            jit_install(prog, this_context())
+            if (!is_call) {
+                t |> equal(fused_sums(a, a, -1.0, d, d, -1.0lf), fused_runtime ? fused : separate,
+                           "built for a runtime that {fused_runtime ? "fuses" : "does not fuse"}")
+            }
+            unsafe(remove_jit(@@fused_sums))
+        }
     }
 }
 
@@ -320,11 +336,6 @@ def test_math_rounding(t : T?) {
     t |> equal(math_rounding(fs, ds), want)
     unsafe(remove_jit(@@math_rounding))
 }
-
-//! `x` with its zeros of either sign taken as one
-def private whole(x : float) : float => x == 0.0 ? 0.0 : x
-
-def private whole(v : float4) : float4 => float4(whole(v.x), whole(v.y), whole(v.z), whole(v.w))
 
 [export, sideeffects, no_jit]
 def math_normals(fs : array<float>) : uint64 {
@@ -444,14 +455,15 @@ def math_waves(fs : array<float>) : uint64 {
     for (x in fs) {
         for (k in range(8)) {
             let v = float4(x, x * 0.37 + float(k), float(k) * 0.785398 - x, 1000.0 * float(k) + x)
-            h = fold(fold(fold(h, sin(v)), cos(v)), whole(tan(v)))
+            h = fold(fold(fold(h, sin(v)), cos(v)), tan(v))
             h = fold(fold(h, sin(float3(x, float(k), -x))), cos(float2(x, float(k) * 0.5)))
+            h = fold(fold(fold(fold(h, sin(v.y)), cos(v.z)), tan(v.w)), log(v.y))
         }
     }
     return h
 }
 
-[test(description = "sin, cos and tan of float vectors compile in place and give the interpreter's bits: the runtime's quadrant and octant reductions and its polynomials, the whole part cut the way the host's build of the runtime cuts it, a tangent of zero of either sign taken as one")]
+[test(description = "sin, cos and tan of floats and float vectors, and log of a float, give the interpreter's bits, built for SSE4.2 and for the host's features: the runtime's quadrant and octant reductions and its polynomials. They compile in place, but for sin, cos and tan where the runtime fuses and the code is built without FMA")]
 def test_math_waves(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -459,55 +471,18 @@ def test_math_waves(t : T?) {
     }
     let fs <- math_floats()
     let want = math_waves(fs)
-    //! a runtime built with FMA is matched only by code built for FMA
-    let in_place = !DAS_VECMATH_FMA || host_features().fma
-    let code = jit_in_place(t, ["math_waves"], in_place ? ["sin", "cos", "tan"] : array<string>())
-    t |> equal(math_waves(fs), want)
-    unsafe(remove_jit(@@math_waves))
-}
-
-[export, sideeffects, no_jit]
-def waves_near(xs : array<float>) : array<float4> {
-    var waves : array<float4>
-    waves |> reserve(3 * length(xs))
-    for (x in xs) {
-        let v = float4(x, -x, x * 0.5, x * 0.25 + 0.1)
-        waves |> push(sin(v))
-        waves |> push(cos(v))
-        waves |> push(tan(v))
-    }
-    return <- waves
-}
-
-[test(description = "for a runtime built with FMA, which rounds each product and sum of its sin, cos and tan of float vectors once, code built for FMA does the same in place and stays within 1e-6 of the runtime's lanes, and code built without FMA leaves all three to the runtime and gives its bits")]
-def test_math_waves_for_a_fused_runtime(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
-        return
-    }
-    let xs <- [for (i in range(200)); float(i - 100) * 0.012]
-    let want <- waves_near(xs)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        var prog = JitProgram(dump = true, features = features, vecmath_fma = true)
-        jit_globals(prog, this_context())
-        jit_into(t, prog, ["waves_near"])
+        var prog <- compiled(t, ["math_waves"], features, true)
         var inscope called <- called_by(prog)
         for (name in ["sin", "cos", "tan"]) {
-            t |> equal(key_exists(called, name), !features.fma,
-                       "{name} is a call of the runtime only in code built without FMA")
+            t |> equal(key_exists(called, name), !fuses_like_runtime(features),
+                       "{name} is a call of the runtime")
         }
+        t |> success(!key_exists(called, "log"), "log is no call of the runtime")
         t |> equal(prog.replanned, 0, "the function was planned once")
         jit_install(prog, this_context())
-        var inscope got <- waves_near(xs)
-        var worst = 0.0
-        for (g, w in got, want) {
-            for (lane in range(4)) {
-                worst = max(worst, abs(g[lane] - w[lane]) / max(abs(w[lane]), 1e-30))
-            }
-        }
-        t |> success(features.fma ? worst < 1e-6 : worst == 0.0,
-                     "the worst lane is {worst} off the runtime's")
-        unsafe(remove_jit(@@waves_near))
+        t |> equal(math_waves(fs), want)
+        unsafe(remove_jit(@@math_waves))
     }
 }
 
@@ -562,10 +537,15 @@ def private sines_cosines_built(t : T?; xs : array<float>; split : bool) : array
 }
 
 [export, sideeffects, no_jit]
-def hyperbolic_tangents(xs : array<float>) : array<float4> =>
-    <- [for (x in xs); tanh(float4(x, -x, x * 0.01, x + 0.2))]
+def hyperbolic_tangents(xs : array<float>) : uint64 {
+    var h = 14695981039346656037ul
+    for (x in xs) {
+        h = fold(h, tanh(float4(x, -x, x * 0.01, x + 0.2)))
+    }
+    return h
+}
 
-[test(description = "tanh of float vectors compiles in place: each lane is within 1e-6 of the interpreter's, which calls C's tanh, near zero too, 1 and -1 far from it, and a NaN stays one")]
+[test(description = "tanh of float vectors gives the interpreter's bits, near zero, where it reaches 1 and -1 and for a NaN, built for SSE4.2 and for the host's features, and compiles in place, but for code built without FMA where the runtime fuses")]
 def test_math_hyperbolic_tangent(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -574,23 +554,36 @@ def test_math_hyperbolic_tangent(t : T?) {
     var xs <- [for (i in range(400)); float(i - 200) * 0.0537]
     xs |> push_from([0.0, 1e-7, 0.2499, 0.25, 0.2501, 30.0, -30.0, 3.4e38])
     xs |> push(unsafe(reinterpret<float>(0x7fc00000)))
-    let want <- hyperbolic_tangents(xs)
-    jit_in_place(t, ["hyperbolic_tangents"], ["tanh"])
-    let got <- hyperbolic_tangents(xs)
-    var worst = 0.0
-    var nans = 0
-    for (g, w in got, want) {
-        for (lane in range(4)) {
-            if (is_nan(w[lane])) {
-                nans += is_nan(g[lane]) ? 0 : 1
-            } else {
-                worst = max(worst, abs(g[lane] - w[lane]) / max(abs(w[lane]), 1e-30))
-            }
-        }
+    let want = hyperbolic_tangents(xs)
+    for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+        jit_in_place(t, ["hyperbolic_tangents"],
+                     fuses_like_runtime(features) ? ["tanh"] : array<string>(), 0, features)
+        t |> equal(hyperbolic_tangents(xs), want)
+        unsafe(remove_jit(@@hyperbolic_tangents))
     }
-    t |> success(worst < 1e-6, "the worst lane is {worst} off the interpreter's")
-    t |> equal(nans, 0, "a NaN lane stays a NaN")
-    unsafe(remove_jit(@@hyperbolic_tangents))
+}
+
+[export, sideeffects, no_jit]
+def tangents(xs : array<float>) : array<float2> =>
+    [for (x in xs); float2(tan(float4(x, -x, x, -x)).x, tanh(float4(x, -x, x, -x)).w)]
+
+[test(description = "tan and tanh of float vectors, built as for a runtime that rounds each product and each sum, stay within 1e-6 of the double functions")]
+def test_math_tangents_unfused(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let xs <- [for (i in range(200)); 0.003 + float(i) * 0.007]
+    var prog <- compiled(t, ["tangents"], CpuFeatures.sse4_2, false, false, host_is_win64(), false)
+    jit_install(prog, this_context())
+    let got <- tangents(xs)
+    unsafe(remove_jit(@@tangents))
+    for (x, pair in xs, got) {
+        let circular = tan(double(x))
+        let hyperbolic = -tanh(double(x))
+        t |> success(abs(double(pair.x) / circular - 1.0lf) < 1e-6lf, "tan({x}) = {pair.x}")
+        t |> success(abs(double(pair.y) / hyperbolic - 1.0lf) < 1e-6lf, "tanh(-{x}) = {pair.y}")
+    }
 }
 
 [export, sideeffects, no_jit]
