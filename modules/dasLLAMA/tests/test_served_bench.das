@@ -18,15 +18,14 @@ require ../performance/bench_cards.das   // bench_history_entries: the runner's 
 require ../../../utils/serverbench/model_bench_run.das   // its runner: the command lines, the run files, a model's starts
 require ../../../utils/serverbench/load_bench.das   // the load bench's rules: the draws, the window's totals, the settings check
 require daslib/random   // random_seed: the draws' seed
-require daslib/command_line   // get_das_exe: the fake's child runs on this process's binary
 require ../../../utils/serverbench/_model_bench.das   // its settings
 require ../../../utils/serverbench/_model_bench_report.das   // its page
 require ../../../utils/serverbench/_corpus.das   // corpus_text
 require ../../../utils/serverbench/_shared_base.das   // the shared-base pass's sections and quotes
 require ../../../utils/serverbench/_prompt_files.das   // id_list, read_ids: the harness's comma lists of numbers
+require ../../../utils/serverbench/tests/_bench_fixture.das   // the bench cells' config, the runner's flags and folders
 require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server: a server on its own thread and port
 require _fake_chat_server   // FakeChatServer and the SSE lines it answers with
-require _daslang_argv   // daslang_argv: the fake server leaves out the modules this run leaves out
 
 // The served-turn instrument (utils/serverbench/served_bench.das), with no model behind it: the stream reader's two clock marks
 // and its usage read over hand-built SSE lines, the system prompt's nonce and size, the corpus filter, the row
@@ -886,27 +885,6 @@ def test_prompt_files_id_list(t : T?) {
     t |> equal(length(read_ids(path_join(test_temp_dir(), "no_such_ids.txt"))), 0, "an absent file holds no ids")
 }
 
-//! a config the driver and runner cells run under: three lengths, widths of one and two, a wide pass of two and four, replies
-//! of three tokens (the fake's reply), an entry `stub` with one arm `x`
-let BENCH_TEST_CONFIG = ("\{\"defaults\":\{\"lengths\":[0,400,800],\"widths\":[1,2],\"wide_widths\":[2,4],\"width_lengths\":[0,400],\"reply_tokens\":3,\"arm_reply_tokens\":3," +
-    "\"reps\":1,\"cell_seconds\":120,\"cliff_share\":0.6,\"stall_times\":10,\"unfair_times\":2,\"arms\":[\"off\",\"x\"],\"server\":\{\"ctx\":4096,\"streams\":2}," +
-    "\"wide_server\":\{\"ctx\":2048,\"streams\":4}},\"arm_flags\":\{\"x\":\{\"das\":[\"--arm-mark\"],\"llama\":[\"--spec\",\"\{drafter\}\"]}},\"models\":\{\"stub\":\{\"drafter\":\"d.gguf\"}}}")
-
-//! `BENCH_TEST_CONFIG`, its reply `reply` tokens, written under the test's temp folder; its path
-def private bench_test_config(t : T?; name : string; reply : int = 3) : string {
-    let path = path_join(test_temp_dir(), "{name}_{ref_time_ticks()}.json")
-    let text = replace(BENCH_TEST_CONFIG, "\"reply_tokens\":3,\"arm_reply_tokens\"", "\"reply_tokens\":{reply},\"arm_reply_tokens\"")
-    t |> success(fwrite(path, text), "the config is written at {path}")
-    return path
-}
-
-//! the row names of `res`, sorted
-def private row_names(res : RunOut) : array<string> {
-    var names <- [for (name in keys(res.tests)); name]
-    sort(names)
-    return <- names
-}
-
 //! the driver's eyeball against the fake server at `base_url`: the replies a plain run and an arm's run ask for, and a
 //! server whose replies read wrong
 def private driver_eyeball_cell(t : T?; base_url, config : string) {
@@ -1439,20 +1417,6 @@ def test_model_bench_cell_reads(t : T?) {
     }
 }
 
-let RUNNER_TEST_PORT = 18171   //! the port the runner's child servers take in these cells; 18097-18160 belong to the server suites
-
-//! the runner's flags for the fake as its server: the stub entry under `dir`, `more` after the fake's own arguments
-def private runner_args(dir, config : string; more : array<string>) : RunnerArgs {
-    var args <- RunnerArgs(models_dir = dir, out_dir = dir, history_dir = dir, config = config, quick = true, boot_seconds = 120,
-        port = RUNNER_TEST_PORT, server_engine = "fake")
-    args.model <- ["stub"]
-    let fake = path_join(get_das_root(), "modules/dasLLAMA/tests/_fake_chat_root.das")
-    args.server_arg <- daslang_argv(get_das_exe(), [fake, "-dasroot", get_das_root(), "--", "--word-ms", "20",
-        "--port", "\{port\}", "--name", "\{gguf\}"])
-    args.server_arg |> push_from(more)
-    return <- args
-}
-
 //! the runner's --only: what reaches each bench's command line, and which arms start
 def private runner_only_cell(t : T?) {
     var picked <- RunnerArgs(only = "pp,long,dflash2", lengths = "0,16384")
@@ -1641,16 +1605,6 @@ def private runner_join_cell(t : T?; dir : string) {
     delete first
     delete second
     delete all
-}
-
-//! the lines of `page` that open a row named `name`, joined; "" where it has none
-def private row_lines_of(page, name : string) : string {
-    var lines <- split(page, "\n")
-    var hits <- [for (l in lines); l; where starts_with(l, "| {name} ")]
-    let text = join(hits, "\n")
-    delete lines
-    delete hits
-    return text
 }
 
 //! the shared-base pass's rows read back - the streams in the name even at one - and their section of the page
@@ -1932,21 +1886,6 @@ def private runner_failures_cell(t : T?; dir, config_path : string) {
     delete renamed
     delete absent
     delete config
-}
-
-//! a folder of its own for a runner test, the stub model's and its drafter's files in it
-def private runner_test_dir(name : string) : string {
-    let dir = path_join(test_temp_dir(), "{name}_{ref_time_ticks()}")
-    mkdir_rec(dir)
-    fwrite(path_join(dir, "stub.gguf"), "x")
-    fwrite(path_join(dir, "d.gguf"), "x")
-    return dir
-}
-
-def private runner_test_done(dir, config_path : string) {
-    remove(config_path)
-    var err = ""
-    rmdir_rec(dir, err)
 }
 
 [test(description = "The model bench runner builds each server's and the bench's command lines from its flags and the config, joins the bench's run files, and writes a model's page with each row's cell reading ours / the reference's")]
