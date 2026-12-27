@@ -131,23 +131,38 @@ def made_picture(width, height : int; salt : int = 0) : VisionImage {
     return <- p
 }
 
+//! those of `homes` the family takes a tower on
+def homes_that_see(homes : array<string>) : array<string> => <- [for (home in homes); home; where home == "metal" || home == "vulkan"]
+
+//! whether this box has a home that sees and the tower's file; if not the test is skipped with the reason
+def can_see(t : T?; tower : string; homes : array<string>) : bool {
+    let there = !empty(homes) && stat(tower).is_valid
+    if (!there) {
+        t |> skip("needs a home that sees and {tower}")
+    }
+    return there
+}
+
 //! A 320x256 picture, `colour` above and `below` under it, in a chat's turn that goes on from `ahead` and asks for its colour in a word; it
-//! goes with the ask where `shown`
-def ask_of_picture(m : LlmModel?; id : int64; words : ModelText; colour, below : uint3; ahead : array<int64>; shown : bool = true) : StreamAsk {
+//! goes with the ask where `shown`. A `large` one is 1280x1024, 1280 rows, those from 1040 on `below` alone, and is asked for both colours
+def ask_of_picture(m : LlmModel?; id : int64; words : ModelText; colour, below : uint3; ahead : array<int64>; shown : bool = true; large : bool = false) : StreamAsk {
     var ask = StreamAsk(id = id)
     ask.prompt := ahead
     ask.prompt |> push_from(encode(words, "<|im_start|>user\n<|vision_start|>", false, true))
-    let grid = m->picture_grid(320l, 256l)
+    let px = large ? int2(1280, 1024) : int2(320, 256)
+    let above = px.x * (large ? 820 : 128) * 3
+    let asked = large ? "Which two colors are in this picture?" : "What color is this picture? Answer in one word."
+    let grid = m->picture_grid(int64(px.x), int64(px.y))
     let n = rows_of(grid)
     var span = MediaSpan(at = long_length(ask.prompt), n = n, grid = grid, non_causal = true)
     if (shown) {
-        span.picture.width = 320
-        span.picture.height = 256
-        span.picture.rgb <- [for (i in range(320 * 256 * 3)); uint8(i < 320 * 128 * 3 ? colour[i % 3] : below[i % 3])]
+        span.picture.width = px.x
+        span.picture.height = px.y
+        span.picture.rgb <- [for (i in range(px.x * px.y * 3)); uint8(i < above ? colour[i % 3] : below[i % 3])]
     }
     ask.spans |> emplace(span)
     let key = hash_combine64(hash("{colour}"), hash("{below}"))
-    ask.prompt |> push_from([for (r in range64(n)); media_position_id(key, r)], encode(words, "<|vision_end|>What color is this picture? Answer in one word.<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", false, true))
+    ask.prompt |> push_from([for (r in range64(n)); media_position_id(key, r)], encode(words, "<|vision_end|>{asked}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n", false, true))
     return <- ask
 }
 

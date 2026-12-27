@@ -5,6 +5,8 @@ module qwen35_tower shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_gguf
+require dasllama/dasllama_math   // lanes_for_work, reserve_resize
+require dasllama/dasllama_par
 require dasllama/dasllama_rope
 require dasllama/dasllama_vision public
 require dasllama/dasllama_weight_file public
@@ -158,7 +160,24 @@ def open_tower(path : string; trunk : Qwen35Shape) : TowerFile {
     return <- f
 }
 
+//! the tower's file the settings name, for `trunk`, on a home whose attention takes heads up to `widest` values; `why` = what keeps it from
+//! seeing there. With none named `path` is empty
+def open_tower_as_asked(how : LlmSettings; trunk : Qwen35Shape; widest : int64) : TowerFile {
+    var f : TowerFile
+    return <- f if (empty(how.tower))
+    f <- open_tower(how.tower, trunk)
+    if (empty(f.why) && head_of(f.shape) > widest) {
+        f.why = "{base_name(how.tower)}: a head of {head_of(f.shape)} values: {widest} at the most are served"
+    }
+    if (empty(f.why) && cap_of(how) > TOWER_CAP) {
+        f.why = "pictures of {cap_of(how)} tokens: {TOWER_CAP} at the most are served"
+    }
+    return <- f
+}
+
 // ===== a picture =====
+
+def patches_in(grid : int2) : int64 => rows_of(grid) * BLOCK * BLOCK
 
 //! the rows a picture of that size takes, across and down, `cap` in all at the most; its shape is kept as near as whole rows allow
 def picture_grid(width, height, cap : int64) : int2 {
@@ -180,14 +199,51 @@ def pixels_into(var to : float?; picture : VisionImage; grid : int2) {
     vision_normalize_into(to, canvas, 0.5, 0.5)
 }
 
+//! ... the same pixels as patches, a row each in the order of the tower's rows: all the reds, the greens, the blues
+def patches_into(var to : float?; picture : VisionImage; grid : int2) {
+    var inscope canvas <- vision_letterbox(picture, grid * int(PATCH * BLOCK))
+    let side = int(PATCH)
+    let n = patches_in(grid)
+    let across = int64(canvas.width)
+    let bytes = unsafe(addr<uint8 const?>(canvas.rgb[0]))
+    maybe_parallel_for(0, int(n), lanes_for_work(n * PATCH_FLOATS, 0)) $(r0, r1) {
+        for (r in range(r0, r1)) {
+            let corner = patch_at(int64(r), grid)
+            for (y in range(side)) {
+                let from = ((int64(corner.y) * PATCH + int64(y)) * across + int64(corner.x) * PATCH) * 3l
+                let at = int64(r) * PATCH_FLOATS + int64(y) * PATCH
+                for (x in range(side)) {
+                    for (c in range(3)) {
+                        unsafe(to[at + int64(c * side * side + x)]) = float(unsafe(bytes[from + int64(x * 3 + c)])) / 127.5 - 1.0
+                    }
+                }
+            }
+        }
+    }
+}
+
 //! the learned place of each patch, a row of patches after another: the file's grid stretched over the picture
 def places_into(var to : float?; f : TowerFile; grid : int2) {
     interpolate_grid_bilinear_corners(to, f32_at(f.weights, f.places), f.shape.places_a_side, f.shape.places_a_side, int64(grid.x) * BLOCK, int64(grid.y) * BLOCK, f.shape.dim)
 }
 
+//! the learned places in the order of the tower's rows; `room` holds the grid as it was stretched
+def ordered_places_into(var to : float?; f : TowerFile; grid : int2; @exact_size var room : array<float>) {
+    let d = f.shape.dim
+    let n = patches_in(grid)
+    room |> reserve_resize(n * d)
+    unsafe {
+        places_into(addr(room[0]), f, grid)
+        for (r in range64(n)) {
+            let at = patch_at(r, grid)
+            memcpy(to + r * d, addr(room[(int64(at.y) * int64(grid.x) * BLOCK + int64(at.x)) * d]), d * 4l)
+        }
+    }
+}
+
 //! the rope of the tower's rows: a head's first pairs turn by how far down a patch is, the rest by how far across
 def tower_rope(f : TowerFile; grid : int2; var cosines, sines : array<float>) {
-    var inscope at <- [for (r in range64(rows_of(grid) * BLOCK * BLOCK)); patch_at(r, grid).yx]
+    var inscope at <- [for (r in range64(patches_in(grid))); patch_at(r, grid).yx]
     build_rope_tabs_vision(cosines, sines, THETA, at, long_length(at), head_of(f.shape))
 }
 
@@ -224,17 +280,21 @@ def text_place(spans : array<MediaSpan>; row : int64) : int64 {
     return at
 }
 
-//! The rope's row for row `i` of a picture whose first one is at `place`: of each three pairs one turns by the place, one by how far down
-//! it is from there, one by how far across. `cosines` and `sines` have a row a place
-def picture_rope(var cos_to, sin_to : float?; cosines, sines : array<float>; half, place : int64; grid : int2; i : int64) {
+//! Row `i` of a picture whose first one is at `place` turns by three places, each of three pairs by the next: its own, one by how far down it
+//! is from there, one by how far across
+def places_of(place : int64; grid : int2; i : int64) : int64[3] {
     let nx = int64(grid.x)
-    let at = [place, place + i / nx, place + i % nx]
+    return fixed_array(place, place + i / nx, place + i % nx)
+}
+
+//! ... the rope's row it is; `cosines` and `sines` have a row a place, `apart` floats from one to the next
+def picture_rope(var cos_to, sin_to : float?; cosines, sines : float const?; apart, half, place : int64; grid : int2; i : int64) {
+    let at = places_of(place, grid, i)
     for (j in range64(half)) {
-        let turn = at[j % 3l] * half + j
+        let turn = at[j % 3l] * apart + j
         unsafe {
             cos_to[j] = cosines[turn]
             sin_to[j] = sines[turn]
         }
     }
 }
-

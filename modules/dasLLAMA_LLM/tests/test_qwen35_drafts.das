@@ -372,28 +372,29 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
     t |> success(enough && rounds.drafted > 0l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= cap, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
 }
 
-[test(description = "behind a picture the drafting head's rounds say what plain steps say, and as many of their drafts stand as behind words", timeout = 60)]
+[test(description = "behind a picture the drafting head's rounds say what plain steps say, and as many of their drafts stand as behind words; what steps said, read as a prompt, goes on the same", timeout = 60)]
 def test_qwen35_drafts_behind_a_picture(t : T?) {
     let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
-    if (find_index(homes_here(), "metal") < 0 || !stat(tower).is_valid) {
-        t |> skip("needs a home that sees and {base_name(tower)} in {MODELS}")
-        return
-    }
-    with_model(t, path_join(MODELS, DRAFTING), LlmSettings(home = "metal", ctx = 1024l, streams = 2l, tower = tower)) $(var m; words) {
-        var inscope heard : array<Said>
-        for (a_call in [1l, 16l]) {
-            var ask <- ask_of_picture(m, 0l, words, uint3(230u, 20u, 20u), uint3(20u, 200u, 40u), array<int64>())
-            ask.prompt |> push_from(encode(words, SURE[0]))
-            let rows = long_length(ask.prompt)
-            m->cache_clear()
-            t |> equal(m->begin(ask).state, BeginState.ok)
-            var inscope asks <- [PrefillAsk(id = 0l, rows = rows)]
-            m->prefill(asks)
-            heard |> emplace(says(m, 0l, -1l, 60l, a_call))
-            m->end(0l, StreamEnd())
+    let homes <- homes_that_see(homes_here())
+    return if (!can_see(t, tower, homes))
+    for (home in homes) {
+        with_model(t, path_join(MODELS, DRAFTING), LlmSettings(home = home, ctx = 1024l, streams = 2l, tower = tower)) $(var m; words) {
+            var inscope heard : array<Said>
+            for (a_call, read in [1l, 16l, 1l], [0, 0, 30]) {
+                var ask <- ask_of_picture(m, 0l, words, uint3(230u, 20u, 20u), uint3(20u, 200u, 40u), array<int64>())
+                ask.prompt |> push_from(encode(words, SURE[0]), [for (i in range(read)); heard[0].toks[i]])
+                let rows = long_length(ask.prompt)
+                m->cache_clear()
+                t |> equal(m->begin(ask).state, BeginState.ok)
+                var inscope asks <- [PrefillAsk(id = 0l, rows = rows)]
+                m->prefill(asks)
+                heard |> emplace(says(m, 0l, -1l, 60l - int64(read), a_call))
+                m->end(0l, StreamEnd())
+            }
+            t |> equal(heard[1].toks, heard[0].toks, "'{decode(words, heard[1].toks)}'")
+            t |> success(heard[1].accepted * 2l > heard[1].drafted, "{heard[1].accepted} of {heard[1].drafted} stood")
+            t |> equal(heard[2].toks, [for (i in range(30, 60)); heard[0].toks[i]], "thirty of them read: '{decode(words, heard[2].toks)}'")
         }
-        t |> equal(heard[1].toks, heard[0].toks, "'{decode(words, heard[1].toks)}'")
-        t |> success(heard[1].accepted * 2l > heard[1].drafted, "{heard[1].accepted} of {heard[1].drafted} stood")
     }
 }
 

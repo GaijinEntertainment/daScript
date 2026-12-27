@@ -406,6 +406,12 @@ def take_floats(var b : VulBump; rows, n : int64) : RailBuf => take(b, rows * n 
 //! `rows` rows of a place from row `at`, `bytes` each
 def rows_at(r : RailBuf; at, rows, bytes : int64) : RailBuf => RailBuf(dev = r.dev, bytes = rows * bytes, bit = r.bit, off = r.off + at * bytes)
 
+//! `bytes` from one place to another between two launches
+def carry(var s : VulCmd; from, to : RailBuf; bytes : int64) {
+    vhz_dep(s.raw, s.h, from.bit, to.bit, true)
+    cmd_copy_range(s.raw, from.dev, from.off, to.dev, to.off, bytes)
+}
+
 //! x is held as floats too where a form of it is made from them
 def private through_floats(x : VulX; forms : VulForms; n : int64) : bool => forms.floats || forms.q8k || (forms.half && x.half_stride != n)
 
