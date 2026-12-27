@@ -155,7 +155,7 @@ answers to it wherever the diff puts it under this module, and to this checklist
   (`ARCHITECTURE.md#gep-constant-fold`).
 
 - **A feature name a diff under this module, `tests/` included, adds to a `requires=` list has
-  its cpuid line in `das_cpu_supports` (`src/builtin/module_builtin_runtime.cpp`, repo root) in
+  its cpuid line in `das_cpu_supports` (`src/simulate/cpu_supports.cpp`, repo root) in
   the same diff**
   (`ARCHITECTURE_TARGET_FEATURES.md#x64-tier-gates`, which ledgers the one test sentinel). A
   name the cpuid table does not know answers false on every box, so every perm that requires it

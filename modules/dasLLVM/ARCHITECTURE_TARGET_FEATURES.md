@@ -54,7 +54,7 @@ emission-only override; a cross triple or a generic target
 (`host_features = false`) drops to forced-only truth - cpuid is not consulted, the force env is
 the only tier source there.
 
-The cpuid truth is `das_cpu_supports` (`src/builtin/module_builtin_runtime.cpp`), a hand-kept table
+The cpuid truth is `das_cpu_supports` (`src/simulate/cpu_supports.cpp`), a hand-kept table
 keyed by the LLVM target-feature spelling - so the force env and `llc -mattr` take the same names.
 A tier feature usually lands as three parts: its cpuid line there, its bit in
 `CpuFeatures` (`daslib/cpu_class.das`, the profile fingerprint the `requires=` gates are
