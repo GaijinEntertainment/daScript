@@ -6,7 +6,7 @@ that a rule cites; `ARCHITECTURE_INFER.md` the inference mechanisms code cites,
 shared-module promotion, `ARCHITECTURE_MODULE_SCAN.md` the module scan and the descriptor manifest,
 `ARCHITECTURE_INLINE.md` the inliner's splices, `ARCHITECTURE_INLINE_PASS.md` its pass over a program,
 `ARCHITECTURE_LIBRARIES.md` which library a source links into, `ARCHITECTURE_LOOP_SOURCE.md` a value
-made in a loop header or a call argument, `ARCHITECTURE_ALIASING.md` in-place builds, reads of their
+made in a loop header, a call argument or a move, `ARCHITECTURE_ALIASING.md` in-place builds, reads of their
 target and locals a call may point at, `ARCHITECTURE_COMPILE_MODULES.md` compiling the required
 modules, `ARCHITECTURE_TEMP_STRINGS.md` which call is a temporary string site,
 `ARCHITECTURE_LITERAL_MOVE.md` a literal or comprehension element that moves its source,

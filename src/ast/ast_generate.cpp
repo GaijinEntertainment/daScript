@@ -1220,12 +1220,15 @@ namespace das {
                     arini->alwaysSafe = true;
                     rini = arini;
                 }
-                const bool rawStore = isPromotedInitCall(var->init);
+                // src/ast/ARCHITECTURE_LOOP_SOURCE.md#move-collect
+                const bool podValue = var->generated && var->pod_delete_gen;
+                const bool rawStore = podValue || isPromotedInitCall(var->init);
                 if ( var->init_via_clone ) {
                     auto cln = new ExprClone(var->at, lvar, rini, rawStore);
                     blk->list.push_back(cln);
                 } else if ( var->init_via_move ) {
                     auto mve = new ExprMove(var->at, lvar, rini, rawStore);
+                    mve->podDelete = podValue;
                     blk->list.push_back(mve);
                 } else {
                     auto cpy = new ExprCopy(var->at, lvar, rini, rawStore);

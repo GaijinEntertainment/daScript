@@ -116,18 +116,18 @@ the raw form is reported as an error instead of re-entering the overload
 (`userCloneReplacesBuiltin`).
 
 A copy or move the compiler manufactures carries the flag: the inliner's return store and its
-split-ternary arm stores, a `let` the stack allocator relocates into an assignment, a
-generator's yield and loop-finally return stores, loop counters and control flags, a
-generator-local store whose initializer the compiler already promoted, and the copy into a
-lambda or generator capture (`visitMakeStructureField` skips a generated value). A generated
-variable's initializer is never promoted, and neither is an initializer that reads a generated
-variable - the inliner's result temp, which stands where a promoted call already ran the
-operator; the helpers are `[inline]`, so in a function body the init reads that temp after
+split-ternary arm stores, a `let` the stack allocator relocates into an assignment, a generator's
+yield and loop-finally return stores, loop counters and control flags, a generator-local store
+whose initializer the compiler already promoted or that holds the value of a move, and the copy
+into a lambda or generator capture (`visitMakeStructureField` skips a generated value). A
+generated variable's initializer is never promoted, and neither is an initializer that reads a
+generated variable - the inliner's result temp, which stands where a promoted call already ran
+the operator; the helpers are `[inline]`, so in a function body the init reads that temp after
 inlining, while a global or field-default initializer, which no inliner visits, keeps the call:
-the lint that refuses an `[inline]` call there exempts a call marked `generated`. The
-generated field-wise clone of a struct, tuple or
-variant clones each field with `:=`, which reaches the field type's own operators. Code a macro
-emits is user code: nothing marks a `qmacro`-built store as compiler-made.
+the lint that refuses an `[inline]` call there exempts a call marked `generated`. The generated
+field-wise clone of a struct, tuple or variant clones each field with `:=`, which reaches the
+field type's own operators. Code a macro emits is user code: nothing marks a `qmacro`-built store
+as compiler-made.
 
 Initialization - a local `let` or `var`, typed or `auto`, a global, a struct or class field
 default, a field in a make-struct or `new` - runs `promoteInitToAssign`; an argument default, a
