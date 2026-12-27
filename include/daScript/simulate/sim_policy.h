@@ -850,7 +850,7 @@ namespace  das {
             A.v = a; B.v = b;                                                               \
             const float16_t * pa = A.h;                                                     \
             const float16_t * pb = B.h;                                                     \
-            for ( int i = 0; i != lanes; ++i ) if ( !(pa[i].toFloat() OP pb[i].toFloat()) ) return false; \
+            for ( int i = 0; i != lanes; ++i ) if ( !(pa[i] OP pb[i]) ) return false;      \
             return true;                                                                    \
         }
 

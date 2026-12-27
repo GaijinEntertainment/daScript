@@ -222,9 +222,15 @@ namespace das
         __forceinline explicit float16_t(float f) : bits(das_float_to_float16(f)) {}
         __forceinline float toFloat() const { return das_float16_to_float(bits); }
         __forceinline explicit operator float() const { return toFloat(); }
-        // IEEE semantics via promote-compare: -0 == +0, NaN != NaN (bitwise would violate both)
-        __forceinline bool operator == ( const float16_t & v ) const { return toFloat() == v.toFloat(); }
-        __forceinline bool operator != ( const float16_t & v ) const { return toFloat() != v.toFloat(); }
+        __forceinline bool operator == ( const float16_t & v ) const { return ordered(v) && order() == v.order(); }
+        __forceinline bool operator != ( const float16_t & v ) const { return !(*this == v); }
+        __forceinline bool operator <  ( const float16_t & v ) const { return ordered(v) && order() < v.order(); }
+        __forceinline bool operator <= ( const float16_t & v ) const { return ordered(v) && order() <= v.order(); }
+        __forceinline bool operator >  ( const float16_t & v ) const { return v < *this; }
+        __forceinline bool operator >= ( const float16_t & v ) const { return v <= *this; }
+        __forceinline int32_t magnitude() const { return bits & 0x7fff; }
+        __forceinline int32_t order() const { const int32_t s = -int32_t(bits >> 15); return (magnitude() ^ s) - s; }
+        __forceinline bool ordered ( const float16_t & v ) const { return magnitude() <= 0x7c00 && v.magnitude() <= 0x7c00; }
         __forceinline friend StringWriter & operator<< (StringWriter & stream, const float16_t & v) {
             stream << v.toFloat();
             return stream;
@@ -784,10 +790,6 @@ namespace das
         memset(&zero, 0, sizeof(RT));
         return das_widot2<RT,VT>(zero, a, b);
     }
-    __forceinline float das_lane_value ( float16_t v ) { return v.toFloat(); }
-    template <typename TT>
-    __forceinline TT das_lane_value ( TT v ) { return v; }
-
     template <typename MT, typename MET, typename VT, typename ET, int OP>
     __forceinline MT das_vcmp ( VT a, VT b ) {
         MT r;
@@ -798,8 +800,8 @@ namespace das
         const ET * pb = (const ET *) &b;
         MET * pr = (MET *) &r;
         for ( int i = 0; i != n; ++i ) {
-            const auto x = das_lane_value(pa[i]);
-            const auto y = das_lane_value(pb[i]);
+            const ET x = pa[i];
+            const ET y = pb[i];
             const bool t = OP==0 ? x==y : OP==1 ? x!=y : OP==2 ? x<y : OP==3 ? x<=y : OP==4 ? x>y : x>=y;
             pr[i] = MET(t ? -1 : 0);
         }
