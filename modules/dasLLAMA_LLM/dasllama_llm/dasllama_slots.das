@@ -38,6 +38,7 @@ struct Slot {
     ask : StreamAsk = StreamAsk()
     rows : array<int64>                 //! the token of each row in place, the free slot's too
     asked : int64                       //! the length of the last prompt; of one cut short, the rows that were read
+    encode_us : int64                   //! the model's own time for the encode of the last prompt's pictures
     head : string                       //! its first words
     saves : array<Checkpoint>
     used : int64                        //! when its last stream began or ended, counted in both; 0 = nothing is kept
@@ -136,6 +137,7 @@ def begin_stream(var b : SlotBook; var ask : StreamAsk) : Start {
     }
     st.id = ask.id
     st.asked = n
+    st.encode_us = 0l
     st.used = now
     st.s.rng = random_seed(ask.seed != 0 ? ask.seed : 1234)
     st.s.recent |> clear()

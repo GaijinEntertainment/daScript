@@ -186,6 +186,7 @@ class Qwen35Vulkan : LlmModel {
     def override cache_clear : CacheDropped => drop_kept(book)
     def const picture_most : int64 => tower == null ? 0l : min(tower.cap, plan.ctx / 2l)
     def override const picture_grid(width, height : int64) : int2 => qwen35_tower::picture_grid(width, height, picture_most())
+    def override const encode_us(id : int64) : int64 => book.slots[held(book, id)].encode_us
 
     //! every launch of a command sees what the ones ahead of it wrote
     def open_cmd {
@@ -529,7 +530,9 @@ class Qwen35Vulkan : LlmModel {
         vk_as(k.own) $ {
             if (shown != st.ask.prompt[p.at]) {
                 shown = 0l
+                let t0 = ref_time_ticks()
                 encode_picture(tower.to_desk(p.picture, p.grid))
+                st.encode_us += get_time_nsec(t0) / 1000l
                 shown = st.ask.prompt[p.at]
             }
             open_cmd()

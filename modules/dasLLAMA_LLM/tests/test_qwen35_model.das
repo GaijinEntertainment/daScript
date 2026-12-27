@@ -703,6 +703,7 @@ def test_qwen35_pictures(t : T?) {
                 m->cache_clear()
                 t |> equal(m->begin(ask).state, BeginState.ok)
                 t |> equal(says(m, 1l, 0l, rows, window, words), name, "windows of {window}")
+                t |> equal(m->encode_us(1l) > 0l, window == 2048l, "a picture's encode takes time, one the tower still holds none")
                 m->end(1l, StreamEnd())
             }
         }

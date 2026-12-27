@@ -1594,6 +1594,7 @@ struct private OaiStreamTimings {
     gen_ms : float
     @optional draft_n : int64
     @optional draft_n_accepted : int64
+    @optional encode_ms : float     //! what the turn's pictures and clips took to be made into rows
 }
 
 struct private OaiUsageChunk {
@@ -2057,7 +2058,7 @@ def private send_usage_chunk(srv : FrontLink; writer : WriterRef;
                               created = created, model = cur_name(),
                               usage = usage_of(e),
                               timings = OaiStreamTimings(ttft_ms = float(e.ttft_us) / 1000.0, gen_ms = float(e.gen_us) / 1000.0,
-                                                         draft_n = e.n_drafted, draft_n_accepted = e.n_accepted))
+                                                         draft_n = e.n_drafted, draft_n_accepted = e.n_accepted, encode_ms = float(e.encode_us) / 1000.0))
     sse_event(srv, writer, sprint_json(chunk, false), "")
     delete chunk
 }
@@ -3106,7 +3107,7 @@ def private register_request(srv : FrontLink; writer : WriterRef;
     let cid = "{prefix}-{rid}"
     let created = created_ts()
     var preq <- PendingReq(id = rid, params = params, max_new = max_new, seed = seed, stable_at = stable_at, system_at = system_at, system_head_at = system_head_at,
-                           messages_end_at = messages_end_at, think_budget = think_budget, no_cache = no_cache)
+                           messages_end_at = messages_end_at, think_budget = think_budget, no_cache = no_cache, encode_us = g_media_wires?[rid]?.encode_us ?? 0l)
     preq.think_marks <- think_marks
     preq.think_repeat_stop = think_repeat_stop
     let call_marks = tool_call_marks(cur_text(), call_open, call_close)
@@ -6845,7 +6846,7 @@ struct private MediaEvent {
     grid : int2                 // qwen mrope: the merged image grid; (0,0) = sequential positions (gemma, audio)
     is_audio : bool
     audio_cs : int    // decoded audio length in centiseconds (audio jobs; ints ride the channel clone)
-    enc_ms : int64
+    encode_us : int64
 }
 
 struct private MediaWire {
@@ -6855,6 +6856,7 @@ struct private MediaWire {
     refs : array<MediaRef>           // the request's media parts, in transcript order
     jobs_left : int                  // encode jobs the worker still owes this request
     failed : string                  // the first job failure's reason
+    encode_us : int64                // what the worker's encoders took for the parts
     submitted : bool                 // rendered and handed to the scheduler: kept only for a lost span's retry
     retried : bool                   // a lost span was retried once already
 }
@@ -6924,7 +6926,7 @@ def private media_encode_one(job : MediaJob; var embs : table<string; VisionEmbe
                 out.n_media = encode_audio(audio_embs[job.name], audio_states[job.name], samples, out.rows)
                 out.ok = true
                 out.audio_cs = int(long_length(samples) * 100l / 16000l)
-                out.enc_ms = get_time_nsec(t0) / 1000000l
+                out.encode_us = get_time_nsec(t0) / 1000l
             }
         } else {
             var inscope img <- decode_image_bytes(job.file_bytes, out.why)
@@ -6938,7 +6940,7 @@ def private media_encode_one(job : MediaJob; var embs : table<string; VisionEmbe
                     let t0 = ref_time_ticks()
                     out.n_media = encode_image(embs[job.name], states[job.name], img, job.tag, out.rows)
                     out.grid = vision_mrope_grid(embs[job.name], states[job.name])
-                    out.enc_ms = get_time_nsec(t0) / 1000000l
+                    out.encode_us = get_time_nsec(t0) / 1000l
                 }
             }
         }
@@ -7113,10 +7115,11 @@ def private drain_media_events(srv : FrontLink) {
                     ev.n_media = rows_of(ev.grid)
                     to_log(LOG_INFO, "[req {jr.wire}] image {ev.width}x{ev.height} -> {ev.n_media} soft tokens, which the family makes\n")
                 } elif (ev.is_audio) {
-                    to_log(LOG_INFO, "[req {jr.wire}] audio {float(ev.audio_cs) / 100f}s -> {ev.n_media} soft tokens in {ev.enc_ms}ms off-thread\n")
+                    to_log(LOG_INFO, "[req {jr.wire}] audio {float(ev.audio_cs) / 100f}s -> {ev.n_media} soft tokens in {ev.encode_us / 1000l}ms off-thread\n")
                 } else {
-                    to_log(LOG_INFO, "[req {jr.wire}] image {ev.width}x{ev.height} -> {ev.n_media} soft tokens in {ev.enc_ms}ms off-thread\n")
+                    to_log(LOG_INFO, "[req {jr.wire}] image {ev.width}x{ev.height} -> {ev.n_media} soft tokens in {ev.encode_us / 1000l}ms off-thread\n")
                 }
+                wire.encode_us += ev.encode_us
                 wire.refs[jr.at].n_rows = ev.n_media
                 wire.refs[jr.at].grid = ev.grid
                 delete wire.refs[jr.at].rows

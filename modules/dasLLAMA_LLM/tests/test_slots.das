@@ -75,8 +75,10 @@ def test_slots_begin(t : T?) {
     var ask = StreamAsk(id = 3l, prompt <- toks(3l, 20l))
     t |> equal(begin_stream(b, ask).answer.state, BeginState.wait, "both slots are taken")
     t |> equal(long_length(ask.prompt), 20l, "the ask stays the caller's")
+    b.slots[held(b, 2l)].encode_us = 9l
     end_stream(b, 2l, StreamEnd())
     t |> equal(begin_stream(b, ask).answer.state, BeginState.ok, "the slot of the one that ended")
+    t |> equal(b.slots[held(b, 3l)].encode_us, 0l, "... with none of the time its pictures took")
     end_all(b)
     t |> equal([for (s in b.slots); s.id], [-1l, -1l])
     t |> equal(length(kept_prompts(b)), 0)

@@ -331,6 +331,7 @@ struct Reply {
     why : string
     cached : int64
     ttft_us : int64
+    encode_us : int64
 }
 
 //! ticks until nothing is left, `on_tick` between them; each stream's reply by its id
@@ -349,6 +350,7 @@ def private drain(var sch : Scheduler; on_tick : block<(var sch : Scheduler; var
                 r.why = ev.text
                 r.cached = ev.n_cached
                 r.ttft_us = ev.ttft_us
+                r.encode_us = ev.encode_us
             } else {
                 r.toks |> push(ev.token)
                 r.text += ev.text
@@ -567,6 +569,30 @@ def test_scheduler_fake_picture(t : T?) {
         got |> get(id) $(r) {
             t |> equal(r.finish, id == 1l ? "media_lost" : "length", "request {id}")
             t |> success(id == 1l || same(r.toks, want), "request {id} says its lone reply")
+        }
+    }
+    delete sch
+    delete prompt
+}
+
+[test(description = "A request's end says what its media took to be made into rows, the caller's part and the model's together; one with no media asks the model nothing")]
+def test_scheduler_fake_encode_time(t : T?) {
+    var sch <- create_scheduler(new FakeModel(sees = true), 32l)
+    var prompt <- [for (k in range(40)); int64(k)]
+    for (id, pictured in [1l, 2l], [true, false]) {
+        for (r in range64(6l)) {
+            prompt[10l + r] = pictured ? media_position_id(78ul, r) : r
+        }
+        var req = PendingReq(id = id, prompt := prompt, max_new = 4l, encode_us = 500l)
+        if (pictured) {
+            var picture = VisionImage(width = 30, height = 20)
+            picture.rgb <- [for (_ in range(1800)); 0u8]
+            req.spans |> emplace(MediaSpan(at = 10l, n = 6l, non_causal = true, grid = int2(3, 2), picture <- picture))
+        }
+        submit(sch, req)
+        var inscope got <- drain(sch)
+        got |> get(id) $(r) {
+            t |> equal(r.encode_us, pictured ? 500l + FAKE_ENCODE_US : 500l, "request {id}")
         }
     }
     delete sch
