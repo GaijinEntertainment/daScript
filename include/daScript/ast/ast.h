@@ -1798,6 +1798,8 @@ namespace das
         ModuleLibrary               library;
         ModuleGroup *               thisModuleGroup = nullptr;
         FileAccessPtr               access;             // the access this program parses through
+        // src/ast/ARCHITECTURE_SIMULATE.md#macro-collect
+        string                      readerMacroText;
         int                         totalFunctions = 0;
         int                         totalVariables = 0;
         // src/ast/ARCHITECTURE.md#program-scoped-symbol-state

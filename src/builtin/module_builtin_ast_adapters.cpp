@@ -2107,7 +2107,11 @@ namespace das {
             if ( auto fnSuffix = get_suffix(classPtr) ) {
                 char * result = nullptr;
                 runMacroFunction(context, "suffix", [&]() {
-                    result = invoke_suffix(context,fnSuffix,classPtr,prog,mod,expr,info,nextLine,finfo);
+                    // src/ast/ARCHITECTURE_SIMULATE.md#macro-collect
+                    if ( auto text = invoke_suffix(context,fnSuffix,classPtr,prog,mod,expr,info,nextLine,finfo) ) {
+                        prog->readerMacroText = text;
+                        result = prog->readerMacroText.data();
+                    }
                 });
                 return result;
             } else {

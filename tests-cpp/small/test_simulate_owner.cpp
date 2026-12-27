@@ -224,6 +224,12 @@ class FailsForRefused : AstSimulateMacro {
         return prog.thisModuleName != "test_refused_root"
     }
 }
+[reader_macro(name = "collected_text")]
+class CollectedText : AstReaderMacro {
+    def override suffix(prog : ProgramPtr; mod : Module?; expr : ExprReader?; info : LineInfo; var outLine : int&; var outFile : FileInfo?&) : string {
+        return "written at {int(info.line)}"
+    }
+}
 )" },
         { "test_uncollected_macro", R"(
 options gen2
@@ -316,4 +322,26 @@ TEST_CASE("simulate macros: a collect leaves alone a macro context that code is 
     holder.join();
     mod->collectMacroHeap();
     CHECK_EQ(macros.gcCollections, 1);
+}
+
+TEST_CASE("reader macros: the text a suffix returns is not on the heap of its macro context, so a collect leaves it") {
+    TextWriter logs;
+    ModuleGroup libGroup;
+    auto program = compileCollectRoot("test_accepted_root", libGroup, logs);
+    auto mod = libGroup.findModule("test_collected_macro");
+    auto reader = mod->findReaderMacro("collected_text");
+    REQUIRE(reader);
+    int nextLine = 0;
+    FileInfo * nextFile = nullptr;
+    LineInfo at;
+    at.line = 7;
+    auto text = reader->suffix(program.get(), program->thisModule.get(), nullptr, nextLine, nextFile, at);
+    REQUIRE(text);
+    auto & macros = macroContextOf(libGroup, "test_collected_macro");
+    bool onMacroHeap = false;
+    macros.stringHeap->forEachString([&]( const char * held ) { onMacroHeap |= held == text; });
+    CHECK_FALSE(onMacroHeap);
+    mod->collectMacroHeap();
+    CHECK_EQ(macros.gcCollections, 1);
+    CHECK_EQ(string(text), "written at 7");
 }
