@@ -1005,20 +1005,24 @@ namespace das {
     public:
         using PassVisitor::visit;
         ConstFolding( const ProgramPtr & prog, int32_t round ) : FoldingVisitor(prog, round) {
-            fastMath = prog->options.getBoolOption("fast_math", prog->policies.fast_math);
+            programFastMath = prog->options.getBoolOption("fast_math", prog->policies.fast_math);
         }
     public:
         vector<Function *> needRun;
     protected:
-        bool fastMath = false;
+        bool programFastMath = false;
+        // modules/dasLLVM/ARCHITECTURE_FAST_MATH.md#never-fast-math
+        bool fastMath ( Type bt ) const {
+            return programFastMath && !( func && func->neverFastMath && isFPFamily(bt) );
+        }
         // sign-of-zero-only bit differences (x+0, 0-x): float32 is not bit-exact across das
         // tiers so they are always fair game; double IS bit-exact and needs fast_math; int is exact
         bool zeroSignLaxOk ( Type bt ) const {
-            return bt==Type::tDouble ? fastMath : true;
+            return bt==Type::tDouble ? fastMath(bt) : true;
         }
         // folds that change values for inf/NaN inputs (x*0, x-x): fast_math only for FP
         bool valueChangeOk ( Type bt ) const {
-            return isFPFamily(bt) ? fastMath : true;
+            return isFPFamily(bt) ? fastMath(bt) : true;
         }
         ExpressionPtr makeZeroConst ( Expression * expr ) {
             auto sim = makeTypedConst(expr->at, new TypeDecl(*expr->type), v_zero());
@@ -1215,7 +1219,7 @@ namespace das {
                         if ( flip ) {
                             bool fpCompare = ( cmp->left->type && isFPFamily(cmp->left->type->baseType) )
                                 || ( cmp->right->type && isFPFamily(cmp->right->type->baseType) );
-                            if ( !fpCompare || fastMath ) {
+                            if ( !fpCompare || fastMath(Type::tFloat) ) {
                                 if ( auto flipFn = findBuiltinOperator(program->library, flip, cmp->left->type, cmp->right->type) ) {
                                     cmp->op = flip;
                                     cmp->func = flipFn;
@@ -1320,7 +1324,7 @@ namespace das {
                 } else if ( expr->op=="/" && isNumericFamily(bt) ) {
                     if ( lbt==bt && constEquals(R,1) ) { reportFolding(); return L; }
                     // x / C → x * (1/C): the reciprocal rounds → fast_math, FP only
-                    if ( fastMath && isFPFamily(bt) && R->rtti_isConstant() ) {
+                    if ( fastMath(bt) && isFPFamily(bt) && R->rtti_isConstant() ) {
                         if ( auto rec = makeReciprocalConst(R) ) {
                             if ( auto mulFn = findBuiltinOperator(program->library, "*", L->type, rec->type) ) {
                                 expr->op = "*";
@@ -1412,7 +1416,7 @@ namespace das {
                 }
                 // (x ∘ C1) ∘ C2 → x ∘ (C1 ∘ C2) — reassociation rounds differently → fast_math only,
                 // uniform-baseType chains only (mixed vec/scalar chains would retype the operator)
-                if ( fastMath && ( expr->op=="+" || expr->op=="*" ) && isNumericFamily(bt) ) {
+                if ( fastMath(bt) && ( expr->op=="+" || expr->op=="*" ) && isNumericFamily(bt) ) {
                     ExprOp2 * inner = nullptr;
                     Expression * c2 = nullptr;
                     if ( expr->right->rtti_isConstant() && expr->left->rtti_isOp2() ) {

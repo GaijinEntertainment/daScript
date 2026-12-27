@@ -47,6 +47,11 @@ AOT emitter does not wrap it in `DAS_FAST_MATH_PUSH`. The interpreter never reas
 C++ AOT build under `DAS_FAST_MATH` compiles every translation unit with the host compiler's
 fast-math flag, which no das annotation reaches.
 
+The constant folder runs before every tier and reads the flag too. In a strict function it makes
+none of the float rewrites that need `options fast_math`: a chain of constants regrouped, `x / C`
+as `x * (1 / C)`, `x * 0` and `x - x` as 0, a negated compare flipped, `x + 0` of a double as `x`.
+Those of integers stay. The initializer of a global is in no function and takes them all.
+
 ## The stamp covers arithmetic, never a conversion {#stamp-scope}
 
 The stamp goes on every instruction that can carry fast-math flags - the arithmetic, `fneg`,

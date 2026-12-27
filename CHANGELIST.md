@@ -201,6 +201,7 @@
 
 ### Bug Fixes
 
+- **`[never_fast_math]` holds in the constant folder** - under `options fast_math` a strict function still had its float constants regrouped, `x / C` made `x * (1 / C)`, and `x * 0` and `x - x` made 0, on every tier
 - **Half float compares with a NaN hold under fast math** - a host built with fast math answered true to `NaN == x` and `NaN < x` for `float16_t` and the half vectors; the compares now work on the 16 bits.
 - **A cached LLVM JIT DLL served a stale type description after a structure gained a field** - the DLL's key now folds a key of the program's sources (`program_sources_key`, `rtti`) and a split partition object's key `module_sources_key`, beside the function hashes; any source edit keys a new DLL. A program with no sources key runs on the in-memory engine.
 - **An AOT library declares a foreign enum its structures name** - `-aotlib` emits every structure of the module but declared another module's enum only when code used it, so a field of that enum type (`TowerGemmSeat.fmt`) did not compile and `dasllama_aot` failed to build.

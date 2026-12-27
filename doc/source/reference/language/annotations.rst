@@ -472,6 +472,10 @@ Optimization and AOT
     its own, so its answers are the same bits on every CPU; elsewhere it uses the FMA instructions
     of the host.
 
+    The rewrites of the source that ``options fast_math`` allows on every tier, such as
+    ``(x + 1.0) + 2.0`` to ``x + 3.0`` or ``x / C`` to ``x * (1.0 / C)``, are not made in a strict
+    function. They still are in the initializer of a global variable, which is in no function.
+
     A strict function can be inlined, but only into a strict caller. In a default caller a call of
     a strict ``[inline]`` function is a compile-time error, and a call of a strict
     ``[try_inline]`` function stays a call. A default function spliced into a strict caller
