@@ -56,6 +56,14 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35_dflash_cuda.das`** - the block drafter on CUDA: rings, wait and cut as on Vulkan, with all streams' rings in
   one buffer. The copies of the rows it reads are part of the model's captured graphs; its own launches are not, as where they
   read and write moves with every round.
+- **`qwen35/qwen35_tower.das`** - a picture tower's file (qwen3vl_merger) mapped and read, what of it this family does not run,
+  the rows a picture of a size takes, and where they stand in the trunk's rope: a picture's rows turn by its place, by how far
+  down and by how far across, and the text behind goes on from its longer side. No device.
+- **`qwen35/qwen35_tower_metal.das`** - the tower on Metal: a picture's patches through its layers, each over all, and every
+  four of them into one row of the trunk's. The settings name its file, and its weights are an image of half floats beside it.
+  A picture is encoded in the pass that first reads a row of it and never again while its rows stand in a slot or the extra
+  cache. Its work goes where a prompt's window has its own, room the largest picture may make wider; the last picture's rows
+  have a place of their own. The other streams wait for it.
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the
@@ -90,6 +98,8 @@ below know no family; they stand beside the families, not in the platform, while
 - **`tests/_made_dflash.das`** - writes a block drafter's file for a model of any size: one that drafts the token the last rows
   call for most, or one of hashed weights, beside which it has the drafts the same math in plain floats gives. The drafters
   there are fit the 27B alone.
+- **`tests/_made_tower.das`** - writes a picture tower's file of any size from hashed weights, and has the rows the same math in
+  plain floats makes of a picture.
 
 ## Prefill ahead of decode {#prefill-first}
 

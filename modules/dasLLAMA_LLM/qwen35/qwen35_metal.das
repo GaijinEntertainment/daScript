@@ -22,7 +22,9 @@ require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
 require qwen35/qwen35_dflash_metal
 require qwen35/qwen35_file
+require qwen35/qwen35_tower_metal
 require daslib/linq
+require daslib/strings_boost
 require math
 
 //! Qwen3.5 on a Metal box with a matrix unit. The weights are the mapped pages of the file, or of the image baked from it; every
@@ -240,7 +242,7 @@ def private head_plans(s : Qwen35Shape; join : KqFmt; f : LayerFormats; rows : i
 
 let private GROUP_BYTES = 48ul          //! a group's words as the deltanet kernels read them
 
-def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed : bool) : WindowSpans {
+def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed : bool; var tower : Qwen35TowerMetal?) : WindowSpans {
     var w : WindowSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(WINDOW) * 4ul)
     w.cosines = take_floats(b, WINDOW, s.rope / 2l)
@@ -248,6 +250,14 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
     w.route = take(b, uint64(SEGMENTS * TILE_KEYS) * ROUTE_ROW_BYTES)
     w.groups = take(b, uint64(SEGMENTS) * GROUP_BYTES)
     w.x = take_floats(b, WINDOW, s.dim)
+    if (headed && tower != null) {      // a picture's rows are the head's to read past the layers
+        w.tokens = take_floats(b, WINDOW, s.dim)
+    }
+    if (tower != null) {                // a picture is made into rows before anything of a window's stands but these
+        let own = b.at
+        tower.lay_scratch(b)
+        b.at = own
+    }
     w.normed = take_rows(b, WINDOW, s.dim, false)
     w.out = take_floats(b, WINDOW, s.dim)
     if (headed) {
@@ -277,7 +287,9 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
     w.gates = take_floats(b, WINDOW, gate_rows(s))
     if (headed) {       // the head's rows are the window's last, and none of the layers' planes stands any more
         b.at = fork
-        w.tokens = take_floats(b, WINDOW, s.dim)
+        if (tower == null) {
+            w.tokens = take_floats(b, WINDOW, s.dim)
+        }
         w.befores = take_floats(b, WINDOW + 1l, s.dim)
         w.pairs = take_rows(b, WINDOW, 2l * s.dim, false)
     }
@@ -419,6 +431,8 @@ class Qwen35Metal : LlmModel {
     depth : DraftDepth = DraftDepth()           //! ... in the next round
     likely : int64                              //! the lowest token ids a draft is picked from
     block_drafter : Qwen35DflashMetal?          //! the DFlash file's; null = none, and the file's drafting head drafts where there is one
+    tower : Qwen35TowerMetal?                   //! what makes a picture into rows; null = the model takes none
+    shown : int64                               //! the first prompt entry of the picture whose rows `tower.rows` has; 0 = none
     head : int64 = -1l                          //! the drafting head's layer in `layers`, past the trunk's; -1 = it is not run
     join : MetalPlane                           //! ... and its own weights: `Qwen35Head`'s
     token_norm : MetalSpan
@@ -451,13 +465,25 @@ class Qwen35Metal : LlmModel {
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
+    def override const picture_grid(width, height : int64) : int2 =>
+        tower == null ? int2(0) : qwen35_tower::picture_grid(width, height, min(tower.cap, plan.ctx / 2l))
 
     // ===== streams =====
 
     def override begin(var ask : StreamAsk) : BeginAnswer {
-        return BeginAnswer(state = BeginState.refused, why = "this model takes no image or audio") if (!empty(ask.spans))
+        let had = empty(ask.spans) || ask.no_cache ? 0l : best_opening(book, ask.prompt).rows
+        for (s in ask.spans) {
+            return BeginAnswer(state = BeginState.refused, why = "this model takes no audio") if (!s.non_causal)
+            return BeginAnswer(state = BeginState.refused, why = "this model is served with no tower to see through") if (tower == null)
+            return BeginAnswer(state = BeginState.need_media) if (empty(s.picture.rgb) && s.at + s.n > had)
+        }
         var inscope s <- begin_stream(book, ask)
         if (s.answer.state == BeginState.ok) {
+            for (p in book.slots[s.slot].ask.spans) {
+                if (p.at + p.n <= s.from.rows) {        // its rows stand
+                    delete p.picture
+                }
+            }
             take_opening(s)
         }
         return s.answer
@@ -575,11 +601,25 @@ class Qwen35Metal : LlmModel {
         route_row_put(unsafe(reinterpret<uint64?>(host_at(to))), row, k_at(slot, 0l), k_at(slot, 0l) + sizes.plane, plan.ctx, keys)
     }
 
-    def rope_into(cos_to, sin_to : MetalSpan; row, pos, rows : int64) {
+    //! rows `row ..` of a pass are rows `pos ..` of slot `slot`
+    def rope_into(cos_to, sin_to : MetalSpan; row, slot, pos, rows : int64) {
         let half = shape.rope / 2l
-        unsafe {
-            memcpy(host_at(cos_to) + row * half, addr(cosines[pos * half]), rows * half * 4l)
-            memcpy(host_at(sin_to) + row * half, addr(sines[pos * half]), rows * half * 4l)
+        let spans & = unsafe(book.slots[slot].ask.spans)
+        var c = unsafe(host_at(cos_to) + (row - pos) * half)
+        var s = unsafe(host_at(sin_to) + (row - pos) * half)
+        each_run(spans, pos, rows) $(span, at, n) {
+            unsafe {
+                if (span < 0l) {
+                    let place = text_place(spans, at)
+                    memcpy(c + at * half, addr(cosines[place * half]), n * half * 4l)
+                    memcpy(s + at * half, addr(sines[place * half]), n * half * 4l)
+                } else {
+                    let place = text_place(spans, spans[span].at)
+                    for (i in range64(at, at + n)) {
+                        picture_rope(c + i * half, s + i * half, cosines, sines, half, place, spans[span].grid, i - spans[span].at)
+                    }
+                }
+            }
         }
     }
 
@@ -638,6 +678,8 @@ class Qwen35Metal : LlmModel {
 
     def window(rows : int64) {
         let mp = (rows + 31l) / 32l * 32l
+        lay_pictures()
+        var inscope texts <- window_texts(rows, mp)
         var toks = unsafe(reinterpret<uint?>(host_at(w.tok)))
         for (g, i in segs, count()) {
             group_into(w.groups, int64(i), g.row0, g.rows, g.slot, live[g.slot], live[g.slot])
@@ -645,10 +687,10 @@ class Qwen35Metal : LlmModel {
             for (j in range64(g.rows)) {
                 unsafe(toks[g.row0 + j]) = uint(prompt[g.start + j])
             }
-            rope_into(w.cosines, w.sines, g.row0, g.start, g.rows)
+            rope_into(w.cosines, w.sines, g.row0, g.slot, g.start, g.rows)
             if (head >= 0l) {
-                rope_into(w.head_cosines, w.head_sines, g.row0, max(g.start - 1l, 0l), 1l)
-                rope_into(w.head_cosines, w.head_sines, g.row0 + 1l, g.start, g.rows - 1l) if (g.rows > 1l)
+                rope_into(w.head_cosines, w.head_sines, g.row0, g.slot, max(g.start - 1l, 0l), 1l)
+                rope_into(w.head_cosines, w.head_sines, g.row0 + 1l, g.slot, g.start, g.rows - 1l) if (g.rows > 1l)
             }
             if (g.start + g.rows < TILE_KEYS) {
                 for (j in range64(g.rows)) {
@@ -662,7 +704,8 @@ class Qwen35Metal : LlmModel {
         var inscope runs <- start_runs()
         var inscope plans <- pass_plans(rows, false, false)
         enc = open_pass(gpu, k)
-        encode_embed(w.tok, w.x, mp)
+        embed_texts(texts, w.x)
+        fence(enc)
         use_kernel(enc, k, "MetalRmsNormHX_metal_rmsnorm")
         bind_norm(w.x, layers[0].attn_norm, w.normed.f32)
         bind(enc, 5, w.normed.half)
@@ -695,7 +738,7 @@ class Qwen35Metal : LlmModel {
             window_ends()
         }
         if (head >= 0l) {
-            window_head(mp, rows)
+            window_head(mp, rows, texts)
         }
         if (!empty(runs)) {
             block_drafter.keep_window(enc, runs)
@@ -707,6 +750,54 @@ class Qwen35Metal : LlmModel {
             if (g.ends) {
                 keep_logits(book.slots[g.slot], seat.logits, row++)
             }
+        }
+    }
+
+    //! the pictures of a window made into its rows, which stand in `w.x` when this returns
+    def lay_pictures {
+        for (g in segs) {
+            each_run(book.slots[g.slot].ask.spans, g.start, g.rows) $(span, at, n) {
+                if (span >= 0l) {
+                    lay_picture(book.slots[g.slot], span, at, n, g.row0 + at - g.start)
+                }
+            }
+        }
+    }
+
+    //! the rows of a window that are no picture's, the ones past its last included
+    def window_texts(rows, mp : int64) : array<range64> {
+        var texts : array<range64>
+        for (g in segs) {
+            each_run(book.slots[g.slot].ask.spans, g.start, g.rows) $(span, at, n) {
+                let row = g.row0 + at - g.start
+                texts |> push(range64(row, row + n)) if (span < 0l)
+            }
+        }
+        texts |> push(range64(rows, mp)) if (mp > rows)
+        return <- texts
+    }
+
+    //! rows `at .. at + n` of a prompt, a picture's, into rows `row ..` of the window
+    def lay_picture(var st : Slot; span, at, n, row : int64) {
+        var s & = unsafe(st.ask.spans[span])
+        if (shown != st.ask.prompt[s.at]) {
+            tower.encode(gpu, s.picture, s.grid)
+            shown = st.ask.prompt[s.at]
+        }
+        enc = open_pass(gpu, k)
+        copy_row(enc, k, row_of(tower.rows, at - s.at), row_of(w.x, row), n * shape.dim)
+        if (head >= 0l) {
+            copy_row(enc, k, row_of(tower.rows, at - s.at), row_of(w.tokens, row), n * shape.dim)
+        }
+        await_pass(gpu)     // the next picture's rows take the place of these
+        if (at + n == s.at + s.n) {
+            delete s.picture
+        }
+    }
+
+    def embed_texts(texts : array<range64>; to : MetalSpan) {
+        for (t in texts) {
+            encode_table_rows(enc, k, table_in, w.tok + uint64(t.x) * 4ul, row_of(to, t.x), shape.dim, t.y - t.x)
         }
     }
 
@@ -998,9 +1089,9 @@ class Qwen35Metal : LlmModel {
 
     //! The drafting head's K/V rows for a window, each from a token and the trunk's row before it: the first of a segment's from
     //! the row its stream's state has, which is then the segment's last
-    def window_head(mp, rows : int64) {
+    def window_head(mp, rows : int64; texts : array<range64>) {
         let y & = unsafe(layers[head])
-        encode_table_rows(enc, k, table_in, w.tok, w.tokens, shape.dim, mp)
+        embed_texts(texts, w.tokens)
         norm_rows(w.normed.f32, row_norm, row_of(w.befores, 1l), rows)
         fence(enc)
         norm_rows(w.tokens, token_norm, w.tokens, mp)
@@ -1191,10 +1282,10 @@ class Qwen35Metal : LlmModel {
                 block_drafter.rope_into(int64(r), at, 1l, true)
                 runs |> push(DflashRun(slot = slot, ring = ring_of(slot), row0 = int64(r), rows = 1l, pos = at))
             }
-            rope_into(seat.cosines, seat.sines, int64(r), at, 1l)
+            rope_into(seat.cosines, seat.sines, int64(r), slot, at, 1l)
             route_into(seat.route, int64(r), slot, at + 1l)
             if (head >= 0l) {
-                rope_into(seat.head_cosines, seat.head_sines, int64(r), max(at - 1l, 0l), 1l)
+                rope_into(seat.head_cosines, seat.head_sines, int64(r), slot, max(at - 1l, 0l), 1l)
                 route_into(seat.head_route, int64(r), slot, max(at, 1l))
             }
             group_into(seat.groups, int64(r), int64(r), 1l, slot, live[slot] ^ past, live[slot] ^ past ^ 1l)
@@ -1566,7 +1657,7 @@ class Qwen35Metal : LlmModel {
         let at = long_length(book.slots[slot].rows)
         let rows = n + 1l
         *unsafe(reinterpret<uint?>(host_at(h.tok))) = uint(feed)
-        rope_into(h.cosines, h.sines, 0l, at - 1l, rows + 1l)
+        rope_into(h.cosines, h.sines, 0l, slot, at - 1l, rows + 1l)
         for (r in range64(rows + 1l)) {
             route_into(h.route, r, slot, at + r)
         }
@@ -1778,6 +1869,7 @@ class Qwen35Metal : LlmModel {
         }
         unsafe {
             delete block_drafter
+            delete tower
         }
         delete k
         delete file
@@ -1883,7 +1975,14 @@ def private lay_weights(var m : Qwen35Metal) : string {
         let other = map_weights(m.weights, m.k.dev, m.block_drafter.file.weights)
         return other if (!empty(other))
         m.block_drafter.lay_weights(m.weights, from)
-    } elif (m.drafts > 0l) {
+    }
+    if (m.tower != null) {
+        let from = length(m.weights.planes)
+        let other = map_weights(m.weights, m.k.dev, m.tower.file.weights)
+        return other if (!empty(other))
+        m.tower.lay_weights(m.weights, from)
+    }
+    if (m.block_drafter == null && m.drafts > 0l) {
         let own & = unsafe(m.file.drafter)
         m.head = long_length(m.layers)
         lay_layer(m, own.layer)
@@ -1941,7 +2040,7 @@ def private kind_of(var m : Qwen35Metal; y : LayerSpans; f32_gates : bool) : int
 //! the scratch's bytes, or the spans themselves once `b` has a buffer
 def private lay_scratch(var m : Qwen35Metal; var b : MetalBump; ctx : int64; muls : uint64) {
     let headed = m.head >= 0l
-    m.w = lay_window(b, m.shape, ctx, headed)
+    m.w = lay_window(b, m.shape, ctx, headed, m.tower)
     m.d = lay_step(b, m.shape, m.drafts > 0l)
     if (m.drafts > 0l) {
         m.h = lay_head(b, m.shape, layers_of(m.file, true), headed)
@@ -1953,6 +2052,10 @@ def private lay_scratch(var m : Qwen35Metal; var b : MetalBump; ctx : int64; mul
     if (m.block_drafter != null) {
         m.block_drafter.lay_scratch(b, WINDOW)
         m.block_drafter.muls = m.muls
+    }
+    if (m.tower != null) {
+        m.tower.rows = take_floats(b, m.tower.most_patches() / (BLOCK * BLOCK), m.shape.dim)
+        m.tower.muls = m.muls
     }
 }
 
@@ -2029,6 +2132,14 @@ def private mul_scratch_most(m : Qwen35Metal; var why : string&) : uint64 {
             most = max(most, muls_scratch(plans))
         }
     }
+    if (m.tower != null) {
+        m.tower.each_plans() $(plans) {
+            if (empty(why) && !muls_served(plans)) {
+                why = "no kernel multiplies the tower's rows"
+            }
+            most = max(most, muls_scratch(plans))
+        }
+    }
     return most
 }
 
@@ -2070,6 +2181,17 @@ def private open_block_drafter(var m : Qwen35Metal; how : LlmSettings) : string 
     return ""
 }
 
+//! the tower of the file the settings name; "" with none too
+def private open_tower(var m : Qwen35Metal; how : LlmSettings) : string {
+    var inscope f <- open_tower_metal(how, m.shape)
+    return f.why if (!empty(f.why) || empty(f.path))
+    let why = serve_tower(f)
+    return why if (!empty(why))
+    m.tower = new Qwen35TowerMetal(shape = f.shape, cap = cap_of(how), k = unsafe(addr(m.k)), box = m.box)
+    m.tower.file <- f
+    return ""
+}
+
 //! the file at `path` served from this box's GPU; null = `why` says what keeps it from it
 def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwen35Metal? {
     var file <- open_file(path, how, true)
@@ -2082,6 +2204,9 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     if (empty(why)) {
         why = open_block_drafter(*m, how)
     }
+    if (empty(why)) {
+        why = open_tower(*m, how)
+    }
     if (empty(why) && needs_image(m.file.weights)) {
         why = serve_image(m.file.weights, path, image_of(m.file))
     }
@@ -2093,6 +2218,9 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
         add_kernels(m.k, m.file, m.drafts > 0l)
         if (m.block_drafter != null) {
             add_dflash_kernels(m.k, m.block_drafter.file)
+        }
+        if (m.tower != null) {
+            add_tower_kernels(m.k, m.tower.file)
         }
         m.all_queries = (m.drafts > 0l && attn_all_layer_ok(HEAD, m.shape.heads / m.shape.kv_heads, 0u, 0u)
             && kit_add_all_queries(m.k))
@@ -2139,25 +2267,37 @@ def refuses_qwen35_metal(path : string; how : LlmSettings) : string {
     let why = refuse_file(file, how)
     return why if (!empty(why))
     var inscope drafter <- open_dflash_metal(how, file.shape)
-    return drafter.why
+    return drafter.why if (!empty(drafter.why))
+    var inscope tower <- open_tower_metal(how, file.shape)
+    return tower.why
 }
 
-//! The model's image, "" for a file of Q8_0 alone, which is read where it is mapped. A drafter's still to bake is named too, and alone
-//! where the model's stands
+//! the images still to bake, or the model's where all of them stand: "" for a file of Q8_0 alone, which is read where it is mapped
 def qwen35_metal_image(path : string; how : LlmSettings) : string {
     var inscope file <- open_file(path, how, false)
     return "" if (!empty(file.why))
-    let own = needs_image(file.weights) ? image_path(path, image_of(file)) : ""
     var inscope drafter <- open_dflash_metal(how, file.shape)
-    return own if (!empty(drafter.why) || dflash_image_ready(drafter))
-    return image_ready(file.weights, path, image_of(file)) ? dflash_image(drafter) : "{own}, {dflash_image(drafter)}"
+    var inscope tower <- open_tower_metal(how, file.shape)
+    let own = needs_image(file.weights) ? image_path(path, image_of(file)) : ""
+    var missing : array<string>
+    if (!image_ready(file.weights, path, image_of(file))) {
+        missing |> push(own)
+    }
+    if (empty(drafter.why) && !dflash_image_ready(drafter)) {
+        missing |> push(dflash_image(drafter))
+    }
+    if (empty(tower.why) && !tower_image_ready(tower)) {
+        missing |> push(tower_image(tower))
+    }
+    return empty(missing) ? own : join(missing, ", ")
 }
 
 def qwen35_metal_image_ready(path : string; how : LlmSettings) : bool {
     var inscope file <- open_file(path, how, false)
     return false if (!empty(file.why) || !image_ready(file.weights, path, image_of(file)))
     var inscope drafter <- open_dflash_metal(how, file.shape)
-    return empty(drafter.why) && dflash_image_ready(drafter)
+    var inscope tower <- open_tower_metal(how, file.shape)
+    return empty(drafter.why) && dflash_image_ready(drafter) && empty(tower.why) && tower_image_ready(tower)
 }
 
 def bake_qwen35_metal(path : string; how : LlmSettings) : string {
@@ -2166,9 +2306,12 @@ def bake_qwen35_metal(path : string; how : LlmSettings) : string {
     return why if (!empty(why))
     var inscope drafter <- open_dflash_metal(how, file.shape)
     return drafter.why if (!empty(drafter.why))
+    var inscope tower <- open_tower_metal(how, file.shape)
+    return tower.why if (!empty(tower.why))
     if (!image_ready(file.weights, path, image_of(file))) {
         let failed = bake_image(file.weights, path, image_of(file))
         return failed if (!empty(failed))
     }
-    return bake_dflash(drafter)
+    let failed = bake_dflash(drafter)
+    return empty(failed) ? bake_tower(tower) : failed
 }
