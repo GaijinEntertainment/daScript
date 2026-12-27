@@ -1,7 +1,7 @@
-# Simulate headers - the machine stack limit of JIT code
+# Simulate headers - the limits on running code
 
 A companion of `ARCHITECTURE.md` in this folder. It states how native code a JIT made is kept
-from running off the end of the machine stack.
+from running off the end of the machine stack, and how a host stops a program that does not end.
 
 ## The floor native code checks {#jit-stack-guard}
 
@@ -26,3 +26,21 @@ The limit is a size, not a depth: it stops a recursion whether its calls are by 
 address, where the depth caps of `ARCHITECTURE.md#fastcall-depth-guard` count calls by name
 alone. The panic and the runtime functions native code calls run below the floor, so the limit
 is set under the size of the thread's stack with room for them.
+
+## The countdown to the host's hook {#jit-keep-alive}
+
+Under `CodeOfPolicies::keep_alive` a running program calls its host now and then. The hooks,
+`os_keepalive_loop` and `os_keepalive_call` (`src/hal/debug_break.cpp`, repo root), do nothing in
+the runtime. A host links its own, and one that panics ends the run. The host defines
+`os_debug_break` too, since the runtime keeps all three in one file.
+
+The places that count are a round of a loop, a `goto`, an invoke, and a call of a function that
+can reach itself (`Function::recursive`). Each takes one from `Context::keepAliveLeft`, and at
+zero it calls the hook and starts the next `Context::KEEP_ALIVE_ROUNDS`. The context has one count
+for all places, so many short loops reach zero as one long loop does. They count only under the
+policy.
+
+The interpreter counts in `Context::keepAliveDue`. A loop calls `os_keepalive_loop`, any other
+place `os_keepalive_call`.
+
+AOT code has no count and calls no hook.
