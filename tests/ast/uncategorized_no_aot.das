@@ -372,6 +372,7 @@ def test_log_inscope_pod(t : T?) {
         "{refused} argument 'xs' of 'grow' {site}\n\tthe parameter is not constant",
         "{refused} argument 'rows' of 'total_of_all' {site}\n\tthe elements own heap",
         "\tthe result iterator<int&> may hold a reference to the array",
+        "\tthe result Handle? const& may hold a reference to the array",
         "\tfunction is generator",
         "{failed} 'kept' in function '::beside_unsafe'\n\tfunction has unsafe",
         "{failed} 'moved <- kept' in function '::beside_unsafe'\n\tfunction has unsafe",

@@ -671,7 +671,9 @@ Miscellaneous
        user code). The banner fires only when collection is fully generated, frees heap the
        element owns, and deletes no pointees (``typeinfo is_pod_delete`` and
        ``is_safe_to_delete``); user finalizers never run implicitly — ``delete`` remains the
-       full teardown that runs them. An array literal whose elements own no heap is built on
+       full teardown that runs them. A pointer to a struct with no fields and no finalizer,
+       the way a C binding names a foreign object, is a plain value here and does not stop
+       the collect of the container that holds it. An array literal whose elements own no heap is built on
        the stack, with no allocation, where it binds to a constant ``array<T>`` parameter
        of a function whose result cannot hold the array.
    * - ``keep_alive``

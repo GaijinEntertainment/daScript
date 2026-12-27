@@ -63,6 +63,21 @@ function's stack. A generator takes the same rewrite, and the lowering of a loop
 keeps the fixed array in the generator's frame. The test lives in `ast_inscope_pod.cpp`; the
 inliner asks it of a literal argument too (`ARCHITECTURE_INLINE.md#inline-loop-source-argument`).
 
+## A pointer to a struct with no fields (`ast_typedecl.cpp`) {#opaque-handle}
+
+A C binding names a foreign object by a pointer to a struct with no fields
+(`struct LLVMOpaqueValue {}`). `new` refuses a type of size 0, so such a pointer never owns
+das heap. `isOpaqueHandle` recognizes it, and `force_inscope_pod` treats it as a plain value: a
+local container of handles is collected when its scope ends, and a literal of handles, or one
+passed to a function that returns a handle, goes to the stack. A struct or tuple whose fields are
+all handles and plain values counts the same way.
+
+A pointer to any other struct still refuses the collect: it frees the container and not the
+pointees, so the owner of the pointees has to write the `delete`. So does a handle whose struct
+has a finalizer of its own. A struct with no fields that another struct derives from looks like a
+handle too: a container of pointers to such a base is collected, and the derived objects stay
+their owner's to delete.
+
 ## A move that frees what its target held (`ast_infer_type_op.cpp`) {#move-collect}
 
 Under `force_inscope_pod` a move onto a value that owns heap becomes a block: a reference is bound
@@ -91,8 +106,8 @@ returns an array header that points into the fixed array and allocates nothing.
 - the parameter is declared an `array<T>` and is constant, so the callee cannot resize or move
   the array;
 - the callee's result cannot hold the array: it is no reference, pointer, iterator, lambda or
-  block, and it holds none of them - a result that owns heap other than an array or a table of
-  plain values is refused whole;
+  block, and it holds none of them - a handle (`#opaque-handle`) does not count, and a result
+  that owns heap other than an array or a table of plain values is refused whole;
 - the function is not a generator, whose frame does not last across a `yield`, and not a
   generated function other than a lambda or a local function;
 - its module, and the module of the generic it was instanced from, allow in-scope POD.

@@ -153,7 +153,15 @@ struct HeapInFixed {
     a : array<int>[2]
 }
 
-[test(description = "the needs_nontrivial_init, needs_container_init, needs_container_finalize, is_pod_delete and is_safe_to_delete type traits answer true only for types with field inits or owned heap, honoring safe_when_uninitialized and user finalizers")]
+struct Handle {}
+
+struct HandleWithFin {}
+
+def finalize(var _h : HandleWithFin explicit) {
+    pass
+}
+
+[test(description = "the needs_nontrivial_init, needs_container_init, needs_container_finalize, is_pod_delete and is_safe_to_delete type traits answer true only for types with field inits or owned heap, pass over handles, and honor safe_when_uninitialized and user finalizers")]
 def test_needs_nontrivial_init(t : T?) {
     t |> run("trivially-zero types") @(t : T?) {
         t |> success(!typeinfo needs_nontrivial_init(type<int>), "int is trivial")
@@ -211,6 +219,11 @@ def test_needs_nontrivial_init(t : T?) {
         t |> success(!typeinfo is_pod_delete(type<PlainPod>), "no heap to free")
         t |> success(!typeinfo is_pod_delete(type<UserFin>), "user finalizer disqualifies")
         t |> success(!typeinfo is_pod_delete(type<PlainPod?>), "raw pointer")
+        t |> success(!typeinfo is_pod_delete(type<array<PlainPod?>>), "array of raw pointers")
+        t |> success(typeinfo is_pod_delete(type<array<Handle?>>), "array of handles")
+        t |> success(!typeinfo is_pod_delete(type<Handle?>), "a handle owns no heap")
+        t |> success(!typeinfo is_pod_delete(type<array<HandleWithFin?>>),
+                     "a handle with a user finalizer")
         t |> success(!typeinfo is_pod_delete(type<lambda<(arg : int) : void>>), "lambda")
     }
     t |> run("is_safe_to_delete stays the unsafe-delete predicate") @(t : T?) {

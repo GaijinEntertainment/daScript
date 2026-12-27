@@ -69,6 +69,39 @@ def test_function_pointer_array_is_collected(t : T?) {
     t |> equal(sum, 50)
 }
 
+struct Handle {}
+
+struct Named {
+    handle : Handle?
+    index : int
+}
+
+[never_inline]
+def handle_of(index : int) : Handle? => unsafe(reinterpret<Handle?>(0x1000ul + uint64(index)))
+
+[never_inline]
+def distinct_handles(n : int) : int {
+    var seen : table<int; Handle?>
+    var handles <- [for (i in range(n)); handle_of(i)]
+    var names <- [for (h, i in handles, count()); Named(handle = h, index = i)]
+    for (name in names) {
+        seen |> insert(name.index, name.handle)
+    }
+    return length(seen)
+}
+
+[test(description = "a local array or table of handles - pointers to a struct with no fields - or an array of structs that hold one, is collected when its scope ends")]
+def test_handle_containers_are_collected(t : T?) {
+    g_no_fold = 0
+    var total = 0
+    let before = heap_bytes_allocated()
+    for (_ in range(10)) {
+        total += distinct_handles(5 + g_no_fold)
+    }
+    t |> equal(heap_bytes_allocated(), before)
+    t |> equal(total, 50)
+}
+
 struct Sum {
     terms : array<int>
 }

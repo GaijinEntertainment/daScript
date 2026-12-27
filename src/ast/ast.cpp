@@ -4,6 +4,7 @@
 #include "daScript/simulate/aot_builtin_ast.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/standalone_ctx_utils.h"
+#include "ast_inscope_pod.h"
 
 #include <inttypes.h>
 
@@ -366,8 +367,12 @@ namespace das {
         return canAot(recAot);
     }
 
+    bool holdsNoHeap ( const Structure * type, bool handleIsValue ) {
+        return allDistinctFieldTypes(type, [&]( const TypeDecl * field ) { return holdsNoHeap(field, handleIsValue); });
+    }
+
     bool Structure::isNoHeapType() const {
-        return allDistinctFieldTypes(this, []( const TypeDecl * type ) { return type->isNoHeapType(); });
+        return holdsNoHeap(this, false);
     }
 
     bool Structure::isPod() const {

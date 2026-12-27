@@ -134,6 +134,39 @@ def test_literal_constant_argument(t : T?) {
     }
 }
 
+struct Handle {}
+
+struct Value {
+    handle : Handle?
+}
+
+[never_inline]
+def value_of(index : int) : Value =>
+    Value(handle = unsafe(reinterpret<Handle?>(0x1000ul + uint64(index))))
+
+[never_inline]
+def last_handle(values : array<Value>) : Handle? =>
+    unsafe(reinterpret<Handle?>(values[length(values) - 1].handle))
+
+[never_inline]
+def value_count(values : array<Value>; salt : int) : Value => value_of(length(values) + salt)
+
+[never_inline]
+def second_of_first(pairs : array<tuple<Handle?; int>>) : int => pairs[0]._1
+
+[test(description = "an array literal allocates nothing when its elements are structs or tuples that hold a handle - a pointer to a struct with no fields - or when the function it is passed to returns a handle or such a struct")]
+def test_literal_of_handles(t : T?) {
+    g_no_fold = 0
+    let before = heap_bytes_allocated()
+    let handle = last_handle([value_of(1), value_of(2 + g_no_fold)])
+    let value = value_count([value_of(1), value_of(2), value_of(3 + g_no_fold)], 4)
+    let second = second_of_first([(value_of(1).handle, 5 + g_no_fold), (value_of(2).handle, 6)])
+    t |> equal(heap_bytes_allocated(), before)
+    t |> success(handle == value_of(2).handle)
+    t |> success(value.handle == value_of(7).handle)
+    t |> equal(second, 5)
+}
+
 def spliced_ends(xs : array<int>; v : int) : int {
     let filled = make_wide(v).cells[0]
     return xs[0] * 100 + xs[length(xs) - 1] * 10 + filled

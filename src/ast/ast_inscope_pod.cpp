@@ -46,7 +46,7 @@ namespace das {
 
     bool literalElementsOwnHeap ( const ExprMakeArray * literal ) {
         auto & elemT = literal->recordType;
-        return !elemT || !( elemT->isPointer() || elemT->isNoHeapType() );
+        return !elemT || !( elemT->isPointer() || holdsNoHeap(elemT, true) );
     }
 
     // src/ast/ARCHITECTURE_LOOP_SOURCE.md#stack-loop-literal
@@ -60,11 +60,12 @@ namespace das {
     }
 
     static bool canHoldArray ( const TypeDeclPtr & type ) {
+        if ( isOpaqueHandle(type) && !type->ref ) return false;
         if ( type->ref || type->isPointer() || type->isGoodIteratorType() || type->isGoodLambdaType() || type->isGoodBlockType() ) return true;
         if ( type->isGoodArrayType() || type->isGoodTableType() ) {
             return ( type->firstType && canHoldArray(type->firstType) ) || ( type->secondType && canHoldArray(type->secondType) );
         }
-        return !type->isNoHeapType();
+        return !holdsNoHeap(type, true);
     }
 
     class PodVisitor : public Visitor {

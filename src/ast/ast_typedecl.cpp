@@ -3,6 +3,7 @@
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast.h"
 #include "daScript/misc/enums.h"
+#include "ast_inscope_pod.h"
 
 #include <inttypes.h>
 
@@ -1386,26 +1387,45 @@ namespace das
         }
     }
 
-        bool TypeDecl::isNoHeapType() const {
-            if ( baseType==Type::tFixedArray || baseType==Type::tDistinct )
-                return firstType ? firstType->isNoHeapType() : true;
-            if ( baseType==Type::tArray || baseType==Type::tTable
-                    || baseType==Type::tBlock || baseType==Type::tLambda )
-                return false;
-            if ( baseType==Type::tStructure && structType )
-                return !structType->circular ? structType->isNoHeapType() : false;
-            if ( baseType==Type::tHandle )
-                return annotation->isPod();
-            if ( baseType==Type::tTuple || baseType==Type::tVariant || baseType == Type::option ) {
-                for ( auto & arg : argTypes ) {
-                    if ( !arg->isNoHeapType() ) {
-                        return false;
-                    }
-                }
+    // src/ast/ARCHITECTURE_LOOP_SOURCE.md#opaque-handle
+    bool isOpaqueHandle ( const TypeDecl * type ) {
+        if ( type->baseType!=Type::tPointer || type->smartPtr || !type->firstType ) return false;
+        auto pointee = type->firstType;
+        return pointee->baseType==Type::tStructure && pointee->structType
+            && !pointee->structType->isClass && pointee->structType->fields.empty();
+    }
+
+    bool holdsNoHeap ( const TypeDecl * type, bool handleIsValue ) {
+        switch ( type->baseType ) {
+        case Type::tFixedArray:
+        case Type::tDistinct:
+            return !type->firstType || holdsNoHeap(type->firstType, handleIsValue);
+        case Type::tArray:
+        case Type::tTable:
+        case Type::tBlock:
+        case Type::tLambda:
+            return false;
+        case Type::tStructure:
+            return !type->structType || ( !type->structType->circular && holdsNoHeap(type->structType, handleIsValue) );
+        case Type::tHandle:
+            return type->annotation->isPod();
+        case Type::tPointer:
+            return handleIsValue && isOpaqueHandle(type);
+        case Type::tTuple:
+        case Type::tVariant:
+        case Type::option:
+            for ( auto & arg : type->argTypes ) {
+                if ( !holdsNoHeap(arg, handleIsValue) ) return false;
             }
-            if ( baseType==Type::tPointer ) return false;   // pointer can point to heap
+            return true;
+        default:
             return true;
         }
+    }
+
+    bool TypeDecl::isNoHeapType() const {
+        return holdsNoHeap(this, false);
+    }
 
     bool TypeDecl::isPod() const {
         if ( baseType==Type::tFixedArray || baseType==Type::tDistinct )

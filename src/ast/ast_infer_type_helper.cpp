@@ -4,6 +4,7 @@
 #include "ast_generate_typed.h"
 #include "ast_infer_type.h"
 #include "ast_effects.h"
+#include "ast_inscope_pod.h"
 #include "daScript/ast/ast_visitor.h"
 
 namespace das {
@@ -1544,6 +1545,7 @@ namespace das {
             if (typ->firstType && (typ->firstType->constant || !isPodDelete(typ->firstType, dep, hasHeap, why)))
                 return notPodBecause(why, "constant element in " + typ->describe());
         } else if (typ->baseType == Type::tPointer) {
+            if (isOpaqueHandle(typ)) return isPodDelete(typ->firstType, dep, hasHeap, why);
             return !typ->needDelete() || notPodBecause(why, "pointer " + typ->describe() + " needs delete");
         } else if (typ->baseType == Type::tIterator || typ->baseType == Type::tBlock || typ->baseType == Type::tLambda) {
             return notPodBecause(why, typ->describe() + " is not POD");

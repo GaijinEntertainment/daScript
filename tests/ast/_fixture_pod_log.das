@@ -57,6 +57,14 @@ def yields_literal() : iterator<int> {
     }
 }
 
+struct Handle {}
+
+def last_handle(handles : array<Handle?>) : Handle? const& {
+    unsafe {
+        return handles[length(handles) - 1]
+    }
+}
+
 [export]
 def main() : int {
     var s = 0
@@ -71,5 +79,6 @@ def main() : int {
     }
     s += total_of_all([pair_from(g)])
     s += length(returns_local())
+    s += last_handle([default<Handle?> ]) == null ? 1 : 0
     return s + total([g, 2]) + grow([g, 2]) + beside_unsafe() + holds_lambdas()
 }

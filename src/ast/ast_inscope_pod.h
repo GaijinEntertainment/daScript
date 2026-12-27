@@ -11,5 +11,8 @@ namespace das {
     ExprMakeArray * heapArrayLiteral ( Expression * expr );
     bool literalElementsOwnHeap ( const ExprMakeArray * literal );
     ExprMakeArray * stackLoopLiteral ( Expression * source );
+    DAS_API bool isOpaqueHandle ( const TypeDecl * type );
+    DAS_API bool holdsNoHeap ( const TypeDecl * type, bool handleIsValue );
+    bool holdsNoHeap ( const Structure * type, bool handleIsValue );
 
 }
