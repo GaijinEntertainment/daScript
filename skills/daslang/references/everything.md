@@ -1419,7 +1419,9 @@ A pure-daslang client for OpenAI-compatible REST APIs — OpenAI itself, plus an
 - `chat_vision` - One-shot vision request: a single user turn with text plus an image (http(s) URL or a `data:` URL).
 - `file_base64` - The bytes of the file at `path` as base64 - a byte read, since an image or a clip carries interior NULs a string read stops at; "" for a file that cannot be read.
 - `image_file_data_uri` - The image file at `path` as the `data:` URL a browser would send (`image/png` for a `.png` name, `image/jpeg` otherwise); "" for a file that cannot be read.
+- `vision_image_part` - A picture as a part of a content: an http(s) or `data:` URL.
 - `vision_request_body` - Builds the JSON body for a one-shot vision request (a user turn with text + one image, the image ahead of the text under `image_first`), under a system message when `system` is not empty; `no_think` asks a thinking model to answer directly.
+- `vision_text_part` - `text` as a part of a message's content.
 
 ## stbimage
 

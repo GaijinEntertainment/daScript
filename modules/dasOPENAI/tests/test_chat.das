@@ -76,6 +76,48 @@ def test_chat_request_body_greedy(t : T?) {
     }
 }
 
+let PICTURE_URL = "data:image/png;base64,AAAA"
+
+[test(description = "A message with a picture goes out as two parts, the picture ahead of the text, with no image_url key of its own; the messages beside it, the request's other fields and its embedded JSON go out as they do without one, greedy or not.")]
+def test_chat_request_body_picture(t : T?) {
+    for (greedy in [false, true]) {
+        var req = ChatCompletionRequest(model = "m1", max_tokens = 9, greedy = greedy,
+            cache_prompt = "false", messages <- [
+                ChatMessage(role = "system", content = "say \"hi\""),
+                ChatMessage(role = "user", content = "what?", image_url = PICTURE_URL)])
+        req.tools |> emplace(weather_tool())
+        var err = ""
+        let body = chat_request_body(req)
+        var plain := req
+        plain.messages[1].image_url = ""
+        let from = find(body, "[\{\"type\":")
+        let parts = slice(body, from, find(body, "]", from) + 1)
+        t |> equal(replace(body, parts, "\"what?\""), chat_request_body(plain),
+            "but for that message's content the text is the one without a picture")
+        delete plain
+        var js = read_json(body, err)
+        t |> success(js != null, "the body is JSON ({err})")
+        let asked = js?["messages"]?[1]
+        t |> equal(asked?["role"] ?? "", "user")
+        t |> success(asked?["image_url"] is _null, "the picture is no key of the message")
+        let url = asked?["content"]?[0]?["image_url"]?["url"] ?? ""
+        t |> equal(url, PICTURE_URL, "the picture first")
+        t |> equal(length(asked?["content"] as _array), 2, "... and one part past it")
+        t |> equal(asked?["content"]?[1]?["text"] ?? "", "what?", "then the text")
+        let beside = js?["messages"]?[0]?["content"] ?? ""
+        t |> equal(beside, "say \"hi\"", "a message with none is its text")
+        t |> equal(js?["max_tokens"] ?? 0, 9)
+        t |> equal(js?["cache_prompt"] ?? true, false, "embedded JSON is no string")
+        let schema = js?["tools"]?[0]?["function"]?["parameters"]
+        t |> equal(schema?["type"] ?? "", "object", "... a tool's parameters neither")
+        t |> equal(js?["temperature"] ?? 1.0lf, greedy ? 0.0lf : 1.0lf, "greedy: {greedy}")
+        unsafe {
+            delete js
+        }
+        delete req
+    }
+}
+
 [test(description = "A chat.completion response round-trips through sprint_json and sscan_json with every field intact, and its _object field is written under the JSON key object.")]
 def test_chat_response_decode(t : T?) {
     t |> run("chat.completion round-trips through sprint_json/sscan_json") @(t : T?) {

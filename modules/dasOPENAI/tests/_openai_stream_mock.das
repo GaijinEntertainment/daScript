@@ -117,7 +117,12 @@ def private mock_stream_usage_body(body : string; details, usage : bool) : strin
         sse_frame(finish_chunk("stop"))]
     if (usage) {
         let det = details ? ",\"prompt_tokens_details\":\{\"cached_tokens\":40}" : ""
-        frames |> push(sse_frame("\{\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"mock-model\",\"choices\":[],\"usage\":\{\"prompt_tokens\":100,\"completion_tokens\":3,\"total_tokens\":103{det}},\"timings\":\{\"ttft_ms\":12.5,\"gen_ms\":20}}"))
+        let last = ("\{\"id\":\"chatcmpl-mock\",\"object\":\"chat.completion.chunk\"," +
+            "\"created\":0,\"model\":\"mock-model\",\"choices\":[]," +
+            "\"usage\":\{\"prompt_tokens\":100,\"completion_tokens\":3," +
+            "\"total_tokens\":103{det}}," +
+            "\"timings\":\{\"ttft_ms\":12.5,\"gen_ms\":20,\"encode_ms\":7.5}}")
+        frames |> push(sse_frame(last))
     }
     frames |> push("data: [DONE]\n\n")
     let out = join(frames, "")

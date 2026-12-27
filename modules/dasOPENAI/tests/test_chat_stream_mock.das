@@ -99,6 +99,7 @@ def test_stream_usage(t : T?) {
             t |> equal(res.usage.total_tokens, 103)
             t |> equal(res.usage.prompt_tokens_details.cached_tokens, 40)
             t |> equal(res.timings.ttft_ms, 12.5)
+            t |> equal(res.timings.encode_ms, 7.5)
             t |> equal(res.timings.gen_ms, 20.0, "a whole-number clock reads too")
         }
     }

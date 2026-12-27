@@ -3,26 +3,14 @@ options indenting = 4
 options rtti  // honor @optional / @rename (consumer roots must also set it)
 
 //! OpenAI-compatible API — vision (image input) chat helper.
-//! Multimodal messages use an array-of-parts content shape that the typed ChatMessage
-//! (content : string) can't express, so the request is built as a JsonValue tree.
+//! A one-shot question about a picture or a clip. A conversation
+//! carries its pictures in ``ChatMessage.image_url``.
 
 module openai_vision shared public
 
 require openai/openai_chat public
 require daslib/base64
 require daslib/fio
-
-def private vision_text_part(text : string) : JsonValue? {
-    var tab <- { "type" => JV("text"), "text" => JV(text) }
-    return JV(tab)
-}
-
-def private vision_image_part(image_url : string) : JsonValue? {
-    var inner : table<string; JsonValue?>
-    inner["url"] = JV(image_url)
-    var tab <- { "type" => JV("image_url"), "image_url" => JV(inner) }
-    return JV(tab)
-}
 
 def file_base64(path : string) : string {
     //! The bytes of the file at ``path`` as base64 - a byte read, since an image or a clip carries interior NULs a
