@@ -98,6 +98,9 @@ def private check_mul(t : T?; k : CudKit; f : KqFmt; m : CudMul; file : array<Fi
         seen |> insert(form)
         let far = worst(file_w.w, p.d, p.n, held, run.rows, o.stride, unsafe(addr<float const?>(got[int64(o.at - y) / 4l])))
         t |> success(far < bar_of(form), "{f}: plane {i}, {run.rows} rows of {p.n} by {p.d}, {run.step ? "step" : "window"}, {form}: off by {far}")
+        // the same sums off by a weight row: the bar tells them apart
+        let astray = worst(file_w.w, p.d - 1l, p.n, held, run.rows, o.stride, unsafe(addr<float const?>(got[int64(o.at - y) / 4l + 1l])))
+        t |> success(astray > 1.0, "{f}: plane {i} is {astray} from the rows beside")
     }
 }
 
@@ -156,6 +159,32 @@ def run_cud_formats(t : T?) {
         t |> success(key_exists(seen, form), "{form} ran")
     }
     t |> equal(key_exists(seen, CudForm.fp4), card_picks().fp4, "fp4 ran where the card has it")
+}
+
+//! rows that end inside 256 values, of the formats whose blocks let them: the sum's last piece is a short one
+def run_cud_loose_rows(t : T?) {
+    var inscope seen : table<CudForm>
+    for (f in dev_formats()) {
+        continue if (kq_group_elems(f) > CUD_ROW_UNIT)
+        for (split in [true, false]) {
+            var inscope k <- make_cud_kit(WINDOW)
+            k.box.cores = split ? k.box.cores : 0l
+            k.box.split_tiles = split ? 16l : 0l
+            var inscope w <- weights_of(t, k, f, [(d = 256l, n = 1152l), (d = 128l, n = 1152l)])
+            var inscope thin <- weights_of(t, k, f, [(d = 256l, n = 320l)])
+            let m <- cud_mul(k, w.planes)
+            let n <- cud_mul(k, thin.planes)
+            t |> equal(land_cud_kit(k), "")
+            for (run in [step_rows(1l), step_rows(3l), step_rows(8l), step_rows(STEP), window_rows(20l), window_rows(40l), window_rows(200l)]) {
+                check_mul(t, k, f, m, w.file, run, false, seen)
+                check_mul(t, k, f, n, thin.file, run, false, seen)
+            }
+            t |> equal(plan_of(k, w.planes[0], window_rows(20l)).ways > 1l, split, "{f}: the sum of 20 rows is cut")
+        }
+    }
+    for (form in [CudForm.gemv, CudForm.walk8, CudForm.cores16, CudForm.cores32, CudForm.tiles]) {
+        t |> success(key_exists(seen, form), "{form} ran")
+    }
 }
 
 //! the launches of `blk` done: made one by one, or captured first and sent as a graph, the way a driver repeats a step

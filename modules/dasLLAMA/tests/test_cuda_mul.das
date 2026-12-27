@@ -9,6 +9,7 @@ require dasllama/dasllama_cuda_pick
 require dasllama/dasllama_kqformat
 require ?cuda _cuda_mul_cells
 require daslib/cmp
+require math
 require strings
 require ?cuda dasllama/dasllama_cuda_mul
 require dasllama/dasllama_gemm_schema   // dev_rows_bytes
@@ -26,7 +27,8 @@ def test_window_plans(t : T?) {
         for (has in KERNELS) {
             for (f in [KqFmt.q8, KqFmt.k4]) {
                 for (d in [16l, 512l, 1024l, 17408l]) {
-                    for (n in [256l, 1024l, 3584l, 5120l]) {
+                    for (n in [256l, 1024l, 1152l, 3584l, 5120l]) {
+                        continue if (n % kq_group_elems(f) != 0l)
                         for (rows in range64(1l, 300l)) {
                             let p = pick_cud_mul(CudAsk(fmt = f, has = has, d = d, n = n, rows = rows), box)
                             let grid = (d + 127l) / 128l * ((p.rows + p.tile - 1l) / p.tile) * p.ways
@@ -52,6 +54,7 @@ def test_step_plans(t : T?) {
     let narrow = pick_cud_mul(CudAsk(fmt = KqFmt.k4, has = CudHas.cores, d = 512l, n = 1024l, step = true, rows = 8l), CudPicks())
     t |> equal(narrow.form, CudForm.walk8)
     t |> equal(narrow.missing, CudHas())
+    t |> equal(pick_cud_mul(CudAsk(fmt = KqFmt.q8, has = CudHas.cores, d = 512l, n = 1152l, step = true, rows = 8l), CudPicks()).form, CudForm.cores16, "rows of whole 32s are enough for q8")
     let bare = pick_cud_mul(CudAsk(fmt = KqFmt.k2, d = 512l, n = 2048l, step = true, rows = 8l), CudPicks())
     t |> equal(bare.form, CudForm.walk8)
     t |> equal(bare.missing, CudHas.cores)
@@ -74,7 +77,10 @@ def test_missing_words(t : T?) {
     for (n, form in [768l, 1024l], [CudForm.tiles, CudForm.bytes]) {
         t |> equal(pick_cud_mul(CudAsk(fmt = KqFmt.k4, has = sums, d = 512l, n = n, rows = 200l), CudPicks()).form, form, "sums over 512s of a row of {n}")
     }
-    t |> equal(length(cud_missing_words(CudHas.fp4 | CudHas.bytes | CudHas.cores)), 3)
+    let loose = CudAsk(fmt = KqFmt.q8, has = CudHas.bytes, d = 512l, n = 1152l, rows = 40l)
+    t |> equal(pick_cud_mul(loose, CudPicks()).missing, CudHas.loose, "the int8 kernel takes no rows of 1152 values")
+    t |> equal(pick_cud_mul(loose, CudPicks(use_bytes = 0l)).missing, CudHas(), "... and is not missed where it is turned off")
+    t |> equal(length(cud_missing_words(CudHas.fp4 | CudHas.bytes | CudHas.cores | CudHas.loose)), 4)
     t |> equal(length(cud_missing_words(CudHas())), 0)
 }
 
@@ -101,7 +107,11 @@ def test_refused_with_no_card(t : T?) {
             served += planned ? 1 : 0
         }
     }
-    t |> equal(served, 4 * length(dev_formats()), "whole 256s")
+    var wanted = 0
+    for (f in dev_formats()) {
+        wanted += int(1024l / max(kq_group_elems(f), CUD_ROW_UNIT))
+    }
+    t |> equal(served, wanted, "whole blocks, and whole 64s")
     var inscope loose = WeightFile(planes <- [FilePlane(fmt = KqFmt.q8, values = 288l, n = 288l)])
     t |> equal(refuse_dev_planes(loose, "Vulkan"), "", "a home with no unit of its own takes whole blocks")
     loose.planes[0].fmt = KqFmt.q40
@@ -166,6 +176,17 @@ def test_cud_formats(t : T?) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         if (cud_init()) {
             run_cud_formats(t)
+            return
+        }
+    }
+    t->skip("no CUDA card")
+}
+
+[test(description = "Rows of 1152 and of 320 values, which end inside 256, multiply as the CPU does on a card, a step's and a prompt's; the sums of 1152 are cut too", timeout = 240)]
+def test_cud_loose_rows(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            run_cud_loose_rows(t)
             return
         }
     }
