@@ -537,6 +537,42 @@ def test_scheduler_fake_turned_away(t : T?) {
     }
 }
 
+[test(description = "A picture goes to the model as it is, on the grid the model lays it on; one with no pixels that the cache does not hold ends media_lost, and one on another grid, of another length, on top of another or with pixels short or over is a caller's mistake")]
+def test_scheduler_fake_picture(t : T?) {
+    var sch <- create_scheduler(new FakeModel(sees = true), 32l)
+    var prompt <- [for (k in range(40)); int64(k)]
+    for (r in range64(6l)) {
+        prompt[10l + r] = media_position_id(78ul, r)
+    }
+    for (id, pixels, grid, n, twice in [1l, 2l, 3l, 4l, 5l, 6l, 7l], [0, 1800, 1800, 1800, 1800, 1797, 1803],
+            [int2(3, 2), int2(3, 2), int2(2, 3), int2(3, 2), int2(3, 2), int2(3, 2), int2(3, 2)], [6l, 6l, 6l, 5l, 6l, 6l, 6l], [false, false, false, false, true, false, false]) {
+        var req = PendingReq(id = id, prompt := prompt, max_new = 4l)
+        var picture = VisionImage(width = pixels > 0 ? 30 : 0, height = pixels > 0 ? 20 : 0)
+        picture.rgb <- [for (_ in range(pixels)); 0u8]
+        if (twice) {
+            var under := picture
+            req.spans |> emplace(MediaSpan(at = 10l, n = n, non_causal = true, grid = grid, picture <- under))
+        }
+        req.spans |> emplace(MediaSpan(at = 10l, n = n, non_causal = true, grid = grid, picture <- picture))
+        var refused = false
+        try {
+            submit(sch, req)
+        } recover {
+            refused = true
+        }
+        t |> equal(refused, id >= 3l, "request {id}")
+        continue if (refused)
+        var inscope got <- drain(sch)
+        var inscope want <- lone(prompt, 4l)
+        got |> get(id) $(r) {
+            t |> equal(r.finish, id == 1l ? "media_lost" : "length", "request {id}")
+            t |> success(id == 1l || same(r.toks, want), "request {id} says its lone reply")
+        }
+    }
+    delete sch
+    delete prompt
+}
+
 [test(description = "A model that says a whole prompt is in place, leaving no window to sample from, loses that request alone: it ends with the reason, the model is told, and a sound model's request is served")]
 def test_scheduler_fake_whole_prompt_cached(t : T?) {
     for (broken in [true, false]) {

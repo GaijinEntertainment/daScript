@@ -401,6 +401,7 @@ def test_llama_refusals(t : T?) {
     for (how in [LlmSettings(home = "metal", drafter = "d.gguf"), LlmSettings(home = "metal", must_draft = true)]) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), how), "drafts nothing") >= 0, "a drafter '{how.drafter}', must draft {how.must_draft}")
     }
+    t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", tower = "eye.gguf")), "no pictures") >= 0, "a tower")
     t |> equal(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", drafts = 2l)), "drafts nothing"), -1, "two at the most is no more than there is")
     t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = "metal")), "no_such.gguf") >= 0, "a file")
 }

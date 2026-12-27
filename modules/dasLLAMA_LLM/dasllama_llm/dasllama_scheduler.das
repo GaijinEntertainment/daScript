@@ -264,10 +264,11 @@ def splice_to_span(var req : PendingReq) {
     req.media_grid = int2(0)
 }
 
-//! a request's inline spans: in prompt order, over position ids, each with rows of the model's width or none
+//! a request's inline spans: in prompt order, over position ids, each with rows of the model's width, a picture the model lays the same way, or neither
 def private check_spans(sch : Scheduler; req : PendingReq) {
     return if (empty(req.spans))
     let info = sch.model->info()
+    let seeing = sees(sch.model)
     var floor = 0l
     for (sp in req.spans) {
         if (sp.n <= 0l || sp.at < floor || sp.at + sp.n > long_length(req.prompt)) {
@@ -275,6 +276,17 @@ def private check_spans(sch : Scheduler; req : PendingReq) {
         }
         if (!is_media_position(req.prompt[sp.at]) || !is_media_position(req.prompt[sp.at + sp.n - 1l])) {
             panic("dasllama_scheduler: media span [{sp.at}, {sp.at + sp.n}) does not stand on position ids (stream {req.id})")
+        }
+        if (sp.non_causal && seeing) {
+            let grid = empty(sp.picture.rgb) ? sp.grid : sch.model->picture_grid(int64(sp.picture.width), int64(sp.picture.height))
+            if (sp.grid != grid || rows_of(grid) != sp.n) {
+                panic("dasllama_scheduler: a {sp.n}-row picture on a grid of {sp.grid}, and the model takes it on {grid} (stream {req.id})")
+            }
+            if (!empty(sp.picture.rgb) && long_length(sp.picture.rgb) != int64(sp.picture.width) * int64(sp.picture.height) * 3l) {
+                panic("dasllama_scheduler: a {sp.picture.width}x{sp.picture.height} picture of {long_length(sp.picture.rgb)} bytes (stream {req.id})")
+            }
+            floor = sp.at + sp.n
+            continue
         }
         let width = sp.non_causal ? info.media_width : info.audio_width
         if (width == 0l) {
@@ -314,8 +326,8 @@ def submit(var sch : Scheduler; var req : PendingReq) : bool {
             panic("dasllama_scheduler: media_grid {req.media_grid} is neither (0,0) nor a positive grid (stream {req.id})")
         }
         if (req.media_grid.x > 0) {
-            if (int64(req.media_grid.x) * int64(req.media_grid.y) != req.n_media) {
-                panic("dasllama_scheduler: media_grid {req.media_grid} shapes {int64(req.media_grid.x) * int64(req.media_grid.y)} rows but n_media is {req.n_media} (stream {req.id})")
+            if (rows_of(req.media_grid) != req.n_media) {
+                panic("dasllama_scheduler: media_grid {req.media_grid} shapes {rows_of(req.media_grid)} rows but n_media is {req.n_media} (stream {req.id})")
             }
             if (!req.media_non_causal) {
                 panic("dasllama_scheduler: media_grid on causal media rows (stream {req.id}) - the mrope walk is an image-span contract")

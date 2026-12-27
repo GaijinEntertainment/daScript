@@ -45,9 +45,9 @@ def lone(prompt : array<int64>; n : int64; at : int64 = 0l; forced : array<int64
 
 let FAKE_WORDS = 349l   //! the first of the vocabulary's words: a token from here on reads " t<its number>" and encodes back to itself
 
-//! a SentencePiece vocabulary of 1000 with a zephyr template
-def fake_words : ModelText {
-    var m = ModelText(arch = "llama")
+//! a SentencePiece vocabulary of 1000 with a zephyr template, or, where a picture has to stand in a chat, with Gemma's and its marks
+def fake_words(sees : bool = false) : ModelText {
+    var m = ModelText(arch = sees ? "gemma3" : "llama")
     m.tok.kind = TokKind.spm
     var tk & = unsafe(m.tok.spm)
     tk.add_space_prefix = false
@@ -55,6 +55,9 @@ def fake_words : ModelText {
     tk.vocab |> push_from(["<unk>", "<s>", "</s>"], [for (b in range(256)); byte_token_name(b)], [" ", "t"], [for (d in range(10)); "{d}"])
     tk.vocab |> push(" t")
     tk.vocab |> push_from([for (d in range(3, 10)); " t{d}"], [for (d in range(30, 100)); " t{d}"], [for (d in range64(FAKE_WORDS, 1000l)); " t{d}"])
+    if (sees) {
+        tk.vocab |> push_from(["<start_of_turn>", "<end_of_turn>", "<start_of_image>", "<end_of_image>"])
+    }
     tk.scores <- [for (v in tk.vocab); float(length(v))]
     tk.lookup <- { for (v, i in tk.vocab, count()); v => int64(i) }
     tk.max_token_length = 6
@@ -63,7 +66,10 @@ def fake_words : ModelText {
 }
 
 class FakeText : LlmText {
-    said : ModelText <- fake_words()
+    said : ModelText = ModelText()
+    def FakeText(sees : bool = false) {
+        said <- fake_words(sees)
+    }
     def override const words : ModelText const? => unsafe(addr(said))
     def override const piece(tok : int64) : string => " t{tok}"
 }
@@ -82,11 +88,13 @@ class FakeModel : LlmModel {
     pause_ms : uint             //! how long a decode call takes: clients on threads of their own overlap only where it is above 0
     begin_ms : uint             //! how long a `begin` takes
     holds_all : bool            //! breaks the contract: says each prompt is in place whole
+    sees : bool                 //! takes pictures as they are, a row for each 10 by 10 pixels
     passes : int64
     def override const info : LlmInfo =>
         LlmInfo(family = "fake", home = "cpu", ctx = ctx, max_streams = max_streams, prefill_rows = chunk, prefill_joint = true, dim = 8l,
             media_width = 8l, audio_width = 8l, speculates = depth > 1l, chunk = chunk, chunk_idle = chunk, keep_inside = 4l)
     def override const stats : LlmStats => LlmStats(cache_pages = long_length(cache), kept = "a list")
+    def override const picture_grid(width, height : int64) : int2 => sees ? int2(int(width + 9l), int(height + 9l)) / 10 : int2(0)
     def override cache_clear : CacheDropped {
         let gone = CacheDropped(pages = long_length(cache))
         delete cache
@@ -117,7 +125,7 @@ class FakeModel : LlmModel {
         }
         let hit = ask.no_cache ? 0l : cached_len(ask.prompt)
         for (sp in ask.spans) {
-            return BeginAnswer(state = BeginState.need_media) if (empty(sp.rows) && sp.at + sp.n > hit)
+            return BeginAnswer(state = BeginState.need_media) if (empty(sp.rows) && empty(sp.picture.rgb) && sp.at + sp.n > hit)
         }
         if (begin_ms > 0u) {
             sleep(begin_ms)

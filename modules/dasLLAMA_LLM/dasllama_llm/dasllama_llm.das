@@ -5,21 +5,27 @@ module dasllama_llm shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama   // SamplingParams, TokenConstraint
+require dasllama/dasllama_vision   // VisionImage
 
 //! What the scheduler and the server may ask of a served language model, and nothing else: no session, no config, no
 //! weight crosses here. A family implements `LlmModel` and registers an `LlmFamily`.
 
 //! One media span of a prompt: `n` positions from prompt index `at`, each entry a `media_position_id` of the media's
 //! content key, so the prefix cache matches across the span as across text. `rows` are the span's soft tokens (dim-wide
-//! audio, dim*(1+n_deepstack)-wide images); a request leaves them empty for a span it counts on the cache to hold.
+//! audio, dim*(1+n_deepstack)-wide images), or `picture` is what the family makes them from itself; a request leaves both empty
+//! for a span it counts on the cache to hold.
 struct MediaSpan {
     at : int64
     n : int64
     non_causal : bool                       // the rows attend each other in full (an image span); audio is causal
     grid : int2                             // qwen mrope: the merged image grid roping the rows; (0,0) = sequential positions
     rows : array<float>
+    picture : VisionImage                   // a family that takes pictures (`picture_grid`) gets no rows
     done : bool                             // the span's K/V stands: attached off the prefix cache, or evaled
 }
+
+//! the rows a picture on that grid has
+def rows_of(grid : int2) : int64 => int64(grid.x) * int64(grid.y)
 
 struct StreamAsk {
     id : int64
@@ -35,7 +41,7 @@ struct StreamAsk {
 enum BeginState {
     ok
     wait            //! not now: no room, or another stream is prefilling an opening this one shares
-    need_media      //! a span has no rows and the cache does not hold it
+    need_media      //! a span has neither rows nor a picture, and the cache does not hold it
     refused         //! never: `why` says it
 }
 
@@ -154,6 +160,9 @@ class LlmModel {
     def abstract const stats : LlmStats
     def abstract const cached_len(prompt : array<int64>) : int64
     // the rest may be left out by a family
+    //! The tokens a picture of that size, an `image_url` part of a chat request, takes across and down, and with them its span's length;
+    //! (0, 0) = the model takes no pictures
+    def const picture_grid(width, height : int64) : int2 => int2(0)
     def const cache_list : array<CachedPrompt> => <- array<CachedPrompt>()
     def cache_clear : CacheDropped => CacheDropped()
     //! the last finished stream's tokens and what stands for them, to a file and back
@@ -168,6 +177,9 @@ class LlmModel {
     def take_card : string => ""
 }
 
+//! whether the model takes pictures as they are
+def sees(m : LlmModel?) : bool => m->picture_grid(1l, 1l).x > 0
+
 struct LlmSettings {
     home : string               //! cpu, cuda, metal, vulkan
     mode : string               //! the family's own word for a way to serve: "" or "hybrid"
@@ -179,6 +191,8 @@ struct LlmSettings {
     drafter : string            //! a drafter file ("" = the one the model's file has, or that is published beside it)
     drafts : int64 = -1l        //! the most tokens drafted ahead of a step for a lone stream; 0 = none; -1 = the family's pick
     must_draft : bool           //! a model with nothing to draft with is refused, not served plain
+    tower : string              //! the file the model sees through, "" = it takes no pictures
+    picture_cap : int64         //! the most tokens a picture takes, a larger one is scaled down; 0 = the family's pick
 }
 
 //! A family, before any weights are loaded. One instance a family, registered at init.
