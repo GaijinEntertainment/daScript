@@ -81,5 +81,10 @@ callback on another thread holds the context mutex, and the collect tries that m
 waits for it: a nested compile holds the mutex of the outer macro, so two threads that wait could
 wait for each other (`ARCHITECTURE_COMPILE_MODULES.md#deadlock-prevention`).
 
+The text a reader macro returns is on the string heap of its context, and the lexer reads it after
+the call. `ReaderMacroAdapter::suffix` copies it into `Program::readerMacroText` before the mutex
+is free, so a collect on another thread cannot take it from under the lexer. One slot is enough:
+the lexer makes its own copy before it calls the next reader macro.
+
 The simulate of a macro module and the simulates of the folding program collect nothing: a compile
 folds many times, and the simulate of the compiled program comes after both.
