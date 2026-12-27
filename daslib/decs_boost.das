@@ -45,6 +45,19 @@ class DecsReqN : AstBlockAnnotation {
     //! This annotation provides list of components, which are required to not be part of the entity.
 }
 
+def private register_template(var st : StructurePtr; marker : string) {
+    var reg <- setup_call_list("register`decs`templates", st.at, true, true)
+    reg.list |> push(qmacro(decs::register_decs_template($v(marker), @@(var cmp : ComponentMap) { apply_decs_template(cmp, default<$t(st)>); })))
+    var fnCreate = qmacro_function("create_entity") $(var src : $t(st)) : decs::EntityId {
+        return decs::create_entity(@ capture(:= src) (eid : decs::EntityId; var cmp : decs::ComponentMap) {
+            apply_decs_template(cmp, src)
+        })
+    }
+    if (!(compiling_module() |> add_function(fnCreate))) {
+        panic("failed to add create_entity, can't add function {fnCreate.name}")
+    }
+}
+
 [structure_macro(name="decs_template")]
 class DecsTemplate : AstStructureAnnotation {
     //! This macro creates a template for the given structure.
@@ -55,7 +68,11 @@ class DecsTemplate : AstStructureAnnotation {
         }
         let ppref = decs_prefix(args)
         let prefix = (ppref is yes) ? (ppref as yes) : "{st.name}_"
+        let moduleName = string(compiling_module().name)
+        let marker = empty(moduleName) ? "decs_template {st.name}" : "decs_template {moduleName}::{st.name}"
         var blkApply, blkErase : array<ExpressionPtr>
+        blkApply |> push(qmacro(decs::set(cmp, $v(marker), true)))
+        blkErase |> push(qmacro(decs::remove(cmp, $v(marker))))
         for (fld in st.fields) {
             blkApply |> push(qmacro(decs::set(cmp, $v("{prefix}{fld.name}"), src.$f(fld.name))))
             blkErase |> push(qmacro(decs::remove(cmp, $v("{prefix}{fld.name}"))))
@@ -66,6 +83,7 @@ class DecsTemplate : AstStructureAnnotation {
         if (!(compiling_module() |> add_function(fnApply))) {
             panic("failed to add apply_decs_template, can't add function {fnApply.name}")
         }
+        register_template(st, marker)
         var fnErase = qmacro_function("remove_decs_template`{st.name}") $(var cmp : ComponentMap; var src : $t(st)) : void {
             $b(blkErase)
         }
@@ -103,9 +121,8 @@ class DecsTemplate : AstStructureAnnotation {
         var blk = unsafe(reinterpret<ExprBlock?>(fnBulk.body))
         blk.list |> clear()
         blk.list |> emplace_new <| qmacro_block() {
-            var defval := default<$t(st)>
             var cmp : decs::ComponentMap
-            apply_decs_template(cmp, defval)
+            apply_decs_template(cmp, default<$t(st)>)
             var cache : array<int>
             decs::create_entities_from_cmp(count, cmp) $(var arch : decs::Archetype; eidx : int; eid : decs::EntityId; i : int) {
                 var entity := default<$t(st)>

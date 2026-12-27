@@ -6,6 +6,7 @@ options no_unused_block_arguments = false
 
 require daslib/decs_boost
 require dastest/testing_boost public
+require strings
 
 // === decs_template with default prefix (StructName_) ===
 
@@ -131,15 +132,14 @@ def test_query_mutate_template(t : T?) {
 [test(description = "removing a template removes its components and keeps the others")]
 def test_remove_template(t : T?) {
     restart()
-    let eid = create_entity() @(eid, cmp) {
-        apply_decs_template(cmp, Vehicle(speed = 60.0, fuel = 100))
-        cmp.name := "car"
-    }
+    let eid = create_entity(Vehicle(speed = 60.0, fuel = 100))
     commit()
     // remove the template components
     update_entity(eid) @(eid, cmp) {
-        cmp |> remove("speed")
-        cmp |> remove("fuel")
+        t |> equal(4, length(cmp))
+        cmp.name := "car"
+        remove_decs_template`Vehicle(cmp, default<Vehicle>)
+        t |> equal(2, length(cmp))
     }
     commit()
     // "speed" and "fuel" gone, but "name" remains
@@ -219,4 +219,21 @@ def test_default_values(t : T?) {
         count ++
     }
     t |> equal(count, 2)
+}
+
+[test(description = "a template that gets a field eid of another type stops the load")]
+def test_load_eid_of_another_type(t : T?) {
+    restart()
+    register_decs_template("solo", @@(var cmp : ComponentMap) { cmp |> set("solo", true); })
+    create_entity(@(eid, cmp) { cmp |> set("solo", true); })
+    var inscope state <- save_state()
+    register_decs_template("solo", @@(var cmp : ComponentMap) { cmp |> set("solo", true); cmp |> set("eid", 0); })
+    var stopped = false
+    try {
+        load_state(state)
+    } recover {
+        stopped = find(this_context().last_exception, "component eid type mismatch") != -1
+    }
+    t |> success(stopped)
+    restart()
 }

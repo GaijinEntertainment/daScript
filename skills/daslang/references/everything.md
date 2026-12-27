@@ -5889,6 +5889,7 @@ The DECS module implements a Data-oriented Entity Component System. Entities are
 - `DeferEval` - Lambda which holds deferred action.
 - `ComponentMap` - Table of component values for individual entity.
 - `PassFunction` - One of the callbacks which form individual pass.
+- `DecsTemplateFunction` - Sets all components of a template to their defaults, also its marker component.
 
 ### Constants
 
@@ -5937,6 +5938,8 @@ The DECS module implements a Data-oriented Entity Component System. Entities are
 - `debug_dump_writer` - Writes state of the ECS system to a StringBuilderWriter.
 - `describe` - Returns textual description of the type.
 - `finalize` - Deletes component.
+- `load_state` - Does `restart`, then loads the entities of `save_state` by the names of components and fields.
+- `save_state` - Commits, then saves all entities for `load_state`, also of a program with other types.
 - `serialize` - Serializes component value.
 
 ### Stages
@@ -5944,6 +5947,10 @@ The DECS module implements a Data-oriented Entity Component System. Entities are
 - `commit` - Finishes all deferred actions.
 - `decs_stage` - Invokes specific ECS pass.
 - `register_decs_stage_call` - Registration of a single pass callback.
+
+### Templates
+
+- `register_decs_template` - Registration of a template by its marker component.
 
 ### Deferred actions
 

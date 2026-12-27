@@ -357,3 +357,21 @@ def test_bulk_serialize(t : T?) {
         t |> equal(sum, 0 + 10 + 20 + 30 + 40)
     }
 }
+
+[test(description = "bulk creation stops at a row with a value of another type")]
+def test_bulk_type_mismatch(t : T?) {
+    var stopped = false
+    try {
+        create_entities(2) $(_eid, i, cmp) {
+            if (i == 0) {
+                cmp |> set("hp", "full")
+            } else {
+                cmp |> remove("hp")
+                cmp |> set("hp", 1ul)
+            }
+        }
+    } recover {
+        stopped = true
+    }
+    t |> success(stopped)
+}

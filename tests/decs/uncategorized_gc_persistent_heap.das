@@ -5,6 +5,30 @@ options gc
 require daslib/decs_boost
 require dastest/testing_boost public
 
+struct Bag {
+    items : array<int> = [1, 2, 3]
+}
+
+[test(description = "a load restores the values, and each load of the same state takes the same memory")]
+def test_load_memory(t : T?) {
+    restart()
+    create_entity(@(eid, cmp) { cmp |> set("bag", Bag(items <- [4, 5])); })
+    var inscope state <- save_state()
+    restart()
+    var heap : uint64[2]
+    for (bytes in heap) {
+        t |> equal(length(load_state(state)), 0)
+        bytes = heap_bytes_allocated()
+    }
+    t |> equal(heap[0], heap[1])
+    var items : array<int>
+    query() $(bag : Bag) {
+        items := bag.items
+    }
+    t |> equal("{items}", "[ 4, 5]")
+    restart()
+}
+
 [test(description = "array components iterate, modify and read back")]
 def test_arrays(t : T?) {
     restart()

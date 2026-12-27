@@ -6,6 +6,7 @@ options relaxed_pointer_const
 require daslib/decs_boost
 require dastest/testing_boost public
 require daslib/apply
+require strings
 
 [test(description = "an entity created with set holds the given component")]
 def test_create_object(t : T?) {
@@ -42,24 +43,71 @@ def test_type_mismatch(t : T?) {
     restart()
     create_entity() @(eid, cmp) {
         cmp.pos := float3(1, 2, 3)
-        var ok = true
-        try {
-            cmp |> set("pos", 13)           // mismatch set
-        } recover {
-            ok = false
-        }
-        // t |> equal( ok, false)
-        ok = true
-        try {
-            cmp |> get("pos", default<int>)    // mismatch get
-        } recover {
-            ok = false
-        }
-        // t |> equal( ok, false)
+        t |> success(stops("pos type mismatch") { cmp |> set("pos", 13); })
+        t |> success(stops("pos type mismatch") { cmp |> get("pos", default<int>); })
         let f123 = cmp |> get("pos", float3(13))
         t |> equal("1{VEC_SEP}2{VEC_SEP}3", "{f123}")
     }
     commit()
+}
+
+typedef distinct Name = string
+
+struct Item {
+    name : Name
+    parts : array<int>
+}
+
+def finalize(var item : Item explicit) {
+    if (empty(item.parts)) panic("an item without parts")
+    delete item.parts
+}
+
+[test(description = "a load keeps a distinct string and finalizes no value that it did not load")]
+def test_load_distinct_and_finalizer(t : T?) {
+    restart()
+    create_entity(@(eid, cmp) { cmp |> set("item", Item(name = Name("sword"), parts <- [1])); })
+    let losses <- load_state(save_state())
+    t |> equal(length(losses), 0)
+    var names : array<string>
+    query() $(item : Item) {
+        names |> push(*item.name)
+    }
+    t |> equal("{names}", "[ sword]")
+    restart()
+}
+
+def private stops(text : string; blk : block<() : void>) : bool {
+    var stopped = false
+    try {
+        invoke(blk)
+        commit()
+    } recover {
+        stopped = find(this_context().last_exception, text) != -1
+    }
+    return stopped
+}
+
+[test(description = "a value of another type never goes into a column, and the old values stay")]
+def test_archetype_type_mismatch(t : T?) {
+    restart()
+    let hero = create_entity(@(eid, cmp) { cmp |> set("hp", "full"); })
+    let pet = create_entity(@(eid, cmp) { cmp |> set("hp", "low"); cmp |> set("owner", 1); })
+    commit()
+    t |> success(stops("hp type mismatch") { create_entity(@(eid, cmp) { cmp |> set("hp", 1ul); }); })
+    for (_ in range(2)) {
+        t |> success(stops("hp type mismatch") { create_entity(@(eid, cmp) { cmp |> set("hp", 1ul); cmp |> set("new", 1); }); })
+    }
+    t |> success(stops("hp type mismatch") { update_entity(hero, @(eid, cmp) { cmp |> remove("hp"); cmp |> set("hp", 1ul); }); })
+    t |> success(stops("owner type mismatch") { update_entity(hero, @(eid, cmp) { cmp |> set("owner", 1.0); }); })
+    var values : table<uint; string>
+    query() $(eid : EntityId; hp : string) {
+        values[eid.id] = hp
+    }
+    t |> equal(length(values), 2)
+    t |> equal(values?[hero.id] ?? "", "full")
+    t |> equal(values?[pet.id] ?? "", "low")
+    restart()
 }
 
 [decs_template]

@@ -21,6 +21,7 @@ require daslib/algorithm
 // require daslib/sort_boost
 require daslib/functional
 require daslib/archive public
+require daslib/apply
 require daslib/contracts
 require math
 require strings
@@ -40,7 +41,7 @@ struct CTypeInfo {
     size : uint             //! size of the type
     eraser     : function<(var arr : array<uint8>) : void> //! function to erase component value
     clonner    : function<(var dst : array<uint8>; src : array<uint8>) : void> //! function to clone component value
-    serializer : function<(var arch : Archive; var arr : array<uint8>; name : string) : void> //! function to serialize component value
+    serializer : function<(var arch : Archive; var value : void?) : bool> //! function to save or load one component value; false if a part of the saved value is lost
     dumper     : function<(elem : void?) : string> //! function to dump component value as text
     mkTypeInfo : function<() : TypeInfo const?> //! function to make TypeInfo for the component type
     gc         : function<(var src : array<uint8>) : lambda> //! function to perform GC marking on the component value
@@ -126,9 +127,12 @@ struct public DecsState {
     componentTypeCheck : table<string; CTypeInfo>   //! lookup of component type info by its name
     ecsQueries : array<EcsRequest>                  //! all ECS requests
     queryLookup : table<ComponentHash; int>         //! lookup of ECS request by its hash
+    waitingArchetypes : array<SavedArchetype>       //! saved entities of templates that the program does not have
 }
 
 typedef PassFunction = function<() : void>  //! One of the callbacks which form individual pass.
+
+typedef DecsTemplateFunction = function<(var cmp : ComponentMap) : void>  //! Sets all components of a template to their defaults, also its marker component.
 
 struct public DecsPass {
     //! Individual pass of the update of the ECS system.
@@ -140,6 +144,7 @@ struct public DecsPass {
 var public decsState : DecsState    //! Full state of the ECS system.
 var private deferActions : array<DeferAction>
 var private decsPasses : array<DecsPass>
+var private decsTemplates : table<string; DecsTemplateFunction>
 var private insideQuery : int
 
 let INVALID_ENTITY_ID = decs::EntityId()  //! Entity ID which represents invalid entity.
@@ -159,6 +164,16 @@ def operator !=(a, b : decs::EntityId implicit) {
 def public describe(info : CTypeInfo) {
     //! Returns textual description of the type.
     return "{info.fullName} {info.basicType} MNH={info.mangledName} hash={info.hash} size={info.size}"
+}
+
+def private type_mismatch(name : string; info, expected : CTypeInfo) {
+    panic("decs: component {name} type mismatch, {describe(info)}, not {describe(expected)}")
+}
+
+def private expect_type(name : string; info : CTypeInfo; value : auto(TT)?) {
+    if (info.hash != unsafe(addr(typeinfo rtti_typeinfo(type<TT -const -& -#>))).hash) {
+        type_mismatch(name, info, make_type_info(value))
+    }
 }
 
 def public operator .(var cmp : ComponentMap; name : string) : ComponentValue& {
@@ -193,7 +208,6 @@ def public set(var cv : ComponentValue; var val : auto(TT) ==const) {
 }
 
 def private set_value(var cv : ComponentValue; val : auto) {
-    concept_assert(typeinfo sizeof(val) <= typeinfo sizeof(cv.data), "component type {typeinfo typename(val)} is too big for ComponentValue.data, which holds float4[4]")
     let cval = make_component(cv.name, val)
     assert(cv.info.hash == 0ul || cv.info.hash == cval.info.hash)
     cv = cval
@@ -399,10 +413,16 @@ def public serialize(var arch : Archive; var src : Component) {
     arch |> serialize(src.hash)
     arch |> serialize(src.stride)
     arch |> serialize(src.info)
-    if (src.info.serializer != null) {
-        invoke(src.info.serializer, arch, src.data, src.name)
-    } else {
+    if (src.info.serializer == null || invoke(src.info.mkTypeInfo).firstType.size != uint(src.stride)) {
         panic("decs: unable to serialize component '{src.name}'")
+    }
+    var size = long_length(src.data)
+    arch |> serialize(size)
+    if (arch.reading) src.data |> resize(size)
+    for (offset in range64(0_l, size / int64(src.stride))) {
+        if (!invoke(src.info.serializer, arch, unsafe(addr(src.data[offset * int64(src.stride)])))) {
+            panic("decs: saved value of component '{src.name}' has another type")
+        }
     }
 }
 
@@ -416,6 +436,11 @@ def public register_decs_stage_call(name : string; pcall : PassFunction) {
         dpass.calls |> push(pcall)
         decsPasses |> emplace(dpass, idx)
     }
+}
+
+def public register_decs_template(marker : string; apply_defaults : DecsTemplateFunction) {
+    //! Registration of a template by its marker component. This is a low-level function, used by decs_boost macros.
+    decsTemplates[marker] = apply_defaults
 }
 
 def public decs_stage(name : string) {
@@ -538,15 +563,26 @@ def public debug_dump {
     to_log(LOG_DEBUG, debug_dump_string())
 }
 
-def private with_archetype(hash : ComponentHash; blk : block<(var arch : Archetype; idx : int; isNew : bool) : void>) {
-    //! Invokes block for the archetype with specified hash.
+def private with_archetype(hash : ComponentHash; cmp : ComponentMap; blk : block<(var arch : Archetype) : void>) {
+    //! Invokes block for the archetype with specified hash, which has the components of the map.
     var afound & = unsafe(decsState.archetypeLookup[hash])
     if (afound == 0) {
-        decsState.allArchetypes |> emplace(Archetype(hash = hash))
+        var arch = Archetype(hash = hash)
+        arch |> create_archetype(cmp, length(decsState.allArchetypes))
+        decsState.allArchetypes |> emplace(arch)
         afound = length(decsState.allArchetypes)
-        ++insideQuery; invoke(blk, decsState.allArchetypes[afound - 1], afound - 1, true); --insideQuery
     } else {
-        ++insideQuery; invoke(blk, decsState.allArchetypes[afound - 1], afound - 1, false); --insideQuery
+        expect_types(decsState.allArchetypes[afound - 1], cmp)
+    }
+    ++insideQuery; invoke(blk, decsState.allArchetypes[afound - 1]); --insideQuery
+}
+
+def private expect_types(arch : Archetype; cmp : ComponentMap) {
+    // an iterator leaves its lock after panic
+    for (i in range(length(cmp))) {
+        if (arch.components[i].info.hash != cmp[i].info.hash) {
+            type_mismatch(cmp[i].name, cmp[i].info, arch.components[i].info)
+        }
     }
 }
 
@@ -558,7 +594,7 @@ def private create_archetype(var arch : Archetype; cmp : ComponentMap; idx : int
         var ct & = unsafe(decsState.componentTypeCheck[kv.name])
         if (ct.hash != 0ul) {
             if (kv.info.hash != ct.hash) {
-                panic("decs: component {kv.name} type mismatch {ct} vs {kv.info}")
+                type_mismatch(kv.name, kv.info, ct)
             }
         } else {
             ct = kv.info
@@ -589,21 +625,6 @@ def private get_eid(var arch : Archetype; index : int64) : EntityId& {
         var ceid & = arch.components[arch.eidIndex]
         return *(addr<EntityId?>(ceid.data[index * int64(ceid.stride)]))
     }
-}
-
-[unused_argument(eid)]
-def private create_entity(var arch : Archetype; eid : EntityId; cmp : ComponentMap) {
-    //! Creates new entity in the archetype with specified component map.
-    let eidx = arch.size++
-    for (c, comp in arch.components, cmp) {
-        let newSize = long_length(c.data) + int64(c.stride)
-        c.data |> ensure_capacity(newSize)
-        c.data |> resize(newSize)
-        unsafe {
-            memcpy(addr(c.data[eidx * int64(c.stride)]), addr(comp.data), c.stride)
-        }
-    }
-    return eidx
 }
 
 //! a value that can't be copied has one owner: the slot it sits in
@@ -826,11 +847,8 @@ def public get(arch : Archetype; name : string; value : auto(TT)) {
     if (idx < length(arch.components)) {
         let comp & = unsafe(arch.components[idx])
         if (comp.name == name) {
+            expect_type(name, comp.info, default<TT -const -& -#?>)
             unsafe {
-                let cvinfo = addr(typeinfo rtti_typeinfo(type<TT -const -& -#>))
-                if (comp.info.hash != cvinfo.hash) {
-                    panic("decs: component array {name} type mismatch, expecting {describe(comp.info)} vs {describe(cvinfo)} MNH={get_mangled_name(cvinfo)} hash={cvinfo.hash} size={cvinfo.size}")
-                }
                 return <- decs_array(type<TT>, comp.data, arch.size)
             }
         }
@@ -861,11 +879,8 @@ def public get_default_ro(arch : Archetype; name : string; value : auto(TT)) : i
     if (idx < length(arch.components)) {
         let comp & = unsafe(arch.components[idx])
         if (comp.name == name) {
+            expect_type(name, comp.info, default<TT -const -& -#?>)
             unsafe {
-                let cvinfo = addr(typeinfo rtti_typeinfo(type<TT -const -& -#>))
-                if (comp.info.hash != cvinfo.hash) {
-                    panic("decs: component array {name} type mismatch, expecting {describe(comp.info)} vs {describe(cvinfo)} MNH={get_mangled_name(cvinfo)} hash={cvinfo.hash} size={cvinfo.size}")
-                }
                 var it : iterator<TT const&>
                 _builtin_make_fixed_array_iterator(it, addr(comp.data[0]), arch.size, comp.stride)
                 return <- it
@@ -885,12 +900,7 @@ def public get_optional(arch : Archetype; name : string; value : auto(TT)?) : it
     if (idx < length(arch.components)) {
         let comp & = unsafe(arch.components[idx])
         if (comp.name == name) {
-            unsafe {
-                let cvinfo = addr(typeinfo rtti_typeinfo(type<TT -const -& -#>))
-                if (comp.info.hash != cvinfo.hash) {
-                    panic("decs: component array {name} type mismatch, expecting {describe(comp.info)} vs {describe(cvinfo)} MNH={get_mangled_name(cvinfo)} hash={cvinfo.hash} size={cvinfo.size}")
-                }
-            }
+            expect_type(name, comp.info, default<TT -const -& -#?>)
             var it : iterator<TT -const -& -#?>
             unsafe {
                 _builtin_make_fixed_array_iterator(it, addr(comp.data[0]), arch.size, comp.stride)
@@ -925,23 +935,15 @@ def private update_entity_imm(eid : EntityId; blk : lambda<(eid : EntityId; var 
     }
     invoke(blk, eid, cmp)
     cmp |> set("eid", eid)
-    release_dropped(decsState.allArchetypes[arch_index], eidx, cmp)
     let new_ahash = cmp_archetype_hash(cmp)
     if (old_ahash == new_ahash) {
-        for (c, comp in decsState.allArchetypes[arch_index].components, cmp) {
-            unsafe {
-                memcpy(addr(c.data[eidx * int64(c.stride)]), addr(comp.data), c.stride)
-            }
-        }
+        expect_types(decsState.allArchetypes[arch_index], cmp)
+        release_dropped(decsState.allArchetypes[arch_index], eidx, cmp)
+        store_entity_row(decsState.allArchetypes[arch_index], cmp, eidx, eid)
     } else {
+        add_entity(eid, cmp, new_ahash)
+        release_dropped(decsState.allArchetypes[arch_index], eidx, cmp)
         remove_entity(decsState.allArchetypes[arch_index], eidx)
-        with_archetype(new_ahash) $(var narch; idx; isNew) {
-            if (isNew) {
-                narch |> create_archetype(cmp, idx)
-            }
-            let neidx = narch |> create_entity(eid, cmp)
-            decsState.entityLookup[eid.id] = (generation = eid.generation, archetype = new_ahash, index = neidx)
-        }
     }
     delete cmp
 }
@@ -951,15 +953,15 @@ def private create_entity_imm(eid : EntityId; blk : lambda<(eid : EntityId; var 
     cmp |> push <| make_component("eid", eid)
     invoke(blk, eid, cmp)
     cmp |> set("eid", eid)
-    let ahash = cmp_archetype_hash(cmp)
-    with_archetype(ahash) $(var arch; idx; isNew) {
-        if (isNew) {
-            arch |> create_archetype(cmp, idx)
-        }
-        let eidx = arch |> create_entity(eid, cmp)
-        decsState.entityLookup[eid.id] = (generation = eid.generation, archetype = ahash, index = eidx)
-    }
+    add_entity(eid, cmp, cmp_archetype_hash(cmp))
     delete cmp
+}
+
+def private add_entity(eid : EntityId; cmp : ComponentMap; ahash : ComponentHash) {
+    with_archetype(ahash, cmp) $(var arch) {
+        arch |> grow_components(1)
+        store_entity_row(arch, cmp, arch.size++, eid)
+    }
 }
 
 def private delete_entity_imm(eid : EntityId) {
@@ -997,14 +999,13 @@ def public create_entity(var blk : lambda<(eid : EntityId; var cmp : ComponentMa
     return eid
 }
 
-def private store_entity_row(var arch : Archetype; var cmp : ComponentMap; index : int64;
-                             eid : EntityId; ahash : uint64) {
+def private store_entity_row(var arch : Archetype; cmp : ComponentMap; index : int64; eid : EntityId) {
     for (c, comp in arch.components, cmp) {
         unsafe {
             memcpy(addr(c.data[index * int64(c.stride)]), addr(comp.data), c.stride)
         }
     }
-    decsState.entityLookup[eid.id] = (generation = eid.generation, archetype = ahash, index = index)
+    decsState.entityLookup[eid.id] = (generation = eid.generation, archetype = arch.hash, index = index)
 }
 
 def private grow_components(var arch : Archetype; entity_count : int) {
@@ -1027,13 +1028,10 @@ def public create_entities(count : int; blk : block<(eid : EntityId; i : int; va
     invoke(blk, first_eid, 0, cmp)
     cmp |> set("eid", first_eid)
     let ahash = cmp_archetype_hash(cmp)
-    with_archetype(ahash) $(var arch; arch_idx; isNew) {
-        if (isNew) {
-            arch |> create_archetype(cmp, arch_idx)
-        }
+    with_archetype(ahash, cmp) $(var arch) {
         let base = arch.size
         arch |> grow_components(count)
-        store_entity_row(arch, cmp, base, first_eid, ahash)
+        store_entity_row(arch, cmp, base, first_eid)
         for (i in range(1, count)) {
             var eid = new_entity_id()
             cmp |> set("eid", eid)
@@ -1042,8 +1040,9 @@ def public create_entities(count : int; blk : block<(eid : EntityId; i : int; va
             if (cmp_archetype_hash(cmp) != ahash) {
                 panic("decs: create_entities - all entities must have the same components (entity {i} differs from entity 0)")
             }
+            expect_types(arch, cmp)
             let eidx = base + int64(i)
-            store_entity_row(arch, cmp, eidx, eid, ahash)
+            store_entity_row(arch, cmp, eidx, eid)
         }
         arch.size += int64(count)
     }
@@ -1059,10 +1058,7 @@ def public create_entities_from_cmp(count : int; var cmp : ComponentMap;
     }
     cmp |> set("eid", INVALID_ENTITY_ID)
     let ahash = cmp_archetype_hash(cmp)
-    with_archetype(ahash) $(var arch; arch_idx; isNew) {
-        if (isNew) {
-            arch |> create_archetype(cmp, arch_idx)
-        }
+    with_archetype(ahash, cmp) $(var arch) {
         let base = arch.size
         arch |> grow_components(count)
         let id_base_long = long_length(decsState.entityLookup)
@@ -1149,7 +1145,7 @@ def public get_component(eid : EntityId; name : string; defval : auto(TT)) : TT 
             unsafe {
                 let cvinfo = addr(typeinfo rtti_typeinfo(type<TT -const -& -#>))
                 if (comp.info.hash != cvinfo.hash) {
-                    panic("decs: get_component {name} type mismatch, expecting {describe(comp.info)} vs {describe(cvinfo)} MNH={get_mangled_name(cvinfo)} hash={cvinfo.hash} size={cvinfo.size}")
+                    type_mismatch(name, comp.info, make_type_info(default<TT -const -& -#?>))
                 }
                 var result : TT -const -& -#
                 memcpy(addr(result), addr(comp.data[lookup.index * int64(comp.stride)]), comp.stride)
@@ -1168,7 +1164,7 @@ def public get(var cmp : ComponentMap; name : string; var value : auto(TT)) {
         unsafe {
             let cvinfo = addr(typeinfo rtti_typeinfo(type<TT -const -& -#>))
             if (cmp[idx].info.hash != cvinfo.hash) {
-                panic("decs: get component {name} type mismatch, expecting {describe(cmp[idx].info)} vs {describe(cvinfo)} MNH={get_mangled_name(cvinfo)} hash={cvinfo.hash} size={cvinfo.size}")
+                type_mismatch(name, cmp[idx].info, make_type_info(default<TT -const -& -#?>))
             }
             memcpy(addr(value), addr(cmp[idx].data), typeinfo sizeof(type<TT const -&>))
         }
@@ -1176,16 +1172,175 @@ def public get(var cmp : ComponentMap; name : string; var value : auto(TT)) {
     return value
 }
 
-def private make_callbacks(var cv : ComponentValue; value : auto(TT)) {
-    cv.info.mkTypeInfo = @@() : TypeInfo const? {
+struct private SavedValue {
+    //! Value that a program with other types can read: a struct by the names of its fields, a number as any number.
+    typeName : string
+    isNumber : bool
+    number : double
+    bytes : array<uint8>
+    names : array<string>
+    parts : array<SavedValue>
+}
+
+def private to_bytes(blk : block<(var arch : Archive) : void>) : array<uint8> {
+    var stream = new MemSerializer()
+    var arch = Archive(reading = false, stream = stream)
+    invoke(blk, arch)
+    var bytes <- stream->extractData()
+    unsafe { delete stream; }
+    return <- bytes
+}
+
+def private from_bytes(bytes : array<uint8>; blk : block<(var arch : Archive) : void>) : bool {
+    var stream = new MemSerializer(bytes)
+    var arch = Archive(reading = true, stream = stream)
+    invoke(blk, arch)
+    let ok = stream->OK()
+    unsafe { delete stream; }
+    return ok
+}
+
+def private serialize_plain(var arch : Archive; var value : auto(TT)&) {
+    static_if (typeinfo is_distinct(type<TT>)) {
+        arch |> _::serialize(*value)
+    } else {
+        arch |> _::serialize(value)
+    }
+}
+
+def private plain_type_name(value : auto(TT)) : string {
+    static_if (typeinfo is_variant(type<TT>) || typeinfo is_distinct(type<TT>)) {
+        return "{typeinfo fulltypename(type<TT -const -& -#>)} {typeinfo semantic_hash(type<TT -const -& -#>)}"
+    } else {
+        return "{typeinfo fulltypename(type<TT -const -& -#>)} {typeinfo sizeof(type<TT>)}"
+    }
+}
+
+def private save_plain(var value : auto(TT)&) : SavedValue {
+    var saved = SavedValue(typeName = plain_type_name(value))
+    static_if (typeinfo is_numeric(type<TT>) && typeinfo fulltypename(type<TT -const -& -#>) != "float16") {
+        saved.isNumber = true
+        saved.number = double(value)
+    }
+    saved.bytes <- to_bytes($(var arch) { arch |> serialize_plain(value); })
+    return <- saved
+}
+
+def private load_plain(saved : SavedValue; var value : auto(TT)&) : bool {
+    if (saved.typeName == plain_type_name(value)) {
+        static_if (!typeinfo is_array(value)) {
+            memzero(value)
+        }
+        return from_bytes(saved.bytes, $(var arch) { arch |> serialize_plain(value); })
+    }
+    static_if (typeinfo is_numeric(type<TT>) && typeinfo fulltypename(type<TT -const -& -#>) != "float16") {
+        if (saved.isNumber) {
+            value = TT(saved.number)
+            return true
+        }
+    }
+    return false
+}
+
+def private save_value(var value : auto(TT)&) : SavedValue {
+    var saved : SavedValue
+    static_if (typeinfo is_struct(type<TT>) || typeinfo is_tuple(type<TT>)) {
+        apply(value) $(name : string; field) {
+            saved.names |> push(name)
+            saved.parts |> emplace(save_value(field))
+        }
+    } else {
+        saved <- save_plain(value)
+    }
+    return <- saved
+}
+
+def private save_value(var value : array<auto(TT)> | auto(TT)[]) : SavedValue {
+    var saved : SavedValue
+    static_if (typeinfo is_workhorse(type<TT>) && !typeinfo is_enum(type<TT>) && !typeinfo is_distinct(type<TT>)) {
+        saved <- save_plain(value)
+    } else {
+        saved.parts |> reserve(length(value))
+        for (element in value) {
+            saved.parts |> emplace(save_value(element))
+        }
+    }
+    return <- saved
+}
+
+def private save_value(var value : table<auto(KT); auto(VT)>&) : SavedValue {
+    var saved = SavedValue(typeName = "table")
+    for (k, v in keys(value), values(value)) {
+        var key = k
+        saved.parts |> emplace(save_plain(key))
+        saved.parts |> emplace(save_value(v))
+    }
+    return <- saved
+}
+
+def private load_value(saved : SavedValue; var value : auto(TT)&) : bool {
+    static_if (typeinfo is_struct(type<TT>) || typeinfo is_tuple(type<TT>)) {
+        value <- default<TT -const -& -#>  // nolint:PERF030,LINT019 - a finalizer must not see an empty value
+        var fits = empty(saved.typeName) && length(saved.names) == length(saved.parts)
+        apply(value) $(name : string; field) {
+            let at = find_index(saved.names, name)
+            if (at >= 0 && !load_value(saved.parts[at], field)) {
+                fits = false
+            }
+        }
+        return fits
+    } else {
+        return load_plain(saved, value)
+    }
+}
+
+def private load_value(saved : SavedValue; var value : array<auto(TT)> | auto(TT)[]) : bool {
+    static_if (typeinfo is_workhorse(type<TT>) && !typeinfo is_enum(type<TT>) && !typeinfo is_distinct(type<TT>)) {
+        return load_plain(saved, value)
+    } else {
+        return false if (!empty(saved.typeName) || !empty(saved.names))
+        static_if (typeinfo is_array(value)) {
+            unsafe {
+                delete value
+                value |> reserve(length(saved.parts))
+                value |> resize(length(saved.parts))
+            }
+        }
+        var fits = length(saved.parts) <= length(value)
+        for (part, element in saved.parts, value) {
+            fits = load_value(part, element) && fits
+        }
+        return fits
+    }
+}
+
+def private load_value(saved : SavedValue; var value : table<auto(KT); auto(VT)>&) : bool {
+    return false if (saved.typeName != "table")
+    unsafe { delete value; }
+    var fits = true
+    for (at in range(length(saved.parts) / 2)) {
+        var key : KT -const -& -#
+        fits = load_plain(saved.parts[at * 2], key) && load_value(saved.parts[at * 2 + 1], unsafe(value[key])) && fits
+    }
+    return fits && length(value) * 2 == length(saved.parts)
+}
+
+// load_state finds instances by name
+[never_inline]
+def private make_type_info(value : auto(TT)?) : CTypeInfo {
+    concept_assert(typeinfo sizeof(type<TT>) <= typeinfo sizeof(type<ComponentValue>.data), "component type {typeinfo typename(type<TT>)} is too big for ComponentValue.data, which holds float4[4]")
+    let tinfo = unsafe(addr(typeinfo rtti_typeinfo(type<TT -const -& -#>)))
+    var info = CTypeInfo(basicType = tinfo.basicType, mangledName = get_mangled_name(tinfo),
+        fullName = typeinfo fulltypename(type<TT -const -& -#>), hash = tinfo.hash, size = tinfo.size)
+    info.mkTypeInfo = @@() : TypeInfo const? {
         return unsafe(addr(typeinfo rtti_typeinfo(type<array<TT -const -& -#>>)))
     }
-    cv.info.dumper = @@(elem : void?) {
+    info.dumper = @@(elem : void?) {
         if (elem == null) return ""
         var pTT = unsafe(reinterpret<TT -const -& -#?>(elem))
         return "{*pTT}"
     }
-    cv.info.gc = @@(var src : array<uint8>) : lambda {
+    info.gc = @@(var src : array<uint8>) : lambda {
         var gc_dummy : array<TT -const -& -#>
         let stride = typeinfo sizeof(type<TT -const -& -#>)
         let size = length(src) / stride
@@ -1198,7 +1353,7 @@ def private make_callbacks(var cv : ComponentValue; value : auto(TT)) {
             memzero(gc_dummy)
         }
     }
-    cv.info.clonner = @@(var dst : array<uint8>; src : array<uint8>) {
+    info.clonner = @@(var dst : array<uint8>; src : array<uint8>) {
         if (empty(src)) return
         let stride = typeinfo sizeof(type<TT -const -& -#>)
         dst |> resize(length(src))
@@ -1212,38 +1367,19 @@ def private make_callbacks(var cv : ComponentValue; value : auto(TT)) {
             d := s
         }
     }
-    cv.info.serializer = @@(var arch : Archive; var src : array<uint8>; name : string) {
-        var stride : int = typeinfo sizeof(type<TT -const -& -#>)
+    info.serializer = @@(var arch : Archive; var value : void?) {
+        var typed = unsafe(reinterpret<TT -const -& -#?>(value))
+        var inscope saved : SavedValue
         if (arch.reading) {
-            var wasStride : int
-            arch |> _::serialize(wasStride)
-            if (wasStride != stride) {
-                panic("decs: component '{name}' stride mismatch, expecting {stride}, got {wasStride}")
-            } else {
-                var temp : array<TT -const -& -#>
-                arch |> _::serialize(temp)
-                let size = length(temp)
-                src |> resize(size * stride)
-                if (size > 0) {
-                    unsafe {
-                        memcpy(addr(src[0]), addr(temp[0]), size * stride)
-                    }
-                }
-            }
-        } else {
-            arch |> _::serialize(stride)
-            var ssrc : array<TT -const -& -#>
-            let size = length(src) / stride
-            unsafe {
-                if (!empty(src)) {
-                    _builtin_make_temp_array(ssrc, addr(src[0]), size)
-                }
-            }
-            arch |> serialize(ssrc)
+            arch |> serialize(saved)
+            return load_value(saved, *typed)
         }
+        saved <- save_value(*typed)  // nolint:PERF030,LINT019 - fresh target
+        arch |> serialize(saved)
+        return true
     }
     static_if (typeinfo can_delete(type<TT -const -& -#>)) {
-        cv.info.eraser = @@(var arr : array<uint8>) {
+        info.eraser = @@(var arr : array<uint8>) {
             if (empty(arr)) return
             let stride = typeinfo sizeof(type<TT -const -& -#>)
             for (i in range(length(arr) / stride)) {
@@ -1255,16 +1391,12 @@ def private make_callbacks(var cv : ComponentValue; value : auto(TT)) {
             }
         }
     }
+    return info
 }
 
 def private make_component(name : string; value : auto(TT)) {
-    var cv = ComponentValue(name = name)
+    var cv = ComponentValue(name = name, info = make_type_info(default<TT -const -& -#?>))
     unsafe {
-        let tinfo = addr(typeinfo rtti_typeinfo(type<TT -const -& -#>))
-        let tname = typeinfo fulltypename(type<TT -const -& -#>)
-        cv.info = CTypeInfo(basicType = tinfo.basicType, mangledName = get_mangled_name(tinfo),
-            fullName = tname, hash = tinfo.hash, size = tinfo.size)
-        make_callbacks(cv, value)
         memcpy(addr(cv.data), addr(value), typeinfo sizeof(value))
     }
     return cv
@@ -1287,12 +1419,11 @@ def public set(var cmp : ComponentMap; name : string; var value : auto(TT) ==con
 }
 
 def private set_named(var cmp : ComponentMap; name : string; value : auto(TT)) {
-    concept_assert(typeinfo sizeof(value) <= typeinfo sizeof(cmp[0].data), "component type {typeinfo typename(value)} is too big for ComponentValue.data, which holds float4[4]")
     let cv = make_component(name, value)
     let idx = lower_bound(cmp, ComponentValue(name = name)) <| cmp_by(_.name)
     if (idx < length(cmp) && cmp[idx].name == name) {
         if (cmp[idx].info.hash != cv.info.hash) {
-            panic("decs: set component {name} type mismatch, expecting {describe(cmp[idx].info)} vs vs {describe(cv.info)} MNH={cv.info.mangledName} hash={cv.info.hash} size={cv.info.size}")
+            type_mismatch(name, cmp[idx].info, cv.info)
         }
         cmp[idx] = cv
     } else {
@@ -1352,6 +1483,168 @@ def public set_direct(var arch : Archetype; name : string; eidx : int;
     //! entity index, with a name lookup per call.
     //! A value that can't be copied moves in; `value` is left empty.
     set_direct_at(arch, find_component_index(arch, name), eidx, value)
+}
+
+struct private SavedColumn {
+    name : string
+    typeName : string
+    isTemplate : bool
+    inTemplate : bool
+    values : array<array<uint8>>  //! an empty value is the default of the template, no values: removed from the entity
+}
+
+typedef private SavedArchetype = array<SavedColumn>
+
+struct private SavedState {
+    numIds : int64
+    freeList : array<EntityId>
+    archetypes : array<SavedArchetype>
+}
+
+def private save_component(info : CTypeInfo; var value : void?) : array<uint8> =>
+    <- to_bytes($(var arch) { invoke(info.serializer, arch, value); })
+
+def private load_component(info : CTypeInfo; bytes : array<uint8>; var value : void?) : bool {
+    var fits = false
+    return from_bytes(bytes, $(var arch) { fits = invoke(info.serializer, arch, value); }) && fits
+}
+
+def public save_state() : array<uint8> {
+    //! Commits, then saves all entities for `load_state`, also of a program with other types. Not for use inside a query.
+    for (_ in range(16)) {
+        commit()
+        break if (empty(deferActions))
+    }
+    var inscope state <- SavedState(numIds = long_length(decsState.entityLookup))
+    state.freeList := decsState.entityFreeList
+    state.archetypes := decsState.waitingArchetypes
+    for (arch in decsState.allArchetypes) {
+        continue if (arch.size == 0_l)
+        var inscope defaults : ComponentMap
+        for (c in arch.components) {
+            decsTemplates |> get(c.name) $(apply_defaults) {
+                invoke(apply_defaults, defaults)
+            }
+        }
+        var columns : SavedArchetype
+        columns |> reserve(length(arch.components))
+        for (c in arch.components) {
+            columns |> emplace(SavedColumn(name = c.name, typeName = c.info.fullName,
+                isTemplate = decsTemplates |> key_exists(c.name),
+                values <- [for (row in range64(arch.size)); save_component(c.info, unsafe(addr(c.data[row * int64(c.stride)])))]))
+        }
+        for (cv in defaults) {
+            let at = find_index_if(columns) $(c) => c.name == cv.name
+            if (at < 0) {
+                columns |> emplace(SavedColumn(name = cv.name))
+                continue
+            }
+            var inscope initial <- save_component(cv.info, unsafe(addr(cv.data)))
+            columns[at].inTemplate = true
+            for (saved in columns[at].values) {
+                continue if (length(saved) != length(initial))
+                unsafe {
+                    if (memcmp(addr(saved[0]), addr(initial[0]), length(initial)) == 0) {
+                        delete saved
+                    }
+                }
+            }
+        }
+        state.archetypes |> emplace(columns)
+    }
+    return <- mem_archive_save(state)
+}
+
+def private program_types() : table<string; CTypeInfo> {
+    var types : table<string; CTypeInfo>
+    context_for_each_function() $(info) {
+        if (starts_with(info.name, "decs`make_type_info`")) {
+            let maker = unsafe(reinterpret<function<(value : void?) : CTypeInfo>>(get_function_by_mangled_name_hash(info.hash)))
+            let made = invoke(maker, null)
+            types[made.fullName] = made
+        }
+    }
+    return <- types
+}
+
+def public load_state(var data : array<uint8>) : array<string> {
+    //! Does `restart`, then loads the entities of `save_state` by the names of components and fields. Not for use inside a query.
+    //! A value equal to the default of its template follows the new default. Entities of a removed template wait until it is back.
+    //! Returns a text for each removed template and each component that lost values, but not for a removed field.
+    var losses : array<string>
+    var inscope state : SavedState
+    data |> mem_archive_load(state)
+    restart()
+    decsState.entityFreeList <- state.freeList
+    decsState.entityLookup |> reserve(state.numIds)
+    decsState.entityLookup |> resize(state.numIds)
+    var inscope types <- program_types()
+    for (columns in state.archetypes) {
+        var inscope removed <- [for (c in columns); "{c.name} is removed, its entities wait for it"; where c.isTemplate && !(decsTemplates |> key_exists(c.name))]
+        if (!empty(removed)) {
+            losses |> push_from(removed)
+            decsState.waitingArchetypes |> emplace(columns)
+            continue
+        }
+        for (column in columns) {
+            decsTemplates |> get(column.name) $(apply_defaults) {
+                var inscope defaults : ComponentMap
+                invoke(apply_defaults, defaults)
+                for (cv in defaults) {
+                    decsState.componentTypeCheck[cv.name] = cv.info
+                }
+            }
+        }
+    }
+    decsState.componentTypeCheck["eid"] = make_type_info(default<EntityId?>)
+    for (columns in state.archetypes) {
+        continue if (empty(columns))
+        var inscope entities : array<ComponentMap>
+        entities |> reserve(length(columns[0].values))
+        entities |> resize(length(columns[0].values))
+        for (column in columns) {
+            decsTemplates |> get(column.name) $(apply_defaults) {
+                for (cmp in entities) {
+                    invoke(apply_defaults, cmp)
+                }
+            }
+        }
+        for (column in columns) {
+            if (empty(column.values)) {
+                for (cmp in entities) {
+                    cmp |> remove(column.name)
+                }
+                continue
+            }
+            let at = lower_bound(entities[0], ComponentValue(name = column.name)) <| cmp_by(_.name)
+            if (at == length(entities[0]) || entities[0][at].name != column.name) {
+                continue if (column.inTemplate && column.name != "eid")
+                let info = decsState.componentTypeCheck?[column.name] ?? types?[column.typeName] ?? CTypeInfo()
+                if (info.hash == 0ul) {
+                    losses |> push("component '{column.name}' is removed, no component uses its type '{column.typeName}'")
+                    continue
+                }
+                for (cmp in entities) {
+                    cmp |> push(ComponentValue(name = column.name, info = info), at)
+                }
+            }
+            var fits = true
+            for (cmp, saved in entities, column.values) {
+                if (!empty(saved)) {
+                    fits = load_component(cmp[at].info, saved, unsafe(addr(cmp[at].data))) && fits
+                }
+            }
+            if (!fits) {
+                losses |> push("component '{column.name}' lost values, '{column.typeName}' is now another type")
+            }
+        }
+        for (cmp in entities) {
+            let eid = *unsafe(addr<EntityId?>(cmp.eid.data))
+            add_entity(eid, cmp, cmp_archetype_hash(cmp))
+        }
+    }
+    sort_unique(losses)
+    return <- losses
 }
 
 def public has(cmp : ComponentMap; name : string) {
