@@ -3810,9 +3810,8 @@ class JitVisitor : JitVec {
         if (is_ymm_value(first) && !first.homed) {
             d = first.reg
         } else {
-            let x = alloc_xmm()
-            if (x != Reg.none) {
-                d = vec_of(x, 256)
+            d = alloc_ymm()
+            if (d != Reg.none) {
                 load_wide(d, first)
                 release(first)
             }

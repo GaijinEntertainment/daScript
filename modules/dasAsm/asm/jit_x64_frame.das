@@ -1615,15 +1615,15 @@ class JitFrame : AstConstVisitor {
     //! becomes the value of `expr`: in a register of the pool, or in
     //! bytes of the frame when the pool has none
     def wide_result(expr : Expression const?; x : Reg) {
-        let d = alloc_xmm()
+        let d = alloc_ymm()
         if (d == Reg.none) {
             set_loc(expr, wide_parked(ymm_value(x)))
             return
         }
         let start = length(prog.a.code)
-        prog.a |> sse(Sse.movaps, vec_of(d, 256), x)
-        note_move(vec_of(d, 256), x, start)
-        set_loc(expr, ymm_value(vec_of(d, 256)))
+        prog.a |> sse(Sse.movaps, d, x)
+        note_move(d, x, start)
+        set_loc(expr, ymm_value(d))
     }
 
     //! true for a wide vector type whose values are kept in a ymm
@@ -1970,6 +1970,15 @@ class JitFrame : AstConstVisitor {
             }
         }
         return Reg.none
+    }
+
+    //! a free register of the pool for a wide vector. It marks the
+    //! function: the plan does not see every expression that makes one
+    def alloc_ymm() : Reg {
+        let x = alloc_xmm()
+        return x if (x == Reg.none)
+        wide_ops = true
+        return vec_of(x, 256)
     }
 
     //! a free register of the pool. When the pool is empty the values
