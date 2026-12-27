@@ -1078,19 +1078,6 @@ namespace das {
     template<> struct das_index<const urange64> : das_vec_index<uint64_t, urange64, 2> {};
 
     template <typename VecT, int size>
-    struct das_index<Matrix<VecT,size>> {
-        using MatT = Matrix<VecT,size>;
-        static __forceinline VecT & at ( MatT & value, int32_t index, Context * __context__ ) {
-            if ( index<0 || uint32_t(index)>=uint32_t(size) ) __context__->throw_error_ex("matrix index out of range, %d of %d", index, size);
-            return value.m[index];
-        }
-        static __forceinline VecT & at ( MatT & value, uint32_t idx, Context * __context__ ) {
-            if ( idx>=uint32_t(size) ) __context__->throw_error_ex("matrix index out of range, %u of %d", idx, size);
-            return value.m[idx];
-        }
-    };
-
-    template <typename VecT, int size>
     struct das_index<const Matrix<VecT,size>> {
         using MatT = Matrix<VecT,size>;
         static __forceinline const VecT & at ( const MatT & value, int32_t index, Context * __context__ ) {
@@ -1098,6 +1085,20 @@ namespace das {
             return value.m[index];
         }
         static __forceinline const VecT & at ( const MatT & value, uint32_t idx, Context * __context__ ) {
+            if ( idx>=uint32_t(size) ) __context__->throw_error_ex("matrix index out of range, %u of %d", idx, size);
+            return value.m[idx];
+        }
+    };
+
+    template <typename VecT, int size>
+    struct das_index<Matrix<VecT,size>> : das_index<const Matrix<VecT,size>> {
+        using MatT = Matrix<VecT,size>;
+        using das_index<const MatT>::at;
+        static __forceinline VecT & at ( MatT & value, int32_t index, Context * __context__ ) {
+            if ( index<0 || uint32_t(index)>=uint32_t(size) ) __context__->throw_error_ex("matrix index out of range, %d of %d", index, size);
+            return value.m[index];
+        }
+        static __forceinline VecT & at ( MatT & value, uint32_t idx, Context * __context__ ) {
             if ( idx>=uint32_t(size) ) __context__->throw_error_ex("matrix index out of range, %u of %d", idx, size);
             return value.m[idx];
         }
