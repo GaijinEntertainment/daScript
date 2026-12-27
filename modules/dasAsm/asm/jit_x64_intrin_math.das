@@ -595,28 +595,9 @@ def root_reciprocal(var f : JitFrame; expr : ExprCall const?) : bool {
 }
 
 //! the floats of `d` rounded to whole numbers into xmm0, `d` kept:
-//! down for `mode` 1, up for 2, toward zero for 3. An SSE4 build of
-//! the runtime rounds with roundps; an SSE2 one converts to integers
-//! and back and steps by one where that went the wrong way, so a
-//! float out of the range of int comes back as the runtime's -2^31
+//! down for `mode` 1, up for 2, toward zero for 3
 def whole_lanes(var f : JitFrame; d : Reg; mode : int) {
-    assume a = f.prog.a
-    if (f.prog.vecmath_sse >= 4) {
-        a |> roundps(Reg.xmm0, d, 8 | mode)
-        return
-    }
-    a |> sse(Sse.cvttps2dq, Reg.xmm0, d)
-    a |> sse(Sse.cvtdq2ps, Reg.xmm0, Reg.xmm0)
-    return if (mode == 3)
-    if (mode == 1) {
-        a |> sse(Sse.movaps, Reg.xmm1, d)
-        a |> cmpps(Reg.xmm1, Reg.xmm0, 1)
-    } else {
-        a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
-        a |> cmpps(Reg.xmm1, d, 1)
-    }
-    one_where(f, Reg.xmm1)
-    a |> sse(mode == 1 ? Sse.subps : Sse.addps, Reg.xmm0, Reg.xmm1)
+    f.prog.a |> roundps(Reg.xmm0, d, 8 | mode)
 }
 
 //! the floats of `d` rounded half away from zero into xmm0, as the
@@ -697,8 +678,7 @@ def rounding(var f : JitFrame; expr : ExprCall const?) : bool {
 }
 
 //! `trunci`, `floori`, `ceili` and `roundi`: the rounded value cut to
-//! an integer. Floats round as `whole_lanes` and `round_lanes` do,
-//! but an SSE2 build of the runtime steps the integer, not the float
+//! an integer. Floats round as `whole_lanes` and `round_lanes` do
 def rounding_to_int(var f : JitFrame; expr : ExprCall const?) : bool {
     let s = math_shape(expr.arguments[0]._type)
     return false if (s == MathShape.none)
@@ -721,11 +701,9 @@ def rounding_to_int(var f : JitFrame; expr : ExprCall const?) : bool {
             a |> sse(Sse.cvttps2dq, d, Reg.xmm0)
         } elif (name == "trunci") {
             a |> sse(Sse.cvttps2dq, d, d)
-        } elif (f.prog.vecmath_sse >= 4) {
-            a |> roundps(Reg.xmm0, d, 8 | mode_of(name))
-            a |> sse(Sse.cvttps2dq, d, Reg.xmm0)
         } else {
-            step_int(f, d, mode_of(name))
+            whole_lanes(f, d, mode_of(name))
+            a |> sse(Sse.cvttps2dq, d, Reg.xmm0)
         }
         if (s == MathShape.lanes) {
             float_done(f, expr, d)
@@ -738,25 +716,6 @@ def rounding_to_int(var f : JitFrame; expr : ExprCall const?) : bool {
     a |> mov(r, Reg.eax)
     f->finish(expr, r, 32)
     return true
-}
-
-//! an SSE2 build's floori and ceili of the floats in `d`, into `d`:
-//! the integer cut toward zero, less one where its float is above the
-//! value (`mode` 1), or plus one where it is below (2)
-def private step_int(var f : JitFrame; d : Reg; mode : int) {
-    assume a = f.prog.a
-    a |> sse(Sse.cvttps2dq, Reg.xmm0, d)
-    a |> sse(Sse.cvtdq2ps, Reg.xmm1, Reg.xmm0)
-    if (mode == 1) {
-        a |> cmpps(d, Reg.xmm1, 1)
-        a |> pshift(Sse.psrld, d, 31)
-        a |> sse(Sse.psubd, Reg.xmm0, d)
-    } else {
-        a |> cmpps(Reg.xmm1, d, 1)
-        a |> pshift(Sse.psrld, Reg.xmm1, 31)
-        a |> sse(Sse.paddd, Reg.xmm0, Reg.xmm1)
-    }
-    a |> sse(Sse.movaps, d, Reg.xmm0)
 }
 
 //! `rcp_est`: rcpss refined once as the interpreter refines it, `y *

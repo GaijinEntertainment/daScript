@@ -477,38 +477,48 @@ VECTORCALL VECMATH_FINLINE vec4f v_cvtu_vec4f_ieee(vec4i v)
 
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_roundi_ieee(vec4f a) { return _mm_cvtps_epi32(a); }
 
+// cvtps2dq and cvttps2dq return INT_MIN outside the int32 range; from 2^23 on every float is
+// integral already, so those lanes (and inf, NaN) of a pass through in place of whole. The sign bit
+// of a is or-ed back in: cvt turns -0.0 and a negative fraction cut to zero into +0.0
+VECTORCALL VECMATH_FINLINE vec4f sse2_whole_internal(vec4f a, vec4f whole)
+{
+  vec4f fits = _mm_cmplt_ps(_mm_and_ps(a, V_CI_INV_SIGN_MASK), _mm_set1_ps(8388608.f)); // not 'small': rpcndr.h macro
+  return v_btsel(a, _mm_or_ps(whole, _mm_and_ps(a, (const vec4f &)V_CI_SIGN_MASK)), fits);
+}
+
+VECTORCALL VECMATH_FINLINE vec4f sse2_floor(vec4f a);
+VECTORCALL VECMATH_FINLINE vec4f sse2_ceil(vec4f a);
+
 VECTORCALL VECMATH_FINLINE vec4i sse2_cvt_floori(vec4f a)
 {
-  vec4i fi = _mm_cvttps_epi32(a);
-  return _mm_sub_epi32(fi, v_cast_vec4i(_mm_and_ps(_mm_cmpgt_ps(_mm_cvtepi32_ps(fi), a), V_CI_1)));
+  return _mm_cvttps_epi32(sse2_floor(a));
 }
 
 VECTORCALL VECMATH_FINLINE vec4i sse2_cvt_ceili(vec4f a)
 {
-  vec4i fi = _mm_cvttps_epi32(a);
-  return _mm_add_epi32(fi, v_cast_vec4i(_mm_and_ps(_mm_cmplt_ps(_mm_cvtepi32_ps(fi), a), V_CI_1)));
+  return _mm_cvttps_epi32(sse2_ceil(a));
 }
 
 VECTORCALL VECMATH_FINLINE vec4f sse2_floor(vec4f a)
 {
   vec4f fi = _mm_cvtepi32_ps(_mm_cvttps_epi32(a));
-  return _mm_sub_ps(fi, _mm_and_ps(_mm_cmpgt_ps(fi, a), V_C_ONE));
+  return sse2_whole_internal(a, _mm_sub_ps(fi, _mm_and_ps(_mm_cmpgt_ps(fi, a), V_C_ONE)));
 }
 
 VECTORCALL VECMATH_FINLINE vec4f sse2_ceil(vec4f a)
 {
   vec4f fi = _mm_cvtepi32_ps(_mm_cvttps_epi32(a));
-  return _mm_add_ps(fi, _mm_and_ps(_mm_cmplt_ps(fi, a), V_C_ONE));
+  return sse2_whole_internal(a, _mm_add_ps(fi, _mm_and_ps(_mm_cmplt_ps(fi, a), V_C_ONE)));
+}
+
+VECTORCALL VECMATH_FINLINE vec4f sse2_trunc(vec4f a)
+{
+  return sse2_whole_internal(a, _mm_cvtepi32_ps(_mm_cvttps_epi32(a)));
 }
 
 VECTORCALL VECMATH_FINLINE vec4f sse2_round_ieee(vec4f a)
 {
-  // cvtps2dq returns INT_MIN outside the int32 range; from 2^23 on every float is integral
-  // already, so those lanes (and inf, NaN) pass through unchanged
-  vec4f fits = _mm_cmplt_ps(_mm_and_ps(a, V_CI_INV_SIGN_MASK), _mm_set1_ps(8388608.f)); // not 'small': rpcndr.h macro
-  // the input sign bit is or-ed back in: cvt turns -0.0 and downward ties like -0.5 into +0.0
-  vec4f r = _mm_or_ps(_mm_cvtepi32_ps(_mm_cvtps_epi32(a)), _mm_and_ps(a, (const vec4f &)V_CI_SIGN_MASK));
-  return v_btsel(a, r, fits);
+  return sse2_whole_internal(a, _mm_cvtepi32_ps(_mm_cvtps_epi32(a)));
 }
 
 #if _TARGET_SIMD_SSE >= 4 || defined(_DAGOR_PROJECT_OPTIONAL_SSE4) || defined(__SSE4_1__)
@@ -524,7 +534,7 @@ VECTORCALL VECMATH_FINLINE vec4f sse4_floor(vec4f a) { return sse2_floor(a); }
 VECTORCALL VECMATH_FINLINE vec4f sse4_ceil(vec4f a) { return sse2_ceil(a); }
 VECTORCALL VECMATH_FINLINE vec4f sse4_round(vec4f a) { return v_round(a); }
 VECTORCALL VECMATH_FINLINE vec4f sse4_round_ieee(vec4f a) { return sse2_round_ieee(a); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_trunc(vec4f a) { return v_cvti_vec4f(v_cvti_vec4i(a)); }
+VECTORCALL VECMATH_FINLINE vec4f sse4_trunc(vec4f a) { return sse2_trunc(a); }
 VECTORCALL VECMATH_FINLINE vec4i sse4_cvt_floori(vec4f a) { return sse2_cvt_floori(a); }
 VECTORCALL VECMATH_FINLINE vec4i sse4_cvt_ceili(vec4f a)  { return sse2_cvt_ceili(a); }
 #endif
@@ -551,7 +561,7 @@ VECTORCALL VECMATH_FINLINE vec4i v_cvt_trunci(vec4f a) { return v_cvti_vec4i(a);
 VECTORCALL VECMATH_FINLINE vec4f v_floor(vec4f a) { return sse2_floor(a); }
 VECTORCALL VECMATH_FINLINE vec4f v_ceil(vec4f a) { return sse2_ceil(a); }
 VECTORCALL VECMATH_FINLINE vec4f v_round_ieee(vec4f a) { return sse2_round_ieee(a); }
-VECTORCALL VECMATH_FINLINE vec4f v_trunc(vec4f a) { return v_cvti_vec4f(v_cvti_vec4i(a)); }
+VECTORCALL VECMATH_FINLINE vec4f v_trunc(vec4f a) { return sse2_trunc(a); }
 VECTORCALL VECMATH_FINLINE vec4f v_sel(vec4f a, vec4f b, vec4f c)
 {
   vec4f m = _mm_castsi128_ps(_mm_srai_epi32(_mm_castps_si128(c), 31));
