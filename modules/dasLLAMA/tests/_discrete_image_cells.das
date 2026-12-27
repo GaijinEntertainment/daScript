@@ -5,6 +5,7 @@ module _discrete_image_cells shared public
 
 require dastest/testing_boost public
 require _compares public   // mismatch_exact
+require _gguf_writer   // half_bytes
 require _mul_planes
 require dasllama/dasllama_convert   // kq_transcode_units
 require dasllama/dasllama_gguf   // kq_disk_bytes
@@ -13,21 +14,45 @@ require dasllama/dasllama_kqformat
 require daslib/fio
 
 // The image a file is served from on a discrete card's home, over a made-up file: a norm row between weight planes of four formats,
-// two of one, one with a scale of its own, and one after them all; two codebooks behind the first norm; the last three planes can be left out.
+// two of one, one with a scale of its own, and one after them all; two codebooks behind the first norm; behind them all, in a card's
+// file, floats: a plane of whole rows, and one and a row that are no whole 64s. From the last two weight planes on all can be left out.
 
 let private N = 1024l
 let private FORMATS <- [KqFmt.k4, KqFmt.q8, KqFmt.k4, KqFmt.iq3s, KqFmt.nv4]
 let private ROWS <- [64l, 32l, 16l, 48l, 32l]
 let private NORM_AFTER = 1
 let private BOOKS <- [KqFmt.k4, KqFmt.q8]
-let private APART = 6l          // the last two weight planes and a norm of theirs can be left out of a load
+let private APART = 6l          // the last two weight planes, a norm of theirs and what is behind them can be left out of a load
+let private WIDE_ROWS = 90l
+let private WIDE_ROW = 100l
 
 //! whether a plane has scales apart from its quants: a norm has none, and a Q8_0 codebook's lie in its blocks
 def has_scales(p : FilePlane) : bool => !p.norm && !(p.book && p.fmt == KqFmt.q8)
 
-def put_made(path : string; var f : WeightFile) {
+//! value `col` of row `row` of the floats, zeros past them: whole in half floats too
+def private wide_value(row, col : int64) : float => row < WIDE_ROWS && col < WIDE_ROW ? float((row * 37l + col * 11l) % 255l - 127l) / 64.0 : 0.0
+
+//! rows of `n` floats as the card is to have them, by way of Q8_0's blocks
+def private floats_as_baked(floats : array<uint8>; n : int64; var quants, scales : array<uint8>) {
+    let values = long_length(floats) / 4l
+    with_plane(floats, FilePlane(floats = GGML_TYPE_F32, values = values, n = n)) $(f) {
+        var inscope room : array<uint8>
+        bake_dev_plane(KqFmt.q8, plane_blocks(f, f.planes[0], room), values / n, n, quants, scales)
+    }
+}
+
+def private put_floats(var f : WeightFile; var bytes : array<uint8>) {
+    f.planes |> push(FilePlane(floats = GGML_TYPE_F32, values = 48l * 128l, n = 128l, off = uint64(long_length(bytes))))
+    bytes |> push_from(bytes_of(make_rows(48l, 128l, 21u)))
+    f.planes |> push(FilePlane(floats = GGML_TYPE_F16, values = WIDE_ROWS * WIDE_ROW, n = WIDE_ROW, off = uint64(long_length(bytes)), wide = true))
+    bytes |> push_from(half_bytes([for (i in range64(WIDE_ROWS * WIDE_ROW)); wide_value(i / WIDE_ROW, i % WIDE_ROW)], false))
+    f.planes |> push(FilePlane(norm = true, values = WIDE_ROW, n = WIDE_ROW, off = uint64(long_length(bytes)), wide = true))
+    bytes |> push_from(bytes_of([for (i in range64(WIDE_ROW)); wide_value(1l, i)]))
+}
+
+def put_made(path : string; var f : WeightFile; floats : bool = false) {
     var inscope bytes : array<uint8>
-    f.planes |> reserve(length(FORMATS) + length(BOOKS) + 2)
+    f.planes |> reserve(length(FORMATS) + length(BOOKS) + 5)
     for (fmt, d, i in FORMATS, ROWS, count()) {
         var inscope one <- random_blocks(fmt, d, N, uint(i) + 7u)
         f.planes |> push(FilePlane(fmt = fmt, values = d * N, n = N, off = uint64(long_length(bytes)), scale = fmt == KqFmt.nv4 ? 0.25 : 1.0))
@@ -43,6 +68,9 @@ def put_made(path : string; var f : WeightFile) {
                 bytes |> push_from(table_.disk)
             }
         }
+    }
+    if (floats) {
+        put_floats(f, bytes)
     }
     f.shards |> push(map_made(path, bytes))
 }
@@ -88,7 +116,7 @@ def discrete_image_round(t : T?; kind : ImageKind; on_card : block<(f : WeightFi
     t |> equal(err, "")
     let source = path_join(dir_, "made.gguf")
     var inscope f = WeightFile()
-    put_made(source, f)
+    put_made(source, f, true)
     f.apart = APART
     t |> success(!dev_image_stands(f, source, kind), "nothing baked yet")
     t |> success(!empty(serve_dev_image(f, source, kind)), "and nothing served from it")
@@ -96,8 +124,15 @@ def discrete_image_round(t : T?; kind : ImageKind; on_card : block<(f : WeightFi
     want |> reserve(2 * length(f.planes))
     for (p in f.planes) {
         var inscope quants, scales : array<uint8>
-        var inscope disk <- bytes_at(f, p.off, p.norm ? p.values * 4l : kq_disk_bytes(p.fmt, p.values))
-        if (p.norm) {
+        var inscope disk <- bytes_at(f, p.off, p.norm || p.floats == GGML_TYPE_F32 ? p.values * 4l : p.wide ? p.values * 2l : kq_disk_bytes(p.fmt, p.values))
+        if (p.wide && p.norm) {
+            quants |> push_from(bytes_of([for (i in range64(128l)); wide_value(1l, i)]))
+        } elif (p.wide) {
+            var inscope padded <- bytes_of([for (i in range64(128l * 128l)); wide_value(i / 128l, i % 128l)])
+            floats_as_baked(padded, 128l, quants, scales)
+        } elif (p.floats >= 0) {
+            floats_as_baked(disk, p.n, quants, scales)
+        } elif (p.norm) {
             quants := disk
         } elif (p.book) {
             var inscope book <- book_as_read(p, disk)

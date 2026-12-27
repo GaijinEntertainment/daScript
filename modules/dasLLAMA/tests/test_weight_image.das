@@ -3,8 +3,11 @@ options persistent_heap
 options _dasllama_internal = true
 
 require dastest/testing_boost public
+require _compares   // mismatch_exact
+require _mul_planes   // with_plane
 require dasllama/dasllama
 require dasllama/dasllama_gguf
+require dasllama/dasllama_gpu_planes
 require dasllama/dasllama_weight_file
 require dasllama/dasllama_weight_image
 require daslib/f16_cvt
@@ -61,6 +64,25 @@ def test_float_planes(t : T?) {
     float_plane(t, FLOATS_AT_ONCE + 64l, [GGML_TYPE_BF16])
 }
 
+[test(description = "a plane whose rows an image makes whole, more of them than are read at once, goes into a card's image as one the file has whole")]
+def test_float_rows_made_whole(t : T?) {
+    let rows = 1024l
+    let n = 4304l
+    let whole_n = wide_of(n)
+    t |> success(rows * whole_n > FLOATS_AT_ONCE, "more than are read at once")
+    var inscope file <- [for (i in range64(rows * n)); float((i * 37l) % 251l - 125l)]
+    var inscope whole <- [for (i in range64(rows * whole_n)); i % whole_n < n ? file[i / whole_n * n + i % whole_n] : 0.0]
+    var inscope quants, scales, whole_quants, whole_scales : array<uint8>
+    with_plane(bytes_of(file), FilePlane(floats = GGML_TYPE_F32, values = rows * n, n = n, wide = true)) $(f) {
+        bake_dev_floats(f, f.planes[0], quants, scales)
+    }
+    with_plane(bytes_of(whole), FilePlane(floats = GGML_TYPE_F32, values = rows * whole_n, n = whole_n)) $(f) {
+        bake_dev_floats(f, f.planes[0], whole_quants, whole_scales)
+    }
+    t |> equal(mismatch_exact(quants, whole_quants), 0, "the quants")
+    t |> equal(mismatch_exact(scales, whole_scales), 0, "their scales")
+}
+
 def private float_plane(t : T?; n : int64; kinds : array<int>) {
     var inscope want <- [for (i in range64(n)); float((i * 37l) % 255l - 127l) * (i % 64l < 32l ? 0.5 : 0.125)]     // whole in every kind
     var inscope first : array<uint8>
@@ -73,14 +95,12 @@ def private float_plane(t : T?; n : int64; kinds : array<int>) {
                 file |> push(uint8((bits >> uint(8 * b)) & 255u))
             }
         }
-        var f = WeightFile()
-        f.shards |> push(MappedShard(base = unsafe(addr<void?>(file[0])), bytes = uint64(long_length(file))))
-        f.planes |> push(FilePlane(fmt = KqFmt.q8, floats = kind, values = n, n = 64l))
         var inscope room, blocks : array<uint8>
-        let at = plane_blocks(f, f.planes[0], room)
         blocks |> resize(n / 32l * 34l)
-        unsafe {
-            memcpy(addr(blocks[0]), at, long_length(blocks))
+        with_plane(file, FilePlane(fmt = KqFmt.q8, floats = kind, values = n, n = 64l)) $(f) {
+            unsafe {
+                memcpy(addr(blocks[0]), plane_blocks(f, f.planes[0], room), long_length(blocks))
+            }
         }
         var off, off_beside = 0
         for (v, i in want, count()) {
@@ -97,8 +117,6 @@ def private float_plane(t : T?; n : int64; kinds : array<int>) {
             first := blocks
         }
         t |> equal(blocks, first, "the blocks of the same floats")
-        f.shards |> clear()     // not mapped: nothing to close
-        delete f
     }
 }
 

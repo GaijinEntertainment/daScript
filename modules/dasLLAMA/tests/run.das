@@ -571,7 +571,7 @@ let MODULE_WITNESSES <- {
     "dasllama_sampler" => "test_sampling.das,test_vulkan_kernels.das,test_mtp_sampled_walk.das,test_gpu_resident_hybrid.das,test_gpu_resident_hc_micro.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
     "dasllama_sampling" => "test_sampling.das,test_mtp_sampled_walk.das,test_mtp_accept_walks.das,test_scheduler.das,test_dflash_drafter.das,test_gpu_resident_gemma4_e2b.das,test_gpu_resident_llama.das,test_gpu_resident_gemma2_3.das",
     "dasllama_weight_file" => "test_weight_image.das", "dasllama_metal_weight_image" => "test_weight_image.das",
-    "dasllama_metal_memory" => "test_weight_image.das", "dasllama_weight_image" => "test_weight_image.das",
+    "dasllama_metal_memory" => "test_weight_image.das", "dasllama_weight_image" => "test_weight_image.das,test_cpu_mul.das",
     "dasllama_cuda_weight_image" => "test_weight_image.das",
     "dasllama_cpu_deltanet" => "test_cpu_layers.das,test_deltanet.das,test_vulkan_kernels.das,test_cuda_kernels.das",
     "dasllama_cpu_mul" => "test_cpu_mul.das,test_cpu_layers.das",

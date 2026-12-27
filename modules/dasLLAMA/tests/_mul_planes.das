@@ -84,6 +84,26 @@ def random_blocks(f : KqFmt; d, n : int64; salt : uint) : FileBlocks {
     return <- p
 }
 
+//! a weight file of the one plane `p` over `bytes`
+def with_plane(bytes : array<uint8>; p : FilePlane; blk : block<(f : WeightFile) : void>) {
+    var f = WeightFile()
+    f.shards |> push(MappedShard(base = unsafe(addr<void?>(bytes[0])), bytes = uint64(long_length(bytes))))
+    f.planes |> push(p)
+    invoke(blk, f)
+    f.shards |> clear()         // not mapped: nothing to close
+    delete f
+}
+
+//! floats as the bytes they are
+def bytes_of(values : array<float>) : array<uint8> {
+    var out : array<uint8>
+    out |> resize(long_length(values) * 4l)
+    unsafe {
+        memcpy(addr(out[0]), addr(values[0]), long_length(out))
+    }
+    return <- out
+}
+
 def make_rows(rows, n : int64; salt : uint) : array<float> =>
     <- [for (i in range64(rows * n)); f16_to_f32(f32_to_f16(float(mix(uint(i) * 3u + salt) & 1023u) / 512.0 - 1.0))]
 

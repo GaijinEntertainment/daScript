@@ -107,6 +107,25 @@ def plane_floats(f : WeightFile; p : FilePlane; at, n : int64; @exact_size var w
     }
 }
 
+//! ... `rows` rows of the plane from row `at`, each of a `wide` one with the zeros that make it whole
+[mint_only(description = "this converts the rows of a plane a file has in floats into whole ones")]
+def plane_rows(f : WeightFile; p : FilePlane; at, rows : int64; @exact_size var floats : array<float>) {
+    let n = stored_row(p)
+    if (n == p.n) {
+        plane_floats(f, p, at * n, rows * n, floats)
+        return
+    }
+    floats |> clear()       // what the resize adds to nothing is zeros
+    floats |> reserve_resize(rows * n)
+    var inscope @exact_size row : array<float>
+    for (r in range64(rows)) {
+        plane_floats(f, p, (at + r) * p.n, p.n, row)
+        unsafe {
+            memcpy(addr(floats[r * n]), addr(row[0]), p.n * 4l)
+        }
+    }
+}
+
 //! the blocks of weight plane `p` in its format: where the file has them, or, of a plane it has in floats, Q8_0's, made into `room`
 [mint_only(description = "this converts a plane a file has in floats into Q8_0 blocks")]
 def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8 const? {
@@ -142,7 +161,7 @@ def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8
 [mint_only(description = "this converts a plane a file has in floats into half floats")]
 def plane_halves(f : WeightFile; p : FilePlane; @exact_size var room : array<uint8>) : uint8 const? {
     let rows = p.values / p.n
-    let n = wide_of(p.n)
+    let n = stored_row(p)
     if (stored_values(p) != p.values) {
         room |> clear()         // what the resize adds to nothing is zeros
     }

@@ -29,23 +29,26 @@ struct FilePlane {
     shard : int
     off : uint64
     scales : uint64             //!< an image alone keeps them apart
-    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, or as half floats where the plane is `wide`; the file itself is not served; -1 = in `fmt`
+    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, or on Metal as half floats where the plane is `wide`; the file itself is not served; -1 = in `fmt`
     scale : float = 1.0         //!< the tensor's own factor over all of its values; a home that has no place for one refuses the file
     book : bool                 //!< a codebook, whose rows are looked up and never multiplied: an image keeps its scales as the file's reader leaves them
-    wide : bool                 //!< an image has its rows, and the values of a row, up to a multiple of `WIDE` with zeros, and its weights as half floats
+    wide : bool                 //!< an image has its rows, and the values of a row, up to a multiple of `WIDE` with zeros
 }
 
-let WIDE = 64l                  //!< what the kernels over half floats take whole
+let WIDE = 64l                  //!< what the kernels over a `wide` plane take whole
 
 def wide_of(n : int64) : int64 => round_up(n, WIDE)
 
-//! the weights of a plane as an image has them: half floats, which nothing has to unpack
+//! whether Metal's image has a plane's weights as half floats, which nothing has to unpack
 def is_half(p : FilePlane) : bool => p.wide && !p.norm
 
-//! the values of a plane as an image has it
-def stored_values(p : FilePlane) : int64 => !p.wide ? p.values : p.norm ? p.values / p.n * wide_of(p.n) : wide_of(p.values / p.n) * wide_of(p.n)
+//! the values of a row of a plane as an image has it
+def stored_row(p : FilePlane) : int64 => p.wide ? wide_of(p.n) : p.n
 
-//! the bytes of a plane as a weight file has it, and of a `wide` one as an image does
+//! ... and of all of it
+def stored_values(p : FilePlane) : int64 => !p.wide ? p.values : p.norm ? p.values / p.n * stored_row(p) : wide_of(p.values / p.n) * stored_row(p)
+
+//! the bytes of a plane as a weight file has it, and of a `wide` one as Metal's image does
 def stored_bytes(p : FilePlane) : uint64 =>
     p.norm ? uint64(stored_values(p)) * 4ul : p.wide ? uint64(stored_values(p)) * 2ul : uint64(kq_disk_bytes(p.fmt, p.values))
 

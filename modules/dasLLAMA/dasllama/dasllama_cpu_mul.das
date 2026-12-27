@@ -178,7 +178,6 @@ def bake_cpu_plane(box : CpuBox; f : KqFmt; disk : uint8 const?; d, n : int64; @
 def bake_cpu_floats(box : CpuBox; d, n, most : int64; @exact_size var quants, scales : array<uint8>; next : block<(at, count : int64) : float const?>) {
     lay_plane(box, KqFmt.q8, d, n, quants, scales) $(var q, s : uint8?) {
         var inscope @exact_size scales_f32 : array<float>
-        scales_f32 |> reserve_resize(box.halves ? min(d * n, most) / KQ_B32_ELEMS : 0l)
         for (piece in range64((d * n + most - 1l) / most)) {
             let at = piece * most
             let count = min(d * n - at, most)
@@ -186,8 +185,7 @@ def bake_cpu_floats(box : CpuBox; d, n, most : int64; @exact_size var quants, sc
             unsafe {
                 var to = reinterpret<int8?>(q) + at
                 if (box.halves) {
-                    requant_rows_ptr(false, invoke(next, at, count), count, to, addr(scales_f32[0]), null, 0, 1)
-                    cvt_f32_to_f16(reinterpret<uint16?>(s) + blk, addr<float const?>(scales_f32[0]), count / KQ_B32_ELEMS)
+                    quantize_rows_q8_halves(invoke(next, at, count), count, 1l, to, reinterpret<uint16?>(s) + blk, scales_f32)
                 } else {
                     requant_rows_ptr(false, invoke(next, at, count), count, to, reinterpret<float?>(s) + blk, null, 0, 1)
                 }
