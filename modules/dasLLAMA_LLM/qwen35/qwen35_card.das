@@ -295,9 +295,9 @@ def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : 
         MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s), stream = place + ring, checkpoint = place, beside = ring, gpu_fixed = fixed + uint64(round_states) * stands),
         mem_ask(how),
         MemBox(gpu = free, host = host_free == 0ul ? 0xFFFFFFFFFFFFFFFFul : host_free / 4ul * 3ul, spared = true))
-    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's are past every state kept
+    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's are past the slots' checkpoints
     let streams = uint64(plan.streams)
-    let places = round_states > 0l ? uint64(state_places(plan) + round_states) : streams
+    let places = round_states > 0l ? uint64(own_places(plan) + round_states) : streams
     if (empty(plan.why) && max(streams * state_bytes(s, f) / 2ul, uint64(history_start(s, f)) + places * history_bytes(s, f) / 4ul) >> 32ul != 0ul) {
         plan.why = "{places} states are more than a step's kernel reaches"
     }

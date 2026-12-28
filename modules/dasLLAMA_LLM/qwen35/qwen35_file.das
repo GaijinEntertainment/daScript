@@ -340,12 +340,15 @@ def set_draft_ids_(ids : int64) {
 def refuse_headless(f : Qwen35File; how : LlmSettings) : string =>
     how.must_draft && !f.shape.drafts ? "the file has no drafting head, and there is none beside it" : ""
 
-//! the places a state stands in: the slots' own, their checkpoints, the extra cache's
-def state_places(p : MemPlan) : int64 => p.streams * (1l + p.checkpoints) + p.extra_checkpoints
+//! the places of the slots' own states and their checkpoints
+def own_places(p : MemPlan) : int64 => p.streams * (1l + p.checkpoints)
+
+//! ... and with them the extra cache's
+def state_places(p : MemPlan) : int64 => own_places(p) + p.extra_checkpoints
 
 //! the place of a slot's checkpoint, or of its own state (-1); slot -1 is the extra cache: its states alone
 def state_place(p : MemPlan; slot, save : int64) : int64 {
-    return p.streams * (1l + p.checkpoints) + save if (slot < 0l)
+    return own_places(p) + save if (slot < 0l)
     return save < 0l ? slot : p.streams + slot * p.checkpoints + save
 }
 

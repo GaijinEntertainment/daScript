@@ -100,6 +100,7 @@ below know no family; they stand beside the families, not in the platform, while
   since a graph's addresses stand; the launches of several streams' go out one by one, each off its own stream's state. The
   kernels of a one-row step, of one of several rows and of a round each round otherwise, so a reply with drafts can part from
   the one without where two tokens all but tie.
+  The extra cache is one block that no kernel reads, on the card or in main memory, a state there with all that goes with it.
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
   stream keeps and where a deltanet's numbers lie, the plan, which of a prompt's rows a block drafter keeps, how many of its
   drafts a round scores, and what a file must be. No device and no launch.

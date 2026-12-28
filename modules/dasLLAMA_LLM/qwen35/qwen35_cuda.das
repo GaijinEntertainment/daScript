@@ -114,10 +114,12 @@ class Qwen35Cuda : LlmModel {
     row_norm : uint64
     head_norm : uint64
     weights : uint64
-    rows_at : uint64                    //! the K/V rows: a slot's K planes, its V planes, slot after slot, then the extra cache's
-    states : uint64                     //! a place a state, in halves: the slots' own, their checkpoints, the extra cache's, the one a round reads
-    lasts : uint64                      //! the model's last row, normed, a place each: what the next draft is made from
-    floats : uint64                     //! the deltanets' own numbers, a pass's two gates (in a round every deltanet's), then two images a place of the rows a convolution reaches back to
+    rows_at : uint64                    //! the K/V rows: a slot's K planes, its V planes, slot after slot
+    states : uint64                     //! a place a state, in halves: the slots' own, their checkpoints, then the one a lone round reads
+    lasts : uint64                      //! the model's last row, normed, for each slot and checkpoint: what the next draft is made from
+    floats : uint64                     //! the deltanets' own numbers, a pass's two gates (in a round every deltanet's), then two images of the rows a convolution reaches back to for each place of `states`
+    extra : uint64                      //! the extra cache, on the card or in main memory: its rows as a slot of its own context has them, then its states, each with all that goes with it (`extra_at`)
+    extra_mem : CudMapped               //! ... the main memory
     scratch : uint64
     history_at : int64                  //! floats into `floats`
     image : array<int64>                //! which of its two images stands, a place each: a step reads one and writes the other
@@ -208,12 +210,28 @@ class Qwen35Cuda : LlmModel {
         let has = seen_from(block_drafter.seen[from], at, block_drafter.shape.window)
         block_drafter.seen[to] = has
         if (from != to && has.lo < has.to) {
-            sent(block_drafter.copy_ring(s, from, to))
+            sent(cuda_memcpy_dtod(ring_at(to), ring_at(from), dflash_ring_bytes(block_drafter.shape), s))
         }
     }
 
+    def const ring_at(place : int64) : uint64 =>
+        place < plan.streams ? block_drafter.keys_at(place, 0l) : extra_at(place - plan.streams, extra_last_at() + (head ? uint64(shape.dim) * 4ul : 0ul))
+
+    //! The places run: the slots' own states, their checkpoints, the extra cache's, the copy a lone round reads. `states` and `floats` have
+    //! none of the extra cache's, so there the copy comes right after the checkpoints (`own_index`)
+    def const own_places : int64 => own_places(plan)
+    def const in_extra(place : int64) : bool => place >= own_places() && place < state_places(plan)
+    def const own_index(place : int64) : int64 => min(place, own_places())
+
+    //! byte `at` of state `nth` of the extra cache: the state, both images of its history, the model's last row, the drafter's ring
+    def const extra_at(nth : int64; at : uint64) : uint64 => extra + uint64(plan.extra_tokens) * 2ul * uint64(attentions) * row_bytes(shape) + uint64(nth) * extra_state_bytes() + at
+
+    def const extra_last_at : uint64 => state_bytes(shape, file) + history_bytes(shape, file)
+    def const extra_state_bytes : uint64 =>
+        extra_last_at() + (head ? uint64(shape.dim) * 4ul : 0ul) + (block_drafter == null ? 0ul : dflash_ring_bytes(block_drafter.shape))
+
     def copy_state(from, to : int64) {
-        sent(cuda_memcpy_dtod(states + uint64(to) * state_bytes(shape, file), states + uint64(from) * state_bytes(shape, file), state_bytes(shape, file), s))
+        sent(cuda_memcpy_dtod(state_at(to, 0l), state_at(from, 0l), state_bytes(shape, file), s))
         sent(cuda_memcpy_dtod(history(to), history(from), history_bytes(shape, file), s))
         image[to] = image[from]
         if (head) {
@@ -232,7 +250,7 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! the model's last row of a place; `step_last` = the one row `r` of a step or a round reads, then leaves
-    def const last_at(place : int64) : uint64 => lasts + uint64(place * shape.dim) * 4ul
+    def const last_at(place : int64) : uint64 => in_extra(place) ? extra_at(place - own_places(), extra_last_at()) : lasts + uint64(place * shape.dim) * 4ul
     def const step_last(r : int64) : uint64 => e.lasts + uint64(r * shape.dim) * 4ul
 
     def copy_last(from, to : uint64) {
@@ -248,14 +266,15 @@ class Qwen35Cuda : LlmModel {
 
     //! row `row` of a slot's plane `nth`: the attentions' keys, then their values
     def const row_at(slot, nth, row : int64) : uint64 =>
-        rows_at + (slot < 0l ? uint64(plan.streams) * slot_bytes() : uint64(slot) * slot_bytes()) + uint64(nth * (slot < 0l ? plan.extra_tokens : plan.ctx) + row) * row_bytes(shape)
+        (slot < 0l ? extra : rows_at + uint64(slot) * slot_bytes()) + uint64(nth * (slot < 0l ? plan.extra_tokens : plan.ctx) + row) * row_bytes(shape)
 
     def const plane(i : int) : DevPlane => cud_plane_at(file.weights, weights, i)
     def const norm(i : int) : uint64 => cud_norm_at(file.weights, weights, i)
 
     def const slot_bytes : uint64 => 2ul * uint64(attentions) * uint64(plan.ctx) * row_bytes(shape)
 
-    def const history(place : int64) : uint64 => floats + uint64(history_at) * 4ul + uint64(place) * history_bytes(shape, file)
+    def const history(place : int64) : uint64 =>
+        in_extra(place) ? extra_at(place - own_places(), state_bytes(shape, file)) : floats + uint64(history_at) * 4ul + uint64(own_index(place)) * history_bytes(shape, file)
 
     def override end(id : int64; how : StreamEnd) : void {
         end_stream(book, id, how)
@@ -600,7 +619,7 @@ class Qwen35Cuda : LlmModel {
         let cd = conv_dim(shape)
         enc_dn_conv_cls(s, fixed_array(w.rows_in, w.conv, floats),
             GkDnConvArgs(npos = uint(rows), cd = uint(cd), kd = uint(shape.key_heads * STATE), ds = uint(STATE), dconv = uint(shape.taps), hist_mode = 1u, taps_off = own.taps,
-            hist_off = history_float(shape, file, slot, layers[l].nth, was), eps = shape.eps, qscale = 1.0 / sqrt(float(STATE)), row0 = uint(row0)), dn_conv_wgs(cd, rows))
+            hist_off = history_float(shape, file, own_index(slot), layers[l].nth, was), eps = shape.eps, qscale = 1.0 / sqrt(float(STATE)), row0 = uint(row0)), dn_conv_wgs(cd, rows))
     }
 
     //! ... and the other image, for the next convolution: the last of the rows and, where they are few, the end of image `was`
@@ -629,7 +648,8 @@ class Qwen35Cuda : LlmModel {
         convert_rows(s, p.att, mul_forms(k, y.out, run), di, run)
     }
 
-    def const state_at(place, nth : int64) : uint64 => states + uint64(place) * state_bytes(shape, file) + uint64(nth) * layer_state_bytes(shape)
+    def const state_at(place, nth : int64) : uint64 =>
+        (in_extra(place) ? extra_at(place - own_places(), 0ul) : states + uint64(own_index(place)) * state_bytes(shape, file)) + uint64(nth) * layer_state_bytes(shape)
 
     //! the last layer, an attention, on the rows that end a prompt alone: they finish as a decode step's rows do
     def window_last(l : int64) {
@@ -1274,11 +1294,12 @@ class Qwen35Cuda : LlmModel {
                     }
                 }
             }
-            for (at in [weights, rows_at, states, lasts, floats, scratch]) {
+            for (at in [weights, rows_at, states, lasts, floats, scratch, extra_mem.host == null ? extra : 0ul]) {
                 if (at != 0ul) {
                     cuda_mem_free(at)
                 }
             }
+            cud_mapped_free(extra_mem)
             cud_mapped_free(desk_in)
             cud_mapped_free(desk_out)
         }
@@ -1555,17 +1576,27 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     let lent = m.drafts > 0l ? 1l : 0l          // the state a round reads
     m.plan = plan_card(m.file, how, free, image + counted.bytes + uint64(m.history_at) * 4ul, m.head, m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape), lent)
     if (!empty(m.plan.why)) return m.plan.why
-    let places = state_places(m.plan)
-    m.image |> resize(places)
+    let places = m->own_places()
+    m.image |> resize(state_places(m.plan))
     m.scratch = cuda_mem_alloc(counted.bytes)
-    m.rows_at = cuda_mem_alloc(uint64(m.plan.streams * m.plan.ctx + m.plan.extra_tokens) * 2ul * uint64(m.attentions) * row_bytes(s))
+    m.rows_at = cuda_mem_alloc(uint64(m.plan.streams * m.plan.ctx) * 2ul * uint64(m.attentions) * row_bytes(s))
     m.states = cuda_mem_alloc(uint64(places + lent) * state_bytes(s, m.file))
     m.floats = cuda_mem_alloc(uint64(m.history_at) * 4ul + uint64(places + lent) * history_bytes(s, m.file))
     if (m.head) {
         m.lasts = cuda_mem_alloc(uint64(places * s.dim) * 4ul)
     }
-    let ringed = m.block_drafter == null || m.block_drafter.take_rings(m.plan.streams + m.plan.extra_checkpoints)
+    let ringed = m.block_drafter == null || m.block_drafter.take_rings(m.plan.streams, m.plan.extra_checkpoints)
     var oom = false
+    if (m.plan.extra_tokens > 0l) {
+        let bytes = m->extra_at(m.plan.extra_checkpoints, 0ul)         // `extra` is still 0: the address past the last state is the size
+        if (m.plan.extra_place == ExtraPlace.host) {
+            m.extra_mem = cud_mapped_make(oom, int64(bytes))
+            m.extra = m.extra_mem.dev
+        } else {
+            m.extra = cuda_mem_alloc(bytes)
+        }
+        if (oom || m.extra == 0ul) return "the {int64(m.plan.extra_bytes >> 20ul)} MB of the extra cache were refused {m.plan.extra_place == ExtraPlace.host ? "in main memory" : "on the card"}"
+    }
     m.desk_in = cud_mapped_make(oom, desk_in_bytes(s) + (m.head ? m->head_desk_bytes() : TEAM * STEP_ROWS * 4l))
     m.desk_out = cud_mapped_make(oom, desk_out_bytes(s) + TEAM * 2l * STEP_ROWS * 4l)
     if (oom || !ringed || (m.head && m.lasts == 0ul) || m.scratch == 0ul || m.rows_at == 0ul || m.states == 0ul || m.floats == 0ul) {

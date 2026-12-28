@@ -580,6 +580,10 @@ def test_qwen35_ring_planned(t : T?) {
         roomy.extra_tokens = 1l << 50l
         t |> success(find(plan_card(f, roomy, 1ul << 30ul, 0ul).why, "host memory holds") >= 0, "one no machine has room for")
         t |> success(find(plan_card(f, how, 1ul << 60ul, 0ul, false, 0ul, 1l << 30l).why, "states are more than a step's kernel reaches") >= 0, "a round's rows among them")
+        roomy.extra_host = false
+        roomy.extra_tokens = 256l
+        roomy.extra_checkpoints = 1l << 30l
+        t |> equal(plan_card(f, roomy, 1ul << 60ul, 0ul, false, 0ul, 8l).why, "", "the extra cache's states are no part of what it reaches")
         unmap(f.weights)
     }
 }

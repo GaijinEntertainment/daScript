@@ -814,7 +814,7 @@ def test_qwen35_extra_cache(t : T?) {
     }
 }
 
-[test(description = "an extra cache in main memory is refused with the reason by the homes that serve from it, and by CUDA, which keeps its own on the card", timeout = 60)]
+[test(description = "an extra cache in main memory is refused with the reason by the homes that serve from it", timeout = 60)]
 def test_qwen35_extra_host_refused(t : T?) {
     let path = path_join(MODELS, FILES[0])
     if (!stat(path).is_valid) {
@@ -825,13 +825,9 @@ def test_qwen35_extra_host_refused(t : T?) {
     with_job_que() {
         setup_dasllama_jobque()
         for (home in homes_here()) {
-            continue if (home == "vulkan")
+            continue if (home == "vulkan" || home == "cuda")
             let how = LlmSettings(home = home, ctx = 512l, streams = 1l, extra_tokens = 1024l, extra_host = true)
             var why = family->refuses(path, how)
-            if (home == "cuda") {
-                t |> success(find(why, "extra cache on the card") >= 0, "{home}: {why}")
-                continue
-            }
             t |> equal(why, "")
             if (!family->image_ready(path, how)) {
                 t |> equal(family->bake(path, how), "")
@@ -1079,14 +1075,16 @@ def test_qwen35_cuda_full_card(t : T?) {
     }
 }
 
-[test(description = "a deleted model and its tower leave nothing on an NVIDIA card, however often they are loaded", timeout = 120)]
+[test(description = "a deleted model, its extra cache and its tower leave nothing on an NVIDIA card, however often they are loaded", timeout = 120)]
 def test_qwen35_cuda_reloads(t : T?) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         with_cuda_tower(t) $(path, how) {
+            var cached := how
+            cached.extra_tokens = 65536l        // 64 MB of keys a layer: one load's left behind would show
             var free = 0l
             for (i in range(4)) {
                 var why = ""
-                var m = load_qwen35_cuda(path, how, why)
+                var m = load_qwen35_cuda(path, cached, why)
                 t |> equal(why, "", "load {i}")
                 unsafe {
                     delete m

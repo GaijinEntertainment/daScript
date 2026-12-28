@@ -86,8 +86,8 @@ class Qwen35DflashCuda {
     select : CudMul = CudMul()
     before : DevPlane
     after : DevPlane
-    seen : array<DflashSeen>            //! one for each stream, then one for each state of the extra cache
-    rings : uint64                      //! ... as there is a ring for each, `dflash_ring_bytes` apart: a layer's keys, then its values, then the next layer's
+    seen : array<DflashSeen>            //! one for each stream, then one for each state of the extra cache, whose rings the trunk's driver keeps
+    rings : uint64                      //! a ring for each stream, `dflash_ring_bytes` apart: a layer's keys, then its values, then the next layer's
     freqs : uint64                      //! how fast each pair of a head turns
     b : BlockSpans = BlockSpans()
     step : KeepSpans = KeepSpans()      //! a step's or a round's rows
@@ -100,7 +100,6 @@ class Qwen35DflashCuda {
     def const layer_bytes : uint64 => uint64(shape.window * kv_dim(shape)) * 2ul
     def const keys_at(slot, l : int64) : uint64 => rings + uint64(slot) * dflash_ring_bytes(shape) + uint64(2l * l) * layer_bytes()
 
-    def copy_ring(var s : void?; from, to : int64) : bool => cuda_memcpy_dtod(keys_at(to, 0l), keys_at(from, 0l), dflash_ring_bytes(shape), s)
 
     //! a window's rows are kept as halves where that is all its join reads
     def const kept_as_halves(k : CudKit; run : MulRun) : bool => !run.step && mul_forms(k, join, run) == CudForms.half
@@ -361,10 +360,10 @@ class Qwen35DflashCuda {
         b.picked = take_floats(m, 2l, n)
     }
 
-    //! `n` rings; false = the card has no room for them
-    def take_rings(n : int64) : bool {
-        rings = cuda_mem_alloc(uint64(n) * dflash_ring_bytes(shape))
-        seen |> resize(n)
+    //! a ring for each of `streams`, and what the rings of them and of `saved` states have; false = the card has no room for them
+    def take_rings(streams, saved : int64) : bool {
+        rings = cuda_mem_alloc(uint64(streams) * dflash_ring_bytes(shape))
+        seen |> resize(streams + saved)
         return rings != 0ul
     }
 
