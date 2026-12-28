@@ -36,6 +36,7 @@ struct MadeWrong {
     said : int64            //!< ... says this
     without : string        //!< no tensor of this name
     more : string           //!< and one of this name
+    in_q4 : string          //!< the one of this name in Q4_0
     also : string           //!< "scaling" = a rope of its own, "whole" = a layer that reaches back past the window
 }
 
@@ -52,8 +53,8 @@ def private layer_planes(s : DflashShape; l : int64) : array<MadePlane> {
         MadePlane(name = "{b}attn_conv_base", n = d, rows = 4l, floats = true, value = 1.0), MadePlane(name = "{b}ffn_conv_base", n = d, rows = 4l, floats = true, value = 1.0)]
 }
 
-//! a layer's weights hand a row's values on as they are, and every key weighs the same; its join copies layer number `copied` of the `reads` it reads and drops the rest; `hashed` = every weight is a number of its own, two planes' in Q4_0 and, where
-//! the rank is 256, both tables' in Q4_K
+//! a layer's weights hand a row's values on as they are, and every key weighs the same; its join copies layer number `copied` of the `reads` it reads and drops the rest; `hashed` = every weight is a number of its own, two planes' in Q4_0 or,
+//! where the rank is 256, both tables' in Q4_K
 def private made_planes(s : DflashShape; reads, copied : int64; hashed : bool) : array<MadePlane> {
     let d = s.dim
     var all <- [MadePlane(name = "fc.weight", n = reads * d, rows = d, ones_at = copied * d),
@@ -68,7 +69,7 @@ def private made_planes(s : DflashShape; reads, copied : int64; hashed : bool) :
     if (hashed) {
         for (p, i in all, count(1)) {
             p.seed = uint(i)
-            if (p.name == "blk.0.attn_q.weight" || p.name == "blk.0.ffn_gate.weight") {
+            if (s.rank != 256l && (p.name == "blk.0.attn_q.weight" || p.name == "blk.0.ffn_gate.weight")) {
                 p.kind = GGML_TYPE_Q4_0
             } elif (s.rank == 256l && starts_with(p.name, "selector_") && p.name != "selector_hidden.weight") {      // a row is a whole block
                 p.kind = GGML_TYPE_Q4_K
@@ -150,6 +151,9 @@ def write_dflash(t : T?; path : string; s : DflashShape; reads : array<int64>; n
     }
     if (!empty(wrong.more)) {
         planes |> push(MadePlane(name = wrong.more, n = 32l, rows = 1l, floats = true))
+    }
+    for (p in planes) {
+        p.kind = p.name == wrong.in_q4 ? GGML_TYPE_Q4_0 : p.kind
     }
     var inscope @exact_size b : array<uint8>
     gguf_header(b, uint64(long_length(planes)), empty(wrong.also) ? 17ul : 18ul)

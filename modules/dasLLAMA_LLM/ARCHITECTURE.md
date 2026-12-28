@@ -34,13 +34,16 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35_metal.das`** - Qwen3.5 on Metal, driven as Llama is. A slot is its K and V planes, two states and its
   checkpoints: a step reads one state and writes the other, so a step sent ahead and dropped leaves the state it started from.
   A state stands after one row alone, so a prompt starts from a slot's last row or a checkpoint, never between them.
-  A stream decoding alone takes rounds where there is a drafting head: the head drafts up to three tokens or as many
-  as the settings say, each off the one before it, and one pass of the model scores them all. A round drafts on for as long
-  as its last draft stands at least one time in seven, by how often they stood of late. A draft is one of the 98,304 lowest
-  token ids: reading the whole output table for each costs more than the rare tokens past them bring. A draft stands where
+  Up to four streams that decode take rounds together where there is a drafting head: the head drafts up to three tokens or
+  as many as the settings say, each off the one before it, and one pass of the model scores every stream's. The streams share
+  that pass's eight rows, or sixteen where a block drafter drafts for three or four of them. A round drafts on
+  for a stream as long as its last draft stands at least one time in seven, by how often they stood of late. A draft is one of
+  the 98,304 lowest token ids: reading the whole output table for each costs more than the rare tokens past them bring. A
+  draft stands where
   the stream's own draw from the row ahead of it is that token, so the reply is the one it gives with no drafts. What the
   deltanets read in a round waits on a tape, and the rows that were kept are folded into the state ahead of the next pass.
-  Several streams take plain steps, which keep the head's own rows current for the one that is left alone.
+  A pass over more than four streams is a plain step, where a round gives less; it keeps the head's own rows current for
+  the streams that are left.
 - **`qwen35/qwen35_dflash.das`** - a block drafter's file (DFlash2) mapped and read, what of it this family does not run, and
   which of a stream's rows its window still holds. No device.
 - **`qwen35/qwen35_dflash_metal.das`** - the block drafter on Metal. Where a file of one is named it drafts a round in place of
@@ -48,7 +51,8 @@ below know no family; they stand beside the families, not in the platform, while
   values of its last 2048 rows in a ring at its end. The pass that writes them is sent behind the one that made the rows, and
   nothing waits for it. Of a prompt only the rows its end still reaches are kept. A conversation back from the extra cache has
   an empty ring: it says the same, and its drafts stand less often until the ring fills. The drafter's weights are an image of
-  their own beside its file.
+  their own beside its file. Of several streams the blocks go through its layers together, as many as its weights' kernels
+  multiply at once.
 - **`qwen35/qwen35_dflash_vulkan.das`** - the block drafter on Vulkan, which drafts and keeps its rings as on Metal. All streams'
   rings of keys lie in one buffer and those of values in another, beside the model's own rows. A round waits for the drafter's
   word on how sure it is of each draft, and scores the first and those behind it while the odds that all so far stand are 0.15
