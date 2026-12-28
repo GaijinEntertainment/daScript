@@ -293,18 +293,23 @@ namespace das {
         return reinterpret_cast<float4x4&>(invMat);
     }
 
-    float3x3 float3x3_inverse( const float3x3 & src) {
+    static float3x3 float3x3_inverse_with ( void (VECTORCALL *inverse)(mat33f & dest, mat33f_cref m), const float3x3 & src ) {
         mat33f mat, invMat;
-        memcpy(&mat, &src, sizeof(float3x3));
-        v_mat33_inverse(invMat, mat);
-        return reinterpret_cast<float3x3&>(invMat);
+        mat.col0 = src.m[0];
+        mat.col1 = src.m[1];
+        mat.col2 = src.m[2];
+        inverse(invMat, mat);
+        float3x3 res;
+        res.m[0] = invMat.col0;
+        res.m[1] = invMat.col1;
+        res.m[2] = invMat.col2;
+        return res;
     }
 
+    float3x3 float3x3_inverse( const float3x3 & src) { return float3x3_inverse_with(&v_mat33_inverse, src); }
+
     float3x3 float3x3_orthonormal_inverse( const float3x3 & src) {
-        mat33f mat, invMat;
-        memcpy(&mat, &src, sizeof(float3x3));
-        v_mat33_orthonormal_inverse(invMat, mat);
-        return reinterpret_cast<float3x3&>(invMat);
+        return float3x3_inverse_with(&v_mat33_orthonormal_inverse, src);
     }
 
     float4x4 float4x4_persp_forward(float wk, float hk, float zn, float zf) {
