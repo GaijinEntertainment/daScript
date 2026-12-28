@@ -25,19 +25,20 @@ namespace das {
     DAS_API float4x4 float4x4_inverse( const float4x4 & src);
     DAS_API float4x4 float4x4_neg( const float4x4 & src);
     DAS_API float float4x4_det(const float4x4 &a);
-    inline float3x4 float3x4_inverse( const float3x4 & src ) {
+    template <void (VECTORCALL *inverse)(mat44f & dest, mat44f_cref m)>
+    inline float3x4 float3x4_inverse_with ( const float3x4 & src ) {
         mat44f mat, invMat;
         v_mat44_make_from_43cu_unsafe(mat, &src.m[0].x);
-        v_mat44_inverse43(invMat, mat);
+        inverse(invMat, mat);
         float3x4 ret;
         v_mat_43cu_from_mat44(&ret.m[0].x, invMat);
         return ret;
     }
-    inline float3x4 float3x4_orthonormal_inverse( const float3x4 & src) {
-        mat44f mat, invMat;
-        v_mat44_make_from_43cu_unsafe(mat, &src.m[0].x);
-        v_mat44_orthonormal_inverse43(invMat, mat);
-        return reinterpret_cast<float3x4&>(invMat);
+    inline float3x4 float3x4_inverse ( const float3x4 & src ) {
+        return float3x4_inverse_with<v_mat44_inverse43>(src);
+    }
+    inline float3x4 float3x4_orthonormal_inverse ( const float3x4 & src ) {
+        return float3x4_inverse_with<v_mat44_orthonormal_inverse43>(src);
     }
     DAS_API float3x4 float3x4_neg ( const float3x4 & mat );
     inline float float3x4_det ( const float3x4 & mat ) {

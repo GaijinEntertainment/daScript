@@ -135,3 +135,23 @@ def test_waves_of_a_large_float(t : T?) {
     t |> success(abs(got.y - 0.936752) < 5e-4, "cos(1e6) = {got.y}")
     t |> success(abs(got.z + 0.373624) < 5e-4, "tan(1e6) = {got.z}")
 }
+
+[test(description = "orthonormal_inverse of a float3x3 rotation undoes the rotation, and that of a float3x4 undoes the rotation and the move")]
+def test_orthonormal_inverse(t : T?) {
+    var turn = identity3x3()
+    turn[0] = float3(0.6, 0.8, 0.0)
+    turn[1] = float3(-0.8, 0.6, 0.0)
+    let back = orthonormal_inverse(turn)
+    let same = back * turn
+    for (row in range(3)) {
+        t |> success(length(same[row] - identity3x3()[row]) < 1e-6, "row {row} is {same[row]}")
+    }
+    t |> success(length(back[0] - float3(0.6, -0.8, 0.0)) < 1e-6, "the inverse is {back[0]}")
+    var placed = identity3x4()
+    placed[0] = turn[0]
+    placed[1] = turn[1]
+    placed[3] = float3(1.0, 2.0, 3.0)
+    let point = float3(5.0, -6.0, 7.0)
+    let returned = orthonormal_inverse(placed) * (placed * point)
+    t |> success(length(returned - point) < 1e-5, "the point comes back as {returned}")
+}
