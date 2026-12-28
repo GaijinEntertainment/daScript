@@ -2162,6 +2162,7 @@ Module audio_boost
 - `MA_CHANNELS`
 - `MA_HRTF`
 - `INVALID_SID`
+- `MAX_SOUND_BUSES`
 
 ### Enumerations
 
@@ -2170,7 +2171,7 @@ Module audio_boost
 
 ### Structures
 
-- `AudioChannelStatus`
+- `AudioChannelStatus` - Status snapshot of a playing sound, published into a `SeqBox`.
 - `PlaybackBufferStats` - Threaded browser audio-device counters, timings and buffering state; unavailable fields are zero.
 - `AudioSystemStats`
 - `Attenuation`
@@ -2196,10 +2197,13 @@ Module audio_boost
 
 ### Sound control
 
+- `set_bus_pause` - Pause or resume the sounds of a bus, those that start later included.
+- `set_bus_player_volume` - Set the player's volume of a sound bus, the one a settings menu saves.
+- `set_bus_volume` - Set the game's volume of a sound bus, 1 to `MAX_SOUND_BUSES - 1`.
 - `set_global_pause` - Pauses ordinary sounds; pause-exempt PCM continues.
 - `set_global_pitch` - set global pitch of sounds
 - `set_global_volume` - Set global master volume (multiplier for all currently-playing sounds).
-- `set_ignore_global_volume` - Make a specific channel ignore the global master volume (used by editor preview so muting the game's master volume does not silence the asset preview).
+- `set_ignore_global_volume` - Make a channel ignore the global master volume and the volume of its sound bus (used by editor preview so muting the game's master volume does not silence the asset preview).
 - `set_pan` - set pan of sound
 - `set_pause` - pause or unpause sound; `time` is the fade duration in seconds (default ~2ms to avoid clicks)
 - `set_pitch` - set pitch of sound

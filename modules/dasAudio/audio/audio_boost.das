@@ -79,8 +79,8 @@ enum public AudioChannelState {
     //! Channel has been created but has not started playing yet.
 }
 
-//! Concurrent status snapshot for a playing sound, published into a ``SeqBox``.
 struct public AudioChannelStatus {
+    //! Status snapshot of a playing sound, published into a ``SeqBox``.
     state : AudioChannelState
     //! Current playback state.
     playback_position : uint64
@@ -93,6 +93,8 @@ struct public AudioChannelStatus {
     //! Number of stream reads that could not fill the requested output.
     stream_que_length : int
     //! Number of pending PCM chunks in the stream queue.
+    gain : float = -1.
+    //! Gain the last mix ended at, 3D distance included; -1 before it.
 }
 
 struct public PlaybackBufferStats {
@@ -199,6 +201,48 @@ class AudioSource {
     }
 }
 
+struct private GainFade {
+    value : float = 1.
+    target : float = 1.
+    step : float            // change per frame, 0 is a jump
+    frames : uint64         // length of this callback's ramp, 0 is a jump
+    moved : bool            // value changed in this callback
+}
+
+def private fade_to(var fade : GainFade; target, time : float) {
+    fade.target = target
+    fade.step = time > 0. ? abs(target - fade.value) / (time * float(MA_SAMPLE_RATE)) : 0.
+}
+
+// A fade that runs keeps the time it has left when that is longer; a
+// jump still to come stays a jump.
+def private retarget(var fade : GainFade; target, time : float) {
+    if (fade.value == fade.target) {
+        fade_to(fade, target, time)
+    } elif (fade.step == 0.) {
+        fade.target = target
+    } else {
+        let left = abs(fade.target - fade.value) / fade.step / float(MA_SAMPLE_RATE)
+        fade_to(fade, target, max(left, time))
+    }
+}
+
+def private advance(var fade : GainFade; frames : uint64) {
+    let left = abs(fade.target - fade.value)
+    let reach = fade.step * float(frames)
+    fade.moved = left > 0.
+    fade.frames = 0ul
+    return if (!fade.moved)
+    if (fade.step > 0.) {
+        fade.frames = min(uint64(ceil(left / fade.step)), frames)
+    }
+    if (fade.step == 0. || reach >= left) {
+        fade.value = fade.target
+    } else {
+        fade.value += fade.value < fade.target ? reach : -reach
+    }
+}
+
 class AudioChannel {
     sid    : SID = INVALID_SID
     paused : bool = false
@@ -206,10 +250,12 @@ class AudioChannel {
     pause_fade_target : float = 1.0 // 0=fading to pause, 1=fading to play
     pause_fade_step : float = 1.0 / (0.002 * float(MA_SAMPLE_RATE)) // ~2ms ramp at the configured sample rate
     ignoreGlobalPause : bool = false
-    ignoreGlobalVolume : bool = false  // if true, g_volume does not multiply this channel
+    ignoreGlobalVolume : bool = false  // no master volume, no bus gain
+    bus : int = 0
+    want_paused : bool = false      // its own pause, apart from its bus's
     stop   : bool = false
     pitch  : float = 1.
-    volume : float = 1.
+    volume : GainFade = GainFade()
     source : AudioSource?
     resampler : ma_resampler
     channel_converter : ma_channel_converter      // HRTF mode for is3D: 2 -> MA_CHANNELS. Non-3D: source.channels -> MA_CHANNELS
@@ -314,7 +360,8 @@ class AudioChannel {
         // Wait-free: build the snapshot on the audio stack and hand the bytes to the box. Nothing
         // here can block, allocate, or run code belonging to whoever is reading.
         return if (status == null)
-        var snapshot = AudioChannelStatus(state = state, playback_position = playback_position)
+        var snapshot = AudioChannelStatus(state = state, playback_position = playback_position,
+                                          gain = volume_mixer.volume)
         source->update_status(snapshot)
         status |> publish(snapshot)
     }
@@ -444,6 +491,91 @@ var g_sid_2_channel : table<SID; AudioChannel?>
 var g_mixer_total_time = 0.lf
 var g_mixer_total_samples = 0ul
 var g_pitch = 1.
+
+//! Size of the sound bus table. Bus 0 has no volume or pause.
+let public MAX_SOUND_BUSES = 8
+
+struct private SoundBus {
+    gain : GainFade = GainFade()    // goes to game x player
+    game : float = 1.
+    player : float = 1.
+    paused : bool
+}
+
+var private g_buses <- [for (_ in range(MAX_SOUND_BUSES)); SoundBus()]
+var private g_master = GainFade()
+
+let private USER_VOLUME_FADE = 0.025
+
+def private valid_bus(bus : int) : int => bus > 0 && bus < MAX_SOUND_BUSES ? bus : 0
+
+[arch(at="../ARCHITECTURE.md#sound-buses")]
+def private mix_gain(ch : AudioChannel?) : float
+    => ch.ignoreGlobalVolume ? 1.0 : g_master.value * g_buses[ch.bus].gain.value
+
+def private bus_has_sound(bus : int) : bool {
+    for (ch in g_channels) {
+        return true if (ch.bus == bus && !ch.stop)
+    }
+    return false
+}
+
+def private apply_volume(var ch : AudioChannel?) {
+    ma_volume_mixer_set_volume(unsafe(addr(ch.volume_mixer)), ch.volume.value * mix_gain(ch))
+}
+
+def private apply_pause(var ch : AudioChannel?; time : float) {
+    ch.pause_fade_step = 1.0 / max(1.0, time * float(MA_SAMPLE_RATE))
+    if (ch.want_paused || g_buses[ch.bus].paused) {
+        ch.pause_fade_target = 0.0
+    } else {
+        ch.paused = false
+        ch.pause_fade_target = 1.0
+    }
+}
+
+def private assign_bus(var ch : AudioChannel?; bus : int) {
+    ch.bus = valid_bus(bus)
+    if (g_buses[ch.bus].paused) {
+        ch.paused = true
+        ch.pause_fade = 0.0
+        ch.pause_fade_target = 0.0
+    }
+    apply_volume(ch)
+}
+
+[arch(at="../ARCHITECTURE.md#sound-buses")]
+def private update_gains(frames : uint64) {
+    advance(g_master, frames)
+    for (bus in g_buses) {
+        advance(bus.gain, frames)
+    }
+    for (ch in g_channels) {
+        continue if (ch.stop)
+        let mixes = !ch.paused && (!g_pause || ch.ignoreGlobalPause)
+        if (mixes || ch.volume.step == 0.) {
+            advance(ch.volume, frames)
+        } else {
+            ch.volume.moved = false
+        }
+        // update_hrtf applies the gains of a 3D channel
+        continue if (ch.is3D)
+        var moved = ch.volume.moved
+        var ramp = moved ? ch.volume.frames : 0ul
+        if (!ch.ignoreGlobalVolume) {
+            assume bus = g_buses[ch.bus].gain
+            moved ||= g_master.moved || bus.moved
+            ramp = max(ramp, max(g_master.moved ? g_master.frames : 0ul,
+                                 bus.moved ? bus.frames : 0ul))
+        }
+        if (moved && ramp > 0ul) {
+            ma_volume_mixer_set_volume_over_time(unsafe(addr(ch.volume_mixer)),
+                                                 ch.volume.value * mix_gain(ch), ramp)
+        } elif (moved) {
+            apply_volume(ch)
+        }
+    }
+}
 
 class AudioSourcePCM : AudioSource {
     samples : array<float>
@@ -777,9 +909,8 @@ def update_hrtf(dt : float; nFrames : uint64) {
             // calibrated frontal-gain normalizer so they match HRTF channels at the same position.
             let distance = length(ch.position3d - g_head_position)
             let attn = compute_attenuation(ch.attenuation, distance)
-            let g = ch.ignoreGlobalVolume ? 1.0 : g_volume
             let modeGain = ch.is_hrtf ? 1.0 : g_hrtf_frontal_gain
-            let target = ch.volume * attn * g * modeGain
+            let target = ch.volume.value * attn * mix_gain(ch) * modeGain
             if (ch.setup3D) {
                 ma_volume_mixer_set_volume(unsafe(addr(ch.volume_mixer)), target)
                 ch.setup3D = false
@@ -889,6 +1020,10 @@ variant AudioCommand {
     system_memory_box       : uint64
     system_stats_box        : uint64       //! opaque SeqBox? (archive-safe)
     add_pcm_unpaused        : AudioCommandAddPCM
+    sound_bus               : tuple<sid : SID; bus : int>
+    bus_volume              : tuple<bus : int; volume : float; time : float>
+    bus_player_volume       : tuple<bus : int; volume : float>
+    bus_pause               : tuple<bus : int; paused : bool; time : float>
 }
 
 var g_command_stream : Stream?
@@ -912,8 +1047,7 @@ def add_channel(sid : SID; var channel : AudioChannel?) {
         channel.sid = sid
         g_sid_2_channel |> insert(sid, channel)
     }
-    let g = channel.ignoreGlobalVolume ? 1.0 : g_volume
-    ma_volume_mixer_set_volume(unsafe(addr(channel.volume_mixer)), channel.volume * g)
+    apply_volume(channel)
 }
 
 def add_channel_3d(sid : SID; position : float3; attenuation : Attenuation;
@@ -1016,30 +1150,14 @@ def command_processor {  // nolint:STYLE038 - one arm per AudioCommand variant
         } elif (cmd is pause) {
             let pcmd = cmd as pause
             g_sid_2_channel |> get(pcmd.sid) $(var ch : AudioChannel?&) {
-                let nFrames = max(1.0, pcmd.time * float(MA_SAMPLE_RATE))
-                ch.pause_fade_step = 1.0 / nFrames
-                if (pcmd.paused) {
-                    ch.pause_fade_target = 0.0  // fade out to pause
-                } else {
-                    ch.paused = false
-                    ch.pause_fade_target = 1.0  // fade in from pause
-                }
+                ch.want_paused = pcmd.paused
+                apply_pause(ch, pcmd.time)
             }
         } elif (cmd is volume) {
             let vcmd = cmd as volume
             g_sid_2_channel |> get(vcmd.sid) $(var ch : AudioChannel?&) {
                 return if (ch.stop)
-                ch.volume = vcmd.volume
-                return if (ch.is3D)
-                let g = ch.ignoreGlobalVolume ? 1.0 : g_volume
-                let effective = vcmd.volume * g
-                if (vcmd.time > 0.) {
-                    let nFrames = uint64(vcmd.time * float(MA_SAMPLE_RATE))
-                    ma_volume_mixer_set_volume_over_time(unsafe(addr(ch.volume_mixer)), effective,
-                                                         nFrames)
-                } else {
-                    ma_volume_mixer_set_volume(unsafe(addr(ch.volume_mixer)), effective)
-                }
+                fade_to(ch.volume, vcmd.volume, vcmd.time)
             }
         } elif (cmd is pan) {
             let vcmd = cmd as pan
@@ -1056,23 +1174,14 @@ def command_processor {  // nolint:STYLE038 - one arm per AudioCommand variant
         } elif (cmd is global_pause) {
             g_pause = cmd as global_pause // todo: envelope?
         } elif (cmd is global_volume) {
-            g_volume = cmd as global_volume
-            let nFrames = uint64(0.025 * float(MA_SAMPLE_RATE))
-            for (it in values(g_sid_2_channel)) {
-                // 3D channels are handled in update_hrtf which reads g_volume each callback
-                if (!it.stop && !it.ignoreGlobalVolume && !it.is3D) {
-                    ma_volume_mixer_set_volume_over_time(unsafe(addr(it.volume_mixer)),
-                                                         it.volume * g_volume, nFrames)
-                }
-            }
+            retarget(g_master, cmd as global_volume, empty(g_channels) ? 0. : USER_VOLUME_FADE)
         } elif (cmd is ignore_global_volume) {
             let icmd = cmd as ignore_global_volume
             g_sid_2_channel |> get(icmd.sid) $(var ch : AudioChannel?&) {
                 return if (ch.stop)
                 ch.ignoreGlobalVolume = icmd.value
                 return if (ch.is3D)
-                let effective = ch.volume * (ch.ignoreGlobalVolume ? 1.0 : g_volume)
-                ma_volume_mixer_set_volume(unsafe(addr(ch.volume_mixer)), effective)
+                apply_volume(ch)
             }
         } elif (cmd is hrtf_budget) {
             g_hrtf_budget = max(0, cmd as hrtf_budget)
@@ -1157,6 +1266,39 @@ def command_processor {  // nolint:STYLE038 - one arm per AudioCommand variant
             g_sid_2_channel |> get(scmd.sid) $(var ch : AudioChannel?&) {
                 ch.playback_position = ch.source->set_position(scmd.position)
             }
+        } elif (cmd is sound_bus) {
+            let bcmd = cmd as sound_bus
+            g_sid_2_channel |> get(bcmd.sid) $(var ch : AudioChannel?&) {
+                assign_bus(ch, bcmd.bus)
+            }
+        } elif (cmd is bus_volume) {
+            let bcmd = cmd as bus_volume
+            let index = valid_bus(bcmd.bus)
+            if (index != 0) {
+                assume bus = g_buses[index]
+                bus.game = bcmd.volume
+                fade_to(bus.gain, bus.game * bus.player, bcmd.time)
+            }
+        } elif (cmd is bus_player_volume) {
+            let bcmd = cmd as bus_player_volume
+            let index = valid_bus(bcmd.bus)
+            if (index != 0) {
+                assume bus = g_buses[index]
+                bus.player = bcmd.volume
+                retarget(bus.gain, bus.game * bus.player,
+                         bus_has_sound(index) ? USER_VOLUME_FADE : 0.)
+            }
+        } elif (cmd is bus_pause) {
+            let bcmd = cmd as bus_pause
+            let index = valid_bus(bcmd.bus)
+            if (index != 0) {
+                g_buses[index].paused = bcmd.paused
+                for (ch in g_channels) {
+                    if (ch.bus == index && !ch.stop) {
+                        apply_pause(ch, bcmd.time)
+                    }
+                }
+            }
         } else {
             panic("unknown audio command {cmd}")
         }
@@ -1168,7 +1310,6 @@ var g_mix_buffer : array<float>
 var g_unpaused_limiter : ma_limiter
 var g_unpaused_buffer, g_unpaused_output : array<float>
 var g_pause : bool = false
-var g_volume : float = 1.  //! global master volume multiplier (1.0 = full, 0.0 = mute)
 
 // AudioSystemStats publication state (audio-context-side; main side holds the LockBox handle and read-grabs it).
 var g_stats_box : SeqBox? = null
@@ -1216,6 +1357,7 @@ def private mix_bus(var data : array<float>#; channels, rate : int; dt : float;
 def mixer(var data : array<float>#; channels, rate : int; dt : float) {
     let t0 = ref_time_ticks()
     command_processor()
+    update_gains(uint64(length(data) / channels))
     if (g_pause) {
         unsafe { memset32(addr(data[0]), 0u, length(data)) }
     } else {
@@ -1494,16 +1636,29 @@ def push_cmd(var cmd : AudioCommand) {
     }
 }
 
+[arch(at="../ARCHITECTURE.md#sound-buses")]
+def private push_play(sid : SID; bus : int; var cmd : AudioCommand) {
+    if (bus == 0) {
+        push_cmd(cmd)
+    } elif (global_batch != null) {
+        push_cmd(cmd)
+        push_cmd(AudioCommand(sound_bus = (sid = sid, bus = bus)))
+    } else {
+        batch() $ {
+            push_cmd(cmd)
+            push_cmd(AudioCommand(sound_bus = (sid = sid, bus = bus)))
+        }
+    }
+}
+
 def public play_sound_from_file(filename : string; rate, channels : int; sid : SID = INVALID_SID;
-                                loop : bool = false) {
+                                loop : bool = false; bus : int = 0) {
     //! plays sound from file. If sid is INVALID_SID, a new SID is generated.
     //! note - this function is blocking for the duration of the decoder creation
     let decoder = make_decoder(filename, rate, channels)
     if (decoder == null) return INVALID_SID
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
-    push_cmd(
-             AudioCommand(
-                          add_decoder = AudioCommandAddDecoder(sid = useSid,
+    push_play(useSid, bus, AudioCommand(add_decoder = AudioCommandAddDecoder(sid = useSid,
                                                                decoder = intptr(decoder),
         rate = rate, channels = channels, loop = loop)))
     return useSid
@@ -1511,34 +1666,33 @@ def public play_sound_from_file(filename : string; rate, channels : int; sid : S
 
 def public play_3d_sound_from_file(filename : string; position : float3; attenuation : Attenuation;
                                    rate, channels : int; sid : SID = INVALID_SID;
-                                   loop : bool = false) {
+                                   loop : bool = false; bus : int = 0) {
     //! plays 3D sound from file. If sid is INVALID_SID, a new SID is generated.
     //! note - this function is blocking for the duration of the decoder creation
     let decoder = make_decoder(filename, rate, channels)
     if (decoder == null) return INVALID_SID
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
-    push_cmd(AudioCommand(add_decoder_3d =
+    push_play(useSid, bus, AudioCommand(add_decoder_3d =
         AudioCommandAddDecoder3D(sid = useSid, decoder = intptr(decoder), rate = rate,
                                  channels = channels, position = position,
             attenuation = attenuation, loop = loop)))
     return useSid
 }
 
-def public play_sound_from_pcm_stream(rate, channels : int; sid : SID = INVALID_SID) {
+def public play_sound_from_pcm_stream(rate, channels : int; sid : SID = INVALID_SID;
+                                      bus : int = 0) {
     //! Create a PCM streaming channel. Feed it samples with append_to_pcm. If sid is INVALID_SID, a new SID is generated.
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
-    push_cmd(
-             AudioCommand(
-                          add_pcm_stream <- AudioCommandAddPCMStream(sid = useSid, rate = rate,
-                                                                     channels = channels)))
+    push_play(useSid, bus, AudioCommand(add_pcm_stream <-
+        AudioCommandAddPCMStream(sid = useSid, rate = rate, channels = channels)))
     return useSid
 }
 
 def public play_3d_sound_from_pcm_stream(position : float3; attenuation : Attenuation; rate,
-                                         channels : int; sid : SID = INVALID_SID) {
+                                         channels : int; sid : SID = INVALID_SID; bus : int = 0) {
     //! Create a 3D PCM streaming channel. Feed it samples with append_to_pcm. If sid is INVALID_SID, a new SID is generated.
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
-    push_cmd(AudioCommand(add_pcm_stream_3d <-
+    push_play(useSid, bus, AudioCommand(add_pcm_stream_3d <-
         AudioCommandAddPCMStream3D(sid = useSid, rate = rate, channels = channels,
                                    position = position, attenuation = attenuation)))
     return useSid
@@ -1546,25 +1700,24 @@ def public play_3d_sound_from_pcm_stream(position : float3; attenuation : Attenu
 
 [arch(at="../ARCHITECTURE.md#pause-exempt-pcm")]
 def public play_sound_from_pcm(rate, channels : int; var samples : array<float>;
-                               sid : SID = INVALID_SID; ignore_global_pause : bool = false) {
+                               sid : SID = INVALID_SID; ignore_global_pause : bool = false;
+                               bus : int = 0) {
     //! Plays PCM data, optionally exempt from global pause.
     //! Generates an SID when omitted.
     //! Per-sound pause, stop, pitch and volume still apply.
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
     var command = AudioCommandAddPCM(sid = useSid, rate = rate, channels = channels,
         samples <- samples, loop = false)
-    if (ignore_global_pause) { push_cmd(AudioCommand(add_pcm_unpaused <- command)) }
-    else { push_cmd(AudioCommand(add_pcm <- command)) }
+    if (ignore_global_pause) { push_play(useSid, bus, AudioCommand(add_pcm_unpaused <- command)) }
+    else { push_play(useSid, bus, AudioCommand(add_pcm <- command)) }
     return useSid
 }
 
 def public play_sound_loop_from_pcm(rate, channels : int; var samples : array<float>;
-                                    sid : SID = INVALID_SID) {
+                                    sid : SID = INVALID_SID; bus : int = 0) {
     //! plays looping sound from PCM data. If sid is INVALID_SID, a new SID is generated.
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
-    push_cmd(
-             AudioCommand(
-                          add_pcm <- AudioCommandAddPCM(sid = useSid, rate = rate,
+    push_play(useSid, bus, AudioCommand(add_pcm <- AudioCommandAddPCM(sid = useSid, rate = rate,
                                                         channels = channels, samples <- samples,
         loop = true)))
     return useSid
@@ -1572,10 +1725,10 @@ def public play_sound_loop_from_pcm(rate, channels : int; var samples : array<fl
 
 def public play_3d_sound_from_pcm(position : float3; attenuation : Attenuation; rate,
                                   channels : int; var samples : array<float>;
-                                  sid : SID = INVALID_SID) {
+                                  sid : SID = INVALID_SID; bus : int = 0) {
     //! plays 3D sound from PCM data. If sid is INVALID_SID, a new SID is generated.
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
-    push_cmd(AudioCommand(add_pcm_3d <-
+    push_play(useSid, bus, AudioCommand(add_pcm_3d <-
         AudioCommandAddPCM3D(sid = useSid, rate = rate, channels = channels, samples <- samples,
                              loop = false, position = position, attenuation = attenuation)))
     return useSid
@@ -1583,10 +1736,10 @@ def public play_3d_sound_from_pcm(position : float3; attenuation : Attenuation; 
 
 def public play_3d_sound_loop_from_pcm(position : float3; attenuation : Attenuation; rate,
                                        channels : int; var samples : array<float>;
-                                       sid : SID = INVALID_SID) {
+                                       sid : SID = INVALID_SID; bus : int = 0) {
     //! plays 3D looping sound from PCM data. If sid is INVALID_SID, a new SID is generated.
     let useSid = sid != INVALID_SID ? sid : generate_sound_sid()
-    push_cmd(AudioCommand(add_pcm_3d <-
+    push_play(useSid, bus, AudioCommand(add_pcm_3d <-
         AudioCommandAddPCM3D(sid = useSid, rate = rate, channels = channels, samples <- samples,
                              loop = true, position = position, attenuation = attenuation)))
     return useSid
@@ -1645,8 +1798,30 @@ def public set_global_volume(volume : float) {
     push_cmd(AudioCommand(global_volume = volume))
 }
 
+def public set_bus_volume(bus : int; volume : float; time : float = 0.) {
+    //! Set the game's volume of a sound bus, 1 to
+    //! ``MAX_SOUND_BUSES - 1``. ``time`` is the fade in seconds; 0 is a
+    //! jump. It multiplies the volume ``set_bus_player_volume`` sets.
+    push_cmd(AudioCommand(bus_volume = (bus = bus, volume = volume, time = time)))
+}
+
+def public set_bus_player_volume(bus : int; volume : float) {
+    //! Set the player's volume of a sound bus, the one a settings menu
+    //! saves. It multiplies the volume ``set_bus_volume`` sets, so
+    //! neither overwrites the other.
+    push_cmd(AudioCommand(bus_player_volume = (bus = bus, volume = volume)))
+}
+
+def public set_bus_pause(bus : int; paused : bool; time : float = 0.002f) {
+    //! Pause or resume the sounds of a bus, those that start later
+    //! included. A sound that ``set_pause`` paused stays paused when
+    //! its bus resumes.
+    push_cmd(AudioCommand(bus_pause = (bus = bus, paused = paused, time = time)))
+}
+
 def public set_ignore_global_volume(sid : SID; value : bool) {
-    //! Make a specific channel ignore the global master volume (used by editor preview so muting the
+    //! Make a channel ignore the global master volume and the volume of
+    //! its sound bus (used by editor preview so muting the
     //! game's master volume does not silence the asset preview).
     push_cmd(AudioCommand(ignore_global_volume = (sid = sid, value = value)))
 }

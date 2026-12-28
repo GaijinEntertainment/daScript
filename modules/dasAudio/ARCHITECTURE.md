@@ -236,6 +236,34 @@ the whole-millisecond length of its line, so `PositionChanged` pads each late li
 more millisecond. A tap longer than its line wraps to a few frames, and the tail then decays
 in about half the asked time.
 
+## Sound buses {#sound-buses}
+
+A sound bus groups sounds - music, effects - under one volume and one pause. It is a gain, not
+a mix buffer: the ordinary and the exempt limiter each carry sounds of any bus. Bus 0 has no
+gain or pause of its own, and an index outside the table means bus 0.
+
+The gain of a sound is four numbers multiplied: its own volume, its bus's game volume, its
+bus's player volume and the master volume. Each keeps its own value, so a game that ducks the
+music and a player who moves a settings slider never overwrite each other. The sound, the bus
+and the master each run their own fade; `update_gains` advances the fades once a callback,
+after the commands, and gives each channel's miniaudio mixer one linear ramp to the product.
+`update_hrtf` applies the same product to a 3D sound, over its distance.
+A sound that ignores the global volume ignores its bus's volume too, never its bus's pause.
+
+The player and master volumes ramp over 25 ms, and a new value that arrives during a fade
+keeps the longer of the two times, so a dragged slider does not click. With no sound to click
+the value lands at once: a volume set before the first sound holds from its first sample.
+
+The `set_volume` fade of a channel that is not mixed waits for the resume; bus and master
+fades go on, as other sounds may be playing through them.
+
+A channel is silent while its own pause or its bus's is set, and each is lifted alone. A
+sound that starts on a paused bus starts paused, with no fade to hear.
+
+The bus of a new sound travels as its own `sound_bus` command, in one batch with the command
+that creates it. The creation commands' archive layout then stays as it is, and the mixer
+never renders the sound on bus 0 first.
+
 ## Pause-exempt PCM {#pause-exempt-pcm}
 
 `play_sound_from_pcm` can opt a new two-dimensional PCM sound out of global pause.
