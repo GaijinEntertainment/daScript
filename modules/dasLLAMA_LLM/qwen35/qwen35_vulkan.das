@@ -737,8 +737,10 @@ class Qwen35Vulkan : LlmModel {
     //! the desk's `bytes` from byte `at`, for a copy
     def const desk(at, bytes : int64) : RailBuf => RailBuf(dev = desk_in.buf, bytes = bytes, off = at)
 
+    def const few_rows : int64 => khr ? FEW_ROWS : FEW_ROWS_NV
+
     //! how a window of `rows` rows multiplies
-    def const run_of(rows : int64) : MulRun => rows <= (khr ? FEW_ROWS : FEW_ROWS_NV) ? step_rows(rows) : window_rows(rows)
+    def const run_of(rows : int64) : MulRun => rows <= few_rows() ? step_rows(rows) : window_rows(rows)
 
     //! the drafting head has no row for a stream's first token: nothing is before it
     def const first_of(g : Segment) : int64 => g.start == 0l ? 1l : 0l
@@ -2011,24 +2013,35 @@ def private rehearse_rounds(var m : Qwen35Vulkan) {
     }
 }
 
+def private rehearse_window(var m : Qwen35Vulkan; rows : int64) {
+    m.segs |> clear()
+    m.segs |> push(Segment(rows = rows, ends = true))
+    var inscope runs : array<DflashRows>
+    if (m.block_drafter != null) {
+        runs |> push(DflashRows(rows = rows))
+    }
+    m->window_launches(m->run_of(rows), runs)
+    m->await_card()
+}
+
 //! A pass of every kind recorded and not sent: every kernel gets made, and every shape of step is left recorded.
 //! "" = the card took them all
 def private rehearse(var m : Qwen35Vulkan) : string {
     m.rehearsing = true
     m.segs |> reserve(SEGMENTS)
     m.owed |> reserve(STEP_ROWS)
-    for (rows in [1l, 32l, 256l, WINDOW]) {
-        m.segs |> clear()
-        m.segs |> push(Segment(rows = rows, ends = true))
-        var inscope runs : array<DflashRows>
-        if (m.block_drafter != null) {
-            runs |> push(DflashRows(rows = rows))
+    rehearse_window(m, 1l)
+    rehearse_window(m, m->few_rows())
+    each_run(window_rows(WINDOW)) $(run) {      // a multiply's tile goes by the rows of a window
+        if (run.rows > m->few_rows()) {
+            rehearse_window(m, run.rows)
         }
-        m->window_launches(m->run_of(rows), runs)
-        m->await_card()
     }
-    if (m.tower != null) {              // the largest picture there is: no other takes more commands
-        m->encode_picture(m.tower->most_patches())
+    if (m.tower != null) {
+        m->encode_picture(m.tower->most_patches())      // no other takes more commands
+        m.tower->every_size(m.k) $(n) {
+            m->encode_picture(n)
+        }
         m.seen_at |> reserve(WINDOW)
     }
     m.segs |> clear()

@@ -17,6 +17,7 @@ require dasllama/dasllama_kqformat
 require dasllama/dasllama_vulkan_classes public
 require dasllama/dasllama_vulkan_common public
 require daslib/math_boost   // round_up
+require daslib/strings_boost   // join
 require math
 require vulkan
 
@@ -299,6 +300,12 @@ def private window_plan(k : VulKit; m : VulMul; i : int; run : MulRun) : VulWind
     w.groups = (p.d + edge.td - 1l) / edge.td * ((w.rows + edge.tc - 1l) / edge.tc)
     return w
 }
+
+//! what a window of these rows multiplies by: windows of one way take the same kernels and bindings
+def window_way(k : VulKit; m : VulMul; run : MulRun) : string =>
+    join([for (i in range(length(m.planes))); way_of(window_plan(k, m, i, run))], " ")
+
+def private way_of(w : VulWindow) : string => "{w.half}:{w.tile}:{w.ways}:{w.kernel}:{w.cores}"
 
 //! forms rows of x are read in
 bitfield VulForms {

@@ -390,13 +390,18 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
     t |> success(enough && rounds.drafted > 0l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= cap, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
 }
 
-[test(description = "behind a picture the drafting head's rounds say what plain steps say, and as many of their drafts stand as behind words; what steps said, read as a prompt, goes on the same", timeout = 60)]
+[test(description = "behind a picture the drafting head's rounds say what plain steps say, and as many of their drafts stand as behind words; what steps said, read as a prompt, goes on the same; on Vulkan no picture, a large one before it among them, makes a descriptor set", timeout = 60)]
 def test_qwen35_drafts_behind_a_picture(t : T?) {
     let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
     let homes <- homes_here()
     return if (!can_see(t, tower, homes))
     for (home in homes) {
-        with_model(t, path_join(MODELS, DRAFTING), LlmSettings(home = home, ctx = 1024l, streams = 2l, tower = tower)) $(var m; words) {
+        with_model(t, path_join(MODELS, DRAFTING), LlmSettings(home = home, ctx = 2048l, streams = 2l, tower = tower)) $(var m; words) {
+            var large <- ask_of_picture(m, 0l, words, uint3(230u, 20u, 20u), uint3(20u, 200u, 40u), array<int64>(), true, true)
+            var inscope whole <- [PrefillAsk(id = 0l, rows = long_length(large.prompt))]
+            t |> equal(m->begin(large).state, BeginState.ok)        // one of more windows than the next: its sets are made at the load too
+            m->prefill(whole)
+            m->end(0l, StreamEnd())
             var inscope heard : array<Said>
             for (a_call, read in [1l, 16l, 1l], [0, 0, 30]) {
                 var ask <- ask_of_picture(m, 0l, words, uint3(230u, 20u, 20u), uint3(20u, 200u, 40u), array<int64>())
