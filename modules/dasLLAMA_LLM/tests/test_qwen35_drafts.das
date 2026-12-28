@@ -220,8 +220,6 @@ def private alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; h
     return <- said
 }
 
-def private drafts_together(m : LlmModel?) : bool => m->info().home != "cuda"
-
 let private NEAR_TIE_ONE_IN = 12l   //! where a round scans its rows together one token of a reply in so many may be another than a step draws: a near tie, or a draw at the edge of two tokens
 
 //! `said`, a reply to `prompt` drafted in rounds, is what steps say, `plain`. A card's rounds scan a deltanet's rows together, which rounds
@@ -441,13 +439,13 @@ def test_qwen35_drafts_of_low_ids(t : T?) {
             }
             var inscope four <- [for (text in [STORY, SURE[0], DAYS, CODE]); encode(words, text)]
             var inscope said <- together_as_steps(t, m, four, [40l, 31l, 40l, 25l], [16l, 16l, 16l, 16l], "of {ids}, four streams")
-            t |> success(!drafts_together(m) || !any(said) $(own) => own.drafted == 0l, "of {ids}, all draft: {[for (own in said); own.drafted]}")
+            t |> success(!any(said) $(own) => own.drafted == 0l, "of {ids}, all draft: {[for (own in said); own.drafted]}")
         }
         set_draft_ids_(-1l)
     }
 }
 
-[test(description = "a stream that goes on in rounds past eight thousand tokens, where another attention reads them, says what it says in steps, and the last token its context has room for is its last", timeout = 60)]
+[test(description = "a stream that goes on in rounds past eight thousand tokens, where another attention reads them, says what it says in steps, and the last token its context has room for is its last; so do a short and a long one together", timeout = 60)]
 def test_qwen35_rounds_far(t : T?) {
     with_drafting(t, LlmSettings(ctx = 8600l, streams = 2l)) $(var m; words) {
         var inscope tale <- encode(words, STORY)
@@ -461,10 +459,13 @@ def test_qwen35_rounds_far(t : T?) {
             t |> equal(long_length(rounds.toks), min(100l, ctx - n + 1l))
             t |> success(rounds.accepted > 20l, "past {n} tokens: {rounds.accepted} of {rounds.drafted} accepted")
         }
+        var inscope both <- [for (n in [600l, 2740l]); [for (i in range64(n)); tale[i % long_length(tale)]]]
+        var inscope said <- together_as_steps(t, m, both, [40l, 40l], [16l, 16l], "a short one beside a long one")
+        t |> success(said[0].drafted > 0l && said[1].drafted > 0l, "both draft: {said[0].drafted}, {said[1].drafted}")
     }
 }
 
-[test(description = "on CUDA and Vulkan each round, of one stream and on Vulkan of two, leaves on the card what steps leave after the same tokens, to a tenth: the states of a deltanet, the rows ahead of its next convolution and the model's last row", timeout = 60)]
+[test(description = "on CUDA and Vulkan each round, of one stream and of two, leaves on the card what steps leave after the same tokens, to a tenth: the states of a deltanet, the rows ahead of its next convolution and the model's last row", timeout = 60)]
 def test_qwen35_rounds_leave_what_steps_do(t : T?) {
     let homes <- homes_here()
     if (find_index(homes, "cuda") < 0 && find_index(homes, "vulkan") < 0) {
@@ -477,7 +478,7 @@ def test_qwen35_rounds_leave_what_steps_do(t : T?) {
         how.home = home
         with_model(t, path_join(MODELS, DRAFTING), how) $(var m; words) {
             var inscope prompt <- encode(words, STORY)
-            for (streams in range64(1l, home == "vulkan" ? 3l : 2l)) {
+            for (streams in range64(1l, 3l)) {
                 var inscope said, ends : array<int64>           // the first stream's tokens, and how many of them there were after each round
                 var inscope left : array<array<array<float>>>
                 var none, some = 0l                             // the rounds no draft of its stood in, and the others
@@ -684,18 +685,13 @@ def private together_as_steps(t : T?; var m : LlmModel?; prompts : array<array<i
     ends_all(m, prompts)
     for (all, plain, prompt, i in whole, want, prompts, count()) {
         let how = i < length(hows) ? hows[i] : SamplingParams()
-        if (drafts_together(m)) {
-            as_steps_say(t, m, prompt, all, plain.toks, "{what}: stream {i} of {length(prompts)}", how)
-        } else {
-            t |> equal(all, plain.toks, "{what}: stream {i} of {length(prompts)}")
-        }
+        as_steps_say(t, m, prompt, all, plain.toks, "{what}: stream {i} of {length(prompts)}", how)
     }
     return <- said
 }
 
 //! ... and the drafts of each that may draft, beside `lone`'s, stand as often
-def private drafts_stand(t : T?; m : LlmModel?; said, lone : array<Said>; a_call : array<int64>; what : string) {
-    return if (!drafts_together(m))
+def private drafts_stand(t : T?; said, lone : array<Said>; a_call : array<int64>; what : string) {
     var stood, drafted, stood_alone, drafted_alone = 0l
     for (own, one, cap, i in said, lone, a_call, count()) {
         t |> equal(own.drafted > 0l, cap > 1l, "{what}: stream {i} drafts, {own.drafted}")
@@ -708,7 +704,7 @@ def private drafts_stand(t : T?; m : LlmModel?; said, lone : array<Said>; a_call
     t |> success(stood * drafted_alone * 10l >= stood_alone * drafted * 8l, "{what}: {stood} of {drafted} stood, {stood_alone} of {drafted_alone} alone")
 }
 
-[test(description = "two to four streams asked together for more than a token each all draft, one that is asked for a token beside them does not, and they say what they say in steps, near ties on Vulkan aside, drawn from alike or each in its own way; their drafts stand as they do alone", timeout = 60)]
+[test(description = "two to four streams asked together for more than a token each all draft, one that is asked for a token beside them does not, and they say what they say in steps, near ties on CUDA and Vulkan aside, drawn from alike or each in its own way; their drafts stand as they do alone", timeout = 60)]
 def test_qwen35_rounds_together(t : T?) {
     with_drafting(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
         var inscope prompts <- [for (text in [STORY, CODE, DAYS, "The"]); encode(words, text)]
@@ -720,7 +716,7 @@ def test_qwen35_rounds_together(t : T?) {
                 var inscope a_call <- [for (i in range(streams)); i == single ? 1l : 16l]
                 var inscope lens <- [for (i in range(streams)); [28l, 17l, 28l, 23l][i]]
                 var inscope said <- together_as_steps(t, m, some, lens, a_call, "stream {single} takes steps")
-                drafts_stand(t, m, said, lone, a_call, "{streams} streams, {single} in steps")
+                drafts_stand(t, said, lone, a_call, "{streams} streams, {single} in steps")
             }
         }
         var inscope sure <- [for (i in range(4)); encode(words, SURE[i % 3])]
@@ -728,20 +724,31 @@ def test_qwen35_rounds_together(t : T?) {
         for (first in range(4)) {       // each way to draw at each place of the round
             var inscope turned <- [for (i in range(4)); hows[(first + i) % 4]]
             var inscope said <- together_as_steps(t, m, sure, [28l, 28l, 28l, 28l], [16l, 16l, 16l, 16l], "way {first} first", turned)
-            t |> success(!drafts_together(m) || !any(said) $(own) => own.accepted == 0l, "all draft: {[for (own in said); own.accepted]} accepted")
+            t |> success(!any(said) $(own) => own.accepted == 0l, "all draft: {[for (own in said); own.accepted]} accepted")
         }
     }
 }
 
-[test(description = "of nine streams that all may draft the ones that are left as the others end draft together, and on Metal, whose pass has eight rows, the ninth does from the start; each says what it says in steps, near ties on Vulkan aside", timeout = 60)]
+[test(description = "of nine streams that all may draft the ones that are left as the others end draft together, and on Metal, whose pass has eight rows, the ninth does from the start; each says what it says in steps, near ties on CUDA and Vulkan aside", timeout = 60)]
 def test_qwen35_nine_draft(t : T?) {
     with_drafting(t, LlmSettings(ctx = 256l, streams = 9l)) $(var m; words) {
         var inscope prompts <- [for (i in range(9)); encode(words, [STORY, CODE, DAYS][i % 3])]
         var inscope lens <- [for (i in range64(9l)); 40l - 3l * i]
         var inscope a_call <- [for (_ in lens); 16l]
         var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "nine that draft")
-        t |> success(!drafts_together(m) || said[3].drafted > 0l, "the fourth ends while three go on: {[for (own in said); own.drafted]}")
+        t |> success(said[3].drafted > 0l, "the fourth ends while three go on: {[for (own in said); own.drafted]}")
         t |> equal(said[8].drafted > 0l, m->info().home == "metal", "the ninth: {said[8].drafted}")
+    }
+}
+
+[test(description = "of nineteen streams that all may draft the three past a card's sixteen draft together while those take a step, and each says what it says in steps", timeout = 60)]
+def test_qwen35_nineteen_draft(t : T?) {
+    with_drafting(t, LlmSettings(ctx = 256l, streams = 19l)) $(var m; words) {
+        var inscope prompts <- [for (i in range(19)); encode(words, [STORY, CODE, DAYS][i % 3])]
+        var inscope lens <- [for (_ in prompts); 20l]
+        var inscope a_call <- [for (_ in lens); 16l]
+        var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "nineteen that draft")
+        t |> equal([for (own in said); own.drafted > 0l], [for (i in range(19)); i >= 16], "who drafts")
     }
 }
 
@@ -1101,7 +1108,7 @@ def test_qwen35_blocks_and_neighbours(t : T?) {
     }
 }
 
-[test(description = "two to four streams asked together for more than a token each all get blocks drafted, one that is asked for a token beside them does not, and they say what they say in steps, near ties on Vulkan aside; the drafts stand as they do alone", timeout = 60)]
+[test(description = "two to four streams asked together for more than a token each all get blocks drafted, one that is asked for a token beside them does not, and they say what they say in steps, near ties on CUDA and Vulkan aside; the drafts stand as they do alone", timeout = 60)]
 def test_qwen35_blocks_together(t : T?) {
     with_block_drafter(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
         var inscope prompts <- [for (text in [OVER_AND_OVER, STORY, DAYS, "SELECT"]); encode(words, text)]
@@ -1113,7 +1120,7 @@ def test_qwen35_blocks_together(t : T?) {
                 var inscope a_call <- [for (i in range(streams)); i == single ? 1l : 16l]
                 var inscope lens <- [for (i in range(streams)); [40l, 31l, 40l, 25l][i]]
                 var inscope said <- together_as_steps(t, m, some, lens, a_call, "stream {single} takes steps")
-                drafts_stand(t, m, said, lone, a_call, "{streams} streams, {single} in steps")
+                drafts_stand(t, said, lone, a_call, "{streams} streams, {single} in steps")
             }
         }
     }
@@ -1132,7 +1139,27 @@ def test_qwen35_blocks_in_eights(t : T?) {
         var inscope prompts <- [for (text in [OVER_AND_OVER, STORY, DAYS, OVER_AND_OVER]); encode(words, text)]
         let a_call <- [16l, 16l, 16l, 16l]
         var inscope said <- together_as_steps(t, m, prompts, [40l, 31l, 40l, 25l], a_call, "all draft")
-        t |> success(!drafts_together(m) || said[0].accepted > 0l, "{said[0].accepted} of {said[0].drafted} accepted")
+        t |> success(said[0].accepted > 0l, "{said[0].accepted} of {said[0].drafted} accepted")
+    }
+}
+
+[test(description = "on CUDA, where a format has no kernel for a step of sixteen rows, two streams have blocks drafted and three take plain steps; all three say what they say in steps", timeout = 60)]
+def test_qwen35_blocks_in_narrow_steps(t : T?) {
+    with_block_drafter(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            return if (m->info().home != "cuda")
+            var own = unsafe(reinterpret<Qwen35Cuda?>(m))
+            t |> success(own.wide_steps, "every format of the file has such a kernel")
+            own.wide_steps = false
+            for (streams in [2, 3]) {
+                var inscope prompts <- [for (text, _i in [OVER_AND_OVER, STORY, DAYS], range(streams)); encode(words, text)]
+                var inscope a_call <- [for (_ in range(streams)); 16l]
+                var inscope lens <- [for (_ in range(streams)); 24l]
+                var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "{streams} streams")
+                t |> equal([for (one in said); one.drafted > 0l], [for (_ in range(streams)); streams == 2], "{streams} streams")
+            }
+            own.wide_steps = true
+        }
     }
 }
 
@@ -1535,6 +1562,32 @@ def private by_its_own(t : T?; f : DflashFile; picks : array<int64>; ids : uint 
     }
 }
 
+let private PAST = 5l         //! how far behind the first slot's rows the second's start in the test below
+
+//! Two to four blocks of two slots, the second one's rows those of the first back to front, draft in one round what each does alone. `keeps`
+//! takes the second slot's rows of the drafter's ring, `drafts` has a card draft and reads back each block's `lens` tokens
+def private blocks_alike(t : T?; wide : array<float>; row, start, feed, n : int64;
+                         keeps : block<(back : array<float>; at, rows : int64) : void>; drafts : block<(var team : array<Drafting>; lens : array<int64>) : array<array<uint>>>) {
+    let rows = long_length(wide) / row
+    var inscope back <- [for (i in range64(rows * row)); wide[(rows - 1l - i / row) * row + i % row]]
+    invoke(keeps, back, start + PAST, rows)
+    let asks = [for (i in range64(4l)); Drafting(slot = i % 2l, feed = feed + i, at = start + rows + i % 2l * PAST, n = n - i)]
+    var inscope lone : array<array<uint>>
+    for (blocks in [1, 1, 1, 1, 2, 3, 4]) {
+        let nth = length(lone)
+        var inscope team <- [for (i in range(blocks)); asks[blocks == 1 ? nth : i]]
+        var inscope lens <- [for (g in team); g.n]
+        var inscope said <- invoke(drafts, team, lens)
+        if (blocks == 1) {
+            lone |> emplace(said[0])
+        } else {
+            for (block_said, alone_said, i in said, lone, count()) {
+                t |> equal(block_said, alone_said, "block {i} of {blocks} in a round, against itself alone")
+            }
+        }
+    }
+}
+
 //! the first `rows` rows of `wide` kept for `slot` as a prompt's windows leave them, by a Vulkan card's own passes
 def private windows_kept_vulkan(var m : LlmModel?; wide : array<float>; start, rows : int64; slot : int64 = 0l) {
     static_if (typeinfo builtin_module_exists(vulkan)) {
@@ -1680,14 +1733,12 @@ def private drafts_behind_metal(t : T?; f : DflashFile; var m : LlmModel?; wide 
     }
 }
 
-def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+//! `rows` rows at `wide`, the first at position `start`, into the ring of slot `slot` of a CUDA model, a window at a time
+def private windows_kept_cuda(var m : LlmModel?; wide : array<float>; start, rows, slot : int64) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         var own = unsafe(reinterpret<Qwen35Cuda?>(m))
         var d = own.block_drafter
         let row = wide_dim(d.file)
-        let rows = long_length(wide) / row - fed
-        cud_bind()
-        d.seen[0] = DflashSeen(lo = start, to = start)
         for (at in range64((rows + WINDOW - 1l) / WINDOW)) {        // no pass reads more rows
             let from = at * WINDOW
             let run = window_rows(min(rows - from, WINDOW))
@@ -1698,14 +1749,28 @@ def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide :
             } else {
                 cuda_memcpy_htod(d.window.wide.floats, unsafe(addr<void?>(wide[from * row])), uint64(run.rows * row) * 4ul, own.s)
             }
-            var inscope read <- [DflashRows(rows = run.rows, pos = start + from)]
+            var inscope read <- [DflashRows(slot = slot, rows = run.rows, pos = start + from)]
             d->keep(own.s, own.k, read, run)
             own->await_card()
         }
+    }
+}
+
+def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        var own = unsafe(reinterpret<Qwen35Cuda?>(m))
+        var d = own.block_drafter
+        let row = wide_dim(d.file)
+        let rows = long_length(wide) / row - fed
+        cud_bind()
+        d.seen[0] = DflashSeen(lo = start, to = start)
+        windows_kept_cuda(m, wide, start, rows, 0l)
         cuda_memcpy_htod(d.step.wide.floats, unsafe(addr<void?>(wide[rows * row])), uint64(fed * row) * 4ul, own.s)
         var inscope stepped <- [DflashRows(rows = fed, pos = start + rows)]
         d->keep(own.s, own.k, stepped, step_rows(fed))
-        let scored = own->draft_block(0l, feed, start + rows + fed, n)
+        var inscope team <- [Drafting(feed = feed, at = start + rows + fed, n = n)]
+        own->draft_blocks(team)
+        let scored = team[0].n
         var inscope toks <- cuda_values(d.b.picked, d.shape.rows + n, type<uint>)
         t |> equal(scored, drafts_to_score(odds_of(t, toks, d.shape.rows, n), n), "the drafts scored")
         var picks <- [for (r in range64(1l, n + 1l)); int64(toks[r])]
@@ -1715,40 +1780,16 @@ def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide :
         unsafe {
             by_its_own(t, f, picks, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
         }
+        blocks_alike(t, wide, row, start, feed, n, $(back; at, blocks_rows) {
+            d.seen[1] = DflashSeen(lo = at, to = at)
+            windows_kept_cuda(m, back, at, blocks_rows, 1l)
+        }, $(var some; lens) {
+            own->draft_blocks(some)
+            return <- [for (g, len in some, lens); [for (r in range64(len)); unsafe(own->guesses(g)[r + 1l])]]
+        })
         return <- picks
     } else {
         return <- array<int64>()
-    }
-}
-
-//! two to four blocks of two slots, the second one's rows those of the first back to front, draft in one round on a Vulkan card what each does alone
-def private blocks_alike_vulkan(t : T?; var m : LlmModel?; wide : array<float>; start, feed, n : int64) {
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        let PAST = 5l
-        var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
-        var d = own.block_drafter
-        let row = wide_dim(d.file)
-        let rows = long_length(wide) / row
-        var inscope back <- [for (i in range64(rows * row)); wide[(rows - 1l - i / row) * row + i % row]]
-        d.seen[1] = DflashSeen(lo = start + PAST, to = start + PAST)
-        windows_kept_vulkan(m, back, start + PAST, rows, 1l)
-        let asks = [for (i in range64(4l)); Drafting(slot = i % 2l, feed = feed + i, at = start + rows + i % 2l * PAST, n = n - i)]
-        var inscope lone : array<array<uint>>
-        for (blocks in [1, 1, 1, 1, 2, 3, 4]) {
-            let nth = length(lone)
-            var inscope team <- [for (i in range(blocks)); asks[blocks == 1 ? nth : i]]
-            own->draft_blocks(team)
-            var inscope said <- [for (i in range64(blocks)); [for (r in range64(asks[blocks == 1 ? nth : int(i)].n)); own.guess[i * 2l * STEP_ROWS + r]]]
-            if (blocks == 1) {
-                lone |> emplace(said[0])
-            } else {
-                for (block_said, alone_said, i in said, lone, count()) {
-                    t |> equal(block_said, alone_said, "block {i} of {blocks} in a round, against itself alone")
-                }
-            }
-        }
-        own.idle |> push_from(own.spent)        // the reading waited for them
-        own.spent |> clear()
     }
 }
 
@@ -1779,7 +1820,15 @@ def private drafts_behind_vulkan(t : T?; f : DflashFile; var m : LlmModel?; wide
         unsafe {
             by_its_own(t, f, picks, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
         }
-        blocks_alike_vulkan(t, m, wide, start, feed, n)
+        blocks_alike(t, wide, row, start, feed, n, $(back; at, blocks_rows) {
+            d.seen[1] = DflashSeen(lo = at, to = at)
+            windows_kept_vulkan(m, back, at, blocks_rows, 1l)
+        }, $(var some; lens) {
+            own->draft_blocks(some)
+            return <- [for (i, len in count(), lens); [for (r in range64(len)); own.guess[int64(i) * 2l * STEP_ROWS + r]]]
+        })
+        own.idle |> push_from(own.spent)        // the reading waited for them
+        own.spent |> clear()
         return <- picks
     } else {
         return <- array<int64>()
@@ -1794,7 +1843,7 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
     return <- drafts_behind_vulkan(t, f, m, wide, start, fed, feed, n)
 }
 
-[test(description = "a block drafter with weights of every kind of its own drafts what the same math in plain floats does: two layers with fewer K/V heads than heads, keys in several pieces and in one, a ring that goes round, a window past one share, and planes out of an image; on Metal and Vulkan blocks of several streams in one round are what each is alone, and on Metal weights in Q4_0 take one block at a time", timeout = 60)]
+[test(description = "a block drafter with weights of every kind of its own drafts what the same math in plain floats does: two layers with fewer K/V heads than heads, keys in several pieces and in one, a ring that goes round, a window past one share, and planes out of an image; blocks of several streams in one round are what each is alone, and on Metal weights in Q4_0 take one block at a time", timeout = 60)]
 def test_qwen35_blocks_by_the_book(t : T?) {
     var shape = made_shape(1024l, 0l, 1024l)
     shape.layers = 2l

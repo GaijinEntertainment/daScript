@@ -15,6 +15,7 @@ require dasllama_llm/dasllama_slots   // Draws
 require qwen35/qwen35_dflash
 require qwen35/qwen35_file
 require qwen35/qwen35_tower   // a picture's rows in a prompt
+require daslib/cmp
 require daslib/fio
 require daslib/linq
 require daslib/math_boost   // round_up
@@ -47,6 +48,75 @@ struct Segment {
 struct KeyPieces {
     count : int64
     tile : bool                         //!< by the prompt's kernel: one row over many keys, or a round's rows together
+}
+
+let TEAM = 4l                   //!< the most streams that draft together: more take a plain step
+
+//! a stream of a round: the token it feeds and the drafts behind it, scored in the rows from `row0` on
+struct Drafting {
+    ask : int64                         //!< its place in the call
+    slot : int64
+    at : int64                          //!< the position its token is fed at
+    feed : int64
+    n : int64                           //!< the tokens drafted
+    row0 : int64
+    kept : int64                        //!< its rows that stand
+    guess_at : int64                    //!< its place in what a block drafter leaves for the host
+    from : Draws
+}
+
+//! The streams of the asks `fed` names, each with as many tokens to draft as its reply, its context of `ctx` and its `depths` have room for,
+//! shared out over `rows` rows, `drafts` at most. Empty = none has a use for one
+def team_of(book : SlotBook; depths : array<DraftDepth>; ctx : int64; asks : array<DecodeAsk>; fed : array<int64>; rows, drafts : int64) : array<Drafting> {
+    var team <- [for (i in fed); Drafting(ask = i, slot = held(book, asks[i].id), feed = asks[i].feed)]
+    for (g in team) {
+        let st & = unsafe(book.slots[g.slot])
+        g.at = long_length(st.rows)
+        if (g.at > 0l && st.s.constrain == null) {      // a constraint may take a draft and nothing after it: the draft is fed by then
+            g.n = clamp(min(asks[g.ask].max_tokens, ctx - g.at) - 1l, 0l, depths[g.slot].next)
+        }
+    }
+    share(team, rows, drafts)
+    if (team[0].n == 0l) {
+        team |> clear()
+    }
+    return <- team
+}
+
+//! The drafts the streams of a round wish for cut to its `rows` rows, one each in turn, `drafts` at most. Those with the most go first
+def share(var team : array<Drafting>; rows, drafts : int64) {
+    var left = rows - long_length(team)
+    for (nth in range64(1l, drafts + 1l)) {
+        for (g in team) {
+            if (g.n >= nth && left > 0l) {
+                left--
+            } elif (g.n >= nth) {
+                g.n = nth - 1l
+            }
+        }
+    }
+    sort(team) <| cmp_by(-_.n, _.ask)
+    var row0 = 0l
+    for (g in team) {
+        g.row0 = row0
+        row0 += g.n + 1l
+    }
+}
+
+def rows_of(team : array<Drafting>) : int64 => team[length(team) - 1].row0 + team[length(team) - 1].n + 1l
+
+//! A head's drafts, one for every stream at a time: `blk` gets which, the first of the head's rows it takes and how many they are. A
+//! stream that drafts nothing takes the first with the others: its row of the head's is what a later draft reads
+def each_draft(team : array<Drafting>; blk : block<(nth, row, streams : int64) : void>) {
+    var row = 0l
+    for (nth in range64(team[0].n)) {
+        var streams = 0l
+        for (g in team) {
+            streams += nth == 0l || g.n > nth ? 1l : 0l
+        }
+        invoke(blk, nth, row, streams)
+        row += streams
+    }
 }
 
 //! what tells one shape of step from another: a step of a shape is recorded once
