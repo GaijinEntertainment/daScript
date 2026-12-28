@@ -961,15 +961,15 @@ def test_model_bench_driver(t : T?) {
             t |> success(find(res.bench.stopped, "--max-length") >= 0, "the stop names its flag: {res.bench.stopped}")
             delete res
         }
-        t |> run("an arm's run: the decode rows alone at the width lengths, suffixed; --arm off the same rows unsuffixed") @(t : T?) {
+        t |> run("an arm's run: the decode rows alone at the width lengths, one stream's and the waves', suffixed; --arm off the same rows unsuffixed") @(t : T?) {
             var arm : RunOut
             t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", arm = "x"), arm), 0)
             var arm_names <- row_names(arm)
-            t |> equal(join(arm_names, " "), "tg3+400:x tg3:x", "no prefill row and no width row under an arm")
+            t |> equal(join(arm_names, " "), "tg3+400:x tg3+400@2:x tg3:x tg3@2:x", "one stream's and a wave's, no prefill row under an arm")
             var plain : RunOut
             t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", arm = "off"), plain), 0)
             var plain_names <- row_names(plain)
-            t |> equal(join(plain_names, " "), "tg3 tg3+400", "the rows an arm's are read against")
+            t |> equal(join(plain_names, " "), "tg3 tg3+400 tg3+400@2 tg3@2", "the rows an arm's are read against")
             delete arm_names
             delete plain_names
             delete arm

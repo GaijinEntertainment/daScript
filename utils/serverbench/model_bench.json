@@ -134,6 +134,7 @@
         "Qwen3.8-27B-Q4_K_M": {
             "family": "qwen35",
             "projector": "mmproj-Qwen3.8-27B-F16.gguf",
+            "cell_seconds": 400,
             "ultralong_server": { "ctx": 262144, "streams": 1 },
             "arms": ["off", "nextn_split", "dflash2", "dflash2_nvfp4"],
             "drafters": {
@@ -145,6 +146,7 @@
         "Qwen3.8-27B-NVFP4-Q8_0": {
             "family": "qwen35",
             "projector": "mmproj-Qwen3.8-27B-F16.gguf",
+            "cell_seconds": 400,
             "ultralong_server": { "ctx": 262144, "streams": 1 },
             "arms": ["off", "nextn_split", "dflash2", "dflash2_nvfp4"],
             "drafters": {
@@ -156,6 +158,7 @@
         "Qwen3.8-27B-Nvidia-NVFP4": {
             "family": "qwen35",
             "projector": "mmproj-Qwen3.8-27B-F16.gguf",
+            "cell_seconds": 400,
             "ultralong_server": { "ctx": 262144, "streams": 1 },
             "arms": ["off", "nextn", "dflash2", "dflash2_nvfp4"],
             "drafters": {
@@ -166,6 +169,7 @@
         "Qwen3.8-27B-NVFP4-MTP-N4_0": {
             "family": "qwen35",
             "projector": "mmproj-Qwen3.8-27B-F16.gguf",
+            "cell_seconds": 400,
             "ultralong_server": { "ctx": 262144, "streams": 1 },
             "arms": ["off", "nextn", "dflash2", "dflash2_nvfp4"],
             "drafters": {

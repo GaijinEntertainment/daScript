@@ -205,14 +205,17 @@ def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> 
     } elif (row.section == Section.arms) {
         let plain = slice(row.name, 0, find(row.name, ":"))
         return <- [row.name, rates, times,
-            both_sides_cell(over_text(a.tok_s, row_of(ours, plain).tok_s), over_text(b.tok_s, row_of(theirs, plain).tok_s)),
+            both_sides_cell(over_text(read_rate(row, a), read_rate(row, row_of(ours, plain))), over_text(read_rate(row, b), read_rate(row, row_of(theirs, plain)))),
             both_sides_cell(share_text(a.draft_n_accepted, a.draft_n), share_text(b.draft_n_accepted, b.draft_n)), checks, flags]
     }
     return <- [row.name, rates, times, flags]
 }
 
 //! the rate a row is read by, on the page and in `slower_rows`: a wave's tokens over its end for a row of several streams, else its own
-def private read_rate(row : PageRow; test : TestRow) : double => row.section == Section.streams ? wave_rate(row.key, test) : test.tok_s
+def private read_rate(row : PageRow; test : TestRow) : double {
+    let wave = row.section == Section.streams || (row.section == Section.arms && row.key.width > 1 && row.key.behind == 0)
+    return wave ? wave_rate(row.key, test) : test.tok_s
+}
 
 [arch(at = "ARCHITECTURE.md#model-bench-runner")]
 def private wave_rate(key : RowKey; row : TestRow) : double

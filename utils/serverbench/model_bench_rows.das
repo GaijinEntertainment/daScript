@@ -36,9 +36,9 @@ options indenting = 4
 // wider than `--streams` is not sent: it would time the server's queue. `--wide` is a pass of its own against a server
 // started with that many streams (the runner's `wide_server`): the wide widths alone, over base cells it does not record. Their flags: `noisy` (cv past 6%), `scaling`
 // (a summed rate under nine tenths of the width before it), `unfair` (the last first text past `unfair_times` x the width x the first).
-// `--arm <name>` is a run against a server started to speculate (the runner's job): the decode rows alone, one
-// stream, at the config's `width_lengths`, in replies of `arm_reply_tokens` (a drafter is read past a reply's opening),
-// named `tg512:<name>`, `tg512+4096:<name>`, each with the drafted and the accepted tokens its turns report
+// `--arm <name>` is a run against a server started to speculate (the runner's job): the decode rows alone, one stream's
+// and the waves', at the config's `width_lengths`, in replies of `arm_reply_tokens` (a drafter is read past a reply's opening),
+// named `tg512:<name>`, `tg512+4096@2:<name>`, each with the drafted and the accepted tokens its turns report
 // (`timings.draft_n`, `draft_n_accepted`). `--arm off` takes the same rows at a plain server, unsuffixed: what an
 // arm's rows are read against.
 // `--behind <ctx>` is a run of its own against a server started with one stream and a slot directory: at each base length
@@ -780,12 +780,13 @@ def wave_flags_of(s : RowSpread; before : float; unfair : bool) : string {
 def private width_rows(args : BenchArgs; s : Settings; row_label, base, run : string; len : int; one_stream : LengthBase; widths : array<int>; var into : RunOut) {
     var before_pp = one_stream.prefill
     var before_tg = one_stream.decode
+    let prefills = len > 0 && empty(args.arm)   // an arm's prefill is the plain one's
     for (width in widths) {
         continue if (width <= 1)
         let at = len == 0 ? "" : "+{len}"
         let pp_name = "pp{len}@{width}"
-        let tg_name = "tg{s.reply_tokens}{at}@{width}"
-        let shown = len == 0 ? tg_name : pp_name
+        let tg_name = "tg{s.reply_tokens}{at}@{width}{arm_suffix(args.arm)}"
+        let shown = prefills ? pp_name : tg_name
         if (args.streams > 0 && width > args.streams) {
             print("{row_label}  {shown}  SKIPPED: the server runs {args.streams} stream(s), a wider wave would time its queue\n")
             break
@@ -802,7 +803,7 @@ def private width_rows(args : BenchArgs; s : Settings; row_label, base, run : st
             refuse_cell(into, row_label, shown, cell.why)
             break
         }
-        if (len > 0) {
+        if (prefills) {
             let pp_flags = wave_flags_of(cell.prefill, before_pp, cell.unfair)
             var pp_row = row_of(cell.prefill, cell.prompt_tokens, s.reps, 0.0, pp_flags)
             pp_row.ttft_ms = double(cell.last_ttft_ms)
@@ -810,12 +811,14 @@ def private width_rows(args : BenchArgs; s : Settings; row_label, base, run : st
             print("{row_label}  {pp_name}: {cell.prefill.median:.1f} tok/s combined (cv {cell.prefill.cv:.1f}%), {width} prompts of {cell.prompt_tokens} tokens, the last first text after {cell.last_ttft_ms / 1000.0:.2f} s{flag_note(pp_flags)}\n")
             before_pp = cell.prefill.median
         }
-        let tg_flags = wave_flags_of(cell.decode, before_tg, len == 0 && cell.unfair)
+        let tg_flags = wave_flags_of(cell.decode, before_tg, !prefills && cell.unfair)
         var tg_row = row_of(cell.decode, cell.prompt_tokens, s.reps, 0.0, tg_flags)
         tg_row.stream_tok_s = double(cell.stream_decode)
         tg_row.done_ms = double(cell.done_ms)
+        tg_row.draft_n = cell.draft_n
+        tg_row.draft_n_accepted = cell.draft_n_accepted
         into.tests |> insert(tg_name, tg_row)
-        print("{row_label}  {tg_name}: {cell.decode.median:.1f} tok/s combined over {width} streams (cv {cell.decode.cv:.1f}%), the wave done after {cell.done_ms / 1000.0:.2f} s{flag_note(tg_flags)}\n")
+        print("{row_label}  {tg_name}: {cell.decode.median:.1f} tok/s combined over {width} streams (cv {cell.decode.cv:.1f}%), the wave done after {cell.done_ms / 1000.0:.2f} s{drafts_note(args.arm, cell.draft_n, cell.draft_n_accepted)}{flag_note(tg_flags)}\n")
         before_tg = cell.decode.median
         check_rows(args, s, pp_name, tg_name, base, run, one_stream.cut_chars, width, turn_timeout_s(turn_s), into)
     }
@@ -1645,7 +1648,7 @@ def private text_rows(args : BenchArgs; s : Settings; kinds : RowKinds; row_labe
     if (!empty(res.bench.stopped)) {
         print("{row_label}  the ladder stopped {res.bench.stopped}\n")
     }
-    if (empty(args.arm) && kinds.width && args.ultralong == 0) {
+    if (kinds.width && args.ultralong == 0) {
         width_ladder(args, s, row_label, base, run, bases, res)
     }
     delete bases

@@ -163,8 +163,8 @@ that answers the first prompt while it reads the second sums lower than one that
 both, though its first text comes sooner and its wave ends sooner. A row is the
 streams combined - their prompt tokens over the time to the wave's last first text, their decode
 rates summed. A wave wider than the server's streams is not sent, since it would time the server's
-queue. A speculative arm's rows are long replies at the same two lengths at one stream, read against
-plain rows of the same reply length, each with the drafted and accepted tokens the server reports
+queue. A speculative arm's rows are long replies at the same two lengths, at one stream and in the same waves, read against
+plain rows of the same reply length and width, each with the drafted and accepted tokens the server reports
 (`timings.draft_n`, `draft_n_accepted`); a round's verify pays attention over the whole context, so
 an arm's gain shrinks with the prompt, and the row at the longer length shows where it ends.
 

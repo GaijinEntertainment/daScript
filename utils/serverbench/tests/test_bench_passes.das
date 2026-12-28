@@ -92,7 +92,7 @@ def test_model_bench_pictures(t : T?) {
         t |> success(empty(none.tests) && empty(none.refused), "an entry with no projector: no picture row, nothing refused")
         run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", arm = "x"), arm)
         var arm_names <- row_names(arm)
-        t |> equal(join(arm_names, " "), "tg3+400:x tg3:x", "an arm's run holds none")
+        t |> equal(join(arm_names, " "), "tg3+400:x tg3+400@2:x tg3:x tg3@2:x", "an arm's run holds none")
         delete names
         delete arm_names
         delete alone
@@ -314,6 +314,22 @@ def test_count_alone(t : T?) {
     delete small
     delete big
     delete config
+}
+
+[test(description = "A drafter's wave on the page: its reply tokens over the wave's end, over the plain wave's of as many streams, and the drafts that stood")]
+def test_drafter_wave_on_page(t : T?) {
+    var ours, theirs : ReportSide
+    ours.engine = "das"
+    theirs.engine = "other"
+    ours.run.tests |> insert("tg128@4", TestRow(tok_s = 80.0lf, done_ms = 7100.0lf))
+    theirs.run.tests |> insert("tg128@4", TestRow(tok_s = 90.0lf, done_ms = 9000.0lf))
+    ours.run.tests |> insert("tg128@4:x", TestRow(tok_s = 200.0lf, done_ms = 3550.0lf, draft_n = 200l, draft_n_accepted = 150l))
+    theirs.run.tests |> insert("tg128@4:x", TestRow(tok_s = 95.0lf, done_ms = 6000.0lf, draft_n = 200l, draft_n_accepted = 80l, check = "stream 1: lost"))
+    let row = row_lines_of(model_report("stub", ours, theirs), "tg128@4:x")
+    t |> success(find(row, "| 144.2 / 85.3 ") >= 0 && find(row, "| 2.00x / 1.50x ") >= 0 && find(row, "| 75% / 40% ") >= 0, "the two rates, each over its plain wave: {row}")
+    t |> success(find(row, "| - / BROKEN ") >= 0, "a side whose replies read wrong: {row}")
+    delete ours
+    delete theirs
 }
 
 [test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]
