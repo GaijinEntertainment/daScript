@@ -11,7 +11,7 @@ options _dasllama_internal = true
 //       [--llama-server <llama-server binary>] [--server-arg <argument> ... [--server-engine <name>]] [--gpu vulkan]
 //       [--models-dir <dir>] [--out-dir <dir>] [--port 8911] [--config <json>] [--quick]
 //       [--max-length N] [--cell-seconds S] [--reps N] [--wide] [--boot-seconds 900] [--report]
-//       [--load] [--family] [--as-reference] [--family-check] [--behind] [--slot-dir <dir>] [--compile-threads N] [--note <text>] [--history-dir <dir>]
+//       [--full-card] [--load] [--family] [--as-reference] [--family-check] [--behind] [--slot-dir <dir>] [--compile-threads N] [--note <text>] [--history-dir <dir>]
 //
 // The server runs from `--server-tree` (default: this tree) with that tree's own binary, so the bench of one tree can
 // read the server of another. A model's server flags are its config entry's `server` object; the environment the
@@ -38,6 +38,7 @@ options _dasllama_internal = true
 // each with room for the longest width prompt - and the bench's `--wide` rows (8, 16, 32 streams at once).
 // `--load` adds the load pass: a server start under the entry's `load_server`, and `load_bench.das` against it with the entry's `load`
 // agents (rows `load-pp@8`, `load-tg@8`), some of them sending pictures where the server sees them.
+// `--full-card` is the whole card of a model in one run: its family, every arm, the wide pass and the load pass.
 // `--family` runs our server on the entry's `family`, with the entry's projector and its picture rows; without it our server is the
 // shared engine, which gets no projector. `--as-reference` writes the run in the reference's place (files `.ref`). `--family-check` runs
 // the shared engine there and the family beside it, with the load pass, and exits 1 where a row of the family's is more than a tenth slower.
@@ -128,6 +129,10 @@ struct RunnerArgs {
 
     @clarg_doc = "Pass --lengths to the bench: the prompt lengths in place of the config's"
     lengths : string
+
+    @clarg_name = "full-card"
+    @clarg_doc = "The whole card of a model: our server on the entry's family, every arm, the wide pass and the load pass. Its long prompts stay apart: --ultralong"
+    full_card : bool
 
     @clarg_doc = "Add the wide pass: a server start under the entry's wide_server, and the bench's wide widths"
     wide : bool
@@ -885,6 +890,15 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
     return ok && (carded || eyes_alone)
 }
 
+//! `--full-card` as the flags it stands for: our server's family among them, since no other server has one
+def spelled_out(args : RunnerArgs) : RunnerArgs {
+    var all := args
+    all.wide ||= args.full_card
+    all.load ||= args.full_card
+    all.family ||= args.full_card && empty(args.server_arg) && empty(args.llama_server)
+    return <- all
+}
+
 //! what a family check runs: the shared engine in the reference's place, then the family, both on `entry`
 struct FamilyCheck {
     shared_engine : RunnerArgs = RunnerArgs()
@@ -982,7 +996,8 @@ def main : int {
         print_help(get_command_info(type<RunnerArgs>), "model_bench_run")
         return 1
     }
-    let args <- r |> move_unwrap
+    let asked <- r |> move_unwrap
+    let args <- spelled_out(asked)
     if (args.help) {
         print_help(get_command_info(type<RunnerArgs>), "model_bench_run")
         return 0
