@@ -27,13 +27,14 @@ require math
 //! Qwen3.5 on an NVIDIA card. Every weight, every stream's K/V rows, deltanet states and checkpoints, and every scratch byte is on
 //! the card and allocated at load. Launches go to one stream and run in the order they are made. A prompt goes in windows, several
 //! streams side by side; a decode call steps up to `STEP_ROWS` streams through the layers together, as one captured graph. A state is
-//! stepped where it lies, so a stream has one, and starts only where a state was left: after its last row, or at a checkpoint. A
-//! stream alone takes rounds where the file has a drafting head, or a DFlash file drafts in its place: tokens are drafted, then scored
+//! stepped where it lies, so a stream has one, and starts only where a state was left: after its last row, or at a checkpoint. Up
+//! to `TEAM` streams take rounds where the file has a drafting head, or a DFlash file drafts in its place: tokens are drafted, then scored
 //! in one step that leaves the states as they were, and the rows up to the last draft that stood are then scanned again into them.
 
 let private IMAGE = ImageKind(family = "qwen35", home = "cuda", version = 1ul)  //!< the version goes up with the order the planes are taken in
 let private WHOLE_KEYS = 512l           //! a step over fewer keys than these walks them in one piece a head
 let private ROUND_PIECES_MOST = 64l     //! the pieces the prompt's kernel walks a round's keys in, a head
+let private ROUND_ROWS = 8l             //! the rows a round scores, but for the wider ones of `round_rows`: the streams that draft together share them
 let private WORTH = 0.25                //! a draft that stands less often than this costs a round more than it gives
 
 struct private LayerMuls {
@@ -98,7 +99,7 @@ class Qwen35Cuda : LlmModel {
     table_out : CudMul = CudMul()
     out_norm : uint64
     drafts : int64                      //! the most tokens drafted at once, 0 = there is no drafting
-    depth : DraftDepth = DraftDepth()   //! ... in the next round
+    depths : array<DraftDepth>          //! ... in each slot's next round
     head : bool                         //! the file's own drafting head drafts them
     block_drafter : Qwen35DflashCuda?   //! ... or a DFlash file does; null = none
     tower : Qwen35TowerCuda?            //! what makes a picture into rows; null = the model takes none
@@ -131,6 +132,7 @@ class Qwen35Cuda : LlmModel {
     steps : table<int64; void?>         //! the graphs captured of them
     rounds : table<int64; void?>
     far_ok : bool                       //! there is a kernel for one row over many keys
+    wide_steps : bool                   //! ... and for a step of `STEP_ROWS` rows of every format
 
     def override const info : LlmInfo =>
         LlmInfo(family = "qwen35", home = "cuda", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, picks_top = true, keeps_unclosed = true, shares_filed = true,
@@ -654,10 +656,6 @@ class Qwen35Cuda : LlmModel {
         cud_bind()
         delete out
         out <- [for (a in asks); DecodeAnswer(id = a.id)]
-        if (long_length(asks) == 1l && drafts_for(asks[0]) > 0l) {
-            round(asks[0], out[0])
-            return
-        }
         var inscope fed : array<int64>      // the asks of the step being gathered
         fed |> reserve(STEP_ROWS)
         for (a, i in asks, count()) {
@@ -670,13 +668,22 @@ class Qwen35Cuda : LlmModel {
                 st.s.recent |> push(a.feed)
                 fed |> push(int64(i))
                 if (long_length(fed) == STEP_ROWS) {
-                    step(asks, fed, out)
+                    step_or_round(asks, fed, out)
                     fed |> clear()
                 }
             }
         }
         if (!empty(fed)) {
+            step_or_round(asks, fed, out)
+        }
+    }
+
+    def step_or_round(asks : array<DecodeAsk>; fed : array<int64>; var out : array<DecodeAnswer>) {
+        var inscope team <- drafting(asks, fed)
+        if (empty(team)) {
             step(asks, fed, out)
+        } else {
+            round(team, out)
         }
     }
 
@@ -744,136 +751,229 @@ class Qwen35Cuda : LlmModel {
         }
     }
 
-    // ===== rounds: a lone stream's next tokens drafted by the file's head or a block drafter, and scored together =====
+    // ===== rounds: the streams' next tokens drafted, by the file's head or a block drafter, and scored together =====
 
-    //! the tokens to draft behind the one this ask feeds; 0 = it is a plain step's
-    def const drafts_for(ask : DecodeAsk) : int64 {
-        return 0l if (drafts == 0l || ask.feed < 0l)
-        let st & = unsafe(book.slots[held(book, ask.id)])
-        let rows = long_length(st.rows)
-        return 0l if (rows == 0l || st.s.constrain != null)     // a constraint may take a draft and nothing after it: the draft is fed by then
-        return clamp(min(ask.max_tokens, plan.ctx - rows) - 1l, 0l, depth.next)
+    //! The most rows of a round of `streams`: the window's scratch has them for every deltanet at once. Three or four with a block drafter
+    //! take up to `STEP_ROWS`: each drafts a whole block, which two rows of its own do not pay for
+    def const round_rows(streams : int64) : int64 =>
+        min(block_drafter != null && streams > 2l && wide_steps ? STEP_ROWS : ROUND_ROWS, WINDOW / max(layers_of(file, true), 1l))
+
+    //! the most streams a round pays for
+    def const team_most : int64 => block_drafter == null || wide_steps ? TEAM : 2l
+
+    //! the row of the window's scratch a round's rows through deltanet `nth` start at
+    def const round_base(nth : int64) : int64 => nth * round_rows(TEAM)
+
+    //! the streams of these asks and what each is to draft; empty = they take a plain step
+    def drafting(asks : array<DecodeAsk>; fed : array<int64>) : array<Drafting> {
+        return <- array<Drafting>() if (drafts == 0l || long_length(fed) > team_most())
+        return <- team_of(book, depths, plan.ctx, asks, fed, round_rows(long_length(fed)), drafts)
     }
 
-    def round(ask : DecodeAsk; var ans : DecodeAnswer) {
-        let slot = held(book, ask.id)
-        var st & = unsafe(book.slots[slot])
-        let at = long_length(st.rows)
-        let n = block_drafter == null ? drafts_for(ask) : draft_block(slot, ask.feed, at, drafts_for(ask))
-        st.s.recent |> push(ask.feed)
-        var from = draws_from(st, true)
-        if (from.top && !penalties_off(st.ask.sampler)) {   // what a draft's own row is penalized for is not known yet
-            from = Draws.row
+    def round(var team : array<Drafting>; var out : array<DecodeAnswer>) {
+        if (block_drafter != null) {
+            draft_blocks(team)
+            share(team, round_rows(long_length(team)), drafts)
         }
-        if (head) {
-            copy_last(last_at(slot), step_last(0l))
-        }
-        for (r in range64(n + 1l)) {
-            row_in(r, slot, at + r, ask.feed)        // the drafts' own tokens come from what drafted them, on the card
+        var draws : Draws
+        var keys = 0l
+        for (g, i in team, range64(long_length(team))) {
+            let st & = unsafe(book.slots[g.slot])
+            var from = draws_from(st, true)
+            if (from.top && g.n > 0l && !penalties_off(st.ask.sampler)) {   // what a draft's own row is penalized for is not known yet
+                from = Draws.row
+            }
+            g.from = from
+            draws |= from
+            keys = max(keys, g.at + g.n + 1l)
+            lay_drafting(g)
             if (head) {
-                head_row_in(r, slot, at + r - 1l)
-            }
-            if (from.top) {
-                ask_top(st, top_asks(), r)
+                copy_last(last_at(g.slot), step_last(i))
             }
         }
-        lend_state(slot)
-        launch_round(n, from, at + n + 1l)
-        await_card()
-        feed_token(st, ask.feed)
-        ans.drafted = n
-        ans.accepted = take_round(st, n, from, ans)
-        keep_round(slot, ans.accepted + 1l)
         if (head) {
-            copy_last(step_last(ans.accepted), last_at(slot))
+            lay_head(team)
         }
-        if (block_drafter == null) {
-            learn(depth, n, ans.accepted, drafts)
-        } else {
-            var inscope runs <- [DflashRows(slot = slot, rows = ans.accepted + 1l, pos = at)]
-            block_drafter.keep(s, k, runs, step_rows(ans.accepted + 1l))
-        }
-    }
-
-    //! The block drafter drafts `n` tokens behind `feed`, which is to be position `at` of `slot`; how many of them a round is to score.
-    //! The card is waited for: a row not scored saves more than that costs
-    def draft_block(slot, feed, at, n : int64) : int64 {
-        let rows = block_drafter.shape.rows
-        unsafe {
-            var toks = reinterpret<uint?>(reinterpret<uint8?>(desk_in.host) + desk_in_bytes(shape))
-            for (r in range64(rows)) {
-                toks[r] = uint(r == 0l ? feed : block_drafter.shape.mask)
+        launch_round(team, draws, keys)
+        await_card()
+        let rows = rows_of(team)
+        let toks = round_tokens(rows)
+        let top = top_landing(rows)
+        for (g in team) {
+            var st & = unsafe(book.slots[g.slot])
+            feed_token(st, g.feed)
+            let stood = take_round(st, g, toks, top, draws.row, out[g.ask])
+            g.kept = stood + 1l
+            out[g.ask].drafted = g.n
+            out[g.ask].accepted = stood
+            if (head) {
+                learn(depths[g.slot], g.n, stood, drafts)
             }
         }
-        cud_words(s, desk_in.dev + uint64(desk_in_bytes(shape)), block_drafter.b.tok, rows)
-        block_drafter.draft(s, k, slot, at, n, table_in, likely)
-        cud_words(s, block_drafter.b.picked, desk_out.dev + uint64(desk_out_bytes(shape)), rows + n)
-        await_card()
-        var sure : float[int(STEP_ROWS)]
-        unsafe {
-            memcpy(addr(sure[0]), reinterpret<uint8?>(desk_out.host) + desk_out_bytes(shape) + rows * 4l, n * 4l)
+        keep_round(team)
+        if (block_drafter != null) {
+            var inscope runs <- [for (g in team); DflashRows(slot = g.slot, row0 = g.row0, rows = g.kept, pos = g.at)]
+            block_drafter.keep(s, k, runs, step_rows(rows))
         }
-        return drafts_to_score(sure, n)
     }
 
-    //! the tokens the rows of a round give, each as a step of its own would, up to the first that is not the draft behind it; how many were
-    def take_round(var st : Slot; n : int64; from : Draws; var ans : DecodeAnswer) : int64 {
+    //! what the model's rows of a stream of a round are read by; the head's drafts come from what drafted them, on the card
+    def lay_drafting(g : Drafting) {
+        for (r in range64(g.n + 1l)) {
+            row_in(g.row0 + r, g.slot, g.at + r, r == 0l || head ? g.feed : int64(unsafe(guesses(g)[r])))
+            if (g.from.top) {
+                ask_top(book.slots[g.slot], top_asks(), g.row0 + r)
+            }
+        }
+    }
+
+    def lay_head(team : array<Drafting>) {
+        each_draft(team) $(nth, row, streams) {
+            for (i in range64(streams)) {
+                head_row_in(row + i, team[i].slot, max(team[i].at + nth - 1l, 0l))
+            }
+        }
+    }
+
+    //! the tokens the rows of the last round fed
+    def const round_tokens(rows : int64) : uint[int(STEP_ROWS)] {
+        var toks : uint[int(STEP_ROWS)]
+        unsafe {
+            let there = head ? reinterpret<uint8?>(desk_out.host) + desk_out_bytes(shape) : reinterpret<uint8?>(desk_in.host) + STEP_ROWS * TOK_WORDS * 4l
+            memcpy(addr(toks[0]), there, rows * 4l)
+        }
+        return toks
+    }
+
+    //! What the block drafter left for the host of stream `g`: a word of no use, its drafts, then past a block's rows how sure it is of each
+    def const guesses(g : Drafting) : uint const? {
+        unsafe {
+            return reinterpret<uint const?>(reinterpret<uint8?>(desk_out.host) + desk_out_bytes(shape) + g.guess_at * 2l * STEP_ROWS * 4l)
+        }
+    }
+
+    //! The block drafter's drafts behind each stream's token, and how many of them a round is to score. The card is waited for: a row not
+    //! scored saves more than that costs
+    def draft_blocks(var team : array<Drafting>) {
+        let rows = block_drafter.shape.rows
+        for (g, i in team, range64(long_length(team))) {
+            g.guess_at = i
+            continue if (g.n == 0l)
+            let words = desk_in_bytes(shape) + i * STEP_ROWS * 4l
+            unsafe {
+                var toks = reinterpret<uint?>(reinterpret<uint8?>(desk_in.host) + words)
+                for (r in range64(rows)) {
+                    toks[r] = uint(r == 0l ? g.feed : block_drafter.shape.mask)
+                }
+            }
+            cud_words(s, desk_in.dev + uint64(words), block_drafter.b.tok, rows)
+            block_drafter.draft(s, k, g.slot, g.at, g.n, table_in, likely)
+            cud_words(s, block_drafter.b.picked, desk_out.dev + uint64(desk_out_bytes(shape) + i * 2l * STEP_ROWS * 4l), rows + g.n)
+        }
+        await_card()
+        for (g in team) {
+            continue if (g.n == 0l)
+            var sure : float[int(STEP_ROWS)]
+            unsafe {
+                memcpy(addr(sure[0]), guesses(g) + rows, g.n * 4l)
+            }
+            g.n = drafts_to_score(sure, g.n)
+        }
+    }
+
+    //! the tokens a stream's rows of a round give, each as a step of its own would, up to the first that is not the draft behind it; how many were
+    def take_round(var st : Slot; g : Drafting; toks : uint const[int(STEP_ROWS)]; top : SelLanding; whole : bool; var ans : DecodeAnswer) : int64 {
         let picks = unsafe(reinterpret<uint const?>(desk_out.host))
-        let guess = unsafe(picks + (desk_out_bytes(shape) / 4l + 1l))
-        let top = top_landing(n + 1l)
         var ended = false
-        for (r in range64(n + 1l)) {
-            row_says(st, from, r, int64(unsafe(picks[r])), top, from.row, ans)
-            return r if (long_length(ans.toks) <= r || r == n || ended)
+        for (r in range64(g.n + 1l)) {
+            let row = g.row0 + r
+            row_says(st, g.from, row, int64(unsafe(picks[row])), top, whole, ans)
+            return r if (long_length(ans.toks) <= r || r == g.n || ended)
             let tok = ans.toks[r]
-            return r if (tok != int64(unsafe(guess[r])))
+            return r if (tok != int64(toks[row + 1l]))
             ended = has_value(st.ask.stop_ids, tok)     // what is said past a stop stays unfed
             feed_token(st, tok)
             st.s.recent |> push(tok)        // nolint:PERF006 - a round's few, onto a reply's worth
         }
-        return n
+        return g.n
     }
 
-    def launch_round(n : int64; draws : Draws; keys : int64) {
-        let one = head ? key_pieces(1l, keys) : KeyPieces()
-        let all = round_pieces(n + 1l, keys)
-        launch_as(rounds, round_key(step_rows(n + 1l), draws, one, all)) $ {
-            round_launches(n, draws, one, all)
+    //! A lone stream's round is a captured graph, which reads the copy `lend_state` makes. The launches of several streams' go uncaptured:
+    //! each way to share the rows out would need a graph of its own
+    def launch_round(team : array<Drafting>; draws : Draws; keys : int64) {
+        let rows = rows_of(team)
+        if (long_length(team) > 1l) {
+            round_launches(team, draws, keys, key_pieces(rows, keys))
+            return
+        }
+        lend_state(team[0].slot)
+        let all = round_pieces(rows, keys)
+        launch_as(rounds, round_key(step_rows(rows), draws, head ? key_pieces(1l, keys) : KeyPieces(), all)) $ {
+            round_launches(team, draws, keys, all)
         }
     }
 
-    //! The model over the token fed and the drafts behind it. The head's come first, each off the one before it, and after the model its
-    //! own rows for them again, now off the model's; a block drafter's are there already
-    def round_launches(n : int64; draws : Draws; one, all : KeyPieces) {
-        let run = step_rows(n + 1l)
+    //! The model over each stream's token and the drafts behind it. The head's come first, each off the one before it, and after the model
+    //! its own rows for them again, now off the model's: a stream's first there follows another's last, and goes where that one's next round
+    //! writes. A block drafter's drafts are on the desk already
+    def round_launches(team : array<Drafting>; draws : Draws; keys : int64; pieces : KeyPieces) {
+        let run = step_rows(rows_of(team))
         rows_from_desk(run.rows)
         if (!head) {
-            trunk(block_drafter.b.picked, run, all, true)
+            trunk(desk_ids(), run, pieces, team)
             step_head(run, draws)
             return
         }
-        cud_words(s, desk_ids(), e.ids, 1l)
-        head_from_desk(n)
-        for (i in range64(n)) {
-            draft(i, one)
-        }
-        trunk(e.ids, run, all, true)
+        cud_words(s, desk_ids(), e.ids, run.rows)
+        draft_all(team, keys)
+        trunk(e.ids, run, pieces, team)
         step_head(run, draws)
-        cud_words(s, e.ids, desk_out.dev + uint64(desk_out_bytes(shape)), n + 1l)      // from the first: a copy starts on a whole sixteen bytes
-        head_rows(e.ids + 4ul, e.tok, d.cossin, step_rows(n))
+        cud_words(s, e.ids, desk_out.dev + uint64(desk_out_bytes(shape)), run.rows)      // from the first: a copy starts on a whole sixteen bytes
+        if (run.rows > 1l) {
+            head_rows(e.ids + 4ul, e.tok, d.cossin, step_rows(run.rows - 1l))
+        }
     }
 
-    //! draft `i` of a round: from the token before it and the row before that to its own, and the head's next row at `d.normed`
-    def draft(i : int64; pieces : KeyPieces) {
+    //! each draft off the one before it, into the round's tokens at `e.ids`: a lone stream's go straight there
+    def draft_all(team : array<Drafting>; keys : int64) {
+        let lone = long_length(team) == 1l
+        var rows = 0l
+        each_draft(team) $(_nth, row, streams) {
+            rows = row + streams
+        }
+        head_from_desk(rows)
+        if (!lone) {
+            for (g, i in team, count()) {
+                copy_word(e.ids + uint64(g.row0) * 4ul, e.pick + uint64(i) * 4ul)
+            }
+        }
+        each_draft(team) $(nth, row, streams) {
+            let ids = lone ? e.ids + uint64(nth) * 4ul : e.pick
+            let picked = lone ? ids + 4ul : e.pick
+            draft(ids, nth == 0l ? e.lasts : d.normed.floats, picked, row, step_rows(streams), key_pieces(streams, keys))
+            for (i in range64(lone ? 0l : streams)) {
+                if (team[i].n > nth) {
+                    copy_word(e.pick + uint64(i) * 4ul, e.ids + uint64(team[i].row0 + nth + 1l) * 4ul)
+                }
+            }
+        }
+    }
+
+    def copy_word(from, to : uint64) {
+        sent(cuda_memcpy_dtod(to, from, 4ul, s))
+    }
+
+    //! A draft of the head for each of `run.rows` streams, whose head rows start at row `row` of the desk's: from the tokens at `ids` and the
+    //! model's or the head's rows before them to the tokens at `picked`, and the head's next rows at `d.normed`
+    def draft(ids, before, picked : uint64; row : int64; run : MulRun; pieces : KeyPieces) {
         let l = shape.layers
-        let run = step_rows(1l)
-        head_input(e.ids + uint64(i) * 4ul, i == 0l ? e.lasts : d.normed.floats, d, run)
+        head_input(ids, before, d, run)
         norm_rows(s, d.x, 0ul, layers[l].attn_norm, shape.dim, run, shape.eps, forms_in(l, run), d.normed)
-        step_attention(l, run, pieces, e.head_tok + uint64(i * TOK_META_BYTES), d.head_cossin + uint64(i * shape.rope) * 4ul)
+        step_attention(l, run, pieces, e.head_tok + uint64(row * TOK_META_BYTES), d.head_cossin + uint64(row * shape.rope) * 4ul)
         rest(l, d, run, head_norm, mul_forms(k, table_out, run) | CudForms.floats)
-        let ids = likely.planes[0].d
-        run_mul(s, k, likely, run, d.normed, [CudY(at = e.logits, stride = ids)], muls)
-        pick_best(run, ids, e.ids + uint64(i + 1l) * 4ul)
+        let likely_ids = likely.planes[0].d
+        run_mul(s, k, likely, run, d.normed, [CudY(at = e.logits, stride = likely_ids)], muls)
+        pick_best(run, likely_ids, picked)
     }
 
     //! The drafting head's K and V rows of the tokens at `ids`, the model's rows before them at `e.lasts`: what its next draft reads
@@ -980,7 +1080,8 @@ class Qwen35Cuda : LlmModel {
             head_from_desk(run.rows)
             head_rows(desk_ids(), e.head_tok, d.head_cossin, run)
         }
-        trunk(desk_ids(), run, pieces, false)
+        let no_team : array<Drafting>
+        trunk(desk_ids(), run, pieces, no_team)
         step_head(run, draws)
     }
 
@@ -993,16 +1094,16 @@ class Qwen35Cuda : LlmModel {
     //! ... and their tokens
     def const desk_ids : uint64 => desk_in.dev + uint64(STEP_ROWS * TOK_WORDS) * 4ul
 
-    //! the rows of the tokens at `ids` through every layer of the model, to `d.normed`; `of_round` = one after another of one stream
-    def trunk(ids : uint64; run : MulRun; pieces : KeyPieces; of_round : bool) {
+    //! the rows of the tokens at `ids` through every layer of the model, to `d.normed`: a row a stream, or a round's of the streams of `team`
+    def trunk(ids : uint64; run : MulRun; pieces : KeyPieces; team : array<Drafting>) {
         table_rows(s, table_in, ids, d.x, run.rows)
         norm_rows(s, d.x, 0ul, layers[0].attn_norm, shape.dim, run, shape.eps, forms_in(0l, run), d.normed)
         let last = shape.layers - 1l
         for (l in range64(shape.layers)) {
-            if (layers[l].deltanet && of_round) {
-                round_deltanet(l, run)
-            } elif (layers[l].deltanet) {
+            if (layers[l].deltanet && empty(team)) {
                 step_deltanet(l, run)
+            } elif (layers[l].deltanet) {
+                round_deltanet(l, run, team)
             } else {
                 step_attention(l, run, pieces, e.tok, d.cossin)
             }
@@ -1041,41 +1142,49 @@ class Qwen35Cuda : LlmModel {
         }
     }
 
-    //! ... and a round's, scanned together: the state stays as it was, and the rows stay in the window's scratch for `keep_round`
-    def round_deltanet(l : int64; run : MulRun) {
+    //! ... and a round's, each stream's scanned together: the states stay as they were, and the rows stay in the window's scratch for `keep_round`
+    def round_deltanet(l : int64; run : MulRun; team : array<Drafting>) {
         let y & = unsafe(layers[l])
         let cd = conv_dim(shape)
-        let row0 = round_row0(y.nth)
-        run_mul(s, k, y.ins, run, d.normed, [CudY(at = w.rows_in + uint64(row0 * cd) * 4ul, stride = cd), CudY(at = d.rows_in, stride = value_dim(shape))], muls)
-        gates(l, d, run, row0 * shape.value_heads)
-        convolve(l, state_places(plan), 0l, run.rows, row0)
-        scan_round(l, run.rows, state_places(plan), false)
+        let base = round_base(y.nth)
+        let lone = long_length(team) == 1l
+        run_mul(s, k, y.ins, run, d.normed, [CudY(at = w.rows_in + uint64(base * cd) * 4ul, stride = cd), CudY(at = d.rows_in, stride = value_dim(shape))], muls)
+        gates(l, d, run, base * shape.value_heads)
+        for (g in team) {
+            let place = lone ? state_places(plan) : g.slot          // what `lend_state` left, or the stream's own
+            convolve(l, place, lone ? 0l : image[g.slot], g.n + 1l, base + g.row0)
+            scan_round(l, place, g.row0, g.n + 1l, false)
+        }
         output_gate(l, d, d.rows_in, run)
     }
 
-    //! the row of the window's scratch deltanet `nth`'s rows of a round start at
-    def const round_row0(nth : int64) : int64 => nth * (drafts + 1l)
-
-    //! `rows` rows of a round through deltanet `l` from its state at `place`, which goes on only where `keep`
-    def scan_round(l, rows, place : int64; keep : bool) {
+    //! `rows` rows of a round from its row `row0` on through deltanet `l`, from its state at `place`, which goes on only where `keep`
+    def scan_round(l, place, row0, rows : int64; keep : bool) {
         let nth = layers[l].nth
-        let row0 = round_row0(nth)
-        var pc = scan_args(l, rows, 0l, row0 * shape.value_heads)
+        let there = round_base(nth) + row0
+        var pc = scan_args(l, rows, 0l, there * shape.value_heads)
         pc.no_state = keep ? 0u : 1u
-        let conv = w.conv + uint64(row0 * conv_dim(shape)) * 4ul
-        enc_dn_scan_chunk_st16_cls(s, fixed_array(conv, state_at(place, nth), floats, d.att.floats, conv, conv), pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
+        let conv = w.conv + uint64(there * conv_dim(shape)) * 4ul
+        let to = d.att.floats + uint64(row0 * value_dim(shape)) * 4ul
+        enc_dn_scan_chunk_st16_cls(s, fixed_array(conv, state_at(place, nth), floats, to, conv, conv), pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
     }
 
-    //! the first `rows` rows of the last round into the state of `slot`; no graph, as each slot, image and number of rows would need its own
-    def keep_round(slot, rows : int64) {
-        let was = image[slot]
-        for (l in range64(shape.layers)) {
-            let y & = unsafe(layers[l])
+    //! The rows of the last round that stand into its streams' states, and where the head drafts the model's row of the last of each beside
+    //! them; no graph, as each slot, image and number of rows would need its own
+    def keep_round(team : array<Drafting>) {
+        for (y, l in layers, range64(shape.layers)) {
             continue if (!y.deltanet)
-            scan_round(l, rows, slot, true)
-            keep_ahead(l, slot, was, rows, round_row0(y.nth))
+            for (g in team) {
+                scan_round(l, g.slot, g.row0, g.kept, true)
+                keep_ahead(l, g.slot, image[g.slot], g.kept, round_base(y.nth) + g.row0)
+            }
         }
-        image[slot] ^= 1l
+        for (g in team) {
+            image[g.slot] ^= 1l
+            if (head) {
+                copy_last(step_last(g.row0 + g.kept - 1l), last_at(g.slot))
+            }
+        }
     }
 
     //! the floats of a step's row of an attention's gated queries, keys and values
@@ -1184,6 +1293,7 @@ class Qwen35Cuda : LlmModel {
         delete likely
         delete head_kv
         delete image
+        delete depths
         delete cossin
         delete segs
         delete seen_at
@@ -1456,8 +1566,8 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     }
     let ringed = m.block_drafter == null || m.block_drafter.take_rings(m.plan.streams + m.plan.extra_checkpoints)
     var oom = false
-    m.desk_in = cud_mapped_make(oom, desk_in_bytes(s) + (m.head ? m->head_desk_bytes() : STEP_ROWS * 4l))
-    m.desk_out = cud_mapped_make(oom, desk_out_bytes(s) + 2l * STEP_ROWS * 4l)
+    m.desk_in = cud_mapped_make(oom, desk_in_bytes(s) + (m.head ? m->head_desk_bytes() : TEAM * STEP_ROWS * 4l))
+    m.desk_out = cud_mapped_make(oom, desk_out_bytes(s) + TEAM * 2l * STEP_ROWS * 4l)
     if (oom || !ringed || (m.head && m.lasts == 0ul) || m.scratch == 0ul || m.rows_at == 0ul || m.states == 0ul || m.floats == 0ul) {
         return "the card refused the {int64(m.plan.gpu_bytes >> 20ul)} MB of the plan: {cuda_last_error()}"
     }
@@ -1479,10 +1589,22 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     return landed ? "" : "the weights did not reach the card: {cuda_last_error()}"
 }
 
+//! every plane has a kernel that takes a step of `STEP_ROWS` rows at once
+def private takes_wide_steps(m : Qwen35Cuda) : bool {
+    var inscope gaps : table<KqFmt; CudHas>
+    each_mul(m) $(what) {
+        note_missing(gaps, m.k, what, STEP_ROWS)
+    }
+    for (gap in values(gaps)) {
+        return false if (gap.cores)
+    }
+    return true
+}
+
 def private slow_paths(m : Qwen35Cuda) : array<string> {
     var inscope gaps : table<KqFmt; CudHas>
     each_mul(m) $(what) {
-        note_missing(gaps, m.k, what, clamp(m.plan.streams, m.drafts + 1l, STEP_ROWS))
+        note_missing(gaps, m.k, what, clamp(m.plan.streams, m.drafts == 0l ? 1l : min(m->round_rows(min(m.plan.streams, m->team_most())), min(m.plan.streams, m->team_most()) * (m.drafts + 1l)), STEP_ROWS))
     }
     if (m.block_drafter != null) {
         m.block_drafter.each_mul() $(what) {
@@ -1496,6 +1618,9 @@ def private slow_paths(m : Qwen35Cuda) : array<string> {
             note_missing(tower_gaps, m.tower.kit, what, 1l)
         }
         out |> push_from([for (line in missing_lines(tower_gaps)); "the tower, {line}"])
+    }
+    if (m.plan.streams > m->team_most() && m->team_most() < TEAM) {
+        out |> push("no kernel multiplies {STEP_ROWS} rows of every format at once: past {m->team_most()} streams nothing is drafted")
     }
     if (!m.far_ok) {
         out |> push("no kernel for one stream's step over many keys: the one for few keys walks them")
@@ -1591,7 +1716,6 @@ def private open_block_drafter(var m : Qwen35Cuda; how : LlmSettings) : string {
     let why = serve_dflash(f)
     return why if (!empty(why))
     m.drafts = drafts_of(f.shape, how)
-    m.depth.next = m.drafts
     m.head = false
     m.block_drafter = new Qwen35DflashCuda(shape = f.shape)
     m.block_drafter.file <- f
@@ -1613,7 +1737,7 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
     var file <- open_file(path, how, true)
     why = refuse_opened(file, how)
     let drafts = drafts_of(file.shape, how)
-    var m = new Qwen35Cuda(shape = file.shape, drafts = drafts, head = drafts > 0l, depth = DraftDepth(worth = WORTH, next = drafts))
+    var m = new Qwen35Cuda(shape = file.shape, drafts = drafts, head = drafts > 0l)
     m.file <- file
     if (empty(why)) {
         why = open_block_drafter(*m, how)
@@ -1644,6 +1768,7 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
         return null
     }
     m.far_ok = ensure_fa_khr_dec_h256_cls()
+    m.wide_steps = takes_wide_steps(*m)
     for (what in slow_paths(*m)) {
         log_slow_path("qwen35 on cuda", what)
     }
@@ -1651,5 +1776,6 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
     m.said = new Qwen35Text()
     m.said.said = unsafe(addr(m.file.words))
     m.book <- make_slots(m.plan, m.shape.vocab, false, OPENER)
+    m.depths <- [for (_ in range64(m.plan.streams)); DraftDepth(worth = WORTH, next = m.drafts)]
     return m
 }

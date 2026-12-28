@@ -25,7 +25,6 @@ require qwen35/qwen35_card
 require qwen35/qwen35_dflash_vulkan
 require qwen35/qwen35_file
 require qwen35/qwen35_tower_vulkan
-require daslib/cmp
 require daslib/fio
 require daslib/linq
 require daslib/math_bits   // uint_bits_to_float
@@ -108,21 +107,6 @@ struct private StepSpans {
     lasts : RailBuf                     //! the model's normed row before each of the step's rows, then those rows' own
     head_tok : RailBuf                  //! where the drafting head's rows stand
 }
-
-//! One stream of a round: the token it feeds and the drafts behind it are the pass's rows from `row0` on
-struct Drafting {
-    ask : int64                         //! its place in the call
-    slot : int64
-    at : int64                          //! the position its token is fed at
-    feed : int64
-    n : int64                           //! the tokens drafted
-    row0 : int64
-    kept : int64                        //! its rows that stand
-    guess_at : int64                    //! its place in `guess`
-    from : Draws
-}
-
-let private TEAM = 4l                   //! the most streams that draft together: more take a plain step
 
 //! the kernel that takes a state over a window's rows
 enum private Scan {
@@ -1143,56 +1127,16 @@ class Qwen35Vulkan : LlmModel {
     //! the row of the window's scratch a round's rows through deltanet `nth` start at, the same whatever the round: a set is made once
     def const round_base(nth : int64) : int64 => nth * round_rows(TEAM)
 
-    //! the most tokens to draft behind the one this ask feeds; 0 = one token is all it takes
-    def const drafts_for(ask : DecodeAsk) : int64 {
-        let slot = held(book, ask.id)
-        let st & = unsafe(book.slots[slot])
-        let rows = long_length(st.rows)
-        return 0l if (rows == 0l || st.s.constrain != null)     // a constraint may take a draft and nothing after it: the draft is fed by then
-        return clamp(min(ask.max_tokens, plan.ctx - rows) - 1l, 0l, depths[slot].next)
-    }
-
     //! the streams of these asks and what each is to draft; empty = they take a plain step
     def drafting(asks : array<DecodeAsk>; fed : array<int64>) : array<Drafting> {
-        var team : array<Drafting>
-        return <- team if (drafts == 0l || long_length(fed) > TEAM)
-        team <- [for (i in fed); Drafting(ask = i, slot = held(book, asks[i].id), feed = asks[i].feed, n = drafts_for(asks[i]))]
-        for (g in team) {
-            g.at = long_length(book.slots[g.slot].rows)
-        }
-        share(team)
-        if (team[0].n == 0l) {
-            team |> clear()
-        }
-        return <- team
+        return <- array<Drafting>() if (drafts == 0l || long_length(fed) > TEAM)
+        return <- team_of(book, depths, plan.ctx, asks, fed, round_rows(long_length(fed)), drafts)
     }
-
-    //! The drafts the streams wish for cut to the rows of a round, one each in turn. Those with the most go first
-    def share(var team : array<Drafting>) {
-        var left = round_rows(long_length(team)) - long_length(team)
-        for (nth in range64(1l, drafts + 1l)) {
-            for (g in team) {
-                if (g.n >= nth && left > 0l) {
-                    left--
-                } elif (g.n >= nth) {
-                    g.n = nth - 1l
-                }
-            }
-        }
-        sort(team) <| cmp_by(-_.n, _.ask)
-        var row0 = 0l
-        for (g in team) {
-            g.row0 = row0
-            row0 += g.n + 1l
-        }
-    }
-
-    def const rows_of(team : array<Drafting>) : int64 => team[length(team) - 1].row0 + team[length(team) - 1].n + 1l
 
     def round(var team : array<Drafting>; var out : array<DecodeAnswer>) {
         if (block_drafter != null) {
             draft_blocks(team)
-            share(team)
+            share(team, round_rows(long_length(team)), drafts)
         }
         var draws : Draws
         var keys = 0l
@@ -1241,20 +1185,6 @@ class Qwen35Vulkan : LlmModel {
             if (g.from.top) {
                 ask_top(book.slots[g.slot], top_asks(), g.row0 + r)
             }
-        }
-    }
-
-    //! The head's drafts, one for every stream at a time: `blk` gets which, the row of the desk its rows start at and how many they are. A
-    //! stream that drafts nothing takes the first with the others: its row of the head's is what a later draft reads
-    def const each_draft(team : array<Drafting>; blk : block<(nth, row, streams : int64) : void>) {
-        var row = 0l
-        for (nth in range64(team[0].n)) {
-            var streams = 0l
-            for (g in team) {
-                streams += nth == 0l || g.n > nth ? 1l : 0l
-            }
-            invoke(blk, nth, row, streams)
-            row += streams
         }
     }
 
