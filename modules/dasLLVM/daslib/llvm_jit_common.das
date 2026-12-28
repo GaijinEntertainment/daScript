@@ -144,7 +144,7 @@ def public stamped_kernel_calls(mod : LLVMOpaqueModule?) : array<string> {
     var fn = LLVMGetFirstFunction(mod)
     while (fn != null) {
         let stamped = (LLVMIsDeclaration(fn) == 0
-            && fn_string_attr(fn, STAMPED_KERNEL_ATTR) != null)
+            && has_fn_attr(fn, STAMPED_KERNEL_ATTR))
         if (stamped) {
             var kernel_len = 0ul
             let kernel = LLVMGetValueName2(fn, safe_addr(kernel_len))
@@ -689,6 +689,10 @@ def public stamp_module_target(mod : LLVMOpaqueModule?; tm : LLVMTargetMachineRe
     LLVMSetModuleDataLayout(mod, dl)
     LLVMDisposeTargetData(dl)
 }
+
+//! whether `fn` carries the string attribute `name`
+def public has_fn_attr(fn : LLVMOpaqueValue?; name : string) : bool =>
+    fn_string_attr(fn, name) != null
 
 //! whether `fn` carries LLVM's own attribute `name`
 def public has_enum_attr(fn : LLVMOpaqueValue?; name : string) : bool =>

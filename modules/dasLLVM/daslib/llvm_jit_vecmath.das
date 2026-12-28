@@ -48,10 +48,12 @@ def smaller(a, b : Ir) : Ir => select(fcmp(a, b, LLVMRealPredicate.LLVMRealOLT),
 def larger(a, b : Ir) : Ir => select(fcmp(a, b, LLVMRealPredicate.LLVMRealOGT), a, b)
 
 //! a * b + c, rounded once where the runtime beside `target` rounds
-//! it once
-[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion")]
-def v_madd(target : JitTarget; a, b, c : Ir) : Ir {
-    return intrinsic("llvm.fma", LLVMTypeOf(a.v), [a, b, c]) if (target_fuses_math(target))
+//! it once; `may_reorder` lets LLVM round twice and reorder the sum
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion"),
+    arch(at = "../ARCHITECTURE_VECTOR_MATH.md#mad-in-a-sum")]
+def v_madd(target : JitTarget; a, b, c : Ir; may_reorder = false) : Ir {
+    return intrinsic(may_reorder ? "llvm.fmuladd" : "llvm.fma", LLVMTypeOf(a.v),
+        [a, b, c]) if (target_fuses_math(target))
     return fadd(fmul(a, b), c)
 }
 
@@ -95,9 +97,9 @@ def private v_cvt_vec4i(target : JitTarget; x : Ir) : Ir {
     return in_four_lanes(x) $(wide) => intrinsic("llvm.x86.sse2.cvttps2dq", null, [wide])
 }
 
-//! `v` kept as written under fast math: `afn` is a flag of its own,
-//! so the stamp that allows reassociation passes it by
-def private as_written(v : Ir) : Ir {
+//! `v`, which fast math may not reorder
+def as_written(v : Ir) : Ir {
+    // `afn` is a flag of its own, so the stamp passes `v` by
     if (LLVMIsAInstruction(v.v) != null) {
         LLVMSetFastMathFlags(v.v, FAST_MATH_AFN)
     }

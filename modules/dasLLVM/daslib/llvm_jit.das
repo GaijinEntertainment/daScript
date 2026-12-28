@@ -85,12 +85,21 @@ struct private LoopBlock {
     stretch_start : LLVMOpaqueBasicBlock?   //! null when the loop does not run in stretches
     rounds_in_stretch : LLVMOpaqueValue?
     rounds_after_stretch : LLVMOpaqueValue?
+    may_reorder : bool   //! by the hints of this loop or of one around it
     parent_while : ExprWhile?   // set in preVisitExprWhile; null for ExprFor — used by preVisitExprContinue
 }
 
 struct SLabel {
     index : int
     blk : LLVMOpaqueBasicBlock?
+}
+
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#mad-in-a-sum")]
+def private hints_let_reorder(hints : AnnotationArgumentList) : bool {
+    for (h in hints) {
+        return true if (h.name == "vectorize" || (h.name == "vectorize_width" && h.iValue > 1))
+    }
+    return false
 }
 
 //! a das scalar or pointer value is never undef; a vector is left
@@ -2272,6 +2281,15 @@ class public LlvmJitVisitor : AstVisitor {
         return func
     }
 
+    def loop_may_reorder : bool => !empty(loop_stack) && back(loop_stack).may_reorder
+
+    //! called once the code that decides how many rounds the loop runs
+    //! is built: the hints speak for the body alone
+    [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#mad-in-a-sum")]
+    def let_body_reorder(hints : AnnotationArgumentList) {
+        back(loop_stack).may_reorder = loop_may_reorder() || hints_let_reorder(hints)
+    }
+
     def make_call(expr : ExprCallFunc?; doesNotNeedSp : bool) {
         // nolint:STYLE014
         // $::length over an array truncates Array.size (u64) to i32 — guard the truncation to
@@ -2294,7 +2312,8 @@ class public LlvmJitVisitor : AstVisitor {
         // lookup intrinsics first
         var intrin_call = (has_intrinsic(jit_target, expr)
             ? lookup_intinsic(jit_target, g_ctx, g_builder, types, expr,
-                              [for (x in expr.arguments); getE(x)])
+                              [for (x in expr.arguments); getE(x)],
+                              loop_may_reorder())
             : null)
         if (intrin_call != null) {
             setE(expr, intrin_call)
@@ -4115,6 +4134,7 @@ class public LlvmJitVisitor : AstVisitor {
             loop_start = append_basic_block("while_start"),
             loop_body = append_basic_block("while_body"),
             loop_end = append_basic_block("while_end"),
+            may_reorder = loop_may_reorder(),
             parent_while = expr
         )
         loop_stack |> push(lblk)
@@ -4127,6 +4147,7 @@ class public LlvmJitVisitor : AstVisitor {
         var lblk = loop_stack |> back()
         LLVMBuildCondBr(g_builder, coerce_scalar_to_abi(getE(expr.cond), types.t_int1), lblk.loop_body, lblk.loop_end)
         LLVMPositionBuilderAtEnd(g_builder, lblk.loop_body)
+        let_body_reorder(expr.annotations)
     }
 
     def override visitExprWhile(expr : ExprWhile?) : ExpressionPtr {
@@ -4507,7 +4528,8 @@ class public LlvmJitVisitor : AstVisitor {
         var lblk = LoopBlock(
             loop_start = append_basic_block("for_start"),
             loop_continue = append_basic_block("for_continue"),
-            loop_end = append_basic_block("for_end")
+            loop_end = append_basic_block("for_end"),
+            may_reorder = loop_may_reorder()
         )
         at_function_entry() {
             lblk.need_loop = LLVMBuildAlloca(g_builder, types.t_int1, "need_loop")
@@ -4756,6 +4778,7 @@ class public LlvmJitVisitor : AstVisitor {
             }
         }
         LLVMPositionBuilderAtEnd(g_builder, lblk.loop_start)
+        let_body_reorder(expr.annotations)
     }
 
     def override visitExprFor(expr : ExprFor?) : ExpressionPtr {
@@ -8690,7 +8713,7 @@ def private run_module_passes(passes : string; tm : LLVMTargetMachineRef;
 
 //! an implementation LLVM inlines or not by its cost
 def private is_cost_inlined_impl(fn : LLVMOpaqueValue?) : bool => (
-    fn_string_attr(fn, JIT_IMPL_ATTR) != null
+    has_fn_attr(fn, JIT_IMPL_ATTR)
     && !has_enum_attr(fn, "alwaysinline") && !has_enum_attr(fn, "noinline"))
 
 [macro_function, arch(at="../ARCHITECTURE_JIT_ENTRY.md#one-caller-inlining")]
