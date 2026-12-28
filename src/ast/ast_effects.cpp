@@ -7,6 +7,7 @@
 namespace das {
 
     bool isCheckedAccess ( const Expression * expr ) {
+        if ( expr->rtti_isNullCoalescing() ) return false;
         if ( expr->rtti_isAt() || expr->rtti_isPtr2Ref() ) return true;
         if ( !expr->rtti_isField() ) return false;
         auto object = static_cast<const ExprField *>(expr)->value;

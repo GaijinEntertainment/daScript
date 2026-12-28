@@ -153,9 +153,19 @@ namespace das {
             das_hash_set<Variable *>        readAsPlace;
             das_hash_set<Variable *>        readAsValue;
             das_hash_set<Variable *>        readAsLoopSource;
+            das_hash_set<Variable *>        loopMayNotRun;
             das_hash_set<Variable *>        readAsReinterpretLoad;
             Variable *                      readFirst = nullptr;
         };
+
+        bool evaluationMayRaise ( const Expression * root ) {
+            bool raises = false;
+            lookupExpressions(root, [&]( const Expression * expr ) {
+                raises = raises || nodeRaises(const_cast<Expression *>(expr))
+                    || (expr->rtti_isCallFunc() && !callCompletes(static_cast<const ExprCallFunc *>(expr)->func));
+            });
+            return raises;
+        }
 
         class ParamReadScan : public ConstVisitor {
         public:
@@ -166,7 +176,14 @@ namespace das {
             das_hash_set<Variable *> params;
             ParamReadStats & stats;
             int loopDepth = 0;
+            int guardDepth = 0;
+            bool returnSeen = false;
             virtual bool canVisitQuoteSubexpression ( const ExprQuote * ) override { return false; }
+            virtual void preVisit ( const ExprIfThenElse * expr ) override { ConstVisitor::preVisit(expr); guardDepth ++; }
+            virtual void visit ( const ExprIfThenElse * expr ) override { guardDepth --; ConstVisitor::visit(expr); }
+            virtual void preVisit ( const ExprTryCatch * expr ) override { ConstVisitor::preVisit(expr); guardDepth ++; }
+            virtual void visit ( const ExprTryCatch * expr ) override { guardDepth --; ConstVisitor::visit(expr); }
+            virtual void visit ( const ExprReturn * expr ) override { returnSeen = true; ConstVisitor::visit(expr); }
             // src/ast/ARCHITECTURE_INLINE.md#inline-loop-source-argument
             virtual void preVisitForBody ( const ExprFor * expr, const Expression * body ) override { ConstVisitor::preVisitForBody(expr, body); loopDepth ++; }
             virtual void visit ( const ExprFor * expr ) override { if ( expr->body ) loopDepth --; ConstVisitor::visit(expr); }
@@ -202,7 +219,10 @@ namespace das {
                 if ( expr->variable && params.find(expr->variable)!=params.end() ) {
                     stats.readCount[expr->variable] ++;
                     if ( loopDepth ) stats.readUnderLoop.insert(expr->variable);
-                    if ( expr->isForLoopSource ) stats.readAsLoopSource.insert(expr->variable);
+                    if ( expr->isForLoopSource ) {
+                        stats.readAsLoopSource.insert(expr->variable);
+                        if ( guardDepth || returnSeen ) stats.loopMayNotRun.insert(expr->variable);
+                    }
                     if ( expr->r2v || underR2V.find(expr)!=underR2V.end() || derefBase.find(expr)!=derefBase.end() ) {
                         stats.readAsValue.insert(expr->variable);
                     } else if ( !expr->type || !expr->type->isRefType() ) {
@@ -1458,6 +1478,7 @@ namespace das {
             if ( !stats.readAsLoopSource.count(param) || stats.readUnderLoop.count(param) ) return nullptr;
             for ( auto & value : literal->values ) {
                 if ( value->rtti_isConstant() ) continue;
+                if ( evaluationMayRaise(value) && (!stableGlobals || stats.loopMayNotRun.count(param)) ) return nullptr;
                 if ( !isReorderSafe(value, stableGlobals) ) return nullptr;
                 if ( !stableGlobals && !argReadsOnlyPrivateLocals(value, sa) ) return nullptr;
             }
@@ -1583,6 +1604,17 @@ namespace das {
                 return sub;
             }
             return SitePosition::NotFound;
+        }
+
+        bool returnAlwaysReads ( ExprBlock * body, Variable * param ) {
+            auto ret = soleReturn(body);
+            if ( !ret || !ret->subexpr ) return false;
+            Expression * read = nullptr;
+            lookupExpressions(ret->subexpr, [&]( const Expression * expr ) {
+                if ( expr->rtti_isVar() && static_cast<const ExprVar *>(expr)->variable==param ) read = const_cast<Expression *>(expr);
+            });
+            PathScan scan;
+            return read && findPath(ret->subexpr, read, scan)==SitePosition::Eager;
         }
 
         // maximal side-effecting subexpressions evaluated strictly before `call`, in
@@ -2974,7 +3006,9 @@ namespace das {
                     bool needsStorage = (stats.readAsRefArg.find(param)!=stats.readAsRefArg.end() && !(arg->type && arg->type->ref))
                         || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !takesValue && !(arg->type && arg->type->isRef()));
                     bool movable = stats.readFirst==param || isReorderSafe(arg, quietBeforeRead && !effectsAfter[ai]);
-                    if ( reads<=1 && !underLoop && movable && !canCalleeInvalidate
+                    bool raiseSurvives = stats.readFirst==param || !evaluationMayRaise(arg)
+                        || (writeFree && !effectsAfter[ai] && returnAlwaysReads(in.body, param));
+                    if ( reads<=1 && !underLoop && movable && raiseSurvives && !canCalleeInvalidate
                             && !needScope && !needsStorage ) {
                         sub.substitute = arg;
                     } else {
