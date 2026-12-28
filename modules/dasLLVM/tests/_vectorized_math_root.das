@@ -114,6 +114,34 @@ def dot_sum(a, b : array<float4>) : float {
     return sum
 }
 
+[never_fast_math, hint(noinline)]
+def sines(a : array<float>; var to : array<float>) {
+    for (x, r in a, to) {
+        r = sin(x)
+    }
+}
+
+[never_fast_math, hint(noinline)]
+def tangents(a : array<float>; var to : array<float>) {
+    for (x, r in a, to) {
+        r = tan(x)
+    }
+}
+
+[never_fast_math, hint(noinline)]
+def reciprocals(a : array<float>; var to : array<float>) {
+    for (x, r in a, to) {
+        r = rcp_est(x)
+    }
+}
+
+[never_fast_math, hint(noinline)]
+def reciprocal_roots(a : array<float>; var to : array<float>) {
+    for [vectorize_width = 8] (x, r in a, to) {
+        r = rsqrt_est(x)
+    }
+}
+
 def all_near(values, expected : array<float>) : bool {
     for (v, e in values, expected) {
         return false if (is_nan(v) || abs(v - e) > abs(e) * 1e-5 + 1e-6)
@@ -141,4 +169,15 @@ def main {
     print("NAN {all_near([unsafe(reinterpret<float>(0x7fc00000u))], [1.0])}\n")
     print("ROUNDS {hinted_bound(a[4], a[5], a[6])} {hinted_condition(a[4], a[5], a[6])}\n")
     print("SUMS {all_near(sums, expected)}: {sums}, expected {expected}\n")
+    var r : array<float>
+    r |> resize(n)
+    sines(a, r)
+    let near_sines = all_near(r, [for (x in a); float(sin(double(x)))])
+    tangents(a, r)
+    let near_tangents = all_near(r, [for (x in a); float(tan(double(x)))])
+    reciprocals(a, r)
+    let near_reciprocals = all_near(r, [for (x in a); 1.0 / x])
+    reciprocal_roots(a, r)
+    let near_roots = all_near(r, [for (x in a); 1.0 / sqrt(x)])
+    print("NEAR {near_sines} {near_tangents} {near_reciprocals} {near_roots}\n")
 }

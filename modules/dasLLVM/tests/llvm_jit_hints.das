@@ -137,6 +137,8 @@ def test_fast_math_keeps_the_rounding_of_tanh(t : T?) {
 
 let private TWO_ARRAYS = " C1`Lt`f`Gt`A C1`Lt`f`Gt`A implementation"
 
+let private ONE_INTO_OTHER = " C1`Lt`f`Gt`A 1`Lt`f`Gt`A implementation"
+
 //! runs the loops of _vectorized_math_root.das in the CPU class
 //! `baseline`, "" for the host's own
 def private check_loop_values(t : T?; baseline : string) : string {
@@ -147,6 +149,8 @@ def private check_loop_values(t : T?; baseline : string) : string {
         t |> success(find(out, "\nROUNDS 37 37") >= 0,
             "'{baseline}' a mad gives the count of rounds: {tail(out)}")
         t |> success(find(out, "\nSUMS true") >= 0, "'{baseline}' sums are exact: {tail(out)}")
+        t |> success(find(out, "\nNEAR true true true true") >= 0,
+            "'{baseline}' sin, tan, rcp_est and rsqrt_est are close: {tail(out)}")
     }
     return out
 }
@@ -156,8 +160,34 @@ def test_vectorized_loops_give_the_right_values(t : T?) {
     check_loop_values(t, "")
     if (get_architecture_name() == "x86_64") {
         let out = check_loop_values(t, "x86-base")
+        t |> equal(-1, find(out, "llvm.x86.avx."), "x86-base has no eight-lane estimate")
         t |> equal(-1, find(out, "llvm.fmuladd"), "x86-base fuses no mad")
     }
+}
+
+[test(description = "on an aarch64 compile rcp_est and rsqrt_est carry no fast-math flag into a [never_fast_math] loop", timeout = 1200)]
+def test_a_lane_function_takes_no_fast_math(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_vectorized_math_root.das",
+        ["--jit-target=aarch64-unknown-linux-gnu", "--jit-compile-only"])
+    for (name in ["`reciprocals", "`reciprocal_roots"]) {
+        let ir = function_ir(out, "{name}{ONE_INTO_OTHER}")
+        t |> success(find(ir, "fmul <4 x float>") >= 0, "{name} vectorizes:\n{ir}")
+        t |> equal(-1, find(ir, "reassoc"), "{name} carries no fast-math flag:\n{ir}")
+    }
+}
+
+[test(description = "on an x86-avx2 compile loops of sin, tan, rcp_est and rsqrt_est of a float run eight lanes, and no call of a lane function is left in the module", timeout = 1200)]
+def test_math_in_a_loop_vectorizes(t : T?) {
+    let root = "modules/dasLLVM/tests/_vectorized_math_root.das"
+    let out = jit_dump(t, root, x86_avx2_compile_only())
+    for (name in ["`sines", "`tangents", "`reciprocals", "`reciprocal_roots"]) {
+        let ir = function_ir(out, "{name}{ONE_INTO_OTHER}")
+        t |> success(find(ir, "<8 x float>") >= 0, "{name} vectorizes:\n{ir}")
+    }
+    t |> equal(-1, find(out, "@das."), "every lane function is inlined where it is called")
+    let cut = function_ir(out, "`sines{ONE_INTO_OTHER}")
+    t |> success(find(cut, "<8 x i32> splat (i32 -2147483648)") >= 0,
+        "a number past the range of int is cut to INT_MIN:\n{cut}")
 }
 
 [test(description = "on an x86-avx2 compile a loop that sums through mad runs eight lanes under fast math and under each loop hint that asks for the vectorizer, a loop inside included, and stays scalar in a [never_fast_math] function without a hint; the mad that gives a hinted loop its count of rounds stays llvm.fma; a sum of dots adds one number a step", timeout = 1200)]

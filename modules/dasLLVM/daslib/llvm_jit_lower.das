@@ -193,6 +193,28 @@ def public jit_reinterpret(jit : JitCtx; var value : LLVMOpaqueValue?;
     return reinterpret_from_bits(jit, bits, dst)
 }
 
+//! the error of the inliner, empty on success
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#lane-functions")]
+def public inline_lane_functions(mod : LLVMOpaqueModule?) : string {
+    var any = false
+    var fn = LLVMGetFirstFunction(mod)
+    while (fn != null) {
+        if (has_fn_attr(fn, LANE_FUNCTION_ATTR)) {
+            any = true
+            LLVMSetLinkage(fn, LLVMLinkage.LLVMInternalLinkage)
+            LLVMRemoveEnumAttributeAtIndex(fn, ~0u, LLVMGetEnumAttributeKindForName("noinline"))
+            LLVMAddAttributeToFunction(fn,
+                LLVMGetEnumAttribute(LLVMGetModuleContext(mod), "alwaysinline"))
+        }
+        fn = LLVMGetNextFunction(fn)
+    }
+    return "" if (!any)
+    let pbo = LLVMCreatePassBuilderOptions()
+    let error = run_passes_error(mod, "always-inline,globaldce", null, pbo)
+    LLVMDisposePassBuilderOptions(pbo)
+    return empty(error) ? "" : "inlining the lane functions: {error}"
+}
+
 //! a fat clone's own feature list outranks the target's
 def private lowers_with_f16c(target : JitTarget; fn : LLVMOpaqueValue?) : bool {
     let attr = fn_string_attr(fn, "target-features")

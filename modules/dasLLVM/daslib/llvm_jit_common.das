@@ -120,6 +120,9 @@ let public STAMPED_KERNEL_ATTR = "das-stamped-kernel"
 //! on the implementation of every das function
 let public JIT_IMPL_ATTR = "das-impl"
 
+//! on a function `inline_lane_functions` inlines after the optimizer
+let public LANE_FUNCTION_ATTR = "das-lane-function"
+
 //! whether LLVM sees every use of `fn` in this module
 def public is_local_linkage(fn : LLVMOpaqueValue?) : bool {
     let linkage = LLVMGetLinkage(fn)
