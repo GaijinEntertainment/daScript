@@ -91,10 +91,10 @@ class Qwen35DflashVulkan {
     select : VulMul = VulMul()
     before : PlaneSeats
     after : PlaneSeats
-    seen : array<DflashSeen>            //! a stream's each, then one for each state of the extra cache
-    keys : uint64                       //! ... the ring of keys of each, a layer after another in it, and the values' alike
+    seen : array<DflashSeen>            //! a stream's each, then one for each state of the extra cache, whose rings the trunk's driver keeps
+    keys : uint64                       //! the ring of keys of each stream, a layer after another in it, and the values' alike
     values : uint64
-    rings_bytes : int64                 //! ... the bytes of either that are the streams': no kernel reads the others
+    rings_bytes : int64                 //! ... the bytes of either
     freqs : RailBuf                     //! how fast each pair of a head turns
     b : BlockSpans = BlockSpans()
     step : KeepSpans = KeepSpans()      //! a step's or a round's rows, or a few of a prompt
@@ -122,14 +122,6 @@ class Qwen35DflashVulkan {
                     invoke(blk, RailBuf(dev = ring, bytes = n * row, bit = RINGS_BIT, off = ring_at(slot, l) * 2l + place * row))
                 }
             }
-        }
-    }
-
-    //! the copy alone: the barriers around it are the caller's
-    def copy_ring(s : VulCmd; from, to : int64) {
-        let bytes = ring_numbers() * 2l
-        for (ring in [keys, values]) {
-            cmd_copy_range(s.raw, ring, from * bytes, ring, to * bytes, bytes)
         }
     }
 
@@ -408,11 +400,10 @@ class Qwen35DflashVulkan {
     def take_rings(streams, saved : int64) : string {
         rings_bytes = streams * int64(dflash_ring_bytes(shape)) / 2l
         if (!vk_range_ok(rings_bytes)) return "the block drafter's keys are {rings_bytes >> 20l} MB and the card's kernels reach {vk_max_storage_range() >> 20l}: fewer streams fit"
-        let bytes = (streams + saved) * int64(dflash_ring_bytes(shape)) / 2l
-        keys = make_device_buf(bytes, [soft = true])
-        values = make_device_buf(bytes, [soft = true])
+        keys = make_device_buf(rings_bytes, [soft = true])
+        values = make_device_buf(rings_bytes, [soft = true])
         seen |> resize(streams + saved)
-        return keys == 0ul || values == 0ul ? "the card refused the {bytes >> 19l} MB of the block drafter's rings" : ""
+        return keys == 0ul || values == 0ul ? "the card refused the {rings_bytes >> 19l} MB of the block drafter's rings" : ""
     }
 
     //! the file's planes onto the card, and what its rope turns by

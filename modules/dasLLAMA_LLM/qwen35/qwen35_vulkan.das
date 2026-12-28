@@ -161,10 +161,13 @@ class Qwen35Vulkan : LlmModel {
     head_norm : RailBuf
     owed : array<int64>                 //! the slots of the last step where the head drafts: the model's row of each lies in `StepSpans.lasts` alone
     weights : VulWeights = VulWeights()
-    kv : array<uint64>                  //! a buffer for each attention's keys, then for each one's values: slot after slot, then the extra cache's rows
+    kv : array<uint64>                  //! a buffer for each attention's keys, then for each one's values: slot after slot
     states : uint64                     //! the slots' own states, in halves
-    kept : array<uint64>                //! ... and their checkpoints' and the extra cache's, `kept_each` in a buffer
+    kept : array<uint64>                //! ... and their checkpoints', `kept_each` in a buffer
     kept_each : int64
+    extra_kv : array<uint64>            //! the extra cache's rows, a buffer for each of `kv`: on the card or in main memory, as its states are
+    extra_kept : array<uint64>          //! ... and its states, `extra_each` in a buffer, each with all that goes with it (`extra_part`)
+    extra_each : int64
     floats : uint64                     //! the deltanets' own numbers, a pass's two gates, then two images a place of the rows a convolution reaches back to
     floats_bytes : int64
     lasts : uint64                      //! the model's last row, normed, a place each: what the next draft is made from
@@ -318,14 +321,34 @@ class Qwen35Vulkan : LlmModel {
     def copy_ring(from, to, at : int64) {
         let has = seen_from(block_drafter.seen[from], at, block_drafter.shape.window)
         block_drafter.seen[to] = has
-        if (from != to && has.lo < has.to) {
-            block_drafter.copy_ring(s, from, to)
+        return if (from == to || has.lo >= has.to)
+        for (half in range64(2l)) {
+            copy_part(ring_half(from, half), ring_half(to, half))
         }
     }
+
+    //! a place's ring, `ring_place`'s: its keys, or its values
+    def const ring_half(place, half : int64) : RailBuf {
+        let bytes = int64(dflash_ring_bytes(block_drafter.shape)) / 2l
+        return RailBuf(dev = half == 0l ? block_drafter.keys : block_drafter.values, bytes = bytes, off = place * bytes) if (place < plan.streams)
+        return extra_part(place - plan.streams, extra_ring_at() + half * bytes, bytes)
+    }
+
+    //! `bytes` of state `nth` of the extra cache from byte `at` on: the state, both images of its history, the model's last row, the drafter's ring
+    def const extra_part(nth, at, bytes : int64) : RailBuf =>
+        RailBuf(dev = extra_kept[nth / extra_each], bytes = bytes, bit = STATES_BIT, off = nth % extra_each * extra_bytes() + at)
+
+    def const extra_last_at : int64 => int64(state_bytes(shape, file) + history_bytes(shape, file))
+    def const extra_ring_at : int64 => extra_last_at() + (head ? shape.dim * 4l : 0l)
+    def const extra_bytes : int64 => extra_ring_at() + (block_drafter == null ? 0l : int64(dflash_ring_bytes(block_drafter.shape)))
+
+    //! the places of the slots' own states and checkpoints; the extra cache's are past them
+    def const own_places : int64 => plan.streams * (1l + plan.checkpoints)
 
     def const state_at(place : int64) : RailBuf {
         let bytes = int64(state_bytes(shape, file))
         return RailBuf(dev = states, bytes = bytes, bit = STATES_BIT, off = place * bytes) if (place < plan.streams)
+        return extra_part(place - own_places(), 0l, bytes) if (place >= own_places())
         let nth = place - plan.streams
         return RailBuf(dev = kept[nth / kept_each], bytes = bytes, bit = STATES_BIT, off = nth % kept_each * bytes)
     }
@@ -333,9 +356,7 @@ class Qwen35Vulkan : LlmModel {
     //! the copy alone: what is ahead of it and behind it is the caller's to part
     def copy_state(from, to : int64) {
         return if (from == to)
-        let a = state_at(from)
-        let b = state_at(to)
-        cmd_copy_range(s.raw, a.dev, a.off, b.dev, b.off, a.bytes)
+        copy_part(state_at(from), state_at(to))
         copy_part(history_at(from), history_at(to))
         image[to] = image[from]
         if (head) {
@@ -346,6 +367,7 @@ class Qwen35Vulkan : LlmModel {
     //! the model's last row of a place
     def const last_at(place : int64) : RailBuf {
         let bytes = shape.dim * 4l
+        return extra_part(place - own_places(), extra_last_at(), bytes) if (place >= own_places())
         return RailBuf(dev = lasts, bytes = bytes, bit = LASTS_BIT, off = place * bytes)
     }
 
@@ -368,15 +390,15 @@ class Qwen35Vulkan : LlmModel {
 
     //! `rows` rows of every attention layer from one slot to another; slot -1 is the extra cache
     def copy_rows(from, from_row, to, to_row, rows : int64) {
-        let bytes = int64(row_bytes(shape))
-        for (buf in kv) {
-            cmd_copy_range(s.raw, buf, slot_row(plan, from, from_row) * bytes, buf, slot_row(plan, to, to_row) * bytes, rows * bytes)
+        for (nth in range64(2l * attentions)) {
+            copy_part(slot_rows(nth, from, from_row, rows), slot_rows(nth, to, to_row, rows))
         }
     }
 
     //! `rows` rows of a slot in buffer `nth` of `kv`
     def const slot_rows(nth, slot, row, rows : int64) : RailBuf {
         let bytes = int64(row_bytes(shape))
+        return RailBuf(dev = extra_kv[nth], bytes = rows * bytes, bit = ROWS_BIT, off = row * bytes) if (slot < 0l)
         return RailBuf(dev = kv[nth], bytes = rows * bytes, bit = ROWS_BIT, off = slot_row(plan, slot, row) * bytes)
     }
 
@@ -398,6 +420,7 @@ class Qwen35Vulkan : LlmModel {
     //! both images of a place's history
     def const history_at(place : int64) : RailBuf {
         let bytes = int64(history_bytes(shape, file))
+        return extra_part(place - own_places(), int64(state_bytes(shape, file)), bytes) if (place >= own_places())
         return RailBuf(dev = floats, bytes = bytes, bit = FLOATS_BIT, off = history_start(shape, file) * 4l + place * bytes)
     }
 
@@ -1700,6 +1723,8 @@ class Qwen35Vulkan : LlmModel {
         }
         delete kv
         delete kept
+        delete extra_kv
+        delete extra_kept
         delete k
         delete file
         delete book
@@ -2032,11 +2057,14 @@ def private rehearse(var m : Qwen35Vulkan) : string {
     return empty(m.s.gone) ? "" : "the card takes no kernel for {m->gone_kernels()}"
 }
 
+def private extra_buf(p : MemPlan; bytes : int64) : uint64 =>
+    p.extra_place == ExtraPlace.host ? make_host_buf(bytes, false, [cached = true, soft = true]).buf : make_device_buf(bytes, [soft = true])
+
 //! the buffers a stream's rows, states and histories lie in; "" = the card gave them
 def private take_streams(var m : Qwen35Vulkan) : string {
     let s & = unsafe(m.shape)
     let p & = unsafe(m.plan)
-    let places = state_places(p)
+    let places = m->own_places()
     let rows = p.streams * p.ctx * int64(row_bytes(s))
     let state = int64(state_bytes(s, m.file))
     m.floats_bytes = history_start(s, m.file) * 4l + places * int64(history_bytes(s, m.file))
@@ -2044,7 +2072,7 @@ def private take_streams(var m : Qwen35Vulkan) : string {
         if (!vk_range_ok(bytes)) return "{what} are {bytes >> 20l} MB and the card's kernels reach {vk_max_storage_range() >> 20l}: a shorter context or fewer streams fit"
     }
     m.image |> resize(state_places(p))
-    m.kv <- [for (_i in range64(2l * m.attentions)); make_device_buf(rows + p.extra_tokens * int64(row_bytes(s)), [soft = true])]
+    m.kv <- [for (_i in range64(2l * m.attentions)); make_device_buf(rows, [soft = true])]
     m.states = make_device_buf(p.streams * state, [soft = true])
     m.kept_each = max(int64(VUL_SLAB) / state, 1l)
     let kept = places - p.streams
@@ -2056,6 +2084,13 @@ def private take_streams(var m : Qwen35Vulkan) : string {
     if (m.block_drafter != null) {
         let why = m.block_drafter.take_rings(p.streams, p.extra_checkpoints)
         if (!empty(why)) return why
+    }
+    if (p.extra_tokens > 0l) {
+        let each = m->extra_bytes()
+        m.extra_each = max(int64(VUL_SLAB) / each, 1l)
+        m.extra_kv <- [for (_ in m.kv); extra_buf(p, p.extra_tokens * int64(row_bytes(s)))]
+        m.extra_kept <- [for (i in range64((p.extra_checkpoints + m.extra_each - 1l) / m.extra_each)); extra_buf(p, min(p.extra_checkpoints - i * m.extra_each, m.extra_each) * each)]
+        if (has_value(m.extra_kv, 0ul) || has_value(m.extra_kept, 0ul)) return "the {int64(p.extra_bytes >> 20ul)} MB of the extra cache were refused {p.extra_place == ExtraPlace.host ? "in main memory" : "on the card"}"
     }
     return has_value(m.kv, 0ul) || has_value(m.kept, 0ul) || m.states == 0ul || m.floats == 0ul || m.head && m.lasts == 0ul ? "the card refused the {int64(p.gpu_bytes >> 20ul)} MB of the plan" : ""
 }
@@ -2114,7 +2149,7 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     lay_scratch(m, b)
     why = land_vul_kit(m.k)
     if (!empty(why)) return why
-    to_log(LOG_INFO, "qwen35 on vulkan: {int64(m.plan.gpu_bytes >> 20ul)} MB of the {int64(free >> 20ul)} MB there are: weights {int64(image >> 20ul)}, scratch {counted.bytes >> 20l}, {m.plan.streams} streams of {m.plan.ctx} tokens and {m.plan.checkpoints} checkpoints, extra cache of {m.plan.extra_tokens} tokens and {m.plan.extra_checkpoints} states\n")
+    to_log(LOG_INFO, "qwen35 on vulkan: {int64(m.plan.gpu_bytes >> 20ul)} MB of the {int64(free >> 20ul)} MB there are: weights {int64(image >> 20ul)}, scratch {counted.bytes >> 20l}, {m.plan.streams} streams of {m.plan.ctx} tokens and {m.plan.checkpoints} checkpoints, extra cache of {m.plan.extra_tokens} tokens and {m.plan.extra_checkpoints} states{m.plan.extra_place == ExtraPlace.host ? " in main memory" : ""}\n")
     why = rehearse(m)
     if (!empty(why)) return why
     land_vul_image(m.file.weights, m.weights)

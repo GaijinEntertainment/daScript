@@ -333,11 +333,15 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--extra-cache``
      -
      - ``0``
-     - Tokens of room a ``--family`` model sets aside at its load, on the GPU or, served from the CPU, in memory, for conversations that lost their stream's place to another prompt (config key ``extra_cache``): one goes there when its place is taken, and comes back with its next turn. Conversations that open alike share that room. A size that does not fit beside the model and its streams fails the start with the numbers
+     - Tokens of room a ``--family`` model sets aside at its load, on the GPU, or in main memory with ``--extra-host`` or where the model is served from the CPU, for conversations that lost their stream's place to another prompt (config key ``extra_cache``): one goes there when its place is taken, and comes back with its next turn. Conversations that open alike share that room. A size that does not fit beside the model and its streams fails the start with the numbers
    * - ``--extra-checkpoints``
      -
      - *auto*
      - The saved states the extra cache of a recurrent ``--family`` model has places for (auto: one per 16384 tokens of it; config key ``extra_checkpoints``): its rows are of use up to a state alone, so many short conversations want more
+   * - ``--extra-host``
+     -
+     - ---
+     - Keep the extra cache in main memory and not on the card (config key ``extra_host``): the card's memory goes to the streams, and a conversation that comes back is copied over the bus. It needs ``--extra-cache``. ``qwen35`` serves it on Vulkan; on Metal, on the CPU and on CUDA the start fails with the reason
    * - ``--checkpoints``
      -
      - *auto*
@@ -515,7 +519,7 @@ CPU home on every box, a Metal box's included, for the slot and its vision and a
 arms and block drafter, and for an embedding entry; ``gpu`` on a start that serves on the
 CPU home - ``gpu = off``, or a box with no GPU - fails the start (exit 2) naming the entry), and
 per-entry ``ctx``, ``quant``, ``kv_dtype``, ``streams``, ``chunk``, ``chunk_idle``,
-``page_rows``, ``prefix``, ``extra_cache``, ``extra_checkpoints``, ``checkpoints``, ``image_tokens``, ``mtp``, ``rope_scaling``, ``rope_scale``, ``yarn_orig_ctx``, ``image_mmproj``, ``audio_mmproj`` and ``drafter`` override per model:
+``page_rows``, ``prefix``, ``extra_cache``, ``extra_checkpoints``, ``extra_host``, ``checkpoints``, ``image_tokens``, ``mtp``, ``rope_scaling``, ``rope_scale``, ``yarn_orig_ctx``, ``image_mmproj``, ``audio_mmproj`` and ``drafter`` override per model:
 
 .. code-block:: toml
 

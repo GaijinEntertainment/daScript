@@ -515,6 +515,24 @@ def test_audio_mmproj_flag_and_key(t : T?) {
     }
 }
 
+[test(description = "each flag a family's model alone reads marks the config key of its own name as the command line's, and no other")]
+def test_family_flags_mark_their_keys(t : T?) {
+    for (named in FAMILY_KEYS) {
+        let flag = "--{replace(named, "_", "-")}"
+        t |> equal(server_unknown_argument([flag]), "", "the server has {flag}")
+        mark_family_sources([flag])
+        var err = ""
+        var js = read_json(build_config_surface(ServerArgs(), ""), err)
+        for (key in FAMILY_KEYS) {
+            t |> equal(js?["sources"]?[key] ?? "", key == named ? "cli" : "default", "{key} after {flag}")
+        }
+        unsafe {
+            delete js
+        }
+        set_cli_source(named, false)
+    }
+}
+
 //! The `translate` key and flag: the flag's comma list and the config's string or array of paths read as one spec, its
 //! row and source on the /config surface, and a boot with a present translation model alone is a serving one.
 [test(description = "--translate is the config surface's translate row, takes one path or an array, and a present model file makes a serving boot")]
@@ -985,6 +1003,36 @@ def test_recurrent_state_config_key(t : T?) {
     remove(path)
 }
 
+[test(description = "`extra_host` reads off the TOML, flat and in a [[models]] entry whose own false wins over the flat true, and a family flag on the command line wins over the config's key")]
+def test_extra_host_config_key(t : T?) {
+    let path = path_join(test_temp_dir(), "extra_host_key.toml")
+    t |> success(fwrite(path, "extra_host = true\ncheckpoints = 9\n[[models]]\npath = \"a.gguf\"\n[[models]]\npath = \"b.gguf\"\nextra_host = false\n"), "wrote the config")
+    var cfg = ServerArgs(config = path)
+    t |> success(apply_config(cfg), "the config reads")
+    t |> equal(cfg.extra_host, true, "the flat key")
+    var err = ""
+    var js = read_json(build_config_surface(cfg, ""), err)
+    for (other in [true, false]) {
+        t |> equal(js?["models"]?[0]?["extra_host"] ?? other, other, "an entry that names none answers none, and takes the flat key")
+    }
+    t |> equal(js?["models"]?[1]?["extra_host"] ?? true, false, "one that does answers its own")
+    unsafe {
+        delete js
+    }
+    for (key in FAMILY_KEYS) {
+        set_cli_source(key, false)   // the sources are a process's own: the next config is another life's
+    }
+    mark_family_sources(["--checkpoints", "3"])
+    var flagged = ServerArgs(config = path, checkpoints = 3)
+    t |> success(apply_config(flagged), "the config reads beside the flag")
+    t |> equal(flagged.checkpoints, 3, "the flag's own key keeps the command line's value")
+    t |> equal(flagged.extra_host, true, "the other keys are the config's")
+    for (key in FAMILY_KEYS) {
+        set_cli_source(key, false)
+    }
+    remove(path)
+}
+
 [test(description = "A setting no family takes is refused by name, off the entry or the flat key; the spellings of the default are none")]
 def test_family_setting_refusal(t : T?) {
     let m = ModelEntry(path = "m.gguf")
@@ -1032,6 +1080,8 @@ def test_family_settings(t : T?) {
     let own = ModelEntry(path = "m.gguf", streams = 2, extra_cache = 0, extra_checkpoints = 0, checkpoints = 1)
     let b = family_settings(own, flat, "metal", 8192l, 4l, "")
     t |> equal([b.ctx, b.streams, b.extra_tokens, b.extra_checkpoints, b.checkpoints], [8192l, 2l, 0l, 0l, 1l], "the entry's own, a zero among them")
+    t |> equal([for (n in [-1, 0, 1]); family_settings(ModelEntry(path = "m.gguf", extra_host = n), ServerArgs(extra_host = true), "vulkan", 0l, 1l, "").extra_host], [true, false, true], "where the extra cache lies")
+    t |> success(!family_settings(ModelEntry(path = "m.gguf"), ServerArgs(), "vulkan", 0l, 1l, "").extra_host, "on the card where nobody said")
     let capped = ServerArgs(image_tokens = 1024)
     t |> equal([for (n in [-1, 0, 256]); family_settings(ModelEntry(path = "m.gguf", image_tokens = n), capped, "metal", 0l, 1l, "", "eye.gguf").picture_cap], [1024l, 0l, 256l], "the most tokens a picture takes")
     t |> equal(family_settings(own, capped, "metal", 0l, 1l, "", "eye.gguf").tower, "eye.gguf")
@@ -1088,11 +1138,13 @@ def test_family_key_refusal(t : T?) {
     let family = ModelEntry(path = "new.gguf", family = "llama", extra_cache = 4096)
     let mine = ModelEntry(path = "mine.gguf", extra_cache = 4096)
     let states = ModelEntry(path = "states.gguf", checkpoints = 0)
+    let host = ModelEntry(path = "host.gguf", extra_host = 0)
     let flag = ServerArgs(family = "llama")
     t |> equal(family_key_refusal([engine, family], [false, false], 0, ServerArgs()), "", "an entry's own family takes it")
     t |> equal(family_key_refusal([mine, engine], [false, false], 0, flag), "", "the flat family serves the default model")
     t |> success(find(family_key_refusal([engine, mine], [false, false], 0, flag), "mine.gguf") >= 0, "and no other: the engine serves the second")
     t |> success(find(family_key_refusal([states], [false], 0, ServerArgs()), "states.gguf") >= 0, "no family, and 0 is a setting too")
+    t |> success(find(family_key_refusal([host], [false], 0, ServerArgs()), "host.gguf") >= 0, "and so is the card, by name")
     t |> success(find(family_key_refusal([family], [true], -1, flag), "new.gguf") >= 0, "an embedder")
     set_cli_source("extra_cache", true)
     t |> success(find(family_key_refusal([engine], [false], 0, ServerArgs(extra_cache = 4096)), "extra_cache is set") >= 0, "a flat key no model takes")

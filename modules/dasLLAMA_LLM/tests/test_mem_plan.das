@@ -64,6 +64,7 @@ def test_mem_plan_refusals(t : T?) {
     refuses(t, plan_memory(LLAMA, MemAsk(extra_tokens = -5l), mac(64)), "negative")
     refuses(t, plan_memory(LLAMA, MemAsk(checkpoints = 2l), mac(64)), "restarts from any token")
     refuses(t, plan_memory(RECR, MemAsk(extra_checkpoints = 2l), mac(64)), "no extra cache tokens")
+    refuses(t, plan_memory(RECR, MemAsk(extra_place = ExtraPlace.host), card(24, 64)), "no extra cache tokens")
     refuses(t, plan_memory(LLAMA, MemAsk(extra_tokens = EXTRA_PAGE - 1l), mac(64)), "holds nothing")
     refuses(t, plan_memory(LLAMA, MemAsk(extra_tokens = 1000l, extra_place = ExtraPlace.host), mac(64)), "one memory")
     refuses(t, plan_memory(LLAMA, MemAsk(ctx = 100000l, streams = 4l), mac(8)), "needs 13900 MB, has 8192 MB")

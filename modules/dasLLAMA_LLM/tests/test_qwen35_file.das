@@ -549,6 +549,14 @@ def test_qwen35_ring_planned(t : T?) {
         t |> equal(ringed.gpu_bytes - ringed.streams_bytes, plain.gpu_bytes - plain.streams_bytes + 8ul * (state_bytes(f.shape, f) + history_bytes(f.shape, f)), "... on a card that asks for them")
         t |> equal(plan_card(f, how, ringed.gpu_bytes, 0ul, false, 4096ul, 8l).why, "", "room for no more")
         t |> success(!empty(plan_card(f, how, ringed.gpu_bytes - 1ul, 0ul, false, 4096ul, 8l).why), "a byte short")
+        var roomy := how
+        roomy.extra_tokens = int64((1ul << 30ul) / row_bytes(f.shape))      // two planes of them: twice the card
+        roomy.extra_checkpoints = 1l
+        t |> success(find(plan_card(f, roomy, 1ul << 30ul, 0ul).why, "gpu memory holds") >= 0, "an extra cache larger than the card, on it")
+        roomy.extra_host = true
+        t |> equal(plan_card(f, roomy, 1ul << 30ul, 0ul).why, "", "... and in main memory")
+        roomy.extra_tokens = 1l << 50l
+        t |> success(find(plan_card(f, roomy, 1ul << 30ul, 0ul).why, "host memory holds") >= 0, "one no machine has room for")
         t |> success(find(plan_card(f, how, 1ul << 60ul, 0ul, false, 0ul, 1l << 30l).why, "states are more than a step's kernel reaches") >= 0, "a round's rows among them")
         unmap(f.weights)
     }
