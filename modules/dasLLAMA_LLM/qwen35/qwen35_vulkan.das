@@ -11,11 +11,13 @@ require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_gpu_rail   // RailBuf
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_prefix   // context_weights_mark
 require dasllama/dasllama_sampler
 require dasllama/dasllama_vulkan_classes
 require dasllama/dasllama_vulkan_common
 require dasllama/dasllama_vulkan_mul
 require dasllama/dasllama_vulkan_weight_image
+require dasllama_llm/dasllama_context_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
@@ -24,6 +26,7 @@ require qwen35/qwen35_dflash_vulkan
 require qwen35/qwen35_file
 require qwen35/qwen35_tower_vulkan
 require daslib/cmp
+require daslib/fio
 require daslib/linq
 require daslib/math_bits   // uint_bits_to_float
 require daslib/strings_boost
@@ -273,7 +276,8 @@ class Qwen35Vulkan : LlmModel {
         if (o.from.rows == 0l) {
             let place = state_at(o.slot)
             cmd_fill_zero(s.raw, place.dev, place.off, place.bytes)
-            cmd_fill_zero(s.raw, floats, history(o.slot), int64(history_bytes(shape, file)))
+            let ahead = history_at(o.slot)
+            cmd_fill_zero(s.raw, ahead.dev, ahead.off, ahead.bytes)
             if (head) {
                 cmd_fill_zero(s.raw, lasts, last_at(o.slot).off, last_at(o.slot).bytes)
             }
@@ -332,7 +336,7 @@ class Qwen35Vulkan : LlmModel {
         let a = state_at(from)
         let b = state_at(to)
         cmd_copy_range(s.raw, a.dev, a.off, b.dev, b.off, a.bytes)
-        cmd_copy_range(s.raw, floats, history(from), floats, history(to), int64(history_bytes(shape, file)))
+        copy_part(history_at(from), history_at(to))
         image[to] = image[from]
         if (head) {
             copy_part(last_at(from), last_at(to))
@@ -370,6 +374,12 @@ class Qwen35Vulkan : LlmModel {
         }
     }
 
+    //! `rows` rows of a slot in buffer `nth` of `kv`
+    def const slot_rows(nth, slot, row, rows : int64) : RailBuf {
+        let bytes = int64(row_bytes(shape))
+        return RailBuf(dev = kv[nth], bytes = rows * bytes, bit = ROWS_BIT, off = slot_row(plan, slot, row) * bytes)
+    }
+
     //! the streams' rows of attention `nth`: their keys, or their values
     def const keys_of(nth : int64) : RailBuf => RailBuf(dev = kv[nth], bytes = plan.streams * plan.ctx * int64(row_bytes(shape)), bit = ROWS_BIT)
     def const values_of(nth : int64) : RailBuf => keys_of(attentions + nth)
@@ -385,8 +395,11 @@ class Qwen35Vulkan : LlmModel {
 
     def const all_floats : RailBuf => RailBuf(dev = floats, bytes = floats_bytes, bit = FLOATS_BIT)
 
-    //! the byte of `floats` a place's history starts at
-    def const history(place : int64) : int64 => history_start(shape, file) * 4l + place * int64(history_bytes(shape, file))
+    //! both images of a place's history
+    def const history_at(place : int64) : RailBuf {
+        let bytes = int64(history_bytes(shape, file))
+        return RailBuf(dev = floats, bytes = bytes, bit = FLOATS_BIT, off = history_start(shape, file) * 4l + place * bytes)
+    }
 
     def const plane(i : int) : DevPlane => vul_plane_at(file.weights, weights, i)
     def const norm(i : int) : RailBuf => vul_norm_at(file.weights, weights, i)
@@ -397,6 +410,144 @@ class Qwen35Vulkan : LlmModel {
 
     def override drop_all : void {
         end_all(book)
+    }
+
+    // ===== a finished conversation in a file =====
+
+    //! the bytes of a state's history in a file: of its two images the one that stands
+    def const standing_bytes : int64 => layers_of(file, true) * history_floats(shape) * 4l
+
+    def const context_cut : ContextCut => ContextCut(mark = context_weights_mark(f32_at(file.weights, file.out_norm), shape.dim) ^ int64(hash("qwen35 vulkan")),
+        drafter = block_drafter == null ? 0l : context_weights_mark(f32_at(block_drafter.file.weights, block_drafter.file.join_norm), shape.dim),
+        planes = 2l * attentions, row_bytes = int64(row_bytes(shape)), state_bytes = int64(state_bytes(shape, file)) + standing_bytes() + (head ? shape.dim * 4l : 0l),
+        ring_row_bytes = block_drafter == null ? 0l : block_drafter->ring_row_bytes(), ring_rows = block_drafter == null ? 0l : block_drafter.shape.window)
+
+    //! where a conversation of slot `slot` lies on the card, in the order a file has it
+    def each_part(slot : int64; talk : KeptContext; blk : block<(at : RailBuf) : void>) {
+        for (nth in range64(2l * attentions)) {
+            invoke(blk, slot_rows(nth, slot, 0l, long_length(talk.rows)))
+        }
+        if (talk.ring_lo < talk.ring_to) {
+            block_drafter->each_kept(slot, talk.ring_lo, talk.ring_to, blk)
+        }
+        for (one in talk.states) {
+            let place = state_place(plan, slot, one.save)
+            invoke(blk, state_at(place))
+            for (nth in range64(layers_of(file, true))) {
+                let bytes = history_floats(shape) * 4l
+                invoke(blk, RailBuf(dev = floats, bytes = bytes, bit = FLOATS_BIT, off = history_at(place).off + (2l * nth + image[place]) * bytes))
+            }
+            if (head) {
+                invoke(blk, last_at(place))
+            }
+        }
+    }
+
+    //! `at` a desk's worth at a time: a piece of it, and as many bytes of the desk
+    def each_piece(at : RailBuf; blk : block<(piece, through : RailBuf) : void>) {
+        let most = desk_out_bytes(shape)
+        var done = 0l
+        while (done < at.bytes) {
+            let n = min(at.bytes - done, most)
+            invoke(blk, RailBuf(dev = at.dev, bytes = n, bit = at.bit, off = at.off + done), RailBuf(dev = desk_out.buf, bytes = n))
+            done += n
+        }
+    }
+
+    //! a copy to the desk or off it, and the card done with everything sent
+    def copy_now(from, to : RailBuf) {
+        vk_as(k.own) $ {
+            open_cmd()
+            settle_owed()
+            copy_part(from, to)
+            send_cmd(true)
+        }
+        await_card()
+    }
+
+    //! The drafting head's rows of a conversation's last token are none of its own, for want of the token after it: an earlier conversation's
+    //! may lie there, or what a round made of a neighbour's token. No file is to have them, and the next turn writes them
+    def clear_last_head_rows(slot, rows : int64) {
+        return if (!head)
+        vk_as(k.own) $ {
+            open_cmd()
+            settle_owed()
+            for (nth in [attentions - 1l, 2l * attentions - 1l]) {
+                let at = slot_rows(nth, slot, rows - 1l, 1l)
+                cmd_fill_zero(s.raw, at.dev, at.off, at.bytes)
+            }
+            send_cmd(true)
+        }
+        await_card()
+    }
+
+    def override context_save(path : string) : ContextFile {
+        let slot = kept_last(book)
+        if (slot < 0l) return <- ContextFile(why = "no finished conversation is kept")
+        var inscope talk <- kept_context(book, slot)
+        if (block_drafter != null) {
+            let has = seen_from(block_drafter.seen[slot], long_length(talk.rows), block_drafter.shape.window)
+            talk.ring_lo = has.lo
+            talk.ring_to = has.to
+        }
+        clear_last_head_rows(slot, long_length(talk.rows))
+        let cut = context_cut()
+        var out = ContextFile(tokens = long_length(talk.rows))
+        fopen(path, "wb") $(f) {
+            if (f == null) {
+                out.why = "'{path}' does not open for writing"
+                return
+            }
+            out.bytes = write_context_header(f, cut, talk)
+            each_part(slot, talk) $(at) {
+                each_piece(at) $(piece, through) {
+                    copy_now(piece, through)
+                    out.bytes += write_bytes(f, desk_out.mapped, piece.bytes)
+                }
+            }
+            if (out.bytes != context_bytes(cut, talk)) {
+                out.why = "'{path}' took {out.bytes} of {context_bytes(cut, talk)} bytes: the disk is full, or the write failed"
+            }
+        }
+        return <- out
+    }
+
+    def override context_restore(path : string) : ContextFile {
+        var out = ContextFile()
+        fopen(path, "rb") $(f) {
+            if (f == null) {
+                out.why = "'{path}' does not open"
+                return
+            }
+            var inscope talk : KeptContext
+            out.why = read_context_header(f, path, context_cut(), plan.ctx, shape.vocab, talk)
+            return if (!empty(out.why))
+            out.tokens = long_length(talk.rows)
+            out.bytes = int64(stat(path).size)
+            talk.states |> resize(min(long_length(talk.states), plan.checkpoints + 1l))
+            var inscope start <- make_room(book)
+            out.why = start.answer.why
+            return if (!empty(out.why))
+            vk_as(k.own) $ {
+                take_opening(start)
+            }
+            var left = 0l
+            each_part(start.slot, talk) $(at) {
+                each_piece(at) $(piece, through) {
+                    left += piece.bytes - read_bytes(f, desk_out.mapped, piece.bytes)
+                    copy_now(through, piece)
+                }
+            }
+            if (left != 0l) {
+                out.why = "'{path}' does not read to its end"
+                return
+            }
+            if (block_drafter != null) {
+                block_drafter.seen[start.slot] = DflashSeen(lo = talk.ring_lo, to = talk.ring_to)
+            }
+            put_back(book, start.slot, talk)
+        }
+        return <- out
     }
 
     //! the forms of its normed rows layer `l` reads

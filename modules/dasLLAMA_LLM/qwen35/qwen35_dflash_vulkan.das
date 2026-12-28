@@ -111,6 +111,20 @@ class Qwen35DflashVulkan {
     def const all_keys : RailBuf => RailBuf(dev = keys, bytes = rings_bytes, bit = RINGS_BIT)
     def const all_values : RailBuf => RailBuf(dev = values, bytes = rings_bytes, bit = RINGS_BIT)
 
+    def const ring_row_bytes : int64 => 2l * shape.layers * kv_dim(shape) * 2l
+
+    //! where rows `lo .. to` of stream `slot`'s ring lie: each layer's keys, then each one's values. The rest of a ring may be of another conversation
+    def const each_kept(slot, lo, to : int64; blk : block<(at : RailBuf) : void>) {
+        let row = kv_dim(shape) * 2l
+        for (ring in [keys, values]) {
+            for (l in range64(shape.layers)) {
+                kv_ring_runs(lo, to, shape.window) $(_pos, n, place) {
+                    invoke(blk, RailBuf(dev = ring, bytes = n * row, bit = RINGS_BIT, off = ring_at(slot, l) * 2l + place * row))
+                }
+            }
+        }
+    }
+
     //! the copy alone: the barriers around it are the caller's
     def copy_ring(s : VulCmd; from, to : int64) {
         let bytes = ring_numbers() * 2l
