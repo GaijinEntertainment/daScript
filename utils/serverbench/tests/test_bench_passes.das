@@ -191,6 +191,39 @@ def test_family_check_sides(t : T?) {
     delete check
 }
 
+[test(description = "The runner starts every server whose rows are plain with its drafting off, one argument, gives a drafter's start nothing, the behind pass its slot folder, and a reference server none of our flags")]
+def test_plain_starts(t : T?) {
+    let out = path_join(test_temp_dir(), "model_bench_pass_flags_{ref_time_ticks()}")
+    var behind, ultra, off, theirs, armed, alone : array<string>
+    pass_flags(RunnerArgs(), "x", out, armed, true)
+    t |> equal(join(armed, " "), "--slot-save-path {path_join(out, "slots")}", "an arm's start of the behind pass: the slot folder, its draft head left on")
+    delete armed
+    pass_flags(RunnerArgs(), "behind", out, behind)
+    pass_flags(RunnerArgs(), "ultralong", out, ultra)
+    pass_flags(RunnerArgs(), "off", out, off)
+    pass_flags(RunnerArgs(llama_server = "llama-server", slot_dir = "slots-here"), "behind", out, theirs)
+    t |> equal(join(behind, " "), "--mtp=false --slot-save-path {path_join(out, "slots")}", "the behind pass on ours")
+    t |> success(stat(path_join(out, "slots")).is_dir, "... its slot folder made")
+    t |> equal(join(ultra, " "), "--mtp=false", "the ultralong pass on ours")
+    t |> equal(join(off, " "), "--mtp=false", "the plain start: no drafter, whatever the file has")
+    for (start in ["wide", "load"]) {
+        var plain : array<string>
+        pass_flags(RunnerArgs(), start, out, plain)
+        t |> equal(join(plain, " "), "--mtp=false", "the {start} start's rows are plain ones too")
+        delete plain
+    }
+    pass_flags(RunnerArgs(), "nextn", out, alone)
+    t |> success(empty(alone), "control: an arm's start adds nothing")
+    t |> equal(join(theirs, " "), "--slot-save-path slots-here", "the behind pass on the reference: the named slot folder alone")
+    var err = ""
+    rmdir_rec(out, err)
+    delete behind
+    delete ultra
+    delete off
+    delete alone
+    delete theirs
+}
+
 [test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]
 def test_runner_family_lines(t : T?) {
     let dir = runner_test_dir("runner_family_lines")
