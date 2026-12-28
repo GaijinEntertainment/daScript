@@ -19,7 +19,8 @@ below know no family; they stand beside the families, not in the platform, while
 - **`dasllama_llm/dasllama_extra_cache.das`** - the conversations that lost their slot, under the slot book: rows set aside at
   load in pages of 256, places for states, shared first pages, what goes when room is short. A slot is copied there when
   another prompt takes it, not before, and a prompt starts from it only where it has more rows than any slot. Tokens and counts
-  alone; a driver lays it out as one more slot, of the cache's own length.
+  alone; a driver lays it out as one more slot, of the cache's own length. What a block drafter keeps of a conversation is
+  saved beside each of its states there.
 - **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device. The mapping,
   the tensor checks and the image a family is served from are the platform's: `dasllama_weight_file`,
   `dasllama_metal_memory`, `dasllama_metal_weight_image`, `dasllama_cuda_weight_image`,
@@ -49,8 +50,8 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35_dflash_metal.das`** - the block drafter on Metal. Where a file of one is named it drafts a round in place of
   the head: seven tokens in one pass, off the rows some of the model's layers left behind. A slot keeps the drafter's keys and
   values of its last 2048 rows in a ring at its end. The pass that writes them is sent behind the one that made the rows, and
-  nothing waits for it. Of a prompt only the rows its end still reaches are kept. A conversation back from the extra cache has
-  an empty ring: it says the same, and its drafts stand less often until the ring fills. The drafter's weights are an image of
+  nothing waits for it. Of a prompt only the rows its end still reaches are kept. The extra cache keeps
+  the ring too. The drafter's weights are an image of
   their own beside its file. Of several streams the blocks go through its layers together, as many as its weights' kernels
   multiply at once.
 - **`qwen35/qwen35_dflash_vulkan.das`** - the block drafter on Vulkan, which drafts and keeps its rings as on Metal. All streams'

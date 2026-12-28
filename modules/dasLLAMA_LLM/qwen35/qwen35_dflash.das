@@ -215,6 +215,13 @@ def go_on(var seen : DflashSeen; pos, window : int64) {
     seen.to = pos
 }
 
+//! ... of a ring that is copied to go on from row `pos`
+def seen_from(seen : DflashSeen; pos, window : int64) : DflashSeen {
+    var at = seen
+    go_on(at, pos, window)
+    return at
+}
+
 //! the first position a block of `rows` rows from `pos` on attends to
 def first_seen(seen : DflashSeen; s : DflashShape; pos : int64) : int64 {
     let kept = max(seen.lo, pos + s.rows - s.window)

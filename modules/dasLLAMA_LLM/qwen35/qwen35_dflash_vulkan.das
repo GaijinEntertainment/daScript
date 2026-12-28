@@ -91,10 +91,10 @@ class Qwen35DflashVulkan {
     select : VulMul = VulMul()
     before : PlaneSeats
     after : PlaneSeats
-    seen : array<DflashSeen>            //! a stream's each
-    keys : uint64                       //! every stream's ring of keys, a layer after another in it, and the values' alike
+    seen : array<DflashSeen>            //! a stream's each, then one for each state of the extra cache
+    keys : uint64                       //! ... the ring of keys of each, a layer after another in it, and the values' alike
     values : uint64
-    rings_bytes : int64                 //! ... the bytes of either
+    rings_bytes : int64                 //! ... the bytes of either that are the streams': no kernel reads the others
     freqs : RailBuf                     //! how fast each pair of a head turns
     b : BlockSpans = BlockSpans()
     step : KeepSpans = KeepSpans()      //! a step's or a round's rows, or a few of a prompt
@@ -390,14 +390,15 @@ class Qwen35DflashVulkan {
         b.picked = take_floats(m, 2l, n)
     }
 
-    //! the rings of `streams` streams; "" = the card gave them
-    def take_rings(streams : int64) : string {
+    //! the rings of `streams` streams and `saved` more; "" = the card gave them
+    def take_rings(streams, saved : int64) : string {
         rings_bytes = streams * int64(dflash_ring_bytes(shape)) / 2l
         if (!vk_range_ok(rings_bytes)) return "the block drafter's keys are {rings_bytes >> 20l} MB and the card's kernels reach {vk_max_storage_range() >> 20l}: fewer streams fit"
-        keys = make_device_buf(rings_bytes, [soft = true])
-        values = make_device_buf(rings_bytes, [soft = true])
-        seen |> resize(streams)
-        return keys == 0ul || values == 0ul ? "the card refused the {rings_bytes >> 19l} MB of the block drafter's rings" : ""
+        let bytes = (streams + saved) * int64(dflash_ring_bytes(shape)) / 2l
+        keys = make_device_buf(bytes, [soft = true])
+        values = make_device_buf(bytes, [soft = true])
+        seen |> resize(streams + saved)
+        return keys == 0ul || values == 0ul ? "the card refused the {bytes >> 19l} MB of the block drafter's rings" : ""
     }
 
     //! the file's planes onto the card, and what its rope turns by

@@ -86,8 +86,8 @@ class Qwen35DflashCuda {
     select : CudMul = CudMul()
     before : DevPlane
     after : DevPlane
-    seen : array<DflashSeen>            //! one for each stream
-    rings : uint64                      //! one ring for each stream, `dflash_ring_bytes` apart: a layer's keys, then its values, then the next layer's
+    seen : array<DflashSeen>            //! one for each stream, then one for each state of the extra cache
+    rings : uint64                      //! ... as there is a ring for each, `dflash_ring_bytes` apart: a layer's keys, then its values, then the next layer's
     freqs : uint64                      //! how fast each pair of a head turns
     b : BlockSpans = BlockSpans()
     step : KeepSpans = KeepSpans()      //! a step's or a round's rows
@@ -361,10 +361,10 @@ class Qwen35DflashCuda {
         b.picked = take_floats(m, 2l, n)
     }
 
-    //! the rings of `streams` streams; false = the card has no room for them
-    def take_rings(streams : int64) : bool {
-        rings = cuda_mem_alloc(uint64(streams) * dflash_ring_bytes(shape))
-        seen |> resize(streams)
+    //! `n` rings; false = the card has no room for them
+    def take_rings(n : int64) : bool {
+        rings = cuda_mem_alloc(uint64(n) * dflash_ring_bytes(shape))
+        seen |> resize(n)
         return rings != 0ul
     }
 

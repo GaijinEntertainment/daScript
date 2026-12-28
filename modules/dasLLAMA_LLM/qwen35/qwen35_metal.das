@@ -526,12 +526,7 @@ class Qwen35Metal : LlmModel {
             copy_rows(s.from.slot, 0l, s.slot, 0l, s.from.rows)
         }
         if (block_drafter != null) {
-            if (s.from.slot >= 0l) {
-                copy_row(enc, k, ring_of(s.from.slot), ring_of(s.slot), int64(sizes.ring / 4ul)) if (!in_place)
-                block_drafter.seen[s.slot] = block_drafter.seen[s.from.slot]
-            } else {        // the extra cache has none of a drafter's rows: it goes on from here
-                block_drafter.seen[s.slot] = DflashSeen(lo = s.from.rows, to = s.from.rows)
-            }
+            copy_ring(ring_place(plan, s.from.slot, s.from.save), s.slot, s.from.rows)
         }
         if (s.save >= 0l) {
             copy_row(enc, k, stands, whole + state_of(s.slot, s.save), int64(sizes.state / 4ul))
@@ -548,8 +543,20 @@ class Qwen35Metal : LlmModel {
         }
         for (m in s.away.states) {
             copy_row(enc, k, whole + state_of(s.slot, m.save), whole + state_at(-1l, m.place), int64(sizes.state / 4ul))
+            if (block_drafter != null) {
+                copy_ring(s.slot, ring_place(plan, -1l, m.place), m.at)
+            }
         }
         send_pass(gpu)
+    }
+
+    //! the block drafter's rows for whoever goes on from row `at`; `from` and `to` are places (`ring_place`)
+    def copy_ring(from, to, at : int64) {
+        let has = seen_from(block_drafter.seen[from], at, block_drafter.shape.window)
+        block_drafter.seen[to] = has
+        if (from != to && has.lo < has.to) {
+            copy_row(enc, k, ring_of(from), ring_of(to), int64(sizes.ring / 4ul))
+        }
     }
 
     //! `rows` rows of every attention layer from one slot to another; slot -1 is the extra cache, laid out as a slot of its own context
@@ -593,8 +600,9 @@ class Qwen35Metal : LlmModel {
     //! the trunk's last row ahead of state `i` of a slot, normed: what the drafting head joins to the token after it
     def carry_at(slot, i : int64) : MetalSpan => MetalSpan(buf = arena, off = state_at(slot, i) + sizes.carry)
 
-    //! the block drafter's rows of a slot
-    def ring_of(slot : int64) : MetalSpan => MetalSpan(buf = arena, off = uint64(slot + 1l) * sizes.slot - sizes.ring)
+    //! the block drafter's rows of a slot, or, past the slots, beside a state of the extra cache
+    def ring_of(slot : int64) : MetalSpan => MetalSpan(buf = arena,
+        off = slot < plan.streams ? uint64(slot + 1l) * sizes.slot - sizes.ring : state_at(-1l, plan.extra_checkpoints) + uint64(slot - plan.streams) * sizes.ring)
 
     //! rows `row0 ..` of a pass are slot `slot`'s, which start from its state `was` and leave state `to`
     def group_into(into : MetalSpan; group, row0, rows, slot, was, to : int64) {
@@ -2225,7 +2233,7 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
     let one = slot_sizes(m.file, 1l, 0l, headed, ring)
     let fixed = m.weights.bytes + count.top
     m.plan = plan_memory(
-        MemCosts(max_ctx = m.shape.max_ctx, token = 2ul * one.plane, stream = 2ul * one.state + ring, checkpoint = one.state, gpu_fixed = fixed,
+        MemCosts(max_ctx = m.shape.max_ctx, token = 2ul * one.plane, stream = 2ul * one.state + ring, checkpoint = one.state, beside = ring, gpu_fixed = fixed,
             host_token = uint64(m.shape.rope) * 4ul),
         mem_ask(how),
         MemBox(gpu = min(room, metal_max_buffer_length(m.k.dev) + fixed), host = room, one_memory = true))
@@ -2425,7 +2433,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     m.live |> resize(m.plan.streams)
     m.depths <- [for (_ in range64(m.plan.streams)); DraftDepth(worth = m.worth, next = m.drafts)]
     if (m.block_drafter != null) {
-        m.block_drafter.seen |> resize(m.plan.streams)
+        m.block_drafter.seen |> resize(m.plan.streams + m.plan.extra_checkpoints)
     }
     return m
 }

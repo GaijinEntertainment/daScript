@@ -168,6 +168,9 @@ class Qwen35Cuda : LlmModel {
         }
         for (m in o.away.states) {
             copy_state(state_place(plan, o.slot, m.save), state_place(plan, -1l, m.place))
+            if (block_drafter != null) {
+                copy_ring(o.slot, ring_place(plan, -1l, m.place), m.at)
+            }
         }
         if (o.from.rows == 0l) {
             sent(cuda_memset_d8(states + uint64(o.slot) * state_bytes(shape, file), 0u8, state_bytes(shape, file), s))
@@ -190,7 +193,7 @@ class Qwen35Cuda : LlmModel {
             copy_rows(o.from.slot, 0l, o.slot, 0l, o.from.rows)
         }
         if (block_drafter != null) {
-            open_ring(o)
+            copy_ring(ring_place(plan, o.from.slot, o.from.save), o.slot, o.from.rows)
         }
         if (o.save >= 0l) {
             copy_state(stands, state_place(plan, o.slot, o.save))
@@ -198,13 +201,12 @@ class Qwen35Cuda : LlmModel {
         copy_state(stands, o.slot)
     }
 
-    //! the block drafter's rows of an opening; the extra cache has none of them: the drafter goes on from there
-    def open_ring(o : Start) {
-        if (o.from.slot < 0l) {
-            block_drafter.seen[o.slot] = DflashSeen(lo = o.from.rows, to = o.from.rows)
-        } elif (o.slot != o.from.slot) {
-            sent(block_drafter.copy_ring(s, o.from.slot, o.slot))
-            block_drafter.seen[o.slot] = block_drafter.seen[o.from.slot]
+    //! the block drafter's rows for whoever goes on from row `at`; `from` and `to` are places (`ring_place`)
+    def copy_ring(from, to, at : int64) {
+        let has = seen_from(block_drafter.seen[from], at, block_drafter.shape.window)
+        block_drafter.seen[to] = has
+        if (from != to && has.lo < has.to) {
+            sent(block_drafter.copy_ring(s, from, to))
         }
     }
 
@@ -1449,7 +1451,7 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (m.head) {
         m.lasts = cuda_mem_alloc(uint64(places * s.dim) * 4ul)
     }
-    let ringed = m.block_drafter == null || m.block_drafter.take_rings(m.plan.streams)
+    let ringed = m.block_drafter == null || m.block_drafter.take_rings(m.plan.streams + m.plan.extra_checkpoints)
     var oom = false
     m.desk_in = cud_mapped_make(oom, desk_in_bytes(s) + (m.head ? m->head_desk_bytes() : STEP_ROWS * 4l))
     m.desk_out = cud_mapped_make(oom, desk_out_bytes(s) + 2l * STEP_ROWS * 4l)
