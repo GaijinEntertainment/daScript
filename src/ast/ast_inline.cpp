@@ -1311,6 +1311,13 @@ namespace das {
             }
         }
 
+        template <typename Pred>
+        bool everyOperand ( Expression * e, Pred && pred ) {
+            vector<pair<Expression *,EvalKind>> kids;
+            childrenInEvalOrder(e, kids);
+            return all_of(kids.begin(), kids.end(), [&]( auto & kid ) { return pred(kid.first); });
+        }
+
         // an lvalue chain whose root is a global variable, walked through field/index/cast views
         bool isGlobalRooted ( Expression * e ) {
             for ( ;; ) {
@@ -1351,50 +1358,14 @@ namespace das {
                 if ( !stableGlobals && isGlobalRooted(sub) ) return false;
                 return safe(sub);
             }
-            if ( e->rtti_isField() ) return safe(static_cast<ExprField *>(e)->value);
-            if ( e->rtti_isSafeField() ) return safe(static_cast<ExprSafeField *>(e)->value);
-            if ( e->rtti_isAsVariant() ) return safe(static_cast<ExprAsVariant *>(e)->value);
-            if ( e->rtti_isSafeAsVariant() ) {
-                return safe(static_cast<ExprSafeAsVariant *>(e)->value);
+            if ( e->rtti_isCallFunc() ) {
+                auto fn = static_cast<ExprCallFunc *>(e)->func;
+                if ( fn ? fn->hasObservableEffects() : e->rtti_isCall() ) return false;
             }
-            if ( e->rtti_isSwizzle() ) return safe(static_cast<ExprSwizzle *>(e)->value);
-            if ( e->rtti_isCast() ) return safe(static_cast<ExprCast *>(e)->subexpr);
-            if ( e->rtti_isAt() ) {
-                auto at = static_cast<ExprAt *>(e);
-                return safe(at->subexpr) && safe(at->index);
-            }
-            if ( e->rtti_isSafeAt() ) {
-                auto at = static_cast<ExprSafeAt *>(e);
-                return safe(at->subexpr) && safe(at->index);
-            }
-            if ( e->rtti_isNullCoalescing() ) {
-                auto nc = static_cast<ExprNullCoalescing *>(e);
-                return safe(nc->subexpr) && safe(nc->defaultValue);
-            }
-            if ( e->rtti_isOp1() ) {
-                auto op = static_cast<ExprOp1 *>(e);
-                if ( op->func && op->func->hasObservableEffects() ) return false;
-                return safe(op->subexpr);
-            }
-            if ( e->rtti_isOp2() ) {
-                auto op = static_cast<ExprOp2 *>(e);
-                if ( op->func && op->func->hasObservableEffects() ) return false;
-                return safe(op->left) && safe(op->right);
-            }
-            if ( e->rtti_isOp3() ) {
-                auto op = static_cast<ExprOp3 *>(e);
-                if ( op->func && op->func->hasObservableEffects() ) return false;
-                return safe(op->subexpr) && safe(op->left) && safe(op->right);
-            }
-            if ( e->rtti_isCall() ) {
-                auto c = static_cast<ExprCall *>(e);
-                if ( !c->func || c->func->hasObservableEffects() ) return false;
-                for ( auto & a : c->arguments ) {
-                    if ( !safe(a) ) return false;
-                }
-                return true;
-            }
-            return false;   // unrecognized - conservatively unsafe to reorder
+            bool known = e->rtti_isField() || e->rtti_isSafeField() || e->rtti_isAsVariant() || e->rtti_isSafeAsVariant()
+                || e->rtti_isSwizzle() || e->rtti_isCast() || e->rtti_isAt() || e->rtti_isSafeAt() || e->rtti_isNullCoalescing()
+                || e->rtti_isOp1() || e->rtti_isOp2() || e->rtti_isOp3() || e->rtti_isCall();
+            return known && everyOperand(e, safe);
         }
 
         bool argumentHasEffect ( Expression * e ) {
