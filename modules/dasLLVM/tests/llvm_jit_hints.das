@@ -135,6 +135,57 @@ def test_fast_math_keeps_the_rounding_of_tanh(t : T?) {
     }
 }
 
+let private TWO_ARRAYS = " C1`Lt`f`Gt`A C1`Lt`f`Gt`A implementation"
+
+//! runs the loops of _vectorized_math_root.das in the CPU class
+//! `baseline`, "" for the host's own
+def private check_loop_values(t : T?; baseline : string) : string {
+    var out = ""
+    with_env_variables([(name = "DAS_JIT_BASELINE", value = baseline)]) {
+        out = jit_dump(t, "modules/dasLLVM/tests/_vectorized_math_root.das", [])
+        t |> success(find(out, "\nNAN false") >= 0, "a NaN is not close: {tail(out)}")
+        t |> success(find(out, "\nROUNDS 37 37") >= 0,
+            "'{baseline}' a mad gives the count of rounds: {tail(out)}")
+        t |> success(find(out, "\nSUMS true") >= 0, "'{baseline}' sums are exact: {tail(out)}")
+    }
+    return out
+}
+
+[test(description = "the loops of _vectorized_math_root.das give the right values in the host's CPU class and, on x86_64, in x86-base, which has neither FMA nor eight lanes", timeout = 1200)]
+def test_vectorized_loops_give_the_right_values(t : T?) {
+    check_loop_values(t, "")
+    if (get_architecture_name() == "x86_64") {
+        let out = check_loop_values(t, "x86-base")
+        t |> equal(-1, find(out, "llvm.fmuladd"), "x86-base fuses no mad")
+    }
+}
+
+[test(description = "on an x86-avx2 compile a loop that sums through mad runs eight lanes under fast math and under each loop hint that asks for the vectorizer, a loop inside included, and stays scalar in a [never_fast_math] function without a hint; the mad that gives a hinted loop its count of rounds stays llvm.fma; a sum of dots adds one number a step", timeout = 1200)]
+def test_sums_in_a_loop_vectorize(t : T?) {
+    let root = "modules/dasLLVM/tests/_vectorized_math_root.das"
+    let out = jit_dump(t, root, x86_avx2_compile_only())
+    for (name in ["`fast_sum", "`hinted_sum", "`wide_sum",
+                  "`nested_sum", "`nested_while_sum", "`hinted_while_sum"]) {
+        let ir = function_ir(out, "{name}{TWO_ARRAYS}")
+        t |> success(find(ir, "<8 x float>") >= 0, "{name} vectorizes:\n{ir}")
+    }
+    for (name in ["`ordered_sum", "`one_wide_sum"]) {
+        let ir = function_ir(out, "{name}{TWO_ARRAYS}")
+        t |> success(!empty(ir), "the dump carries {name}: {tail(out)}")
+        t |> equal(-1, find(ir, " x float>"), "{name} stays scalar:\n{ir}")
+        t |> equal(-1, find(ir, "llvm.fmuladd"), "{name} has no llvm.fmuladd:\n{ir}")
+    }
+    for (name in ["`hinted_bound", "`hinted_condition"]) {
+        let ir = function_ir(out, "{name} Cf Cf Cf implementation")
+        t |> success(find(ir, "llvm.fma.f32") >= 0,
+            "{name}: a hint leaves the count of rounds alone:\n{ir}")
+        t |> equal(-1, find(ir, "llvm.fmuladd"), "{name} has no llvm.fmuladd:\n{ir}")
+    }
+    let dots = function_ir(out, "`dot_sum C1`Lt`f4`Gt`A C1`Lt`f4`Gt`A implementation")
+    t |> equal(1, length(split(dots, "fadd reassoc")) - 1,
+        "a step adds one number to the running sum:\n{dots}")
+}
+
 [test(description = "[never_fast_math] sets the function's neverInline flag, so no AST splice moves its arithmetic into an unmarked caller")]
 def test_never_fast_math_implies_never_inline(t : T?) {
     let marked = "options gen2\n[never_fast_math]\ndef mac(a, b, c : double) : double \{\n    return a * b + c\n\}\n"

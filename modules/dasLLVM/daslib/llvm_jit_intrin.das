@@ -26,6 +26,7 @@ struct public JitCtx {
     types : PrimitiveTypes -const? -const
     builder : LLVMOpaqueBuilder -const? -const
     target : JitTarget
+    loop_may_reorder : bool
 }
 
 let g_intrin_lookup <- {
@@ -539,12 +540,14 @@ def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
 def public lookup_intinsic(target : JitTarget; g_ctx : LLVMContextRef;
                            g_builder : LLVMOpaqueBuilder?; var types : PrimitiveTypes?;
                            expr : ExprCallFunc?;
-                           arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
+                           arguments : array<LLVMOpaqueValue?>;
+                           loop_may_reorder : bool) : LLVMOpaqueValue? {
     var result : LLVMOpaqueValue?
     let fn = (is_wide_join(expr) ? @@intrinsic_wide_join
         : get_intrinsic(target, intrinsic_name(expr)))
     if (fn != null) {
-        var jit = JitCtx(ctx = g_ctx, builder = g_builder, types = types, target = target)
+        var jit = JitCtx(ctx = g_ctx, builder = g_builder, types = types, target = target,
+            loop_may_reorder = loop_may_reorder)
         result = fn |> invoke(jit, expr, arguments)
     }
     // Check initrinsic consistency
@@ -2069,6 +2072,12 @@ def intrinsic_lattice_shuffle(var ctx : JitCtx; // nolint:LINT014 — g_intrin_l
     return shuffle_by_lane(ctx, callArgs, 16)
 }
 
+def private takes_fast_math_stamp(builder : LLVMOpaqueBuilder?) : bool {
+    let fn = LLVMGetBasicBlockParent(LLVMGetInsertBlock(builder))
+    return g_jit_fast_math && !has_fn_attr(fn, JIT_NEVER_FAST_MATH_ATTR)
+}
+
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#mad-in-a-sum")]
 def intrinsic_math_mad_op3(var ctx : JitCtx; expr : ExprCallFunc?; arguments : array<LLVMOpaqueValue?>) : LLVMOpaqueValue? {
     var a = arguments[0]
     var b = arguments[1]
@@ -2080,7 +2089,8 @@ def intrinsic_math_mad_op3(var ctx : JitCtx; expr : ExprCallFunc?; arguments : a
     if (is_float_or_float_vec(rt)) {
         var res : LLVMOpaqueValue?
         ir_at(ctx.builder, null, null) {
-            res = v_madd(ctx.target, ir(a), ir(b), ir(c)).v
+            res = v_madd(ctx.target, ir(a), ir(b), ir(c),
+                ctx.loop_may_reorder || takes_fast_math_stamp(ctx.builder)).v
         }
         return res
     } else {
@@ -2181,8 +2191,8 @@ def build_fadd(var ctx : JitCtx; opType : TypeDeclPtr; value : LLVMOpaqueValue?;
         if (near && target_aarch64(ctx.target)) {
             sum = intrinsic("llvm.aarch64.neon.faddv", [ctx.types.t_float, lanes], [v]).v
         } elif (near || order == LaneOrder.crossed) {
-            let two = fadd(v, shuffle(v, v, near ? [1, -1, 3, -1] : [2, 3, -1, -1]))
-            sum = fadd(element(two, ir(0u)), element(two, ir(near ? 2u : 1u))).v
+            let two = as_written(fadd(v, shuffle(v, v, near ? [1, -1, 3, -1] : [2, 3, -1, -1])))
+            sum = as_written(fadd(element(two, ir(0u)), element(two, ir(near ? 2u : 1u)))).v
         } else {
             let taken = order == LaneOrder.third_first ? shuffle(v, v, [0, 2, 1]) : v
             sum = intrinsic("llvm.vector.reduce.fadd", lanes,

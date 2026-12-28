@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xb5b4908a1ff68a3bul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xff182ee9a76786adul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -84,9 +84,6 @@ def private tbaa_class_of(ty : LLVMOpaqueType?) : string {
     }
     return ""
 }
-
-def private has_fn_attr(fn : LLVMOpaqueValue?; name : string) : bool =>
-    fn_string_attr(fn, name) != null
 
 //! the TBAA tree for one module: a root, one scalar node per access
 //! class, one access tag per node

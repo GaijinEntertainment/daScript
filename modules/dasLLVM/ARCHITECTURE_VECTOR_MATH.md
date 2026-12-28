@@ -47,7 +47,7 @@ an infinity is 2 with the sign of the product, so a lane that is NaN on x64 can 
 A step vecmath writes as `v_add(v_mul(..))` is an fmul and an fadd, and one it writes as `v_madd` or
 `v_nmsub` goes through `v_madd`, which emits `@llvm.fma` where `target_fuses_math` says so and an
 fmul and an fadd elsewhere. `@llvm.fmuladd` is never emitted for one: it leaves the choice to the
-backend. The exp2 and log2 chains alternate sign heavily enough that one contracted step moves the
+optimizer. The exp2 and log2 chains alternate sign heavily enough that one contracted step moves the
 result by several ulp. Where vecmath does fuse, fusion carries the result - the sincos reduction
 rounds `x - q * KC1` into noise at |x| near 1e5 without it, so code that does not fuse reduces with
 three constants, the first two short enough that their products with q are exact for |x| < 1.2e4.
@@ -65,6 +65,19 @@ within 9.6e-7 up to 1e5; fused, within one ulp up to 1e5.
 The interpreter's side of the agreement holds because no build of the runtime contracts a product
 and a sum its source rounds apart (`-ffp-contract=off` in `CMakeCommon.txt`, repo root). Under
 `options fast_math` the optimizer picks the shapes (`ARCHITECTURE_FAST_MATH.md#never-fast-math`).
+
+### `mad` in a running sum {#mad-in-a-sum}
+
+A loop that sums through `mad` runs several lanes wide only if its step is `@llvm.fmuladd`: LLVM's
+loop vectorizer knows no reduction by `@llvm.fma`. But `@llvm.fmuladd` lets it round the product
+and the sum apart, and on aarch64 it does so with no leave to reorder - it multiplies in lanes and
+adds the products one by one, which answers other bits than the interpreter. So
+`intrinsic_math_mad_op3` tells `v_madd` that it `may_reorder` only where the program gave that leave
+already: in a function that takes the fast-math stamp, and in the body of a loop that carries
+`vectorize` or a `vectorize_width` above 1 (`hints_let_reorder`), loops inside it included. Those
+are the hints under which LLVM reorders a sum written with `+` and `*` as well. They do not reach
+the sources of that `for` or the condition of that `while`, which decide how many rounds it runs
+(`let_body_reorder`). The sum of every other `mad` stays scalar.
 
 ### Steps fast math must not reorder {#kept-as-written}
 
@@ -167,8 +180,10 @@ on them. `lane_order` gives it the order of vecmath's `v_hadd3_x`, `v_hadd4_x`, 
 
 The runtime's level is `DAS_VECMATH_SSE` of the `jit` module, a constant of the binary that
 compiles; `jit_env_salt` folds it, so two builds in one checkout share no DLL. A cross compile for
-x86-64 takes the level of the compiling binary too. Under fast math the sum carries the stamp and
-the optimizer picks the order (`ARCHITECTURE_FAST_MATH.md#never-fast-math`).
+x86-64 takes the level of the compiling binary too. Two and three lanes carry the stamp under fast
+math, and the optimizer picks the order (`ARCHITECTURE_FAST_MATH.md#never-fast-math`). The two adds
+of four lanes are `as_written` there: reordered, they join the running sum of a loop that adds up
+dots, and each pass then waits for three additions in a row in place of one.
 
 `normalize` and `fast_normalize` divide each lane by the length, as vecmath does. `normalize`
 answers zero for a length whose square is below 4e-19. On x86-64 below SSE4 the sum of products of
