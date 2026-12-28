@@ -423,6 +423,14 @@ namespace das {
         }
     };
 
+    // src/builtin/ARCHITECTURE.md#c-library-addresses
+    template <typename FuncT>
+    static void jitCallsCLibrary ( Module & mod, FuncT fn, const char * mangledName ) {
+        auto bound = mod.findFunction("@math::" + string(mangledName));
+        DAS_VERIFYF(bound, "math has no %s", mangledName);
+        static_cast<ExternalFn *>(bound)->builtinAddress = (void *) fn;
+    }
+
     class Module_Math : public Module {
     public:
         Module_Math() : Module("math") {
@@ -825,6 +833,26 @@ namespace das {
             ADD_MATH_TO_INT(int2, float2)
             ADD_MATH_TO_INT(int3, float3)
             ADD_MATH_TO_INT(int4, float4)
+#if !(defined(_MSC_VER) && defined(_M_IX86))
+            jitCallsCLibrary<float(*)(float)>(*this, expf, "exp Cf");
+            jitCallsCLibrary<float(*)(float)>(*this, exp2f, "exp2 Cf");
+            jitCallsCLibrary<float(*)(float)>(*this, log2f, "log2 Cf");
+            jitCallsCLibrary<float(*)(float)>(*this, sinhf, "sinh Cf");
+            jitCallsCLibrary<float(*)(float)>(*this, coshf, "cosh Cf");
+            jitCallsCLibrary<float(*)(float)>(*this, tanhf, "tanh Cf");
+            jitCallsCLibrary<float(*)(float,float)>(*this, powf, "pow Cf Cf");
+            jitCallsCLibrary<double(*)(double)>(*this, exp, "exp Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, exp2, "exp2 Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, log, "log Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, log2, "log2 Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, sin, "sin Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, cos, "cos Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, tan, "tan Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, sinh, "sinh Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, cosh, "cosh Cd");
+            jitCallsCLibrary<double(*)(double)>(*this, tanh, "tanh Cd");
+            jitCallsCLibrary<double(*)(double,double)>(*this, pow, "pow Cd Cd");
+#endif
             // structure annotations
             addAnnotation(new float4x4_ann(lib));
             addAnnotation(new float3x4_ann(lib));
