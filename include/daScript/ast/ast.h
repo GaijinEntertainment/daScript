@@ -1866,7 +1866,8 @@ namespace das
         bool                        aliasesChecked = false;
     };
 
-    DAS_API void pinModuleCacheDependency ( Program * program, const string & path );
+    //! true when the pinned input is present
+    DAS_API bool pinModuleCacheDependency ( Program * program, const string & path );
 
     // access function from class adapter
     DAS_API int adapt_field_offset ( const char * fName, const StructInfo * info );

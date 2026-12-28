@@ -107,6 +107,22 @@ FileInfo * checkLocation ( const ProgramPtr & program,
     return function->at.fileInfo;
 }
 
+void serveText ( FsFileAccess & access, const string & name, const char * text ) {
+    access.setFileInfo(name, make_unique<TextFileInfo>(
+        text, uint32_t(strlen(text)), false));
+}
+
+int32_t runProbe ( const ProgramPtr & program ) {
+    TextPrinter logs;
+    Context context(program->getContextStackSize());
+    REQUIRE(program->simulate(context, logs));
+    auto probe = context.findFunction("probe");
+    REQUIRE(probe != nullptr);
+    auto result = context.evalWithCatch(probe, nullptr);
+    CHECK(context.getException() == nullptr);
+    return cast<int32_t>::to(result);
+}
+
 }
 
 TEST_CASE("explicit compile_file cache: verdicts, failed writes and nested compiles") {
@@ -194,12 +210,10 @@ TEST_CASE("explicit compile_file cache retains restored source locations") {
     auto cache = fixture.dir + "/cache.bin";
     auto makeAccess = [&]() {
         auto access = make_smart<FsFileAccess>();
-        static const char source[] = "options gen2\n"
+        serveText(*access, file, "options gen2\n"
             "require explicit_cache_test\n"
             "[explicit_cache_location, export]\n"
-            "def probe() : int { return 7 }\n";
-        access->setFileInfo(file, make_unique<TextFileInfo>(
-            const_cast<char *>(source), uint32_t(sizeof(source) - 1), false));
+            "def probe() : int { return 7 }\n");
         return access;
     };
     {
@@ -241,14 +255,7 @@ TEST_CASE("explicit compile_file cache retains restored source locations") {
     REQUIRE(third != nullptr);
     auto firstLocation = checkLocation(restored, *annotation);
     CHECK(checkLocation(third, *annotation) != firstLocation);
-    TextPrinter logs;
-    Context context(restored->getContextStackSize());
-    REQUIRE(restored->simulate(context, logs));
-    auto test = context.findFunction("probe");
-    REQUIRE(test != nullptr);
-    auto result = context.evalWithCatch(test, nullptr);
-    CHECK(context.getException() == nullptr);
-    CHECK(cast<int32_t>::to(result) == 7);
+    CHECK(runProbe(restored) == 7);
 }
 
 TEST_CASE("explicit compile_file cache stamps virtual includes") {
@@ -262,13 +269,8 @@ TEST_CASE("explicit compile_file cache stamps virtual includes") {
     bool pinSameName = false;
     auto makeAccess = [&]() {
         auto access = make_smart<FsFileAccess>();
-        static const char source[] = "options gen2\ninclude body.inc\n";
-        access->setFileInfo(file, make_unique<TextFileInfo>(
-            const_cast<char *>(source), uint32_t(sizeof(source) - 1), false));
-        if ( present ) {
-            access->setFileInfo(included, make_unique<TextFileInfo>(
-                const_cast<char *>(body), uint32_t(strlen(body)), false));
-        }
+        serveText(*access, file, "options gen2\ninclude body.inc\n");
+        if ( present ) serveText(*access, included, body);
         return access;
     };
     auto compile = [&]() {
@@ -282,14 +284,7 @@ TEST_CASE("explicit compile_file cache stamps virtual includes") {
                     return;
                 }
                 REQUIRE_MESSAGE(ok, issues);
-                TextPrinter logs;
-                Context context(program->getContextStackSize());
-                REQUIRE(program->simulate(context, logs));
-                auto probe = context.findFunction("probe");
-                REQUIRE(probe != nullptr);
-                auto result = context.evalWithCatch(probe, nullptr);
-                CHECK(context.getException() == nullptr);
-                CHECK(cast<int32_t>::to(result) == expected);
+                CHECK(runProbe(program) == expected);
                 if ( pinSameName ) {
                     pinModuleCacheDependency(program.get(), included);
                     pinModuleCacheDependency(program.get(), included);
@@ -322,6 +317,61 @@ TEST_CASE("explicit compile_file cache stamps virtual includes") {
         present = false;
         CHECK(compile() == "fallback");
     }
+}
+
+// src/ast/ARCHITECTURE_SHARED.md#shared-promotion
+TEST_CASE("explicit compile_file cache: ignore_shared_modules hides a module another compile promoted") {
+    ExplicitCacheFixture fixture;
+    auto file = fixture.dir + "/root.das";
+    auto requirer = fixture.dir + "/requirer.das";
+    static const string probe = "[export] def probe() : int {\n"
+        "    let promoted = typeinfo builtin_module_exists(explicit_cache_promoted)\n"
+        "    let native = typeinfo builtin_module_exists(math)\n"
+        "    let already_pinned = typeinfo builtin_module_exists(math)\n"
+        "    return (promoted ? 1 : 0) + (native ? 2 : 0) + (already_pinned ? 4 : 0)\n"
+        "}\n";
+    const int32_t nativeOnly = 6;
+    const int32_t nativeAndPromoted = 7;
+    static const string fileText = "options gen2\n" + probe;
+    static const string requirerText = "options gen2\nrequire explicit_cache_promoted\n" + probe;
+    auto makeAccess = [&]() {
+        auto access = make_smart<FsFileAccess>();
+        serveText(*access, fixture.dir + "/explicit_cache_promoted.das",
+            "options gen2\nmodule explicit_cache_promoted shared\n");
+        serveText(*access, requirer, requirerText.c_str());
+        serveText(*access, file, fileText.c_str());
+        return access;
+    };
+    auto checkIgnoring = [&]( const string & name, const string & cache, const string & verdict ) {
+        ModuleGroup group;
+        bool called = false;
+        auto actual = fixture.compile(name, fixture.dir + cache, makeAccess(), group,
+            [&](bool ok, ProgramPtr program, const string issues) {
+                called = true;
+                REQUIRE_MESSAGE(ok, issues);
+                CHECK(runProbe(program) == nativeOnly);
+            });
+        CHECK(called);
+        CHECK(actual == verdict);
+    };
+    auto checkSharing = [&]( const string & name ) {
+        TextWriter logs;
+        ModuleGroup group;
+        auto program = compileDaScript(name, makeAccess(), logs, group);
+        REQUIRE_MESSAGE(!program->failed(), logs.str());
+        CHECK(runProbe(program) == nativeAndPromoted);
+    };
+    checkIgnoring(file, "/before.bin", "none");
+    checkIgnoring(requirer, "/requirer.bin", "none");
+    CHECK(Module::requireEx("explicit_cache_promoted", true) == nullptr);
+    checkSharing(requirer);
+    auto promoted = Module::requireEx("explicit_cache_promoted", true);
+    REQUIRE(promoted != nullptr);
+    CHECK(bool(promoted->promoted));
+    checkIgnoring(file, "/before.bin", "clean");
+    checkIgnoring(file, "/after.bin", "none");
+    checkIgnoring(requirer, "/requirer.bin", "clean");
+    checkSharing(file);
 }
 
 #else
