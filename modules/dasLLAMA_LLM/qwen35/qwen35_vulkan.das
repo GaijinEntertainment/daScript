@@ -441,7 +441,7 @@ class Qwen35Vulkan : LlmModel {
     def const standing_bytes : int64 => layers_of(file, true) * history_floats(shape) * 4l
 
     def const context_cut : ContextCut => ContextCut(mark = context_weights_mark(f32_at(file.weights, file.out_norm), shape.dim) ^ int64(hash("qwen35 vulkan")),
-        drafter = block_drafter == null ? 0l : context_weights_mark(f32_at(block_drafter.file.weights, block_drafter.file.join_norm), shape.dim),
+        drafter = block_drafter != null ? context_weights_mark(f32_at(block_drafter.file.weights, block_drafter.file.join_norm), shape.dim) : head ? context_weights_mark(f32_at(file.weights, file.drafter.row_norm), shape.dim) : 0l,
         planes = 2l * attentions, row_bytes = int64(row_bytes(shape)), state_bytes = int64(state_bytes(shape, file)) + standing_bytes() + (head ? shape.dim * 4l : 0l),
         ring_row_bytes = block_drafter == null ? 0l : block_drafter->ring_row_bytes(), ring_rows = block_drafter == null ? 0l : block_drafter.shape.window)
 
