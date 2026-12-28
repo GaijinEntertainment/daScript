@@ -14,6 +14,7 @@ require daslib/apply
 require daslib/fio
 require dasbind
 require _jit_x64_common
+require UnitTest
 
 var g_n = 27
 var g_loop = 6511134
@@ -2258,6 +2259,136 @@ def test_blocks(t : T?) {
             unsafe(remove_jit(@@apply_to))
         }
     }
+}
+
+[export, sideeffects]
+def rotor_mul(a, b : float4) : float4 => abi_rotor_value(abi_rotor(a) * abi_rotor(b))
+
+[export, sideeffects]
+def rotor_and_assign(a, b : float4) : float4 {
+    var r = abi_rotor(a)
+    r &&= abi_rotor(b)
+    return abi_rotor_value(r)
+}
+
+[export, sideeffects]
+def rotor_conjugate(a : float4) : float4 => abi_rotor_value(-abi_rotor(a))
+
+[export, sideeffects]
+def rotor_same(a, b : float4) : bool => abi_rotor(a) == abi_rotor(b)
+
+[export, sideeffects]
+def bool_and_rotor(a : bool; b : float4) : bool => a && abi_rotor(b)
+
+[export, sideeffects]
+def bool_or_rotor(a : bool; b : float4) : bool => a || abi_rotor(b)
+
+struct OrderProbe {
+    x : int
+}
+
+var g_probe_x = 1
+var g_probe_left = true
+
+[sideeffects]
+def operator *(a, b : OrderProbe) : int {
+    g_probe_x = 10
+    return a.x * b.x
+}
+
+[export, sideeffects]
+def read_before_call(a, b : OrderProbe) : int => g_probe_x + (a * b)
+
+[sideeffects]
+def clear_probe_left() : float4 {
+    g_probe_left = false
+    return float4(1.)
+}
+
+[export, sideeffects]
+def and_after_clear() : bool => g_probe_left && abi_rotor(clear_probe_left())
+
+[export, sideeffects]
+def or_after_clear() : bool => g_probe_left || abi_rotor(clear_probe_left())
+
+[export, sideeffects]
+def clock_apart(a, b : clock) : double => a - b
+
+[test(description = "an operator on a handled type calls the function the host bound to it")]
+def test_handled_operator(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let later = clock(int64(g_seven) * 100l)
+    let earlier = clock(int64(g_seven))
+    let want = clock_apart(later, earlier)
+    jit_these(t, ["clock_apart"])
+    t |> success(has_jit_fastpath(@@clock_apart), "clock_apart runs native code")
+    t |> equal(clock_apart(later, earlier), want)
+    unsafe(remove_jit(@@clock_apart))
+}
+
+[test(description = "*, &&=, unary - and == on a handled type over float4 call the host's functions, not lane math")]
+def test_handled_vector_operators(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let a = float4(1., 2., 3., float(g_seven))
+    let b = float4(-4., 5., 6., float(g_seven))
+    let product = rotor_mul(a, b)
+    let conjugate = rotor_conjugate(a)
+    t |> equal(conjugate, float4(-1., -2., -3., 7.))
+    t |> success(rotor_same(a, b), "the host compares w alone")
+    t |> equal(rotor_and_assign(a, b), product)
+    jit_these(t, ["rotor_mul", "rotor_and_assign", "rotor_conjugate", "rotor_same"])
+    t |> equal(rotor_mul(a, b), product)
+    t |> equal(rotor_and_assign(a, b), product)
+    t |> equal(rotor_conjugate(a), conjugate)
+    t |> success(rotor_same(a, b), "native code calls the host's ==")
+    unsafe(remove_jit(@@rotor_mul))
+    unsafe(remove_jit(@@rotor_and_assign))
+    unsafe(remove_jit(@@rotor_conjugate))
+    unsafe(remove_jit(@@rotor_same))
+}
+
+[test(description = "&& and || with a handled operand call the host's function for either value of the left one")]
+def test_handled_logic_operators(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let b = float4(float(g_seven))
+    jit_these(t, ["bool_and_rotor", "bool_or_rotor"])
+    for (a in [g_zero != 0, g_zero == 0]) {
+        t |> equal(bool_and_rotor(a, b), !a, "&& of {a}")
+        t |> equal(bool_or_rotor(a, b), !a, "|| of {a}")
+    }
+    unsafe(remove_jit(@@bool_and_rotor))
+    unsafe(remove_jit(@@bool_or_rotor))
+}
+
+[test(description = "the left operand is read before the call on its right writes it, as in the interpreter: under the language's + and under the host's && and ||")]
+def test_operator_call_order(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let a = OrderProbe(x = 1)
+    let b = OrderProbe(x = 2)
+    g_probe_x = 1
+    let want = read_before_call(a, b)
+    jit_these(t, ["read_before_call", "and_after_clear", "or_after_clear"])
+    g_probe_x = 1
+    t |> equal(read_before_call(a, b), want)
+    g_probe_left = true
+    t |> equal(and_after_clear(), false, "the host's && takes the left value of before the call")
+    g_probe_left = true
+    t |> equal(or_after_clear(), false, "the host's || takes the left value of before the call")
+    unsafe(remove_jit(@@read_before_call))
+    unsafe(remove_jit(@@and_after_clear))
+    unsafe(remove_jit(@@or_after_clear))
 }
 
 [test(description = "a for over a 64-bit range and over an unsigned range counts as the interpreter does, past the signed 32-bit limit too")]

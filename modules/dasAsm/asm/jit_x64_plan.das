@@ -343,13 +343,13 @@ class private JitPlanner : AstConstVisitor {
         calls ++
     }
 
-    //! an operator the program defines is a call, and so is a builtin one
-    //! on strings, and one on half floats that code built for `features`
-    //! leaves to the runtime: every one without F16C, the remainder with
-    //! it
-    def operator_calls(func : Function const?; operand : Expression const?; op : das_string) {
-        let halves = half_lanes(operand._type) != 0
-        if ((func != null && !func.flags.builtIn) || operand._type.baseType == Type.tString
+    //! an operator the program defines is a call, and so is a builtin
+    //! one on strings or on a handled type, and one on half floats
+    //! that code built for `features` leaves to the runtime: every
+    //! one without F16C, the remainder with it
+    def operator_calls(func : Function const?; a, b : Expression const?; op : das_string) {
+        let halves = half_lanes(a._type) != 0
+        if (is_called_operator(func, a, b) || a._type.baseType == Type.tString
                 || (halves && (!features.f16c || op == "%" || op == "%="))) {
             calls ++
         }
@@ -357,12 +357,12 @@ class private JitPlanner : AstConstVisitor {
 
     def override visitExprOp1(expr : ExprOp1 const?) : void {
         wide_ops ||= expr.subexpr._type.isWideVectorType
-        operator_calls(expr.func, expr.subexpr, expr.op)
+        operator_calls(expr.func, expr.subexpr, expr.subexpr, expr.op)
     }
 
     def override visitExprOp2(expr : ExprOp2 const?) : void {
         wide_ops ||= expr.left._type.isWideVectorType || expr.right._type.isWideVectorType
-        operator_calls(expr.func, expr.left, expr.op)
+        operator_calls(expr.func, expr.left, expr.right, expr.op)
     }
 
     //! true for a wide variable that can live in a ymm register, as far

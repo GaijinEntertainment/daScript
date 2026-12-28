@@ -2684,7 +2684,7 @@ class JitVisitor : JitVec {
     def override preVisitExprOp2(expr : ExprOp2 const?) : void {
         return if (!empty(failed) || expr.left._type.baseType != Type.tBool)
         let row = OP2?[string(expr.op)] ?? Op2()
-        return if (row.what != Do2.logic)
+        return if (row.what != Do2.logic || is_called_operator(expr.func, expr.left, expr.right))
         spill_pool()
         var res = Logic(is_or = row.is_or, value = true,
                         targets = Targets(on_false = new_label(prog.a)))
@@ -2728,8 +2728,8 @@ class JitVisitor : JitVec {
         if (e is ExprOp2) {
             let op = e as ExprOp2
             let row = OP2?[string(op.op)] ?? Op2()
-            return (reads_operands(row)
-                    || row.what == Do2.logic) && writes_nothing(op.left) && writes_nothing(op.right)
+            return (!is_called_operator(op.func, op.left, op.right)
+                && reads_operands(row) && writes_nothing(op.left) && writes_nothing(op.right))
         }
         return false
     }
@@ -2738,7 +2738,7 @@ class JitVisitor : JitVec {
     //! them
     def reads_operands(row : Op2) : bool =>
         (row.what == Do2.arith || row.what == Do2.compare || row.what == Do2.multiply
-            || row.what == Do2.divide || row.what == Do2.shift)
+            || row.what == Do2.divide || row.what == Do2.shift || row.what == Do2.logic)
 
     //! the left side of an operator is a value as of now: when the right
     //! side may write the variable the left side names, the left side is
@@ -2799,7 +2799,8 @@ class JitVisitor : JitVec {
         return if (!empty(failed))
         if (!(logics |> key_exists(key(expr)))) {
             let row = OP2?[string(expr.op)] ?? Op2()
-            if (row.what == Do2.assign_logic && (expr.func == null || expr.func.flags.builtIn)) {
+            if (row.what == Do2.assign_logic
+                    && !is_called_operator(expr.func, expr.left, expr.right)) {
                 assign_logic_left(expr, row)
                 return
             }
@@ -2840,14 +2841,23 @@ class JitVisitor : JitVec {
         finish(expr, d, 8)
     }
 
+    def call_operator(expr : Expression const?; func : Function const?;
+                      operands : array<Expression const?>; stack_top : uint) {
+        if (func.flags.builtIn) {
+            operator_call(expr, func, operands)
+        } else {
+            user_operator(expr, func, operands, stack_top)
+        }
+    }
+
     def override visitExprOp2(expr : ExprOp2 const?) : void {
         return if (!empty(failed))
         let bits = scalar_bits(expr.left._type)
         let row = OP2?[string(expr.op)] ?? Op2()
         let lanes = lanes_of(expr.left._type)
         let other = lanes_of(expr.right._type)
-        if (expr.func != null && !expr.func.flags.builtIn) {
-            user_operator(expr, expr.func, array<Expression const?>(expr.left, expr.right),
+        if (is_called_operator(expr.func, expr.left, expr.right)) {
+            call_operator(expr, expr.func, array<Expression const?>(expr.left, expr.right),
                           expr.stackTop)
         } elif (is_small(expr.left._type) || is_small(expr.right._type)) {
             if (!lanes_op2(expr, row)) {
@@ -3517,8 +3527,8 @@ class JitVisitor : JitVec {
         return if (!empty(failed))
         let bits = scalar_bits(expr.subexpr._type)
         let row = OP1?[string(expr.op)] ?? Op1()
-        if (expr.func != null && !expr.func.flags.builtIn) {
-            user_operator(expr, expr.func, array<Expression const?>(expr.subexpr), expr.stackTop)
+        if (is_called_operator(expr.func, expr.subexpr, expr.subexpr)) {
+            call_operator(expr, expr.func, array<Expression const?>(expr.subexpr), expr.stackTop)
         } elif (expr.op == "+" && isWideValue(expr.subexpr._type)) {
             wide_plus(expr)
         } elif (row.what == Do1.negate && half_lanes(expr.subexpr._type) != 0) {
