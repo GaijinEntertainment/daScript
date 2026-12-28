@@ -35,7 +35,9 @@ below know no family; they stand beside the families, not in the platform, while
   of the slot that shares the longest opening with it.
 - **`qwen35/qwen35_file.das`** - a Qwen3.5 file mapped and read; which layers are deltanets, and a deltanet's decay and write
   gates as one plane of 64 rows, the least the kernels multiply. No device. A drafting head, in the file or in one of its
-  own, is read for a driver that asks for it.
+  own, is read for a driver that asks for it. The file is a GGUF or a checkpoint's safetensors folder, whose tensors go by
+  the names a GGUF has them by; the two gates lie apart there, and the bake joins them. A folder is served from its image
+  alone: in NVFP4 or MLX's formats where the home has kernels for them, and what it has in floats or FP8 as Q8_0.
 - **`qwen35/qwen35_metal.das`** - Qwen3.5 on Metal, driven as Llama is. A slot is its K and V planes, two states and its
   checkpoints: a step reads one state and writes the other, so a step sent ahead and dropped leaves the state it started from.
   A state stands after one row alone, so a prompt starts from a slot's last row or a checkpoint, never between them.
@@ -119,6 +121,8 @@ below know no family; they stand beside the families, not in the platform, while
 - **`tests/_made_dflash.das`** - writes a block drafter's file for a model of any size: one that drafts the token the last rows
   call for most, or one of hashed weights, beside which it has the drafts the same math in plain floats gives. The drafters
   there are fit the 27B alone.
+- **`tests/_made_folder.das`** - writes a small model's safetensors folder in halves, in NVFP4 with FP8 beside it, or in MLX's
+  4 bits, and a block drafter's, each weight a value its test can name.
 - **`tests/_made_tower.das`** - writes a picture tower's file of any size from hashed weights, and has the rows the same math in
   plain floats makes of a picture.
 

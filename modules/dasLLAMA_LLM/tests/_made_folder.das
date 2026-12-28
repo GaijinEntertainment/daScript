@@ -1,0 +1,235 @@
+options gen2
+options _dasllama_internal = true
+
+module _made_folder shared public
+
+require dastest/testing_boost public
+require ../../dasLLAMA/tests/_gguf_writer.das      // write_safetensors, half_bytes, le_bytes
+require daslib/fio
+require daslib/strings_boost
+require math
+require strings
+
+// A safetensors folder of a small Qwen3.5 made up from hashed weights: a deltanet, an attention and a drafting head, and the value of
+// each weight by its name there. In halves, as ModelOpt writes NVFP4 (codes for the feed forward, FP8 for the rest), or as MLX does.
+
+enum FolderKind {
+    halves
+    nvfp4
+    affine
+}
+
+let FOLDER_DIM = 64l                // of the model, its feed forward, its vocabulary, a head and a deltanet's state alike
+let FOLDER_HEADS = 4l               // a deltanet's value heads
+let FOLDER_KEYS = 2l
+let FOLDER_VALUES = 256l            // ... a row of its values
+let FOLDER_MIXED = 512l             // ... and of its queries, keys and values
+let private TAPS = 4l
+let private FP8_SCALE = 0.5
+let private FP4_SCALE = 0.25
+let private GROUP = 64l
+
+struct FolderTensor {
+    name : string
+    rows : int64
+    cols : int64            //!< 0 = a norm of `rows` values
+}
+
+//! what a made folder has other than a good one
+struct FolderWrong {
+    without : string        //!< no tensor of this name
+    mixed_fp4 : bool        //!< the deltanet's queries, keys and values as NVFP4 codes
+}
+
+def private mix(name : string; i : int64) : uint {
+    var h = uint(hash(name)) ^ (uint(i) * 2654435761u)
+    h = (h ^ (h >> 15u)) * 2246822519u
+    return h ^ (h >> 13u)
+}
+
+def private prefix(kind : FolderKind) : string => kind == FolderKind.affine ? "language_model.model." : "model.language_model."
+
+//! the weights `.weight` names, the drafting head's behind the model's
+def folder_tensors(kind : FolderKind) : array<FolderTensor> {
+    var all : array<FolderTensor>
+    all |> reserve(40)
+    let p = prefix(kind)
+    let d = FOLDER_DIM
+    all |> push(FolderTensor(name = "{p}embed_tokens", rows = d, cols = d))
+    all |> push(FolderTensor(name = "{p}norm", rows = d))
+    for (layer in ["{p}layers.0.", "{p}layers.1.", "mtp.layers.0."]) {
+        for (name in ["input_layernorm", "post_attention_layernorm"]) {
+            all |> push(FolderTensor(name = "{layer}{name}", rows = d))
+        }
+        for (name in ["gate_proj", "up_proj", "down_proj"]) {
+            all |> push(FolderTensor(name = "{layer}mlp.{name}", rows = d, cols = d))
+        }
+        if (layer |> ends_with(".layers.0.") && layer |> starts_with(p)) {
+            for (name, rows, cols in ["in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj", "conv1d"],
+                    [FOLDER_MIXED, FOLDER_VALUES, FOLDER_HEADS, FOLDER_HEADS, d, FOLDER_MIXED], [d, d, d, d, FOLDER_VALUES, TAPS]) {
+                all |> push(FolderTensor(name = "{layer}linear_attn.{name}", rows = rows, cols = cols))
+            }
+            all |> push(FolderTensor(name = "{layer}linear_attn.norm", rows = d))
+            continue
+        }
+        for (name, rows in ["q_proj", "k_proj", "v_proj", "o_proj"], [2l * d, d, d, d]) {
+            all |> push(FolderTensor(name = "{layer}self_attn.{name}", rows = rows, cols = d))
+        }
+        for (name in ["q_norm", "k_norm"]) {
+            all |> push(FolderTensor(name = "{layer}self_attn.{name}", rows = d))
+        }
+    }
+    all |> push(FolderTensor(name = "mtp.fc", rows = d, cols = 2l * d))
+    for (name in ["norm", "pre_fc_norm_embedding", "pre_fc_norm_hidden"]) {
+        all |> push(FolderTensor(name = "mtp.{name}", rows = d))
+    }
+    return <- all
+}
+
+enum private Stored {
+    halves
+    fp8
+    fp4
+    affine
+}
+
+def private stored_as(x : FolderTensor; kind : FolderKind; wrong : FolderWrong) : Stored {
+    let small_or_head = x.cols == 0l || x.name |> starts_with("mtp.") || x.name |> ends_with("conv1d")
+    return Stored.halves if (small_or_head || kind == FolderKind.halves)
+    return Stored.affine if (kind == FolderKind.affine)
+    return Stored.fp4 if (find(x.name, ".mlp.") >= 0 || (wrong.mixed_fp4 && x.name |> ends_with("in_proj_qkv")))
+    let small = x.name |> ends_with("embed_tokens") || x.name |> ends_with("in_proj_a") || x.name |> ends_with("in_proj_b")
+    return small ? Stored.halves : Stored.fp8
+}
+
+//! E4M3's value of a code; the one code that is no number is not made here
+def private e4m3(code : uint) : float {
+    let mantissa = float(code & 7u) / 8.0
+    let e = int((code >> 3u) & 15u)
+    let mag = e == 0 ? mantissa * pow(2.0, -6.0) : (1.0 + mantissa) * pow(2.0, float(e - 7))
+    return (code & 128u) != 0u ? -mag : mag
+}
+
+def private fp8_code(name : string; i : int64) : uint {
+    let c = mix(name, i) & 255u
+    return (c & 127u) == 127u ? 1u : c
+}
+
+let private E2M1 = fixed_array(0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
+
+def private fp4_code(name : string; i : int64) : uint => mix(name, i) & 15u
+def private fp4_scale_code(name : string; at : int64) : uint => 16u + (mix("{name} scales", at) & 63u)
+
+def private affine_scale(name : string; group : int64) : float => float(1u + (mix("{name} scales", group) & 63u)) / 1024.0
+def private affine_bias(name : string; group : int64) : float => -8.0 * affine_scale(name, group)
+
+//! value `i` of tensor `x`, its rows one behind the other, as the folder has it
+def folder_value(x : FolderTensor; kind : FolderKind; i : int64) : float {
+    let as_ = stored_as(x, kind, FolderWrong())
+    if (as_ == Stored.fp8) return e4m3(fp8_code(x.name, i)) * FP8_SCALE
+    if (as_ == Stored.affine) return float(fp4_code(x.name, i)) * affine_scale(x.name, i / GROUP) + affine_bias(x.name, i / GROUP)
+    if (as_ == Stored.fp4) {
+        let c = fp4_code(x.name, i)
+        return E2M1[c & 7u] * (c > 7u ? -1.0 : 1.0) * e4m3(fp4_scale_code(x.name, i / 16l)) * FP4_SCALE
+    }
+    let byte = mix(x.name, i) & 255u
+    return x.cols == 0l ? 0.5 + float(byte & 127u) / 128.0 : (float(byte) - 128.0) / 256.0
+}
+
+typedef private Written = array<tuple<name : string; dtype : string; shape : string; data : array<uint8>>>
+
+def private put(var w : Written; name, dtype, shape : string; bytes : array<uint8>) {
+    var x : tuple<name : string; dtype : string; shape : string; data : array<uint8>>
+    x.name = name
+    x.dtype = dtype
+    x.shape = "[{shape}]"
+    x.data := bytes
+    w |> emplace(x)
+}
+
+def private bf16(values : array<float>) : array<uint8> => <- half_bytes(values, true)
+
+def private f32(v : float) : array<uint8> => <- le_bytes([v])
+
+def private nibbles(name : string; values : int64) : array<uint8> =>
+    <- [for (i in range64(values / 2l)); uint8(fp4_code(name, 2l * i) | (fp4_code(name, 2l * i + 1l) << 4u))]
+
+def private put_tensor(var w : Written; x : FolderTensor; kind : FolderKind; wrong : FolderWrong) {
+    let values = x.rows * max(x.cols, 1l)
+    let name = x.name
+    let as_ = stored_as(x, kind, wrong)
+    if (as_ == Stored.fp8) {
+        put(w, "{name}.weight", "F8_E4M3", "{x.rows},{x.cols}", [for (i in range64(values)); uint8(fp8_code(name, i))])
+        put(w, "{name}.weight_scale", "F32", "", f32(FP8_SCALE))
+        put(w, "{name}.input_scale", "F32", "", f32(3.0))
+    } elif (as_ == Stored.fp4) {
+        put(w, "{name}.weight", "U8", "{x.rows},{x.cols / 2l}", nibbles(name, values))
+        put(w, "{name}.weight_scale", "F8_E4M3", "{x.rows},{x.cols / 16l}", [for (i in range64(values / 16l)); uint8(fp4_scale_code(name, i))])
+        put(w, "{name}.weight_scale_2", "F32", "", f32(FP4_SCALE))
+        put(w, "{name}.input_scale", "F32", "", f32(3.0))
+    } elif (as_ == Stored.affine) {
+        put(w, "{name}.weight", "U32", "{x.rows},{x.cols / 8l}", nibbles(name, values))
+        put(w, "{name}.scales", "BF16", "{x.rows},{x.cols / GROUP}", bf16([for (i in range64(values / GROUP)); affine_scale(name, i)]))
+        put(w, "{name}.biases", "BF16", "{x.rows},{x.cols / GROUP}", bf16([for (i in range64(values / GROUP)); affine_bias(name, i)]))
+    } else {
+        let shape = x.cols == 0l ? "{x.rows}" : name |> ends_with("conv1d") ? "{x.rows},1,{x.cols}" : "{x.rows},{x.cols}"
+        put(w, "{name}.weight", "BF16", shape, bf16([for (i in range64(values)); folder_value(x, FolderKind.halves, i)]))
+    }
+}
+
+//! the deltanet's decay before its heads are put in our order
+def folder_decay(head : int64) : float => 0.25 * float(1l + head)
+
+def private folder_config(kind : FolderKind) : string {
+    let quant = kind == FolderKind.affine ? "\"quantization\": \{\"group_size\": 64, \"bits\": 4\}, " : ""
+    return ("\{\"model_type\": \"qwen3_5\", {quant}\"text_config\": \{\"hidden_size\": 64, \"intermediate_size\": 64, \"num_hidden_layers\": 2, "
+        + "\"num_attention_heads\": 1, \"num_key_value_heads\": 1, \"head_dim\": 64, \"max_position_embeddings\": 128, \"rms_norm_eps\": 1e-06, "
+        + "\"linear_conv_kernel_dim\": 4, \"linear_key_head_dim\": 64, \"linear_value_head_dim\": 64, \"linear_num_key_heads\": 2, "
+        + "\"linear_num_value_heads\": 4, \"mtp_num_hidden_layers\": 1, \"vocab_size\": 64, "
+        + "\"rope_parameters\": \{\"partial_rotary_factor\": 0.25, \"rope_theta\": 10000000\}\}\}")
+}
+
+//! the folder at `path`, which is there already
+def write_folder(t : T?; path : string; kind : FolderKind; wrong : FolderWrong = FolderWrong()) {
+    var inscope w : Written
+    for (x in folder_tensors(kind)) {
+        if (x.name != wrong.without) {
+            put_tensor(w, x, kind, wrong)
+        }
+    }
+    let gates = "{prefix(kind)}layers.0.linear_attn."
+    put(w, "{gates}A_log", "BF16", "{FOLDER_HEADS}", bf16([for (h in range64(FOLDER_HEADS)); folder_decay(h)]))
+    put(w, "{gates}dt_bias", "BF16", "{FOLDER_HEADS}", bf16([for (h in range64(FOLDER_HEADS)); folder_decay(h)]))
+    put(w, "vision_tower.blocks.0.attn.proj.weight", "BF16", "2", bf16([1.0, 2.0]))
+    write_written(t, path, w, folder_config(kind))
+}
+
+def private write_written(t : T?; path : string; w : Written; config : string) {
+    let wrote = write_safetensors(path_join(path, "model.safetensors"), w) && fwrite(path_join(path, "config.json"), config)
+    t |> success(wrote, "wrote the folder")
+}
+
+let DRAFTER_DIM = 256l
+
+//! value `i` of a made drafter's tensor `name`
+def drafter_value(name : string; i : int64) : float => (float(mix(name, i) & 255u) - 128.0) / 256.0
+
+//! a block drafter's folder at `path`, which is there already, in halves throughout: one layer that reads layers 0 and 1 of a model of 64 tokens
+def write_drafter_folder(t : T?; path : string) {
+    var inscope w : Written
+    let d = DRAFTER_DIM
+    for (name, rows, cols in ["fc.weight", "hidden_norm.weight", "norm.weight", "candidate_selector.hidden_projection.weight", "candidate_selector.predecessor_codebook",
+                "candidate_selector.successor_codebook", "layers.0.input_layernorm.weight", "layers.0.post_attention_layernorm.weight", "layers.0.self_attn.q_proj.weight",
+                "layers.0.self_attn.k_proj.weight", "layers.0.self_attn.v_proj.weight", "layers.0.self_attn.o_proj.weight", "layers.0.self_attn.q_norm.weight",
+                "layers.0.self_attn.k_norm.weight", "layers.0.attention_conv.kernel_projection.weight", "layers.0.mlp_conv.kernel_projection.weight",
+                "layers.0.attention_conv.base_kernel", "layers.0.mlp_conv.base_kernel", "layers.0.mlp.gate_proj.weight", "layers.0.mlp.up_proj.weight", "layers.0.mlp.down_proj.weight"],
+            [d, d, d, 64l, 64l, 64l, d, d, d, d, d, d, 128l, 128l, 16l, 16l, 4l, 4l, d, d, d],
+            [2l * d, 0l, 0l, d, 64l, 64l, 0l, 0l, d, d, d, d, 0l, 0l, d, d, d, d, d, d, d]) {
+        let shape = cols == 0l ? "{rows}" : name |> ends_with("base_kernel") ? "2,2,{cols}" : "{rows},{cols}"
+        put(w, name, "BF16", shape, bf16([for (i in range64(rows * max(cols, 1l))); drafter_value(name, i)]))
+    }
+    write_written(t, path, w, "\{\"model_type\": \"qwen3\", \"num_hidden_layers\": 1, \"hidden_size\": 256, \"intermediate_size\": 256, \"num_attention_heads\": 2, "
+        + "\"num_key_value_heads\": 2, \"head_dim\": 128, \"rms_norm_eps\": 1e-06, \"rope_theta\": 10000, \"use_sliding_window\": true, \"sliding_window\": 256, "
+        + "\"dflash_config\": \{\"block_size\": 8, \"conv_group_size\": 64, \"conv_kernel_size\": 2, \"mask_token_id\": 3, \"selector_rank\": 64, "
+        + "\"selector_top_k\": 4, \"target_layer_ids\": [0, 1]\}\}")
+}

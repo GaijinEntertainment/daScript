@@ -121,20 +121,27 @@ def private bake_lanes : int => is_job_que_available() ? 64 : 1
 [mint_only(description = "this converts a weight plane into the order this box's CPU kernels read")]
 def private lay_plane(box : CpuBox; f : KqFmt; d, n : int64; @exact_size var quants, scales : array<uint8>; part : block<(var q, s : uint8?) : void>) {
     let bytes = cpu_plane_bytes(box, f, d * n)
-    let packs = f == KqFmt.q8 ? box.q8.repacked : box.mr[int(f)] > 1l
-    var inscope @exact_size file_quants : array<uint8>
-    var inscope @exact_size file_scales : array<uint8>
     quants |> reserve_resize(bytes.quants)
     scales |> reserve_resize(bytes.scales)
-    file_quants |> reserve_resize(packs ? bytes.quants : 0l)
-    file_scales |> reserve_resize(packs ? bytes.scales : 0l)
+    unsafe {
+        invoke(part, addr(quants[0]), addr(scales[0]))
+    }
+    pack_cpu_plane(box, f, d, n, quants, scales)
+}
+
+//! quants and scales of `d` rows of `n` values, in file order, into this box's
+[mint_only(description = "this converts a weight plane into the order this box's CPU kernels read")]
+def pack_cpu_plane(box : CpuBox; f : KqFmt; d, n : int64; @exact_size var quants, scales : array<uint8>) {
+    return if (f == KqFmt.q8 ? !box.q8.repacked : box.mr[int(f)] <= 1l)
+    var inscope @exact_size file_quants <- quants
+    var inscope @exact_size file_scales <- scales
+    quants |> reserve_resize(long_length(file_quants))
+    scales |> reserve_resize(long_length(file_scales))
     unsafe {
         var q = addr(quants[0])
         var s = addr(scales[0])
-        var fq = packs ? addr(file_quants[0]) : q
-        var fs = packs ? addr(file_scales[0]) : s
-        invoke(part, fq, fs)
-        return if (!packs)
+        let fq = addr<uint8 const?>(file_quants[0])
+        let fs = addr<uint8 const?>(file_scales[0])
         let q8 = active_repack_q8q8()
         let kq = active_repack_kq()
         let b32 = active_repack_b32(f)

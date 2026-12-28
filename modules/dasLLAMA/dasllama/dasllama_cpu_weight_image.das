@@ -89,6 +89,9 @@ def bake_cpu_image(box : CpuBox; f : WeightFile; source : string; kind : ImageKi
                     plane_rows(f, p, at / n, count / n, wide)
                     return unsafe(addr<float const?>(wide[0]))
                 }
+            } elif (is_folder_coded(p)) {
+                plane_codes(f, p, quants, scales)
+                pack_cpu_plane(box, p.fmt, p.values / p.n, p.n, quants, scales)
             } else {
                 bake_cpu_plane(box, p.fmt, plane_blocks(f, p, room), p.values / p.n, p.n, quants, scales)
             }
@@ -98,7 +101,7 @@ def bake_cpu_image(box : CpuBox; f : WeightFile; source : string; kind : ImageKi
     }
 }
 
-//! `f`'s planes where its image has them, the GGUF let go
+//! `f`'s planes where its image has them, the file let go
 def serve_cpu_image(box : CpuBox; var f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_cpu_image(box, f)
     return map_image(f, lay, source, kind)

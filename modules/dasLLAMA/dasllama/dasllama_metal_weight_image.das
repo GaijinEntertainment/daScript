@@ -21,7 +21,7 @@ let private VERSION = 1ul
 
 def needs_image(f : WeightFile) : bool {
     for (p in f.planes) {
-        return true if (is_baked(p) || p.floats >= 0 || p.wide)
+        return true if (is_baked(p) || p.floats >= 0 || p.wide || p.tensor >= 0)
     }
     return false
 }
@@ -61,6 +61,12 @@ def bake_image(f : WeightFile; source : string; kind : ImageKind) : string {
     return write_image(lay, source, kind) $(var w) {
         for (p, to in f.planes, lay.planes) {
             break if (w.failed)
+            if (is_folder_coded(p)) {
+                plane_codes(f, p, quants, scales)
+                put_at(w, to.off, quants)
+                put_at(w, to.scales, scales)
+                continue
+            }
             let from = is_half(p) ? plane_halves(f, p, room) : plane_blocks(f, p, room)
             if (is_baked(p)) {
                 bake_metal_plane(p.fmt, from, p.values, quants, scales, p.book)
@@ -76,7 +82,7 @@ def bake_image(f : WeightFile; source : string; kind : ImageKind) : string {
 //! nothing to bake for `f`: it is served from the file itself, or its image stands
 def image_ready(f : WeightFile; source : string; kind : ImageKind) : bool => !needs_image(f) || image_stands(f, source, kind)
 
-//! `f`'s planes where its image has them, the GGUF let go
+//! `f`'s planes where its image has them, the file let go
 def serve_image(var f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_image(f)
     return map_image(f, lay, source, kind)

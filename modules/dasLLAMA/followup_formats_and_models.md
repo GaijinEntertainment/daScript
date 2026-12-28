@@ -69,6 +69,13 @@ folder but never a split GGUF head, so a headless snapshot trunk cannot draft.
 **Done when:** A snapshot load attaches the pinned GGUF head once its meta exists, the head's image lane minted beside
 the snapshot's.
 
+## FP8 weights have no kernels
+
+**Code:** `ggml_float_type` (`dasllama/dasllama_gguf.das`), `plane` (`dasllama/dasllama_weight_file.das`).
+**Problem:** No home multiplies F8_E4M3 weights, so a ModelOpt folder's FP8 linears are minted as Q8_0: more bytes than
+the file has, and rounded once more.
+**Done when:** FP8 is a `KqFmt` member with kernels on each home, and a folder's FP8 linears are minted as stored.
+
 # Discrete homes
 
 ## A hyper-connection model's rows come from the host outside one command
@@ -109,11 +116,12 @@ and the model has a `performance/model_specs.das` row and driver cells.
 ## MLX weight formats have no discrete-home kernels
 
 **Code:** the `KqFmt` members `mlx4`, `mlx8`, `mlx4b`, `mlx8b`, `mlx6b`; `test_cuda_mint_mlx_snapshot`
-(`tests/test_cuda_mint.das`).
+(`tests/test_cuda_mint.das`); `cpu_serves` (`dasllama/dasllama_cpu_mul.das`).
 **Problem:** The CPU and Metal serve MLX snapshot planes as stored, but Vulkan and CUDA stamp no kernel for any member,
-so a snapshot load with either home asked fails naming the format.
+so a snapshot load with either home asked fails naming the format. The CPU home of a `modules/dasLLAMA_LLM` family
+refuses them too: its multiply does not call the CPU kernels there are.
 **Done when:** Each member has the device stamps, the mint's device layout and the row-major host forms on both homes,
-and the refusal tests are load tests.
+`dasllama_cpu_mul` multiplies them, and the refusal tests are load tests.
 
 ## The KHR flash tile has no head-96 stamp
 
@@ -128,7 +136,8 @@ at 96, and the stamp joins `FA_STAMPS`.
 
 ## Metal refuses an NVFP4 plane under a per-tensor scale
 
-**Code:** `kq_load_gpu_unserved`, `scale_unserved_at` (`dasllama/dasllama_metal_shapes.das`).
+**Code:** `kq_load_gpu_unserved`, `scale_unserved_at` (`dasllama/dasllama_metal_shapes.das`), `refuse_planes`
+(`dasllama/dasllama_metal_memory.das`).
 **Problem:** Metal serves nv4 off a compact row with no word for the per-tensor factor, so it declines such a plane by
 site and member - the layout the ModelOpt NVFP4 files carry.
 **Done when:** Metal's nv4 stamps apply the factor and the ModelOpt files serve on Metal.
