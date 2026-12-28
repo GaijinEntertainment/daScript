@@ -2930,3 +2930,36 @@ def test_try_inline_options(t : T?) {
         t |> success(has(b, "try_sum("), "a call under '{settings}': {b}")
     }
 }
+
+var g_snapshot_cells = fixed_array(1, 2, 3)
+
+[inline]
+def bump_first_cell(x : int) : int {
+    g_snapshot_cells[0] += 100
+    return x
+}
+
+[inline]
+def set_first(first : int; var cells : int[3]) : int {
+    cells[0] = 50
+    return first
+}
+
+[test(description = "a by-value argument that is a loop variable keeps the value it had at the call when the inlined callee writes the array it refers to, a global array or one passed by reference")]
+def test_loop_variable_argument_is_a_snapshot(t : T?) {
+    g_snapshot_cells = fixed_array(1, 2, 3)
+    var seen : array<int>
+    seen |> reserve(3)
+    for (cell in g_snapshot_cells) {
+        seen |> push(bump_first_cell(cell))
+    }
+    t |> equal(seen[0], 1)
+    t |> equal(seen[1], 2)
+    t |> equal(seen[2], 3)
+    var local_cells = fixed_array(7, 8, 9)
+    var total = 0
+    for (cell in local_cells) {
+        total = total * 10 + set_first(cell, local_cells)
+    }
+    t |> equal(total, 789)
+}

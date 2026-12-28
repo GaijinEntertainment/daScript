@@ -118,7 +118,8 @@ by reference.
 (`effectsAfter`): it calls something with observable effects, or is a shape the walk does not
 know. With such an argument behind it, a variable that is written anywhere in the caller, and
 an expression that reads one, bind a local of their own, set at the argument's place in call
-order.
+order. A variable that is a reference, as the loop variable over an array is, binds one whether or
+not it is written: a write to the storage it refers to does not mark it.
 
 A read of a global is not an effect. It writes nothing, so it does not change what an argument
 before it reads. It is time-sensitive instead: its value changes when something writes the

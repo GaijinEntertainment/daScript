@@ -1390,56 +1390,24 @@ namespace das {
             const VariablePtr & param ( size_t i ) const { return (*params)[i]; }
         };
 
-        // for a callee that DOES write: a substituted argument may only read storage the
-        // body provably cannot touch - plain by-value locals not passed by mutable ref in
-        // this very call, address never taken. field/index/deref reads may reach aliased heap
-        bool argReadsOnlyPrivateLocals ( Expression * e, const SiteArgs & sa ) {
+        bool argReadsOnlyPrivateLocals ( Expression * e ) {
             if ( !e ) return true;
-            if ( e->rtti_isConstant() ) return true;
+            if ( e->rtti_isConstant() || e->rtti_isTypeDecl() ) return true;
             if ( e->rtti_isVar() ) {
                 auto v = static_cast<ExprVar *>(e);
                 if ( !v->variable ) return false;
                 if ( v->isGlobalVariable() ) return false;
                 if ( v->variable->access_ref ) return false;    // address taken somewhere
                 auto vt = v->variable->type;
-                if ( vt && (vt->ref || vt->isRefType()) ) return false;
-                for ( size_t oi=0, ois=sa.count(); oi!=ois; ++oi ) {
-                    auto & otherParam = sa.param(oi);
-                    bool oRef = otherParam->type->ref || otherParam->type->isRefType();
-                    if ( !oRef || otherParam->type->constant ) continue;
-                    Expression * oleaf = sa.arg(oi);
-                    if ( oleaf->rtti_isR2V() ) oleaf = static_cast<ExprRef2Value *>(oleaf)->subexpr;
-                    if ( oleaf->rtti_isVar() && static_cast<ExprVar *>(oleaf)->variable==v->variable ) return false;
-                }
-                return true;
+                return !vt || !(vt->ref || vt->isRefType());
             }
-            if ( e->rtti_isR2V() ) return argReadsOnlyPrivateLocals(static_cast<ExprRef2Value *>(e)->subexpr, sa);
-            if ( e->rtti_isCast() ) return argReadsOnlyPrivateLocals(static_cast<ExprCast *>(e)->subexpr, sa);
-            if ( e->rtti_isOp1() ) return argReadsOnlyPrivateLocals(static_cast<ExprOp1 *>(e)->subexpr, sa);
-            if ( e->rtti_isOp2() ) {
-                auto op = static_cast<ExprOp2 *>(e);
-                return argReadsOnlyPrivateLocals(op->left, sa)
-                    && argReadsOnlyPrivateLocals(op->right, sa);
-            }
-            if ( e->rtti_isOp3() ) {
-                auto op = static_cast<ExprOp3 *>(e);
-                return argReadsOnlyPrivateLocals(op->subexpr, sa)
-                    && argReadsOnlyPrivateLocals(op->left, sa)
-                    && argReadsOnlyPrivateLocals(op->right, sa);
-            }
-            if ( e->rtti_isCall() ) {
-                auto c = static_cast<ExprCall *>(e);
-                for ( auto & a : c->arguments ) {
-                    if ( !argReadsOnlyPrivateLocals(a, sa) ) return false;
-                }
-                return true;
-            }
-            return false;
+            bool known = e->rtti_isR2V() || e->rtti_isCast() || e->rtti_isOp1() || e->rtti_isOp2() || e->rtti_isOp3() || e->rtti_isCall();
+            return known && everyOperand(e, argReadsOnlyPrivateLocals);
         }
 
         // src/ast/ARCHITECTURE_INLINE.md#inline-loop-source-argument
         ExprMakeArray * stackLiteralForLoopSource ( Expression * arg, Variable * param, const ParamReadStats & stats,
-                const SiteArgs & sa, bool stableGlobals ) {
+                bool stableGlobals ) {
             auto literal = stackLoopLiteral(arg);
             bool onHeap = literal!=nullptr;
             if ( !literal && arg->rtti_isMakeArray() && !arg->rtti_isMakeTuple() ) literal = static_cast<ExprMakeArray *>(arg);
@@ -1451,7 +1419,7 @@ namespace das {
                 if ( value->rtti_isConstant() ) continue;
                 if ( evaluationMayRaise(value) && (!stableGlobals || stats.loopMayNotRun.count(param)) ) return nullptr;
                 if ( !isReorderSafe(value, stableGlobals) ) return nullptr;
-                if ( !stableGlobals && !argReadsOnlyPrivateLocals(value, sa) ) return nullptr;
+                if ( !stableGlobals && !argReadsOnlyPrivateLocals(value) ) return nullptr;
             }
             auto stack = static_cast<ExprMakeArray *>(cloneTyped(literal));
             stack->isCallArgument = false;
@@ -2829,6 +2797,7 @@ namespace das {
                 bool leafVar = argLeaf->rtti_isVar();
                 // src/ast/ARCHITECTURE_INLINE.md#inline-parameter-read-first
                 bool quietBeforeRead = writeFree || stats.readFirst==param;
+                bool canCalleeInvalidate = (!quietBeforeRead || effectsAfter[ai]) && !argReadsOnlyPrivateLocals(arg);
                 auto makeArgTemp = [&]( Expression * init, bool cnst, bool ref, bool viaMove ) {   // binds the per-argument context
                     return tryBindArgTemp(site, subjName, param, caller->generator, init, cnst, ref, viaMove, plan.temps, sub);
                 };
@@ -2894,7 +2863,7 @@ namespace das {
                         } else {
                             if ( !makeArgTemp(cloneTyped(arg), false, false, true) ) return false;
                         }
-                    } else if ( auto stack = needScope ? nullptr : stackLiteralForLoopSource(argLeaf, param, stats, sa,
+                    } else if ( auto stack = needScope ? nullptr : stackLiteralForLoopSource(argLeaf, param, stats,
                             writeFree && !effectsAfter[ai]) ) {
                         sub.substitute = stack;
                         if ( logOpt && logs ) {
@@ -2932,28 +2901,8 @@ namespace das {
                         sub.substitute = argLeaf;
                     }
                 } else if ( leafVar ) {
-                    auto av = static_cast<ExprVar *>(argLeaf);
-                    // snapshot hazard: the body could write the same storage through a var by-ref param or a global
-                    bool hazard = false;
-                    if ( av->variable ) {
-                        for ( size_t oi=0; oi!=ais; ++oi ) {
-                            if ( oi==ai ) continue;
-                            auto & otherParam = sa.param(oi);
-                            bool oRef = otherParam->type->ref || otherParam->type->isRefType();
-                            if ( !oRef || otherParam->type->constant ) continue;
-                            Expression * oleaf = sa.arg(oi);
-                            if ( oleaf->rtti_isR2V() ) oleaf = static_cast<ExprRef2Value *>(oleaf)->subexpr;
-                            if ( oleaf->rtti_isVar() && static_cast<ExprVar *>(oleaf)->variable==av->variable ) {
-                                hazard = true;
-                                break;
-                            }
-                        }
-                        if ( !hazard && (av->isGlobalVariable() || av->variable->access_ref) ) {
-                            hazard = !quietBeforeRead || effectsAfter[ai];
-                        }
-                    }
                     bool constForVarParam = varParam && argLeaf->type && argLeaf->type->constant;
-                    if ( hazard || constForVarParam ) {
+                    if ( canCalleeInvalidate || constForVarParam ) {
                         if ( !makeArgTemp(cloneTyped(arg), !varParam, false, varParam && argNonCopyable) ) return false;
                     } else {
                         sub.substitute = argLeaf;
@@ -2964,7 +2913,6 @@ namespace das {
                     auto rit = stats.readCount.find(param);
                     if ( rit != stats.readCount.end() ) reads = rit->second;
                     bool underLoop = stats.readUnderLoop.find(param)!=stats.readUnderLoop.end();
-                    bool canCalleeInvalidate = (!quietBeforeRead || effectsAfter[ai]) && !argReadsOnlyPrivateLocals(arg, sa);
                     bool takesValue = stats.readAsReinterpretLoad.find(param)!=stats.readAsReinterpretLoad.end();
                     bool needsStorage = (stats.readAsRefArg.find(param)!=stats.readAsRefArg.end() && !(arg->type && arg->type->ref))
                         || (stats.readAsPlace.find(param)!=stats.readAsPlace.end() && !takesValue && !(arg->type && arg->type->isRef()));
