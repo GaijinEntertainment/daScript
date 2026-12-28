@@ -604,6 +604,15 @@ class Qwen35Metal : LlmModel {
         }
     }
 
+    //! The drafting head's rows of a conversation's last token are none of its own, for want of the token after it: an earlier conversation's
+    //! may lie there, or what a round made of a neighbour's token. No file is to have them, and the next turn writes them
+    def clear_last_head_rows(slot, rows : int64) {
+        return if (head < 0l)
+        for (nth in [sizes.layers - 1l, 2l * sizes.layers - 1l]) {
+            unsafe(memset8(host_at(MetalSpan(buf = arena) + row_at(slot, nth, rows - 1l)), 0u8, int(kv_dim(shape) * 2l)))
+        }
+    }
+
     def override context_save(path : string) : ContextFile {
         drop_ahead()
         settle_owed()
@@ -616,6 +625,7 @@ class Qwen35Metal : LlmModel {
             kept.ring_lo = has.lo
             kept.ring_to = has.to
         }
+        clear_last_head_rows(slot, long_length(kept.rows))
         let cut = context_cut()
         var out = ContextFile(tokens = long_length(kept.rows))
         fopen(path, "wb") $(f) {

@@ -7,6 +7,7 @@ require dasllama/dasllama
 require dasllama/dasllama_gguf
 require dasllama/dasllama_gpu_rail   // RailBuf
 require dasllama/dasllama_weight_file
+require dasllama_llm/dasllama_context_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_slots   // nolint:STYLE030,LINT019 - held, in the halves of a build with a device
 require qwen35/qwen35
@@ -770,6 +771,16 @@ def test_qwen35_rounds_one_slot(t : T?) {
     }
 }
 
+//! what one conversation takes in a file of this home: nothing where a home keeps no such files
+def private cut_of(var m : LlmModel?) : ContextCut {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        return unsafe(reinterpret<Qwen35Metal?>(m))->context_cut() if (m->info().home == "metal")
+    }
+    return ContextCut()
+}
+
+def private keeps_context_files(var m : LlmModel?) : bool => cut_of(m).planes != 0l
+
 def private bytes_of(path : string) : array<uint8> {
     var bytes <- [for (_ in range64(int64(stat(path).size))); 0u8]
     fopen(path, "rb") $(f) {
@@ -1274,35 +1285,88 @@ def test_qwen35_blocks_saved_past_a_refusal(t : T?) {
     rmdir_rec(dir)
 }
 
-[test(description = "the file of a conversation is the same whatever another one left in its slot: nothing of that one is in it", timeout = 60)]
+[test(description = "the file of a conversation is the same whatever another one left in its slot, with a block drafter and with the file's own head: nothing of that one is in it", timeout = 60)]
 def test_qwen35_blocks_saved_alone(t : T?) {
     var err = ""
     let dir = create_temp_directory("qwen35_alone_saved", err)
     with_block_drafter(t, LlmSettings(ctx = 700l, streams = 1l)) $(var m; words) {
-        return if (m->info().home != "metal")
-        let prompt <- encode(words, OVER_AND_OVER)
-        for (name in ["fresh", "behind"]) {
-            if (name == "behind") {
-                m->cache_clear()
-                opens(m, 2l, [for (i in range64(600l)); 1000l + i % 50l])
-                says(m, 2l, -1l, 20l, 16l)
-                m->end(2l, StreamEnd())
-                m->cache_clear()
-            }
-            opens(m, 1l, prompt)        // no reply: its rounds are as long as the drafts of the one before stood, and their sums round otherwise
-            m->end(1l, StreamEnd(keep = true, head = "short"))
-            var inscope saved <- m->context_save(path_join(dir, name))
-            t |> equal(saved.why, "")
+        saved_alone(t, m, encode(words, OVER_AND_OVER), dir)
+    }
+    with_drafting(t, LlmSettings(ctx = 700l, streams = 1l)) $(var m; words) {
+        saved_alone(t, m, encode(words, OVER_AND_OVER), dir)
+    }
+    rmdir_rec(dir)
+}
+
+def private saved_alone(t : T?; var m : LlmModel?; prompt : array<int64>; dir : string) {
+    return if (!keeps_context_files(m))
+    for (name in ["fresh", "behind"]) {
+        if (name == "behind") {
+            m->cache_clear()
+            opens(m, 2l, [for (i in range64(600l)); 1000l + i % 50l])
+            says(m, 2l, -1l, 20l, 16l)
+            m->end(2l, StreamEnd())
             m->cache_clear()
         }
-        var inscope fresh <- bytes_of(path_join(dir, "fresh"))
-        var inscope behind <- bytes_of(path_join(dir, "behind"))
-        t |> equal(long_length(fresh), long_length(behind))
-        var other = 0l
-        for (a, b in fresh, behind) {
-            other += a != b ? 1l : 0l
+        opens(m, 1l, prompt)        // no reply: its rounds are as long as the drafts of the one before stood, and their sums round otherwise
+        m->end(1l, StreamEnd(keep = true, head = "short"))
+        var inscope saved <- m->context_save(path_join(dir, name))
+        t |> equal(saved.why, "")
+        m->cache_clear()
+    }
+    var inscope fresh <- bytes_of(path_join(dir, "fresh"))
+    var inscope behind <- bytes_of(path_join(dir, "behind"))
+    t |> equal(long_length(fresh), long_length(behind))
+    var other = 0l
+    for (a, b in fresh, behind) {
+        other += a != b ? 1l : 0l
+    }
+    t |> equal(other, 0l, "bytes that differ, of {long_length(fresh)}")
+}
+
+[test(description = "a conversation whose rounds another stream shared is saved with zeros where the drafting head's rows of its last token would lie, and with rows of its own ahead of them", timeout = 60)]
+def test_qwen35_rounds_saved_alone(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_rounds_alone", err)
+    let path = path_join(dir, "a.ctx")
+    with_drafting(t, LlmSettings(ctx = 1024l, streams = 2l)) $(var m; words) {
+        return if (!keeps_context_files(m))
+        var inscope prompts <- [encode(words, OVER_AND_OVER), encode(words, STORY)]
+        opens_all(m, prompts)
+        var inscope asks <- [for (id in range64(2l)); DecodeAsk(id = id, feed = -1l, max_tokens = 16l)]
+        var inscope answers : array<DecodeAnswer>
+        var drafted = 0l
+        for (_ in range(4)) {
+            m->decode(asks, answers)
+            for (ask, answer in asks, answers) {
+                ask.feed = answer.toks |> back()
+                drafted += answer.drafted
+            }
         }
-        t |> equal(other, 0l, "bytes that differ, of {long_length(fresh)}")
+        t |> success(drafted > 0l, "{drafted} drafts")
+        m->end(0l, StreamEnd(keep = true, head = "first"))
+        var inscope saved <- m->context_save(path)
+        t |> equal(saved.why, "")
+        m->end(1l, StreamEnd())
+        let cut = cut_of(m)
+        fopen(path, "rb") $(f) {
+            var inscope kept : KeptContext
+            t |> equal(read_context_header(f, path, cut, 1024l, 1l << 40l, kept), "")
+            let rows = long_length(kept.rows)
+            var inscope planes <- [for (_ in range64(cut.planes * rows * cut.row_bytes)); 0u8]
+            long_fread(f, planes)
+            for (nth in [cut.planes / 2l - 1l, cut.planes - 1l]) {      // the head's keys lie last of the keys, its values last of the values
+                let last = ((nth + 1l) * rows - 1l) * cut.row_bytes
+                var here, ahead = 0l
+                for (i in range64(cut.row_bytes)) {
+                    here += planes[last + i] != 0u8 ? 1l : 0l
+                    ahead += planes[last - cut.row_bytes + i] != 0u8 ? 1l : 0l
+                }
+                t |> equal(here, 0l, "plane {nth}: bytes that are not zero")
+                t |> success(ahead > 0l, "plane {nth}: the row ahead is the conversation's")
+            }
+        }
+        m->cache_clear()
     }
     rmdir_rec(dir)
 }
