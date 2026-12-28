@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xff182ee9a76786adul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x706015f2a70294abul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -561,6 +561,8 @@ def private run_split_emit_job(job : SplitEmitJob implicit) : SplitEmitResult {
         res.error = run_passes_error(mod, job.pipeline, tm, pbo)
         return <- res if (!empty(res.error))
     }
+    res.error = inline_lane_functions(mod)
+    return <- res if (!empty(res.error))
     fill_zeroed_vectors_from_half_loads(job.target, mod)
     var verify_msg : string
     let verify_action = LLVMVerifierFailureAction.LLVMReturnStatusAction

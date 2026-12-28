@@ -157,6 +157,11 @@ def call(name : string; args : array<Ir>) : Ir => call(LLVMGetNamedFunction(g_mo
 def intrinsic(name : string; var overloads : array<LLVMOpaqueType?>; args : array<Ir>) : Ir =>
     call(LLVMGetIntrinsicDeclaration(g_mod, intrinsic_id(name), overloads), args)
 
+def add_call_attribute(call_inst : Ir; name, value : string) {
+    LLVMAddCallSiteAttribute(call_inst.v, ~0u, LLVMCreateStringAttribute(g_ctx,
+        name, uint(length(name)), value, uint(length(value))))
+}
+
 //! calls the intrinsic `name`; `overload` is the type an overloaded
 //! intrinsic is declared for, null for one that is not
 def intrinsic(name : string; var overload : LLVMOpaqueType?; args : array<Ir>) : Ir {

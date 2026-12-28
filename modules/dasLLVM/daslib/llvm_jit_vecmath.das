@@ -14,6 +14,7 @@ require llvm/daslib/llvm_boost
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/ir_dsl
 require daslib/ast_boost
+require daslib/strings_boost
 
 let private SIGN = 0x80000000u
 let private ONE_BITS = 0x3f800000u
@@ -81,12 +82,43 @@ def private fused_polynomial(target : JitTarget; x : Ir; coefficients : array<do
 def private in_four_lanes(x : Ir; op : block<(wide : Ir) : Ir>) : Ir {
     let lanes = lane_count(x)
     return invoke(op, x) if (lanes == 4)
-    if (lanes == 0) {
-        let four = const_null(LLVMVectorType(LLVMTypeOf(x.v), 4u))
-        return element(invoke(op, with_element(four, x, ir(0u))), ir(0u))
-    }
     let r = invoke(op, shuffle(x, x, [for (i in range(4)); i < lanes ? i : -1]))
     return shuffle(r, r, [for (i in range(lanes)); i])
+}
+
+//! the function `name` over values of type `t`; its body serves
+//! callers of either kind, so it keeps no fast-math flag
+def private define_lane_function_once(name : string; t : LLVMOpaqueType?; body : block<void>) {
+    return if (LLVMGetNamedFunction(g_mod, name) != null)
+    let fn = ir_function(name, LLVMFunctionType(t, [t]), -1, -1, body)
+    LLVMSetLinkage(fn, LLVMLinkage.LLVMExternalLinkage)
+    LLVMAddAttributeToFunction(fn, LLVMGetEnumAttribute(g_ctx, "noinline"))
+    LLVMAddTargetDependentFunctionAttr(fn, LANE_FUNCTION_ATTR, "")
+    LLVMAddTargetDependentFunctionAttr(fn, JIT_NEVER_FAST_MATH_ATTR, "")
+}
+
+//! `op` of vectors of `widths` lanes, for the one float `x`: a call
+//! the loop vectorizer replaces with a call on a vector
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#lane-functions")]
+def private in_one_lane(name : string; widths : array<int>; x : Ir;
+                        op : block<(wide : Ir) : Ir>) : Ir {
+    let scalar_name = "das.{name}"
+    let float_type = LLVMTypeOf(x.v)
+    define_lane_function_once(scalar_name, float_type) {
+        let four = ir(LLVMGetPoison(LLVMVectorType(float_type, 4u)))
+        ret(element(invoke(op, with_element(four, arg(0), ir(0u))), ir(0u)))
+    }
+    for (lanes in widths) {
+        let vector_type = LLVMVectorType(float_type, uint(lanes))
+        define_lane_function_once("{scalar_name}.{lanes}", vector_type) {
+            ret(invoke(op, arg(0)))
+        }
+    }
+    let res = call(scalar_name, [x])
+    let variants <- [for (lanes in widths);
+        "_ZGV_LLVM_N{lanes}v_{scalar_name}({scalar_name}.{lanes})"]
+    add_call_attribute(res, "vector-function-abi-variant", join(variants, ","))
+    return res
 }
 
 //! `x` cut to int the way the runtime beside `target` cuts it: x86-64
@@ -94,6 +126,10 @@ def private in_four_lanes(x : Ir; op : block<(wide : Ir) : Ir>) : Ir {
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-rail")]
 def private v_cvt_vec4i(target : JitTarget; x : Ir) : Ir {
     return to_int_sat(x, int_shape(x), true) if (!target_x64(target))
+    if (lane_count(x) == 0) {
+        let fits = fcmp(unary("fabs", x), like(x, 2147483648.0lf), LLVMRealPredicate.LLVMRealOLT)
+        return select(fits, to_int(x, int_shape(x)), int_like(x, SIGN))
+    }
     return in_four_lanes(x) $(wide) => intrinsic("llvm.x86.sse2.cvttps2dq", null, [wide])
 }
 
@@ -216,39 +252,54 @@ def v_pow_signed(target : JitTarget; x, y : Ir) : Ir {
     return float_bits(int_bits(v_pow(x, y)) ^ (odd & int_bits(x)), x)
 }
 
-//! an estimate the CPU gives, made better by Newton's steps
+//! `op`, an estimate `name` the CPU gives for four or eight lanes
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#reciprocal-estimates")]
-def v_rcp_est(target : JitTarget; x : Ir) : Ir {
-    if (target_x64(target)) {
-        let y = in_four_lanes(x) $(wide) => intrinsic("llvm.x86.sse.rcp.ps", null, [wide])
-        return fmul(y, fsub(like(x, 2.0lf), fmul(x, y)))
-    }
-    return fdiv(like(x, 1.0lf), x) if (!target_aarch64(target))
-    return in_four_lanes(x) $(wide) {
-        var y = unary("aarch64.neon.frecpe", wide)
+def private estimate(target : JitTarget; name : string; x : Ir;
+                     op : block<(wide : Ir) : Ir>) : Ir {
+    return in_four_lanes(x, op) if (lane_count(x) != 0)
+    return in_one_lane(name, target.features.avx2 ? [4, 8] : [4], x, op)
+}
+
+//! x64's estimate `name`, "rcp" or "rsqrt"
+def private x64_estimate(target : JitTarget; name : string; x : Ir) : Ir {
+    return estimate(target, name, x) $(wide) => intrinsic(lane_count(wide) == 8
+        ? "llvm.x86.avx.{name}.ps.256" : "llvm.x86.sse.{name}.ps", null, [wide])
+}
+
+//! aarch64's estimate `name`, "recp" or "rsqrt", after two of the
+//! CPU's own steps; `power` gives what a step takes of the estimate
+def private aarch64_estimate(target : JitTarget; name : string; x : Ir;
+                             power : block<(y : Ir) : Ir>) : Ir {
+    return estimate(target, name, x) $(wide) {
+        var y = unary("aarch64.neon.f{name}e", wide)
         for (_step in range(2)) {
-            y = fmul(y, intrinsic("llvm.aarch64.neon.frecps", LLVMTypeOf(wide.v), [y, wide]))
+            y = fmul(y, intrinsic("llvm.aarch64.neon.f{name}s", LLVMTypeOf(wide.v),
+                [invoke(power, y), wide]))
         }
         return y
     }
 }
 
+//! an estimate the CPU gives, made better by Newton's steps
+[arch(at = "../ARCHITECTURE_VECTOR_MATH.md#reciprocal-estimates")]
+def v_rcp_est(target : JitTarget; x : Ir) : Ir {
+    if (target_x64(target)) {
+        let y = x64_estimate(target, "rcp", x)
+        return fmul(y, fsub(like(x, 2.0lf), fmul(x, y)))
+    }
+    return aarch64_estimate(target, "recp", x) $(y) => y if (target_aarch64(target))
+    return fdiv(like(x, 1.0lf), x)
+}
+
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#reciprocal-estimates")]
 def v_rsqrt_est(target : JitTarget; x : Ir) : Ir {
     if (target_x64(target)) {
-        let y = in_four_lanes(x) $(wide) => intrinsic("llvm.x86.sse.rsqrt.ps", null, [wide])
+        let y = x64_estimate(target, "rsqrt", x)
         let rest = fadd(fmul(fmul(x, y), y), like(x, -3.0lf))
         return fmul(rest, fmul(y, like(x, -0.5lf)))
     }
-    return fdiv(like(x, 1.0lf), unary("sqrt", x)) if (!target_aarch64(target))
-    return in_four_lanes(x) $(wide) {
-        var y = unary("aarch64.neon.frsqrte", wide)
-        for (_step in range(2)) {
-            y = fmul(y, intrinsic("llvm.aarch64.neon.frsqrts", LLVMTypeOf(wide.v),
-                [fmul(y, y), wide]))
-        }
-        return y
-    }
+    return aarch64_estimate(target, "rsqrt", x) $(y) => fmul(y, y) if (target_aarch64(target))
+    return fdiv(like(x, 1.0lf), unary("sqrt", x))
 }
 
 //! the smallest or the largest lane of `x`

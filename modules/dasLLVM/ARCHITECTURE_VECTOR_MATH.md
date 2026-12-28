@@ -38,7 +38,9 @@ bound only reads lanes that produced a number. So `v_tanh` keeps its operand whe
 itself, over its `[-9,9]` clamp. The quadrant of `v_sin_or_cos` and the octant of `v_tan` convert
 through `v_cvt_vec4i`, never through `fptosi`, whose result for NaN and for input out of range is
 poison: on x64 that is `cvttps2dq`, which answers INT_MIN there as the runtime's does, and on other
-targets `llvm.fptosi.sat`, which saturates as theirs do. `exp` and `exp2` answer inf for a NaN lane,
+targets `llvm.fptosi.sat`, which saturates as theirs do. A scalar on x64 takes `fptosi` where its
+magnitude is below 2^31 and INT_MIN elsewhere: the same answers, in instructions the loop vectorizer
+widens. `exp` and `exp2` answer inf for a NaN lane,
 as vecmath does. On aarch64 `v_cross3` multiplies with `fmulx`, as vecmath does there: a zero times
 an infinity is 2 with the sign of the product, so a lane that is NaN on x64 can be a number.
 
@@ -78,6 +80,20 @@ already: in a function that takes the fast-math stamp, and in the body of a loop
 are the hints under which LLVM reorders a sum written with `+` and `*` as well. They do not reach
 the sources of that `for` or the condition of that `while`, which decide how many rounds it runs
 (`let_body_reorder`). The sum of every other `mad` stays scalar.
+
+### Functions the loop vectorizer widens {#lane-functions}
+
+The vectorizer takes no loop whose body holds a vector instruction, and `rcpps` and `rsqrtps` exist
+only as such. So `rcp_est` and `rsqrt_est` of a scalar are a call of a function of the module, named
+after the instruction (`das.rcp`, on aarch64 `das.recp`, and `das.rsqrt`), and the call carries the
+attribute `vector-function-abi-variant`: it names the twins that take 4 lanes and, for a target with
+AVX2, 8, which the vectorizer calls in its place. `in_one_lane` builds the three from one body, so
+they differ in nothing but the count of lanes. That body keeps no fast-math flag, since a
+`[never_fast_math]` caller inlines the same one. They stay external and `noinline` while the
+optimizer runs, since it drops an internal function nobody calls yet. `inline_lane_functions`
+(`llvm_jit_lower.das`) then inlines every call, scalar or wide, and removes them, so no call is left
+in the code. It runs after the optimizer on every path that emits: one module, and each part of a
+split one.
 
 ### Steps fast math must not reorder {#kept-as-written}
 
