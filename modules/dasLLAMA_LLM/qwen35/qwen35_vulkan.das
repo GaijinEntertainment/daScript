@@ -176,7 +176,7 @@ class Qwen35Vulkan : LlmModel {
     top_ok : bool                       //! ... and one that picks a row's largest logits out
 
     def override const info : LlmInfo =>
-        LlmInfo(family = "qwen35", home = "vulkan", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, picks_top = top_ok, keeps_unclosed = true, shares_filed = true,
+        LlmInfo(family = "qwen35", home = "vulkan", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, cuts_media = true, picks_top = top_ok, keeps_unclosed = true, shares_filed = true,
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, speculates = drafts > 0l)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
