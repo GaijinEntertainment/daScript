@@ -1307,7 +1307,9 @@ namespace das {
             } else if ( e->rtti_isMakeArray() ) {
                 for ( auto & v : static_cast<ExprMakeArray *>(e)->values ) out.emplace_back(v, EvalKind::Eager);
             } else if ( e->rtti_isCallLikeExpr() ) {
-                for ( auto & a : static_cast<ExprLooksLikeCall *>(e)->arguments ) out.emplace_back(a, EvalKind::Eager);
+                auto & args = static_cast<ExprLooksLikeCall *>(e)->arguments;
+                bool skipMethod = e->rtti_isInvoke() && static_cast<ExprInvoke *>(e)->isInvokeMethod;
+                for ( size_t i=skipMethod, is=args.size(); i!=is; ++i ) out.emplace_back(args[i], EvalKind::Eager);
             }
         }
 
@@ -1343,8 +1345,8 @@ namespace das {
         // node-level noSideEffects flags are stale at patch time; function sideEffectFlags
         // are fresh (buildAccessFlags runs right before the patch slot) - derive from the tree
         // src/ast/ARCHITECTURE_INLINE.md#inline-argument-after-sibling
-        bool isReorderSafe ( Expression * e, bool stableGlobals = false ) {
-            auto safe = [&]( Expression * x ) { return isReorderSafe(x, stableGlobals); };
+        bool isReorderSafe ( Expression * e, bool stableGlobals = false, bool throughLiterals = false ) {
+            auto safe = [&]( Expression * x ) { return isReorderSafe(x, stableGlobals, throughLiterals); };
             if ( !e ) return true;
             if ( e->rtti_isConstant() ) return true;
             if ( e->rtti_isMakeBlock() ) return true;   // making a block writes nothing (and
@@ -1359,6 +1361,9 @@ namespace das {
                 return safe(sub);
             }
             if ( e->rtti_isAt() && isMutatingIndex(static_cast<ExprAt *>(e)) ) return false;
+            if ( throughLiterals && e->rtti_isStringBuilder() ) return everyOperand(e, safe);
+            if ( throughLiterals && e->rtti_isMakeLocal() ) return !literalHasEffects(e) && everyOperand(e, safe);
+            if ( auto literal = throughLiterals ? heapArrayLiteral(e) : nullptr ) return safe(literal);
             if ( e->rtti_isCallFunc() ) {
                 auto fn = static_cast<ExprCallFunc *>(e)->func;
                 if ( fn ? fn->hasObservableEffects() : e->rtti_isCall() ) return false;
@@ -1557,22 +1562,40 @@ namespace das {
             return read && findPath(ret->subexpr, read, scan)==SitePosition::Eager;
         }
 
-        // maximal side-effecting subexpressions evaluated strictly before `call`, in
-        // evaluation order - hoisting them whole keeps the spliced temps from jumping
-        // ahead of earlier effects (and a global read from crossing a later write)
-        void collectSideEffectPrefix ( Expression * root, Expression * call, vector<Expression *> & prefix,
-                AssignmentOrder & order ) {
-            if ( root==call ) return;
+        bool quietUpTo ( Expression * root, Expression * call, AssignmentOrder & order ) {
+            if ( root==call ) return isReorderSafe(call, true, true);
             vector<pair<Expression *,EvalKind>> kids;
             childrenInEvalOrder(root, kids, &order);
             for ( auto & k : kids ) {
-                if ( !k.first ) continue;
-                if ( exprContains(k.first, call) ) {
-                    collectSideEffectPrefix(k.first, call, prefix, order);
-                    return;
+                if ( k.first && exprContains(k.first, call) ) {
+                    bool literalActs = root->rtti_isMakeLocal() && literalHasEffects(root, k.first);
+                    return !literalActs && quietUpTo(k.first, call, order);
                 }
-                if ( !isReorderSafe(k.first) ) prefix.push_back(k.first);
+                if ( !isReorderSafe(k.first, true, true) ) return false;
             }
+            return false;
+        }
+
+        // src/ast/ARCHITECTURE_INLINE.md#inline-statement-order
+        bool collectSideEffectPrefix ( Expression * root, Expression * call, vector<Expression *> & prefix,
+                AssignmentOrder & order ) {
+            if ( root==call ) return true;
+            vector<pair<Expression *,EvalKind>> kids;
+            childrenInEvalOrder(root, kids, &order);
+            auto next = find_if(kids.begin(), kids.end(), [&]( auto & k ) { return k.first && exprContains(k.first, call); });
+            if ( next==kids.end() ) return true;
+            bool quiet = quietUpTo(root, call, order);
+            bool placesMustStay = root->rtti_isMakeLocal() && !quiet;
+            for ( auto k = kids.begin(); k!=next; ++k ) {
+                auto e = k->first;
+                if ( !e || e->rtti_isMakeBlock() ) continue;
+                if ( placesMustStay && isPlace(e) ) return false;
+                bool borrowed = e->type && !e->type->canCopy();
+                bool fixed = borrowed ? everyOperand(e, argReadsOnlyPrivateLocals) : argReadsOnlyPrivateLocals(e);
+                bool canStay = quiet || rootsInVar(e) || (fixed && !evaluationMayRaise(e));
+                if ( !canStay || !isReorderSafe(e) ) prefix.push_back(e);
+            }
+            return collectSideEffectPrefix(next->first, call, prefix, order);
         }
 
         // shapes that always produce a fresh value, never a view of caller storage. a
@@ -3123,6 +3146,11 @@ namespace das {
                     return true;
                 }
                 if ( !rootVar ) {
+                    vector<Expression *> prefix;
+                    if ( !collectSideEffectPrefix(site.stmt, condOp, prefix, assignOrder) || !prefix.empty() ) {
+                        siteFail(site, "can't inline " + subjName + " here: it would run before the values to its left - hoist the call into its own statement", callLike->at);
+                        return true;
+                    }
                     int64_t loweredBytes = slotBytes(condOp->type);
                     if ( !fitsHeldFrame(site, subj, in, plan, state, loweredBytes) ) return true;
                     state.heldBytes += loweredBytes;
@@ -3231,8 +3259,10 @@ namespace das {
             auto & indexShift = state.indexShift;
             auto & temps = plan.temps;
             vector<Expression *> prefix;
-            assignOrder.enclosing = caller;
-            collectSideEffectPrefix(site.stmt, callLike, prefix, assignOrder);
+            if ( !collectSideEffectPrefix(site.stmt, callLike, prefix, assignOrder) ) {
+                siteFail(site, "can't inline " + subjName + " here: it would run before the values to its left - hoist the call into its own statement", callLike->at);
+                return;
+            }
             for ( auto pe : prefix ) {
                 if ( pe->type && pe->type->isVoid() ) {
                     siteFail(site, "can't inline " + subjName + " here: void expression in the evaluation prefix", callLike->at);
@@ -3252,6 +3282,11 @@ namespace das {
             for ( auto pe : prefix ) {
                 if ( pe->type && !pe->type->ref && !pe->type->canCopy() && pe->type->constant && !pe->type->isWorkhorseType() ) {
                     siteFail(site, "can't inline " + subjName + " here: a constant non-copyable " + pe->type->describe() + " in the evaluation prefix", callLike->at);
+                    return;
+                }
+                if ( pe->type && !pe->type->ref && !pe->type->canCopy() && pe->type->canMove() && !isTemporaryElement(pe, true) ) {
+                    siteFail(site, "can't inline " + subjName + " here: a value of non-copyable type '" + pe->type->describe()
+                        + "' to its left may be storage the caller keeps, and a temporary would move it out", callLike->at);
                     return;
                 }
             }
@@ -3502,6 +3537,7 @@ namespace das {
             }
             int64_t bodyBytes = 0;
             if ( !fitsHeldFrame(site, subj, in, plan, state, bodyBytes) ) return;
+            assignOrder.enclosing = caller;
             if ( tryLowerCallPosition(site, subj, in, plan, state, anchorIndex) ) return;
             bool flatBody = !exprBody && !storesInPlace && !in.needScope
                 && calleeFn && !calleeFn->hasUnsafe && trailingReturn(in.body);

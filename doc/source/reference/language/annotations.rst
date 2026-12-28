@@ -343,7 +343,7 @@ Optimization and AOT
     lambdas, class methods, block/lambda literals or ``assume`` expressions in the body,
     recursion through other ``[inline]`` functions) is a compile-time error, as is taking
     the function's address with ``@@``, calling it from a global or field initializer, or
-    calling it where the inliner cannot host a splice (the target of a computed ``goto``):
+    calling it where the inliner cannot host a splice (the target of a computed ``goto``).
 
     .. code-block:: das
 
@@ -357,9 +357,21 @@ Optimization and AOT
     Leaf arguments (constants and variables) substitute textually; pure single-use
     arguments substitute in place; everything else binds a temporary at the call site,
     preserving call-order evaluation of side effects.
+    The values a statement computes before the call are kept in temporaries too. Two places
+    have no room for one, and there the call is an error; write it as a statement of its own
+    and use the result:
+
+    * in a struct, tuple or array literal, after an element that copies a struct, when the call
+      or anything evaluated before it has a side effect, and after an element that moves a
+      variable;
+    * in an arm of ``?:``, ``&&`` or ``||``, when the statement first evaluates, to the left of
+      that operator, a side effect, a global, a string with ``{}`` or a variable the call
+      changes.
+
     An argument that cannot be copied and may be storage the caller keeps - ``??``, or a
     ternary with a variable in one arm - is an error, because the temporary would move the
-    caller's value out.
+    caller's value out. So is such a value to the left of a call with a side effect, unless
+    it is picked through local variables only.
     A block argument is a literal or a variable; a ternary over two blocks is an error,
     because a local of a block type takes a block literal only.
     Bodies may return from several

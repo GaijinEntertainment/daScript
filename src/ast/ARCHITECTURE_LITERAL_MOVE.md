@@ -110,3 +110,6 @@ when it has an effect.
 A place is an expression whose type is a reference, or a chain of casts over a variable
 (`isPlace`). The second half is needed for a parameter of a reference type: its type does not
 carry the reference flag, and a cast copies the flag it finds.
+
+The inliner asks it as well (`ARCHITECTURE_INLINE.md#inline-statement-order`), about what the
+literal does before the element that holds a call: the walk ends at `before`.
