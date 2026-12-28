@@ -174,12 +174,16 @@ struct ServerArgs {
     prefix_state_mb : int
 
     @clarg_name = "extra-cache"
-    @clarg_doc = "Tokens of room a --family model sets aside at its load for conversations that lost their stream's place to another prompt (config key extra_cache; default 0 = none): one goes there when its place is taken, and comes back with its next turn. On the GPU or, served from the CPU, in memory. A size that does not fit beside the model and its streams fails the start with the numbers"
+    @clarg_doc = "Tokens of room a --family model sets aside at its load for conversations that lost their stream's place to another prompt (config key extra_cache; default 0 = none): one goes there when its place is taken, and comes back with its next turn. On the GPU, or in main memory with --extra-host or where the model is served from the CPU. A size that does not fit beside the model and its streams fails the start with the numbers"
     extra_cache : int
 
     @clarg_name = "extra-checkpoints"
     @clarg_doc = "The saved states the extra cache of a recurrent --family model has places for (config key extra_checkpoints; default -1 = one per 16384 tokens of it): its rows are of use up to a state alone"
     extra_checkpoints : int = -1
+
+    @clarg_name = "extra-host"
+    @clarg_doc = "Keep the extra cache in main memory and not on the card (config key extra_host; default: on the card): more conversations keep their place, and one that comes back is copied over the bus. Needs --extra-cache. Refused on Metal and on the CPU, where there is one memory, and by a family that cannot"
+    extra_host : bool
 
     @clarg_doc = "The states each stream of a recurrent --family model may leave on its way through a prompt, set aside at the load (default -1 = 4, fewer where the context would come out short). A model that can start from any token refuses it, as it does --extra-checkpoints"
     checkpoints : int = -1
@@ -273,6 +277,7 @@ struct ModelEntry {
     prefix : int = -2       // -1 = unbounded is meaningful, -2 = inherit
     extra_cache : int = -1        // tokens; -1 = inherit
     extra_checkpoints : int = -1  // -1 = inherit
+    extra_host : int = -1         // -1 inherit | 0 the card | 1 main memory
     checkpoints : int = -1        // -1 = inherit
     mtp : int = -1          // -1 inherit | 0 off | 1 on
     rope_scaling : string = ""   // "" inherits the flat key; yarn | linear | none
@@ -378,10 +383,10 @@ var private g_cfg_authoritative = false
 let CONFIG_KEYS = fixed_array("model", "port", "host", "quant", "kv_dtype", "metal", "gpu",
     "gpu_stream", "gpu_vram_mb", "asr", "mmproj", "image_mmproj", "image_tokens", "audio_mmproj", "drafter", "family", "asr_workers", "tts", "tts_lane", "tts_voices_dir",
     "translate", "ctx", "max_tokens", "stream_interval", "streams", "threads", "team_dispatch", "affinity", "chunk", "chunk_idle", "prefill_decode_steps", "page_rows",
-    "prefix", "prefix_states", "prefix_state_mb", "extra_cache", "extra_checkpoints", "checkpoints", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "models_dir", "models")
+    "prefix", "prefix_states", "prefix_state_mb", "extra_cache", "extra_checkpoints", "extra_host", "checkpoints", "flat", "prewarm", "turn_close", "kv_fixed", "mtp", "mtp_calls_only", "mtp_accept", "draft_confidence", "mtp_depth", "rope_scaling", "rope_scale", "yarn_orig_ctx", "ngram_table", "token_table", "qsa_indexer", "recurrent_state", "models_dir", "models")
 
 //! what a family's model alone reads: the prompt cache it sets aside at its load, and the tokens it spends on a picture
-let FAMILY_KEYS = ["extra_cache", "extra_checkpoints", "checkpoints", "image_tokens"]
+let FAMILY_KEYS = ["extra_cache", "extra_checkpoints", "extra_host", "checkpoints", "image_tokens"]
 
 //! a policy that is on unless the command line or the config file set it: `value` where either named `key`, else on
 def private default_on(key : string; value : bool) : bool => cfg_sourced(key) ? value : true
@@ -550,6 +555,15 @@ def private cfg_from_toml(root : JsonValue?; key : string; var field : float&; a
     }
 }
 
+//! The keys of a family's knobs marked as the command line's where `args` name the flag of that name. Non-private: test_server_flags.das gates it
+def mark_family_sources(args : array<string>) {
+    for (key in FAMILY_KEYS) {
+        if (flag_present(args, "--{replace(key, "_", "-")}")) {
+            g_cfg_sources[key] = "cli"
+        }
+    }
+}
+
 // which keys the command line set explicitly — the fill-if-unset sentinels, plus flag-presence
 // probes for the keys where 0 is a meaningful explicit value (--threads / --affinity / --prefix
 // and the vulkan detail knobs)
@@ -658,11 +672,7 @@ def mark_cli_sources(cfg : ServerArgs) {   // nolint:STYLE037,STYLE038 — one f
     if (cfg.prefix_state_mb > 0) {
         g_cfg_sources["prefix_state_mb"] = "cli"
     }
-    for (flag, key in ["--extra-cache", "--extra-checkpoints", "--checkpoints", "--image-tokens"], FAMILY_KEYS) {
-        if (cli_has_flag(flag)) {
-            g_cfg_sources[key] = "cli"
-        }
-    }
+    mark_family_sources(get_user_args())
     if (cli_has_flag("--flat")) {
         g_cfg_sources["flat"] = "cli"
     }
@@ -750,6 +760,7 @@ def private apply_session_keys(root : JsonValue?; var cfg : ServerArgs; auth : b
     cfg_from_toml(root, "prefix_state_mb", cfg.prefix_state_mb, auth)
     cfg_from_toml(root, "extra_cache", cfg.extra_cache, auth)
     cfg_from_toml(root, "extra_checkpoints", cfg.extra_checkpoints, auth)
+    cfg_from_toml(root, "extra_host", cfg.extra_host, auth)
     cfg_from_toml(root, "checkpoints", cfg.checkpoints, auth)
     cfg_from_toml(root, "flat", cfg.flat, auth)
     cfg_from_toml(root, "prewarm", cfg.prewarm, auth)
@@ -908,6 +919,12 @@ def boot_default_index(models : array<ModelEntry>; embedder : array<bool>) : int
     return first_chat
 }
 
+//! an entry's own on or off: 1, 0, or -1 where it does not name `key`
+def private roster_switch(e : JsonValue?; key : string) : int {
+    return -1 if (e == null || !(e.value is _object) || !key_exists(e.value as _object, key))
+    return (e?[key] ?? false) ? 1 : 0
+}
+
 // [[models]] roster — per-model path + overrides; absent keys keep the ModelEntry sentinels
 // (inherit the flat keys). Hand-written TOML gets the same backend/default checks POST
 // /config enforces, in the warn-and-degrade shape config mistakes take everywhere else here.
@@ -921,7 +938,6 @@ def private apply_models_roster(root : JsonValue?) {
     var have_default = false
     var seen_routes : table<string>
     for (e in mv.value as _array) {
-        let has_mtp = e != null && (e.value is _object) && key_exists(e.value as _object, "mtp")
         var ent = ModelEntry(
             name = e?["name"] ?? "", path = e?["path"] ?? "",
             backend = to_lower(e?["backend"] ?? "auto"),
@@ -931,7 +947,7 @@ def private apply_models_roster(root : JsonValue?) {
             chunk_idle = int(e?["chunk_idle"] ?? -1l),
             page_rows = int(e?["page_rows"] ?? -1l), prefix = int(e?["prefix"] ?? -2l),
             extra_cache = int(e?["extra_cache"] ?? -1l), extra_checkpoints = int(e?["extra_checkpoints"] ?? -1l), checkpoints = int(e?["checkpoints"] ?? -1l),
-            mtp = has_mtp ? ((e?["mtp"] ?? false) ? 1 : 0) : -1,
+            extra_host = roster_switch(e, "extra_host"), mtp = roster_switch(e, "mtp"),
             rope_scaling = e?["rope_scaling"] ?? "", rope_scale = float(e?["rope_scale"] ?? 0.0lf),
             yarn_orig_ctx = int(e?["yarn_orig_ctx"] ?? 0l),
             image_mmproj = e?["image_mmproj"] ?? "",
@@ -978,7 +994,7 @@ def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeSc
     return "quant = {quant}: {own}" if (pick_quant(quant) == QuantMode.fp32)
     return "kv_dtype = {kv}: {own}" if (pick_kv_dtype(kv) != KVDtype.automatic)
     return "mtp_accept = {cfg.mtp_accept}: a family's draws are the ones it makes with no drafts" if (entry_mtp(ent, cfg) == 1 && !empty(cfg.mtp_accept) && cfg.mtp_accept != "exact")
-    let cached = "a family's prompt cache is extra_cache, extra_checkpoints and checkpoints"
+    let cached = "a family's prompt cache is extra_cache, extra_checkpoints, extra_host and checkpoints"
     return "page_rows is set: {cached}" if (ent.page_rows >= 0 || cfg_sourced("page_rows"))
     return "prefix is set: {cached}" if (ent.prefix != -2 || cfg_sourced("prefix"))
     return "prefix_states is set: {cached}" if (cfg_sourced("prefix_states"))
@@ -1004,6 +1020,7 @@ def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, stre
         drafts = family_drafts(ent, cfg), must_draft = entry_mtp(ent, cfg) == 1,
         extra_tokens = int64(ent.extra_cache >= 0 ? ent.extra_cache : max(cfg.extra_cache, 0)),
         extra_checkpoints = int64(ent.extra_checkpoints >= 0 ? ent.extra_checkpoints : cfg.extra_checkpoints),
+        extra_host = ent.extra_host >= 0 ? ent.extra_host != 0 : cfg.extra_host,
         checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : cfg.checkpoints),
         tower = tower, picture_cap = int64(ent.image_tokens >= 0 ? ent.image_tokens : max(cfg.image_tokens, 0)))
 
@@ -1115,7 +1132,7 @@ def private boot_slot_family(ent : ModelEntry; is_default : bool; flag_family : 
 //! A family's setting nothing would read, "" with none: an entry's own where no family serves that entry or, of a picture's, where no
 //! tower comes with it; a flat key's where none does for any. Non-private: test_server_flags.das gates it.
 def family_key_refusal(models : array<ModelEntry>; embedder : array<bool>; def_idx : int; cfg : ServerArgs) : string {
-    let own = "extra_cache, extra_checkpoints, checkpoints and image_tokens are a --family model's; the engine's cache is set by prefix and prefix_states"
+    let own = "extra_cache, extra_checkpoints, extra_host, checkpoints and image_tokens are a --family model's; the engine's cache is set by prefix and prefix_states"
     let blind = "image_tokens is of the pictures a model sees through its image_mmproj, and there is none"
     var families = 0
     var towers = 0
@@ -1127,7 +1144,7 @@ def family_key_refusal(models : array<ModelEntry>; embedder : array<bool>; def_i
             } elif (ent.image_tokens >= 0) {
                 return "[[models]] '{base_name(ent.path)}': {blind}"
             }
-        } elif (max(max(ent.extra_cache, ent.extra_checkpoints), max(ent.checkpoints, ent.image_tokens)) >= 0) {
+        } elif (max(max(ent.extra_cache, ent.extra_checkpoints), max(ent.extra_host, max(ent.checkpoints, ent.image_tokens))) >= 0) {
             return "[[models]] '{base_name(ent.path)}': {own}"
         }
     }
@@ -1211,6 +1228,9 @@ def private roster_entry_json(ent : ModelEntry) : JsonValue? {
     if (ent.mtp >= 0) {
         etab["mtp"] = JV(ent.mtp != 0)
     }
+    if (ent.extra_host >= 0) {
+        etab["extra_host"] = JV(ent.extra_host != 0)
+    }
     if (!empty(ent.rope_scaling)) {
         etab["rope_scaling"] = JV(ent.rope_scaling)
     }
@@ -1274,6 +1294,7 @@ def build_config_surface(cfg : ServerArgs; save_path : string) : string {   // n
         prefix_state_mb = cfg.prefix_state_mb,   // 0 = a quarter of the box's RAM, resolved at init
         extra_cache = max(cfg.extra_cache, 0),
         extra_checkpoints = max(cfg.extra_checkpoints, -1),
+        extra_host = cfg.extra_host,
         checkpoints = max(cfg.checkpoints, -1),
         flat = cfg.flat,
         prewarm = default_on("prewarm", cfg.prewarm),

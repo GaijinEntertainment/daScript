@@ -56,6 +56,7 @@ struct MemPlan {
     checkpoints : int64
     extra_tokens : int64
     extra_checkpoints : int64
+    extra_place : ExtraPlace
     streams_bytes : uint64          //! allocated at load, on the GPU
     extra_bytes : uint64            //! allocated at load, at extra_place
     gpu_bytes : uint64              //! everything on the GPU
@@ -84,6 +85,7 @@ def private bad_ask(c : MemCosts; a : MemAsk; box : MemBox) : string {
     if (c.checkpoint == 0ul && (a.checkpoints > 0l || a.extra_checkpoints > 0l)) return "checkpoints asked of a model that restarts from any token"
     if (a.extra_tokens > 0l && a.extra_tokens < EXTRA_PAGE) return "an extra cache of {a.extra_tokens} tokens holds nothing: its pages are {EXTRA_PAGE} tokens each"
     if (a.extra_tokens == 0l && a.extra_checkpoints > 0l) return "extra cache checkpoints asked with no extra cache tokens"
+    if (a.extra_tokens == 0l && a.extra_place == ExtraPlace.host) return "an extra cache in main memory asked with no extra cache tokens"
     if (a.extra_place == ExtraPlace.host && box.one_memory) return "host extra cache asked where there is one memory for it all"
     if (c.checkpoint != 0ul && a.extra_tokens > 0l && a.extra_checkpoints == 0l) return "extra cache tokens asked with no checkpoint: this model restarts only from one"
     let extra_room = a.extra_place == ExtraPlace.host ? box.host : box.gpu
@@ -96,7 +98,7 @@ def private bad_ask(c : MemCosts; a : MemAsk; box : MemBox) : string {
 }
 
 def private fill(c : MemCosts; a : MemAsk; ctx, streams, checkpoints : int64) : MemPlan {
-    var p = MemPlan(ctx = ctx, streams = streams, checkpoints = checkpoints, extra_tokens = a.extra_tokens)
+    var p = MemPlan(ctx = ctx, streams = streams, checkpoints = checkpoints, extra_tokens = a.extra_tokens, extra_place = a.extra_place)
     if (c.checkpoint != 0ul && a.extra_tokens > 0l) {
         p.extra_checkpoints = (a.extra_checkpoints != AUTO ? a.extra_checkpoints
             : max(1l, (a.extra_tokens + EXTRA_TOKENS_A_CHECKPOINT - 1l) / EXTRA_TOKENS_A_CHECKPOINT))

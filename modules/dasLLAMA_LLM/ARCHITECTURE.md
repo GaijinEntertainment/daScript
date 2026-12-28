@@ -111,6 +111,8 @@ below know no family; they stand beside the families, not in the platform, while
   drafts are a command ahead of both. A deltanet scans each stream's rows from the state that stands and leaves it as it was,
   and the rows that were kept are scanned into it once the picks are read. The head drafts on while its last draft stands at
   least one time in four.
+  The extra cache lies in buffers of its own, which no kernel reads: on the card, or in main memory where the settings say
+  so. A state there is one piece with what goes with it, the drafter's ring among it.
 - **`qwen35/qwen35_cpu.das`** - Qwen3.5 on the CPU, all of it in host memory. A prompt's window, of several streams side by
   side, and a decode step are one pass: some rows through every layer. A slot has one state, stepped where it lies, and a
   window leaves up to four of a stream's checkpoints on its way. A last layer that is an attention stores every row's K and

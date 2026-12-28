@@ -25,7 +25,8 @@ require math
 //! what a model's settings ask of the memory plan
 def mem_ask(how : LlmSettings) : MemAsk =>
     MemAsk(ctx = how.ctx > 0l ? how.ctx : AUTO, streams = how.streams > 0l ? how.streams : AUTO, checkpoints = how.checkpoints,
-        extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints)
+        extra_tokens = how.extra_tokens, extra_checkpoints = how.extra_checkpoints,
+        extra_place = how.extra_host ? ExtraPlace.host : ExtraPlace.gpu)
 
 //! a state left on the way, in the slot's place of the same number
 struct Checkpoint {

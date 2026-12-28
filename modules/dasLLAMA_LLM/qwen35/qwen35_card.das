@@ -207,10 +207,11 @@ def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : 
     let s & = unsafe(f.shape)
     let stands = state_bytes(s, f) + history_bytes(s, f)
     let place = stands + (headed ? uint64(s.dim) * 4ul : 0ul)
+    let host_free = available_memory()      // 0 = the system does not say; a quarter stays the system's and the other programs'
     var plan = plan_memory(
         MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s), stream = place + ring, checkpoint = place, beside = ring, gpu_fixed = fixed + uint64(round_states) * stands),
         mem_ask(how),
-        MemBox(gpu = free, host = free, spared = true))
+        MemBox(gpu = free, host = host_free == 0ul ? 0xFFFFFFFFFFFFFFFFul : host_free / 4ul * 3ul, spared = true))
     // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's are past every state kept
     let streams = uint64(plan.streams)
     let places = round_states > 0l ? uint64(state_places(plan) + round_states) : streams

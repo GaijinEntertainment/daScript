@@ -1009,6 +1009,7 @@ def private with_made_drafter(t : T?; name : string; s : DflashShape; wrong : Ma
     for (home in homes) {
         var how := asked
         how.home = home
+        how.extra_host &&= home == "vulkan"
         how.drafter = path
         with_model(t, trunk, how) $(var m; words) {
             invoke(blk, m, words, trunk, path)
@@ -1238,9 +1239,22 @@ def private ring_rows(var m : LlmModel?; id, rows : int64) : array<uint> {
     return <- all
 }
 
-[test(description = "a conversation a block drafter drafted for is taken up by its next turn and by a stream that shares its opening with the drafts standing as before, and from the extra cache, which keeps the drafter's rows too, with the same words", timeout = 60)]
+def private extra_in_main_memory(m : LlmModel?) : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        if (m->info().home == "vulkan") {
+            let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+            var inscope bufs := own.extra_kv
+            bufs |> push_from(own.extra_kept)
+            return !empty(own.extra_kept) && !any(bufs) $(buf) => !key_exists(own.k.own.host_mem, buf)
+        }
+    }
+    return false
+}
+
+[test(description = "a conversation a block drafter drafted for is taken up by its next turn and by a stream that shares its opening with the drafts standing as before, and from the extra cache, in main memory where the home keeps one there, which keeps the drafter's rows too, with the same words", timeout = 60)]
 def test_qwen35_blocks_and_the_cache(t : T?) {
-    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l, extra_tokens = 1400l)) $(var m; words) {
+    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l, extra_tokens = 1400l, extra_host = true)) $(var m; words) {
+        t |> success(m->info().home != "vulkan" || extra_in_main_memory(m), "Vulkan's extra cache is off the card")
         var inscope opening <- encode(words, OVER_AND_OVER)
         let common = long_length(opening)
         var inscope want <- alone(m, opening, 80l, 1l)

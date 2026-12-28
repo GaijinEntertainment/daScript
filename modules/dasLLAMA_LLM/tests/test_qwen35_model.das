@@ -699,6 +699,35 @@ def test_qwen35_many_checkpoints(t : T?) {
     }
 }
 
+[test(description = "a conversation with more checkpoints than one buffer of a card holds goes to the extra cache and comes back from one in each buffer", timeout = 120)]
+def test_qwen35_many_extra_checkpoints(t : T?) {
+    let homes <- [for (h in homes_here()); h; where h != "cpu"]       // memory is not cut into buffers
+    with_qwen35(t, LlmSettings(ctx = 2048l, streams = 1l, checkpoints = 100l, extra_tokens = 4096l, extra_checkpoints = 101l), homes) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope prompt <- told(encode(words, TALE), 0l, 1800l)
+        var inscope apart <- encode(words, PROMPTS[3])
+        var inscope marks <- [for (i in range64(100l)); 20l + i * 16l]
+        for (k in [3l, 97l]) {
+            var inscope cut <- [for (x, i in prompt, count()); x; where int64(i) < marks[k]]
+            cut |> push_from(encode(words, ENDINGS[0], false))
+            var inscope ahead <- [for (x in marks); x; where x <= marks[k]]
+            var inscope want <- cut_fresh(m, cut, ahead, 24)
+            opens(m, 1l, prompt)
+            feed(m, 1l, 0l, prompt, marks)
+            go_on(m, 1l, -1l, 1)
+            m->end(1l, StreamEnd(keep = true, head = "first"))
+            opens(m, 2l, apart)
+            reply(m, 2l, long_length(apart), 2)
+            m->end(2l, StreamEnd())
+            t |> success(m->stats().cache_pages > 0l, "it went to the extra cache")
+            t |> equal(opens(m, 3l, cut).cached, marks[k], "checkpoint {k}")
+            t |> equal(reply(m, 3l, long_length(cut) - marks[k], 24), want, "from checkpoint {k}")
+            m->drop_all()
+            m->cache_clear()
+        }
+    }
+}
+
 [test(description = "a slot out of room for checkpoints lets a conversation's own go ahead of a shared opening's", timeout = 60)]
 def test_qwen35_checkpoints_make_room(t : T?) {
     with_qwen35(t, EIGHT) $(var m) {
@@ -775,6 +804,34 @@ def test_qwen35_extra_cache(t : T?) {
         t |> equal(opens(m, 7l, smith).cached, 320l, "off the extra cache")
         t |> equal(reply(m, 7l, long_length(smith) - 320l, 40), smith_says, "a tale on the filed opening")
         m->drop_all()
+    }
+}
+
+[test(description = "an extra cache in main memory is refused with the reason by the homes that serve from it, and by CUDA, which keeps its own on the card", timeout = 60)]
+def test_qwen35_extra_host_refused(t : T?) {
+    let path = path_join(MODELS, FILES[0])
+    if (!stat(path).is_valid) {
+        t |> skip("needs {FILES[0]} in {MODELS}")
+        return
+    }
+    var family = find_llm_family("qwen35")
+    with_job_que() {
+        setup_dasllama_jobque()
+        for (home in homes_here()) {
+            continue if (home == "vulkan")
+            let how = LlmSettings(home = home, ctx = 512l, streams = 1l, extra_tokens = 1024l, extra_host = true)
+            var why = family->refuses(path, how)
+            if (home == "cuda") {
+                t |> success(find(why, "extra cache on the card") >= 0, "{home}: {why}")
+                continue
+            }
+            t |> equal(why, "")
+            if (!family->image_ready(path, how)) {
+                t |> equal(family->bake(path, how), "")
+            }
+            let m = family->load(path, how, why)
+            t |> success(m == null && find(why, "one memory for it all") >= 0, "{home}: {why}")
+        }
     }
 }
 

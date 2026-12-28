@@ -4694,7 +4694,7 @@ let private CONFIG_KEY_KINDS <- {
     "tts" => "s", "tts_lane" => "s", "tts_voices_dir" => "s", "translate" => "s",
     "ctx" => "i", "max_tokens" => "i", "stream_interval" => "i", "streams" => "i", "threads" => "i", "team_dispatch" => "s",
     "affinity" => "i", "chunk" => "i", "chunk_idle" => "i", "prefill_decode_steps" => "i", "page_rows" => "i", "prefix" => "i", "prefix_states" => "i", "prefix_state_mb" => "i",
-    "extra_cache" => "i", "extra_checkpoints" => "i", "checkpoints" => "i", "flat" => "b",
+    "extra_cache" => "i", "extra_checkpoints" => "i", "extra_host" => "b", "checkpoints" => "i", "flat" => "b",
     "prewarm" => "b", "turn_close" => "b", "kv_fixed" => "b",
     "mtp" => "b", "mtp_calls_only" => "b", "mtp_accept" => "s", "draft_confidence" => "f", "mtp_depth" => "i", "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i", "ngram_table" => "s", "token_table" => "s", "qsa_indexer" => "s", "recurrent_state" => "s",
     "models_dir" => "s", "image_mmproj" => "s", "image_tokens" => "i", "audio_mmproj" => "s", "drafter" => "s", "family" => "s", "models" => "a",
@@ -4704,7 +4704,7 @@ let private CONFIG_KEY_KINDS <- {
 let private MODEL_KEY_KINDS <- {
     "name" => "s", "path" => "s", "backend" => "s", "ctx" => "i", "quant" => "s",
     "kv_dtype" => "s", "streams" => "i", "chunk" => "i", "chunk_idle" => "i", "page_rows" => "i", "prefix" => "i",
-    "extra_cache" => "i", "extra_checkpoints" => "i", "checkpoints" => "i", "mtp" => "b", "default" => "b", "image_mmproj" => "s", "image_tokens" => "i", "audio_mmproj" => "s", "drafter" => "s", "family" => "s",
+    "extra_cache" => "i", "extra_checkpoints" => "i", "extra_host" => "b", "checkpoints" => "i", "mtp" => "b", "default" => "b", "image_mmproj" => "s", "image_tokens" => "i", "audio_mmproj" => "s", "drafter" => "s", "family" => "s",
     "rope_scaling" => "s", "rope_scale" => "f", "yarn_orig_ctx" => "i"
 }
 
