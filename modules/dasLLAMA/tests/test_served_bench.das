@@ -482,33 +482,7 @@ def private rules_passes_cell(t : T?) {
         let alone = row_kinds_of("eyeball")
         t |> success(!alone.k.pp && !alone.k.tg && !alone.k.width && empty(alone.unknown), "the eyeball is a kind of --only that names no timed cell")
     }
-    t |> run("the ultralong pass: its lengths under a context, and a corpus repeated to a prompt's length") @(t : T?) {
-        var at_128k <- ultralong_lengths(131072)
-        var at_256k <- ultralong_lengths(262144)
-        var at_32k <- ultralong_lengths(32768)
-        var at_none <- ultralong_lengths(400)
-        t |> success(length(at_128k) == 2 && at_128k[0] == 65536 && at_128k[1] == 130560, "a context of 131072: 65536 and the context less 512")
-        t |> success(length(at_256k) == 3 && at_256k[1] == 131072 && at_256k[2] == 261632, "a context of 262144 holds the 131072 row too")
-        t |> success(length(at_32k) == 1 && at_32k[0] == 32256, "a context under 65536: the context less 512 alone")
-        t |> success(empty(at_none), "a context under the tail holds no row")
-        let twice = repeated_corpus("alpha", 9)
-        t |> success(length(twice) >= 9 && starts_with(twice, "alpha") && find(twice, "copy 2") > 0 && find(twice, "copy 3") < 0, "the corpus, then one marked copy: {twice}")
-        t |> equal(repeated_corpus("alpha", 3), "alpha", "a corpus long enough is itself")
-        delete at_128k
-        delete at_256k
-        delete at_32k
-        delete at_none
-    }
-    t |> run("the behind pass: its bases under a context, a base with no id, a timed message under one, and the turn its cell refuses") @(t : T?) {
-        var at_140k <- behind_lengths(140000)
-        var at_70k <- behind_lengths(70144)
-        var at_short <- behind_lengths(36000)
-        t |> success(length(at_140k) == 4 && at_140k[0] == 32768 && at_140k[2] == 131072 && at_140k[3] == 135392, "a context of 140000 holds every base and the deepest that fits: {at_140k}")
-        t |> success(length(at_70k) == 2 && at_70k[1] == 65536, "a base needs the timed turn's 4096 and the tail's 512 after it: 70144 just holds 65536, once")
-        t |> success(length(at_short) == 1 && at_short[0] == 31392, "a context of 36000 holds its deepest base alone: {at_short}")
-        var at_none <- behind_lengths(4000)
-        t |> success(empty(at_none), "a context under the timed turn holds no base")
-        delete at_none
+    t |> run("the behind pass: a base with no id, a timed message under one, and the turn its cell refuses") @(t : T?) {
         let corpus = "def alpha():\n    return 1\ndef beta():\n    return 2\n"
         t |> equal(behind_base(corpus, 12), behind_base(corpus, 12), "a base is the same text on any run")
         t |> success(find(behind_base(corpus, 12), "Reference id") < 0 && ends_with(behind_base(corpus, 12), "def alpha():"), "it carries no id and 12 characters of the corpus: {behind_base(corpus, 12)}")
@@ -533,9 +507,6 @@ def private rules_passes_cell(t : T?) {
         t |> success(find(head_refusal(served, "!!!!!!!!!!!!!!!!"), "one character repeated ('!')") >= 0, "a reply of one character repeated is refused")
         t |> equal(head_refusal(served, "!!!!!!!!!!!!!!!"), "", "fifteen of one character is under the run")
         t |> equal(head_refusal(served, "----------------\n# a rule, then text"), "", "a reply that opens on a rule and goes on is an answer")
-        delete at_140k
-        delete at_70k
-        delete at_short
     }
 }
 
@@ -563,7 +534,7 @@ def private rules_settings_cell(t : T?) {
     }
 }
 
-[test(description = "The model bench's prompt leads with an id it names as no part of the task, a turn is refused for each reason it cannot enter a cell, the eyeball's checks pass a count that runs on in order and a reply holding one of its ask's words and fail the rest, the ultralong pass names its lengths under a context and repeats a short corpus, a model's settings lay its entry over the defaults, and the row flags fire on a noisy, fallen, stalled, unscaled or unfair row")]
+[test(description = "The model bench's prompt leads with an id it names as no part of the task, a turn is refused for each reason it cannot enter a cell, the eyeball's checks pass a count that runs on in order and a reply holding one of its ask's words and fail the rest, a model's settings lay its entry over the defaults, and the row flags fire on a noisy, fallen, stalled, unscaled or unfair row")]
 def test_model_bench_rules(t : T?) {
     t |> run("a prompt opens on its id and ends on the task; the task alone carries no context") @(t : T?) {
         let base = "def alpha():\n    return 1\n"

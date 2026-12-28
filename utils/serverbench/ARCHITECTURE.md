@@ -183,7 +183,7 @@ plain long-reply run and the wide pass ride a server the plain run has read and 
 
 The ultralong pass is off unless asked for (`--ultralong`, or `--only ultralong` for it alone): one more server start under
 the entry's `ultralong_server` - the model's whole context, one stream - and the rows of prompts of 65536 and 131072 tokens
-and of that context less 512, each that fits it (`pp65536`, `tg128+65536`, ...). The corpus is shorter than those prompts,
+and of that context less a 64th (512 at least: the reply, and what the sizing turn misses by), each that fits it (`pp65536`, `tg128+65536`, ...). The corpus is shorter than those prompts,
 so the pass repeats it behind a marked seam; a cell's time budget is an hour (`ULTRALONG_CELL_SECONDS`), and a model that cannot hold the context refuses its
 row as any cell does. The lengths are the ones a short ladder never reaches: the quadratic terms, the rings and the
 mirror's sizing are read there.
@@ -212,9 +212,9 @@ and a restored base reaches it without the prefill. The pass's plain start takes
 (`--arm off --behind`: `tg512+4096+65536`), and every arm gets a start of its own under `ultralong_server` with its
 `arm_flags` and the slot folder (`--arm <name> --behind`: `tg512+4096+65536:dflash2`; files `<entry>.behind.<arm>.*`).
 Each of those runs names the plain pass's slot tag, so it restores the bases that pass saved; it records its decode row
-alone, with the draft counts, since the base's rows and the prefill row are the plain pass's. Behind the deepest base a
-long reply leaves the timed turn less than 4096 tokens to add, and the row's name carries what it added
-(`tg512+3712+126464:dflash2`). `--only behind` runs every arm's start; with an arm named beside it, that arm's alone. The
+alone, with the draft counts, since the base's rows and the prefill row are the plain pass's. The row's name carries what
+the timed turn added (`tg512+4096+124928:dflash2`): less than 4096 tokens where a base and a long reply leave no room for
+them. `--only behind` runs every arm's start; with an arm named beside it, that arm's alone. The
 page lists these rows with the arms, each over its plain row.
 
 A run takes a part of that on request, for a change that moves one kind of row. `--only` names the row kinds of a plain
