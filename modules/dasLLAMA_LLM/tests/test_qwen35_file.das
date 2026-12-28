@@ -3,6 +3,7 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama_gguf
+require dasllama/dasllama_gpu_planes   // dev_image_bytes
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_mint_only
 require dasllama/dasllama_weight_file
@@ -531,6 +532,27 @@ def private card_drafter_refused(t : T?; var f : DflashFile) {
     let refused = refuse_dflash_card(f, "Vulkan")
     t |> success(find(refused, "a window of 4096 positions") >= 0 && find(refused, "up to 2304 keys") >= 0, refused)
     f.shape.window = window
+}
+
+[test(description = "weights that would fill a card are refused ahead of their bake, those with a byte to spare are not; what goes beside them is counted, a drafting head that is not to draft, or a drafter does in its place, is not")]
+def test_qwen35_unbaked_refused(t : T?) {
+    in_a_folder(t) $(path) {
+        var inscope trunk <- made_tensors()
+        write_made(t, path, trunk)
+        var inscope head <- made_head()
+        write_made(t, path_join(dir_name(path), "mtp-made_qwen35.gguf"), head, 0l, 1l)
+        for (drafts, blocks in [-1l, 0l, -1l], [false, false, true]) {
+            var inscope f <- open_to_draft(path, LlmSettings(), false, true) $(_f) => ""
+            t |> equal(f.why, "")
+            let whole = dev_image_bytes(f.weights)
+            let how = LlmSettings(drafts = drafts, drafter = "a head's file, or a block drafter's")
+            t |> equal(refuse_unbaked(f, how, blocks, 0ul, ~0ul, whole + 1ul), "")
+            t |> success(!empty(refuse_unbaked(f, how, blocks, whole, ~0ul, whole + 1ul)), "with as much again beside it")
+            t |> equal(empty(refuse_unbaked(f, how, blocks, 0ul, ~0ul, whole)), drafts == 0l || blocks, "{drafts} drafts, a block drafter: {blocks}, the whole file's bytes")
+            t |> success(find(refuse_unbaked(f, how, blocks, 0ul, ~0ul, 1ul), "the card has 0 MB to give") >= 0, "a byte")
+            unmap(f.weights)
+        }
+    }
 }
 
 [test(description = "a card's plan has room for a block drafter's ring a stream, and for neither the rows nor the place a drafting head would have")]

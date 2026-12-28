@@ -2112,8 +2112,10 @@ def private take_streams(var m : Qwen35Vulkan) : string {
 def private weight_bytes(m : Qwen35Vulkan) : uint64 => (dev_image_bytes(m.file.weights, VUL_SLAB) + (m.block_drafter == null ? 0ul : dflash_image_bytes(m.block_drafter.file))
     + (m.tower == null ? 0ul : tower_image_bytes(m.tower.file)))
 
-//! ... and the buffers they go in; false = the card refused them
-def private take_weights(var m : Qwen35Vulkan) : bool {
+//! ... and the buffers they go in, `image` in all of the `free` bytes the card has to give; "" = they are there
+def private take_weights(var m : Qwen35Vulkan; image, free : uint64) : string {
+    let why = refuse_weights(image, free)
+    return why if (!empty(why))
     m.weights <- vul_image_room(m.file.weights, IMAGE)
     if (m.block_drafter != null) {
         m.block_drafter.weights <- dflash_image_room(m.block_drafter.file)
@@ -2121,7 +2123,8 @@ def private take_weights(var m : Qwen35Vulkan) : bool {
     if (m.tower != null) {
         m.tower.weights <- tower_image_room(m.tower.file)
     }
-    return !empty(m.weights.bufs) && (m.block_drafter == null || !empty(m.block_drafter.weights.bufs)) && (m.tower == null || !empty(m.tower.weights.bufs))
+    let taken = !empty(m.weights.bufs) && (m.block_drafter == null || !empty(m.block_drafter.weights.bufs)) && (m.tower == null || !empty(m.tower.weights.bufs))
+    return taken ? "" : "the card refused the {int64(image >> 20ul)} MB of the weights"
 }
 
 //! everything there is to allocate, and the weights onto the card
@@ -2132,7 +2135,8 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     if (!empty(why)) return why
     let free = vul_plan_room()
     let image = weight_bytes(m)
-    if (image >= free || !take_weights(m)) return "the weights take {int64(image >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
+    why = take_weights(m, image, free)
+    if (!empty(why)) return why
     lay_layers(m)
     each_mul(m) $(what) {
         why = empty(why) ? refuse_mul(m.k, what, FEW_ROWS) : why
@@ -2216,7 +2220,8 @@ def refuses_qwen35_vulkan(path : string; how : LlmSettings) : string {
     var inscope drafter <- open_drafter(how, file.shape)
     return drafter.why if (!empty(drafter.why))
     var inscope tower <- open_tower_vulkan(how, file.shape)
-    return tower.why
+    return tower.why if (!empty(tower.why))
+    return vk_moe_init() ? refuse_unbaked(file, how, !empty(drafter.path), dflash_image_bytes(drafter) + tower_image_bytes(tower), VUL_SLAB, vul_plan_room()) : ""
 }
 
 //! the images still to bake, or the model's where all of them stand

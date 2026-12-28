@@ -1405,8 +1405,10 @@ def private put_numbers(m : Qwen35Cuda) : bool {
 def private weight_bytes(m : Qwen35Cuda) : uint64 => (dev_image_bytes(m.file.weights) + (m.block_drafter == null ? 0ul : dflash_image_bytes(m.block_drafter.file))
     + (m.tower == null ? 0ul : tower_image_bytes(m.tower.file)))
 
-//! the card's memory for each of them; false = the card refused one
-def private take_weights(var m : Qwen35Cuda) : bool {
+//! the card's memory for each of them, `image` in all of the `free` bytes it has to give; "" = it is there
+def private take_weights(var m : Qwen35Cuda; image, free : uint64) : string {
+    let why = refuse_weights(image, free)
+    return why if (!empty(why))
     m.weights = cuda_mem_alloc(dev_image_bytes(m.file.weights))
     if (m.block_drafter != null) {
         m.block_drafter.weights = cuda_mem_alloc(dflash_image_bytes(m.block_drafter.file))
@@ -1414,7 +1416,8 @@ def private take_weights(var m : Qwen35Cuda) : bool {
     if (m.tower != null) {
         m.tower.weights = cuda_mem_alloc(tower_image_bytes(m.tower.file))
     }
-    return m.weights != 0ul && (m.block_drafter == null || m.block_drafter.weights != 0ul) && (m.tower == null || m.tower.weights != 0ul)
+    let taken = m.weights != 0ul && (m.block_drafter == null || m.block_drafter.weights != 0ul) && (m.tower == null || m.tower.weights != 0ul)
+    return taken ? "" : "the card refused the {int64(image >> 20ul)} MB of the weights"
 }
 
 //! each of them copied to the card; false = a copy failed
@@ -1427,9 +1430,9 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     let s & = unsafe(m.shape)
     let free = cud_plan_room()
     let image = weight_bytes(m)
-    if (image >= free || !take_weights(m)) return "the weights take {int64(image >> 20ul)} MB, and the card has {int64(free >> 20ul)} MB to give"
+    var why = take_weights(m, image, free)
+    if (!empty(why)) return why
     lay_layers(m)
-    var why = ""
     each_mul(m) $(what) {
         why = empty(why) ? refuse_mul(m.k, what, STEP_ROWS) : why
     }
@@ -1533,7 +1536,8 @@ def refuses_qwen35_cuda(path : string; how : LlmSettings) : string {
     var inscope drafter <- open_drafter(how, file)
     return drafter.why if (!empty(drafter.why))
     var inscope tower <- open_tower_cuda(how, file.shape)
-    return tower.why
+    return tower.why if (!empty(tower.why))
+    return cud_init() ? refuse_unbaked(file, how, !empty(drafter.path), dflash_image_bytes(drafter) + tower_image_bytes(tower), ~0ul, cud_plan_room()) : ""
 }
 
 //! the images still to bake, or the model's where all of them stand
