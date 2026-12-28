@@ -164,3 +164,11 @@ exception and the compiler library's interpreter catches it; separate hidden typ
 identities prevent matching across that boundary. No class member, vtable slot or
 evaluation work changes. Language try/recover tests and the native-host half of
 `web/test/fileinfo_constructor.cjs` (repo root) exercise C++-exception recovery.
+
+## Halves compare by their bits {#half-compare}
+
+`float16_t` compares without a conversion to `float`: the bits below the sign, negated for a
+negative number, are integers in the order of the numbers, so -0 equals +0, and a magnitude past
+infinity is a NaN, which is unequal to everything. The scalar operators, the lane masks (`das_vcmp`)
+and the vector equality (`sim_policy.h`) all use these operators. A conversion followed by a compare
+of floats is what a host built with `-ffinite-math-only` or `/fp:fast` may answer wrongly for a NaN.

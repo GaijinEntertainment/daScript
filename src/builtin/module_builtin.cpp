@@ -245,7 +245,7 @@ namespace das
         addEquNeqVal<int16_t>(*this,lib);
         addEquNeqVal<uint16_t>(*this,lib);
         // 16/8-bit lattice: equality is elementwise all-lanes via the C++ operators
-        // (fp16 lanes promote-compare, so -0 == +0 and NaN != NaN hold per lane)
+        // (fp16 lanes compare as numbers, so -0 == +0 and NaN != NaN hold per lane)
         addEquNeqVal<float16_t>(*this,lib);
         addEquNeqVal<half2>(*this,lib);
         addEquNeqVal<half3>(*this,lib);
