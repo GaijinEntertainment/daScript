@@ -62,7 +62,7 @@ options indenting = 4
 require daslib/clargs
 require daslib/strings_boost
 require daslib/fio
-require daslib/jobque_boost   // a wave's threads: each request over a Stream, its turn back over a channel
+require daslib/jobque_boost   // a wave's threads: requests out and turns back, each over a Stream
 require strings
 require math
 require openai/openai_chat  // chat_stream: the streamed turn, its usage chunk and the server's own clock
@@ -450,7 +450,7 @@ def wave_turns(args : BenchArgs; prompts : array<string>; budget, timeout_s : in
                 budget = budget, timeout_s = timeout_s)
             jobs |> push_archive(job)
         }
-        with_channel(width) $(out) {
+        with_stream(width) $(var out : Stream?) {
             with_atomic32() $(armed) {
                 with_atomic32() $(go) {
                     for (i in range(width)) {
@@ -463,7 +463,7 @@ def wave_turns(args : BenchArgs; prompts : array<string>; budget, timeout_s : in
                                 var turn = (empty(job.system) ? bench_turn(job.url, job.model_id, job.prompt, job.budget, job.timeout_s)
                                     : based_turn(job.url, job.model_id, job.system, job.prompt, job.budget, job.timeout_s))
                                 turn.rep = job.stream
-                                out |> push_clone(turn)
+                                out |> push_archive(turn)
                             }
                             jobs |> release
                             out |> notify_and_release
@@ -473,16 +473,11 @@ def wave_turns(args : BenchArgs; prompts : array<string>; budget, timeout_s : in
                         }
                     }
                     go |> set(1)
-                    out |> for_each_clone() $(turn : BenchTurn#) {
-                        var landed : BenchTurn
-                        landed := turn
-                        // the turn's strings live in its thread's heap, which goes with the thread: each is copied into this one
-                        landed.error = clone_string(turn.error)
-                        landed.finish = clone_string(turn.finish)
-                        landed.reply_head = clone_string(turn.reply_head)
-                        landed.answer = clone_string(turn.answer)
-                        landed.answer_end = clone_string(turn.answer_end)
-                        turns |> emplace(landed)
+                    var more = true
+                    while (more) {
+                        more = out |> pop_archive() $(var turn : BenchTurn) {
+                            turns |> emplace(turn)
+                        }
                     }
                 }
             }

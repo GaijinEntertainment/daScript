@@ -43,7 +43,7 @@ options indenting = 4
 require daslib/clargs
 require daslib/strings_boost
 require daslib/fio
-require daslib/jobque_boost   // the agents' threads: each takes its job off a Stream and sends its turns back over a channel
+require daslib/jobque_boost   // the agents' threads: jobs out and turns back, each over a Stream
 require daslib/random
 require daslib/json_boost
 require strings
@@ -469,7 +469,7 @@ def run_agents(var jobs_in : array<AgentJob>) : array<LoadTurn> {
         for (job in jobs_in) {
             jobs |> push_archive(job)
         }
-        with_channel(count) $(out) {
+        with_stream(count) $(var out : Stream?) {
             with_atomic32() $(armed) {
                 with_atomic32() $(go) {
                     for (i in range(count)) {
@@ -480,7 +480,8 @@ def run_agents(var jobs_in : array<AgentJob>) : array<LoadTurn> {
                                     sleep(1u)
                                 }
                                 run_agent(job) $(turn) {
-                                    out |> push_clone(turn)
+                                    var mine = turn
+                                    out |> push_archive(mine)
                                 }
                             }
                             jobs |> release
@@ -491,15 +492,11 @@ def run_agents(var jobs_in : array<AgentJob>) : array<LoadTurn> {
                         }
                     }
                     go |> set(1)
-                    out |> for_each_clone() $(turn : LoadTurn#) {
-                        var landed : LoadTurn
-                        landed := turn
-                        // the turn's strings live in its thread's heap, which goes with the thread: each is copied into this one
-                        landed.called = clone_string(turn.called)
-                        landed.ended_on = clone_string(turn.ended_on)
-                        landed.finish = clone_string(turn.finish)
-                        landed.error = clone_string(turn.error)
-                        turns |> emplace(landed)
+                    var more = true
+                    while (more) {
+                        more = out |> pop_archive() $(var turn : LoadTurn) {
+                            turns |> emplace(turn)
+                        }
                     }
                 }
             }
