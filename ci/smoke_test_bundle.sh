@@ -293,6 +293,26 @@ else
 fi
 
 echo
+echo "nano from the SDK:"
+# nano ships as sources: a file the install rule leaves out shows only when a project configures
+# and links it, so the shipped examples are built with the bundle's own CMakeLists and run.
+if ! command -v cmake > /dev/null 2>&1; then
+    printf '  %-30s SKIP (no cmake)\n' "examples/standalone"
+else
+    NANO_BUILD="$(mktemp -d)"
+    nano_flags=(-DCMAKE_BUILD_TYPE=Release)
+    [[ -z "$CPP_SUFFIX" ]] && nano_flags+=("-DCMAKE_CXX_COMPILER=$(command -v "$HEADER_CXX")")
+    run_check "examples/standalone configures" cmake -S "$BUNDLE/examples/standalone" -B "$NANO_BUILD" \
+        "-DCMAKE_PREFIX_PATH=$BUNDLE" "${nano_flags[@]}"
+    run_check "examples/standalone builds" cmake --build "$NANO_BUILD" --config Release --parallel 4
+    for name in 01_pure 02_heap 03_closures 04_c_binding; do
+        exe="$(find "$NANO_BUILD" -type f -name "standalone_$name$CPP_SUFFIX" | head -1)"
+        run_check "standalone_$name runs" "${exe:-$NANO_BUILD/standalone_$name}"
+    done
+    rm -rf "$NANO_BUILD"
+fi
+
+echo
 echo "dasImgui's C++ payload:"
 # A package that binds against dasImgui (dasImguiImplot, dasImguiNodeEditor) includes the
 # module's headers, its generated .inc files and the Dear ImGui headers from the bundle.

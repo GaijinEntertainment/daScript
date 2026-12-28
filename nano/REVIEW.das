@@ -7,7 +7,7 @@ require dastest/review_gate
 // The mechanical half of nano/REVIEW.md (contract: REVIEW_COMMON.md at the repo root).
 // Run from the repo root: bin/daslang nano/REVIEW.das - exit 0 clean, 1 with findings.
 
-let NANO_CMAKE = "nano/CMakeLists.txt"
+let NANO_SOURCES = "nano/sources.cmake"
 
 // Directories a checkout carries but git does not: build output, tool caches, and the
 // nested worktrees agents run in. Walking them costs minutes and finds nothing.
@@ -43,9 +43,15 @@ def private nano_shared_sources(text : string) : array<string> {
 // Every shared source nano names is a file that is still there. A rename upstream would
 // otherwise surface only when somebody builds nano.
 def private check_shared_sources(text : string) {
-    for (src in nano_shared_sources(text)) {
+    var inscope sources <- nano_shared_sources(text)
+    if (empty(sources)) {
+        gate_finding(NANO_SOURCES, "no set(NANO_SHARED_SRC ...) here - the list moved, "
+            + "and this gate checks nothing until it reads the new place")
+    }
+    for (src in sources) {
         continue if (fexist(src))
-        gate_finding(NANO_CMAKE, "NANO_SHARED_SRC names {src}, which does not exist - the file moved or was renamed upstream")
+        gate_finding(NANO_SOURCES, "NANO_SHARED_SRC names {src}, which does not exist - "
+            + "the file moved or was renamed upstream")
     }
 }
 
@@ -127,13 +133,13 @@ def private check_include_order_guard {
 
 [export]
 def main() : int {
-    if (!fexist(NANO_CMAKE)) {
+    if (!fexist(NANO_SOURCES)) {
         to_log(LOG_ERROR, "nano/REVIEW.das: run from the repo root\n")
         return 2
     }
-    let cmake_text = fread(NANO_CMAKE)
-    check_shared_sources(cmake_text)
-    check_shared_sources_ship(cmake_text)
+    let sources_text = fread(NANO_SOURCES)
+    check_shared_sources(sources_text)
+    check_shared_sources_ship(sources_text)
     check_shadow_headers("nano/include", ["nano_print.h"])
     check_include_order_guard()
     return gate_verdict("nano")

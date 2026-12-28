@@ -68,6 +68,19 @@ add_das_target(run_virtual_host
     COMMENT "Running scripts in a host whose files are virtual"
 )
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    add_custom_target(check_nano_arm
+        COMMAND ${CMAKE_COMMAND} -S ${PROJECT_SOURCE_DIR}/nano/arm -B ${CMAKE_BINARY_DIR}/nano-arm
+            -G "${CMAKE_GENERATOR}"
+            -DCMAKE_TOOLCHAIN_FILE=${PROJECT_SOURCE_DIR}/cmake/arm-none-eabi.cmake
+            -DDASLANG_HOST_EXE=$<TARGET_FILE:daslang>
+        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}/nano-arm
+        DEPENDS daslang
+        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
+        COMMENT "Cross-compiling nano for cortex-m4"
+    )
+endif()
+
 function(das_lane_group name comment)
     set(_deps)
     set(_skipped)
