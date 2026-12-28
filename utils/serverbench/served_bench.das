@@ -1026,6 +1026,7 @@ def scene_round(load : LoadJob; lanes : array<SceneJob>; var samples : array<Sce
                     out |> for_each_clone() $(sample : SceneSample#) {
                         var landed : SceneSample
                         landed := sample
+                        landed.why = clone_string(sample.why)   // the text lives in its thread's heap, which goes with the thread
                         landed.round = round
                         samples |> emplace(landed)
                     }

@@ -33,6 +33,7 @@ def test_load_bench_pictures(t : T?) {
             continue if (empty(line))
             var turn : LoadTurn
             t |> success(sscan_json(line, turn), "a raw line reads back")
+            t |> equal(turn.ended_on, "one two three", "the reply's last words outlive the agent's thread")
             if (turn.agent == 0) {
                 firsts += turn.step == 0 ? 1 : 0
                 later += turn.step > 0 ? 1 : 0
