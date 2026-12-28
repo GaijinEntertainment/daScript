@@ -202,7 +202,7 @@ def drafts_to_score(sure : float[int(STEP_ROWS)]; n : int64) : int64 {
 
 //! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. A file `headed`,
 //! drafting by its own head, has rows for it as for an attention, and a place the model's last row; a block drafter has a `ring` of so
-//! many bytes a stream, and beside each state of the extra cache. `round_states` more states are what a round reads: one, or one a row
+//! many bytes a stream, and beside each state of the extra cache. `round_states` more states are what a round reads
 def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : bool = false; ring : uint64 = 0ul; round_states : int64 = 0l) : MemPlan {
     let s & = unsafe(f.shape)
     let stands = state_bytes(s, f) + history_bytes(s, f)
