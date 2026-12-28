@@ -3,11 +3,14 @@ options _dasllama_internal = true
 
 require daslib/cmp
 require dastest/testing_boost public
+require dasllama_llm/dasllama_context_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
+require dasllama/dasllama_chat_text   // media_position_id
 require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_sampler
+require daslib/fio
 require daslib/math_bits
 require daslib/random
 require math
@@ -429,6 +432,96 @@ def test_slots_penalty_takes_the_sum(t : T?) {
             }
         }
     }
+}
+
+//! a context file of `kept`, its planes' bytes made up
+def private write_context(t : T?; path : string; cut : ContextCut; kept : KeptContext) {
+    let bytes = context_bytes(cut, kept)
+    var written = 0l
+    fopen(path, "wb") $(f) {
+        written = write_context_header(f, cut, kept)
+        var inscope planes <- [for (_ in range64(bytes - written)); 9u8]
+        written += long_fwrite(f, planes)
+    }
+    t |> equal(written, bytes, "what a file of it takes")
+}
+
+[test(description = "A finished conversation out of the book and into another one with fewer places: the one that ended last, taken up as in its own slot; the slot it takes gives its rows to the extra cache, and a head that does not fit the driver, the drafter, the model or a stream is refused")]
+def test_slots_saved_conversation(t : T?) {
+    let VOCAB_ALL = 100000l
+    var err = ""
+    let dir = create_temp_directory("slots_saved", err)
+    let path = path_join(dir, "a.ctx")
+    var b <- stateful(2l, 2l)
+    t |> equal(kept_last(b), -1l, "nothing ended")
+    var inscope older <- toks(1l, 40l)
+    var inscope prompt <- toks(2l, 50l)
+    for (r in range64(4l)) {        // a picture's rows, which are no tokens of any vocabulary
+        prompt[6l + r] = media_position_id(77ul, r)
+    }
+    var inscope reply <- toks(3l, 5l)
+    var inscope s0 <- turn(b, 1l, older, reply)
+    var inscope s1 <- turn(b, 2l, prompt, reply, [KeepAt(at = 20l, opening = true), KeepAt(at = 45l)])
+    t |> equal(kept_last(b), s1.slot, "the one that ended last")
+    var inscope kept <- kept_context(b, s1.slot)
+    t |> equal([for (s in kept.states); "{s.save} {s.at} {s.opening}"], ["-1 {long_length(kept.rows)} false", "0 20 true", "1 45 false"], "its last row, the shared opening, its own")
+    let cut = ContextCut(mark = 7l, planes = 2l, row_bytes = 4l, state_bytes = 16l)
+    let pictured = kept.rows[7]
+    kept.rows[7] = -1l
+    write_context(t, path, cut, kept)
+    t |> success(find(head_why(path, cut, CTX, VOCAB_ALL), "names token -1") >= 0, "no token and no row of a picture")
+    kept.rows[7] = pictured
+    write_context(t, path, cut, kept)
+    for (other, why in [cut, ContextCut(mark = 8l, planes = 2l, row_bytes = 4l, state_bytes = 16l), ContextCut(mark = 7l, planes = 2l, row_bytes = 4l, state_bytes = 16l, ring_row_bytes = 4l),
+            ContextCut(mark = 7l, drafter = 5l, planes = 2l, row_bytes = 4l, state_bytes = 16l)],
+        ["", "another model", "another drafter", "another drafter"]) {
+        let said = head_why(path, other, CTX, VOCAB_ALL)
+        t |> success(empty(why) ? empty(said) : find(said, why) >= 0, "'{why}': {said}")
+    }
+    t |> success(find(head_why(path, cut, 40l, VOCAB_ALL), "a stream here 40") >= 0, "longer than a stream")
+    t |> success(find(head_why(path, cut, CTX, 20005l), "names token 20005") >= 0, "a token this model has not")
+    let ringed = ContextCut(mark = 7l, drafter = 5l, planes = 2l, row_bytes = 4l, state_bytes = 16l, ring_row_bytes = 4l, ring_rows = 8l)
+    for (rows, why in [8l, 9l], ["", "is damaged"]) {
+        kept.ring_lo = 2l
+        kept.ring_to = 2l + rows
+        write_context(t, path, ringed, kept)
+        let said = head_why(path, ringed, CTX, VOCAB_ALL)
+        t |> success(empty(why) ? empty(said) : find(said, why) >= 0, "{rows} rows of a drafter that keeps 8: {said}")
+    }
+    kept.ring_lo = 0l
+    kept.ring_to = 0l
+    // into another book
+    var c <- make_slots(MemPlan(ctx = CTX, streams = 1l, checkpoints = 1l, extra_tokens = 1024l, extra_checkpoints = 4l), 4l, false, OPENER)
+    var inscope s2 <- turn(c, 1l, older, reply)
+    var inscope room <- make_room(c)
+    t |> success(room.answer.state == BeginState.ok && !empty(room.away.rows), "what the slot had goes to the extra cache")
+    t |> equal(kept_last(c), -1l, "and out of the slot")
+    kept.states |> resize(2)            // one checkpoint is all this book has places for
+    put_back(c, room.slot, kept)
+    var inscope next := prompt
+    next |> push_from(reply, toks(4l, 8l))
+    starts(t, best_opening(c, next), room.slot, long_length(kept.rows), -1l)
+    var inscope edited <- [for (i in range64(30l)); prompt[i]]
+    edited |> push_from(toks(5l, 8l))
+    starts(t, best_opening(c, edited), room.slot, 20l, 0l)
+    let last = long_length(kept.rows)
+    t |> equal(drop_kept(c).context, last, "a clear tells what a save can write no more")
+    var inscope s3 <- opens(c, 5l, older)
+    var inscope full <- make_room(c)
+    t |> success(full.answer.state != BeginState.ok, "a stream has the only slot")
+    rmdir_rec(dir)
+    delete b
+    delete c
+}
+
+//! why the driver of `cut` does not take the file
+def private head_why(path : string; cut : ContextCut; ctx, vocab : int64) : string {
+    var why = ""
+    fopen(path, "rb") $(f) {
+        var inscope kept : KeptContext
+        why = read_context_header(f, path, cut, ctx, vocab, kept)
+    }
+    return why
 }
 
 [test(description = "A round drafts less far as drafts fail, down to one, and further again as they stand, up to the most allowed; the less often a draft has to stand, the further")]

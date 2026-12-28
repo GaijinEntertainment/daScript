@@ -730,10 +730,13 @@ def private context_header_words(h : ContextHeader) : array<int64>
 
 //! a mark of `model`'s weights: its final norm's weights hashed (FNV-1a over their bits), never 0 - two models of one
 //! geometry carry two marks, so a context file restores only into the model that recorded it
-def context_model_mark(model : Model) : int64 {
+def context_model_mark(model : Model) : int64 => context_weights_mark(unsafe(addr(model.fblob[model.rms_final_off])), model.config.dim)
+
+//! ... of the `n` weights at `norm`
+def context_weights_mark(norm : float const?; n : int64) : int64 {
     var h = 0xcbf29ce484222325ul
-    for (i in range64(model.config.dim)) {
-        h = (h ^ uint64(float_bits_to_uint(model.fblob[model.rms_final_off + i]))) * 0x100000001b3ul
+    for (i in range64(n)) {
+        h = (h ^ uint64(float_bits_to_uint(unsafe(norm[i])))) * 0x100000001b3ul
     }
     return int64(h | 1ul)
 }

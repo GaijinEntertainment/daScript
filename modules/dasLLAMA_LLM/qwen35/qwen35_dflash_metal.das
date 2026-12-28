@@ -151,6 +151,22 @@ class Qwen35DflashMetal {
     //! the bytes of a ring's keys, every layer's `window` rows and the step of rows the attention's kernel may read past them; its values are as many, behind
     def const ring_half : uint64 => uint64(shape.layers * shape.window + DF_FLASH_STEP) * uint64(kv_dim(shape)) * 2ul
     def const ring_bytes : uint64 => 2ul * ring_half()
+    def const ring_row_bytes : int64 => 2l * shape.layers * kv_dim(shape) * 2l
+
+    //! where rows `lo .. to` of a ring lie: each layer's keys, then each one's values. The rest of a ring may be of another conversation
+    def const each_kept(ring : MetalSpan; lo, to : int64; blk : block<(at : MetalSpan; bytes : int64) : void>) {
+        let row = kv_dim(shape) * 2l
+        for (part in range64(2l * shape.layers)) {
+            let from = ring + uint64(part / shape.layers) * ring_half() + uint64(part % shape.layers * shape.window * row)
+            var pos = lo
+            while (pos < to) {
+                let place = pos % shape.window
+                let n = min(to - pos, shape.window - place)
+                invoke(blk, from + uint64(place * row), n * row)
+                pos += n
+            }
+        }
+    }
 
     //! the next step's or round's rope rows are the host's to write
     def next_turn {
