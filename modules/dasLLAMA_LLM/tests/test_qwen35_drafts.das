@@ -294,6 +294,7 @@ def private weights_kept(t : T?; path : string; how : LlmSettings) : uint64 {
         var inscope prompt <- encode(words, STORY)
         let said <- alone(m, prompt, 8l, 16l)
         t |> equal(said.drafted > 0l, how.drafts != 0l)
+        t |> success(how.drafts != 0l || cut_of(m).drafter == 0l, "a conversation saved with no drafts names no head")
     }
     return bytes
 }
@@ -324,6 +325,11 @@ def test_qwen35_head_beside(t : T?) {
                 var inscope rounds <- alone(m, prompt, 60l, 16l)
                 as_steps_say(t, m, prompt, rounds.toks, plain.toks, "{home}, {base_name(path)}")
                 t |> success(rounds.accepted * 3l > rounds.drafted * 2l, "{home}, {base_name(path)}, '{drafter}': {rounds.accepted} of {rounds.drafted} accepted")
+                if (keeps_context_files(m)) {
+                    var inscope f <- open_qwen35(path, false, true, drafter)
+                    t |> equal(cut_of(m).drafter, context_weights_mark(f32_at(f.weights, f.drafter.row_norm), f.shape.dim), "{home}, '{drafter}': a saved conversation names the head")
+                    unmap(f.weights)
+                }
             }
         }
         for (path, drafter in [drafting, headless], ["", good]) {

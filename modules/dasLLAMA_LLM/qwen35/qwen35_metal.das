@@ -586,7 +586,7 @@ class Qwen35Metal : LlmModel {
     // ===== a finished conversation in a file =====
 
     def context_cut : ContextCut => ContextCut(mark = context_weights_mark(host_at(out_norm), shape.dim) ^ int64(hash("qwen35 metal")),
-        drafter = block_drafter == null ? 0l : context_weights_mark(host_at(block_drafter.join_norm), shape.dim),
+        drafter = block_drafter != null ? context_weights_mark(host_at(block_drafter.join_norm), shape.dim) : head >= 0l ? context_weights_mark(host_at(row_norm), shape.dim) : 0l,
         planes = 2l * sizes.layers, row_bytes = kv_dim(shape) * 2l, state_bytes = int64(sizes.state),
         ring_row_bytes = block_drafter == null ? 0l : block_drafter->ring_row_bytes(), ring_rows = block_drafter == null ? 0l : block_drafter.shape.window)
 
