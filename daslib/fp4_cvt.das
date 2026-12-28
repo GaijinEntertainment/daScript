@@ -6,14 +6,16 @@ require math
 require daslib/math_bits
 
 def f32_to_e2m1(x : float) : uint {
-    //! fp32 to an FP4 E2M1 nibble: a sign bit over {0, 0.5, 1, 1.5, 2,
-    //! 3, 4, 6}, ties to even, saturated at 6 (PTX `cvt.rn.satfinite`).
-    //! A zero or a negative rounded to zero keeps its sign; NaN is 6.
-    let a = abs(x)
-    let mag = ((a <= 0.25 ? 0u : 1u) + (a < 0.75 ? 0u : 1u) + (a <= 1.25 ? 0u : 1u)
-        + (a < 1.75 ? 0u : 1u) + (a <= 2.5 ? 0u : 1u) + (a < 3.5 ? 0u : 1u)
-        + (a <= 5.0 ? 0u : 1u))
-    return mag | ((float_bits_to_uint(x) >> 31u) << 3u)
+    //! fp32 to an FP4 E2M1 nibble (PTX `cvt.rn.satfinite`): the sign bit
+    //! and 0, 0.5, 1, 1.5, 2, 3, 4 or 6, ties to even. NaN is 6, and
+    //! integer compares keep that in fast math.
+    let bits = float_bits_to_uint(x)
+    let a = bits & 0x7FFFFFFFu
+    let mag = ((a <= 0x3E800000u ? 0u : 1u) + (a < 0x3F400000u ? 0u : 1u)
+        + (a <= 0x3FA00000u ? 0u : 1u) + (a < 0x3FE00000u ? 0u : 1u)
+        + (a <= 0x40200000u ? 0u : 1u) + (a < 0x40600000u ? 0u : 1u)
+        + (a <= 0x40A00000u ? 0u : 1u))
+    return mag | ((bits >> 31u) << 3u)
 }
 
 def e2m1_to_f16(code : uint) : uint {
@@ -40,11 +42,11 @@ def e4m3_to_f16(code : uint) : uint {
 }
 
 def f32_to_ue4m3(x : float) : uint {
-    //! fp32 to an unsigned FP8 E4M3 byte (bias 7, subnormals m x 2^-9):
-    //! ties to even, saturated at 448 = 0x7E (PTX `cvt.rn.satfinite` of
-    //! a value clamped at zero). Zero, negatives and NaN give 0.
-    if (!(x > 0.0)) return 0u
+    //! fp32 to an unsigned FP8 E4M3 byte (PTX `cvt.rn.satfinite`): bias
+    //! 7, subnormals m x 2^-9, ties to even, at most 448 = 0x7E. Zero,
+    //! a negative and a NaN give 0, the NaN in fast math too.
     let bits = float_bits_to_uint(x)
+    return 0u if (bits - 1u >= 0x7F800000u)
     let e = int(bits >> 23u) - 127
     if (e < -6) {
         let q = x * 512.0
