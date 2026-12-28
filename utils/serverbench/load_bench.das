@@ -496,6 +496,7 @@ def run_agents(var jobs_in : array<AgentJob>) : array<LoadTurn> {
                         landed := turn
                         // the turn's strings live in its thread's heap, which goes with the thread: each is copied into this one
                         landed.called = clone_string(turn.called)
+                        landed.ended_on = clone_string(turn.ended_on)
                         landed.finish = clone_string(turn.finish)
                         landed.error = clone_string(turn.error)
                         turns |> emplace(landed)
