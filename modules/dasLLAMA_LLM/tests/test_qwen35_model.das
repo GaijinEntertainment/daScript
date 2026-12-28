@@ -892,7 +892,7 @@ def test_qwen35_tower_image(t : T?) {
     rmdir_rec(dir_)
 }
 
-[test(description = "a model with its tower says what colour a picture is, whatever windows cut it, beside another picture's stream and behind another picture; one it has read needs no picture again, one it has not does; Metal and Vulkan say that a window may end inside one", timeout = 120)]
+[test(description = "a model with its tower says what colour a picture is, whatever windows cut it, beside another picture's stream and behind another picture; one it has read needs no picture again, one it has not does; every GPU says that a window may end inside one", timeout = 120)]
 def test_qwen35_pictures(t : T?) {
     let tower = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
     let homes <- homes_here()
@@ -901,7 +901,7 @@ def test_qwen35_pictures(t : T?) {
         let words & = unsafe(*(m->text()->words()))
         let none : array<int64>
         let colours = [uint3(230u, 20u, 20u), uint3(20u, 200u, 40u)]
-        t |> equal(m->info().cuts_media, m->info().home == "metal" || m->info().home == "vulkan", "a window may end inside a picture")
+        t |> equal(m->info().cuts_media, m->info().home != "cpu", "a window may end inside a picture")
         t |> equal(m->picture_grid(320l, 256l), int2(10, 8))
         t |> equal(m->picture_grid(4096l, 4096l), int2(32, 32), "half the context, where the tower's cap is past it")
         for (colour, name in colours, ["red", "green"]) {
