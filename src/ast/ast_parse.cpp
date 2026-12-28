@@ -670,30 +670,30 @@ namespace das {
         return isalpha(uint8_t(name[0])) || name[0]=='_';
     }
 
-    bool isBuiltinModulePresent ( const string & name ) {
-        // allowPromoted: pairs with the `require ?guard` check, which also accepts shared das
-        // modules compiled earlier in the process
-        return Module::requireEx(name, true) != nullptr || guardModuleAvailable(name);
+    // src/ast/ARCHITECTURE_SHARED.md#shared-promotion
+    static bool isBuiltinModulePresent ( const string & name, const CodeOfPolicies & policies ) {
+        return (!policies.ignore_shared_modules && Module::requireEx(name, true) != nullptr) || guardModuleAvailable(name);
     }
 
     // the shared capture/validate stat for Program::moduleCacheDependencies: size -1 + hash 0
     // when the input is absent (file unreadable, variable unset, flag not given), else (byte
     // size, hash_block64 of the content - the file's bytes, the variable's value, the flag's
     // occurrences)
-    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash );
+    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash, const CodeOfPolicies & policies );
 
-    void pinModuleCacheDependency ( Program * program, const string & path ) {
+    bool pinModuleCacheDependency ( Program * program, const string & path ) {
         int64_t size = -1;
         uint64_t hash = 0;
-        statAndHashFileDependency(path, size, hash);
+        statAndHashFileDependency(path, size, hash, program->policies);
         for ( auto & dep : program->moduleCacheDependencies ) {
             if ( get<0>(dep) == path && !get<3>(dep) ) {
                 get<1>(dep) = size;
                 get<2>(dep) = hash;
-                return;
+                return size >= 0;
             }
         }
         program->moduleCacheDependencies.emplace_back(path, size, hash, false);
+        return size >= 0;
     }
 
     static bool readWholeFile ( const string & path, vector<uint8_t> & bytes ) {
@@ -715,7 +715,7 @@ namespace das {
 #endif
     }
 
-    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash ) {
+    static void statAndHashFileDependency ( const string & path, int64_t & size, uint64_t & hash, const CodeOfPolicies & policies ) {
         size = -1;
         hash = 0;
         if ( path.compare(0, 4, "env:") == 0 ) {
@@ -734,7 +734,7 @@ namespace das {
             return;
         }
         if ( path.compare(0, 7, "module:") == 0 ) {
-            if ( isBuiltinModulePresent(path.substr(7)) ) {
+            if ( isBuiltinModulePresent(path.substr(7), policies) ) {
                 size = 1;
                 hash = FNV64A_SEED;
             }
@@ -987,7 +987,7 @@ namespace das {
             if ( isSource ) {
                 stampModuleSource(access, get<0>(dep), depSize, depHash);
             } else {
-                statAndHashFileDependency(get<0>(dep), depSize, depHash);
+                statAndHashFileDependency(get<0>(dep), depSize, depHash, program->policies);
             }
             if ( depSize != get<1>(dep) || depHash != get<2>(dep) ) {
                 serializer_read->seenNewModule = true;

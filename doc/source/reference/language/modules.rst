@@ -99,9 +99,10 @@ unavailable, the require is skipped silently. This enables the contributor patte
 in ``llvm/daslib/llvm_user_modules.das``: a ``require ?<impl-path> <registration>``
 line pulls a das package's registration glue exactly when that package is mounted.
 ``typeinfo builtin_module_exists`` additionally sees **shared das modules**
-(``module X shared``) promoted by the running script - but a tool that compiles the
-same program in a nested context (lint, the language server, a test harness)
-promotes nothing, and there the trait answers false for every das target. Guard the
+(``module X shared``) promoted by the running script. A tool can compile the same
+program with ``CodeOfPolicies::ignore_shared_modules`` set. That compile promotes no
+module and ignores the modules the process promoted earlier, so the trait answers
+false for every das target. Guard the
 use of a guarded das target with ``typeinfo module_exists(target)`` instead: it asks
 whether the target is visible from the compiling module, which is exactly what the
 guarded ``require`` decided, so the answer is the same on both rails. Two edges of that

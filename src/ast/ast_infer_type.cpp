@@ -6,7 +6,6 @@
 #include "ast_infer_type.h"
 #include "ast_inscope_pod.h"
 #include "ast_optimize.h"
-#include "ast_parse.h"
 #include "ast_pass_macros.h"
 #include "daScript/ast/ast_visitor.h"
 
@@ -3142,8 +3141,8 @@ namespace das {
                         auto evar = static_cast<ExprVar*>(expr->subexpr);
                         reportAstChanged();
                         // src/ast/ARCHITECTURE.md#module-cache-read
-                        pinModuleCacheDependency(program, "module:" + evar->name);
-                        return new ExprConstBool(expr->at, isBuiltinModulePresent(evar->name));
+                        bool present = pinModuleCacheDependency(program, "module:" + evar->name);
+                        return new ExprConstBool(expr->at, present);
                     } else {
                         error("unsupported module name subexpression ", expr->subexpr->__rtti, "",
                               expr->at, CompilationError::invalid_typeinfo_module_subexpression);
