@@ -324,9 +324,16 @@ namespace das {
         return reinterpret_cast<float4x4&>(mat);
     }
 
+    static void set_affine_last_column(mat44f & mat) {
+        float rows[12];
+        v_mat_43cu_from_mat44(rows, mat);
+        v_mat44_make_from_43cu(mat, rows);
+    }
+
     float4x4 float4x4_look_at(float3 eye, float3 at, float3 up) {
         mat44f mat;
         v_mat44_make_look_at(mat, eye, at, up);
+        set_affine_last_column(mat);
         return reinterpret_cast<float4x4&>(mat);
     }
 
