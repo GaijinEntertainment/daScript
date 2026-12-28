@@ -206,7 +206,10 @@ through `_DAS_AOT_SWEEP_EXCLUDE`.
 `math_bits/` holds no `[test]`. `_program.das` computes the functions of `math` over a fixed set of
 inputs and writes the bits of the results, a file per function and argument type: the elementary
 functions, the roundings, the arithmetic and the geometry of vectors, and the products, the inverse
-and the determinant of matrices, the quaternion ones included. The functions that build a matrix or
+and the determinant of matrices, the quaternion ones included. A function of one number is also
+computed by a plain loop over an array, which a JIT may run several lanes wide, and sums of `mad`, of
+products and of `dot` run over whole arrays: a vectorizer that reorders a sum, or rounds one step of
+it apart, shows there. The functions that build a matrix or
 take one apart, and the `float3x4` forms, have no row: every tier calls the runtime for them.
 `_compare.das` starts it on one box in the interpreter and in each tier its command line names -
 LLVM's JIT, dasAsm's, an AOT binary - and fails on every row whose bits differ; a NaN equals any
