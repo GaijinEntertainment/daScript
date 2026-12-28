@@ -5,6 +5,7 @@ options _dasllama_internal = true
 require dastest/testing_boost public
 require dasllama/dasllama
 require dasllama/dasllama_cpu_weight_image   // cpu_image_kind
+require dasllama/dasllama_prefix   // ContextFile
 require dasllama/dasllama_sampler   // sel_served
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_slots   // held
@@ -479,6 +480,125 @@ def test_qwen35_reuse(t : T?) {
         m->drop_all()
         t |> equal(length(m->cache_list()), 0)
     }
+}
+
+//! the next turn's prompt off what is kept: the rows it finds in place, then 12 tokens of its reply
+def private taken_up(var m : LlmModel?; prompt : array<int64>) : array<int64> {
+    let next = opens(m, 9l, prompt)
+    var said <- [next.cached]
+    said |> push_from(reply(m, 9l, long_length(prompt) - next.cached, 12))
+    m->end(9l, StreamEnd())
+    return <- said
+}
+
+[test(description = "a finished conversation goes to a file and comes back into an emptied model: its next turn says what it says in place, from its last row and from a checkpoint; a file that is cut short, another home's or no context file is refused with everything kept as it was", timeout = 120)]
+def test_qwen35_saved_conversation(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_saved", err)
+    let path = path_join(dir, "saved.ctx")
+    with_qwen35(t, EIGHT) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope none <- m->context_save(path)
+        if (m->info().home != "metal") {
+            t |> success(find(none.why, "keeps no context file") >= 0, "{m->info().home} says so")
+            return
+        }
+        t |> success(find(none.why, "no finished conversation") >= 0, "nothing ended yet: {none.why}")
+        var inscope first : array<int64>
+        while (long_length(first) < 600l) {
+            first |> push_from(encode(words, PROMPTS[long_length(first) % 8l]))
+        }
+        let mark = long_length(first) - 200l
+        for (edited in [false, true]) {
+            opens(m, 1l, first)
+            feed(m, 1l, 0l, first, [mark])
+            var inscope said <- go_on(m, 1l, -1l, 8)
+            m->end(1l, StreamEnd(keep = true, head = "the first"))
+            let kept = m->cache_list()[0].tokens
+            var inscope saved <- m->context_save(path)
+            t |> equal(saved.why, "")
+            t |> equal(saved.tokens, kept, "every row")
+            t |> equal(saved.bytes, int64(stat(path).size), "as many bytes as it says")
+            var inscope prompt <- [for (i in range64(edited ? mark + 40l : long_length(first))); first[i]]
+            if (!edited) {
+                prompt |> push_from(said)
+            }
+            prompt |> push_from(encode(words, PROMPTS[7], false))
+            var inscope in_place <- taken_up(m, prompt)
+            t |> equal(in_place[0], edited ? mark : kept, "from its checkpoint, or its last row")
+            m->cache_clear()
+            t |> equal(m->cached_len(prompt), 0l, "nothing is left")
+            var inscope back <- m->context_restore(path)
+            t |> equal(back.why, "")
+            t |> equal(back.tokens, kept)
+            t |> equal([for (c in m->cache_list()); "{c.preview} {c.tokens}"], ["the first {kept}"], "listed as it was")
+            t |> equal(taken_up(m, prompt), in_place, edited ? "from the checkpoint" : "the next turn")
+            m->cache_clear()
+        }
+        // a file it does not take leaves what is kept
+        var inscope whole <- m->context_restore(path)
+        t |> equal(length(m->cache_list()), 1)
+        var inscope bytes <- [for (_ in range64(whole.bytes)); 0u8]
+        fopen(path, "rb") $(f) {
+            long_fread(f, bytes)
+        }
+        for (what, why in ["cut", "home", "version"], ["is cut short", "another model recorded the file, or another home", "not a context file of this version"]) {
+            var inscope other := bytes
+            if (what == "cut") {
+                other |> resize(length(other) - 1)
+            } else {
+                let at = what == "home" ? 8 : 0
+                other[at] = uint8(uint(other[at]) ^ 1u)
+            }
+            fopen(path, "wb") $(f) {
+                long_fwrite(f, other)
+            }
+            var inscope back <- m->context_restore(path)
+            t |> success(find(back.why, why) >= 0, "{what}: {back.why}")
+            t |> equal(length(m->cache_list()), 1, "{what}: nothing kept went")
+        }
+        var inscope gone <- m->context_restore("{path}.none")
+        t |> success(find(gone.why, "does not open") >= 0)
+        t |> success(m->cache_clear().context > 0l, "a clear tells how many tokens it let go of")
+    }
+    rmdir_rec(dir, err)
+}
+
+[test(description = "a conversation saved with three checkpoints comes back into a model with places for one: its next turn says what it says where it was saved", timeout = 120)]
+def test_qwen35_saved_into_fewer(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_fewer", err)
+    let homes <- [for (h in homes_here()); h; where h == "metal"]
+    var inscope turns, want : array<array<int64>>
+    for (places in [4l, 1l]) {
+        var nth = 0
+        with_qwen35(t, LlmSettings(ctx = 2048l, streams = 2l, checkpoints = places), homes) $(var m) {
+            let path = path_join(dir, "{nth}.ctx")
+            if (places == 1l) {
+                var inscope back <- m->context_restore(path)
+                t |> equal(back.why, "")
+                t |> equal(taken_up(m, turns[nth]), want[nth], "the next turn")
+                nth++
+                return
+            }
+            let words & = unsafe(*(m->text()->words()))
+            var inscope turn : array<int64>
+            while (long_length(turn) < 600l) {
+                turn |> push_from(encode(words, PROMPTS[long_length(turn) % 8l]))
+            }
+            opens(m, 1l, turn)
+            feed(m, 1l, 0l, turn, [150l, 300l, 450l])
+            turn |> push_from(go_on(m, 1l, -1l, 8))
+            m->end(1l, StreamEnd(keep = true, head = "of three"))
+            var inscope saved <- m->context_save(path)
+            t |> equal(saved.why, "")
+            turn |> push_from(encode(words, PROMPTS[7], false))
+            want |> emplace(taken_up(m, turn))
+            turns |> emplace(turn)
+            nth++
+        }
+    }
+    rmdir_rec(dir, err)
 }
 
 //! what `prompt` is answered with nothing kept to start from, its windows cut at `marks`: rounding is as in a run that starts at one

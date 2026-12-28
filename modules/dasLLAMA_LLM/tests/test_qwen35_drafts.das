@@ -770,6 +770,50 @@ def test_qwen35_rounds_one_slot(t : T?) {
     }
 }
 
+def private bytes_of(path : string) : array<uint8> {
+    var bytes <- [for (_ in range64(int64(stat(path).size))); 0u8]
+    fopen(path, "rb") $(f) {
+        long_fread(f, bytes)
+    }
+    return <- bytes
+}
+
+[test(description = "a conversation saved right after a round comes back with every token that round kept, and goes on as if read afresh", timeout = 60)]
+def test_qwen35_rounds_saved(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_rounds_saved", err)
+    let path = path_join(dir, "a.ctx")
+    let later = path_join(dir, "b.ctx")
+    with_drafting(t, LlmSettings(ctx = 1024l, streams = 2l)) $(var m; words) {
+        return if (m->info().home != "metal")
+        var inscope turn <- encode(words, STORY)
+        m->cache_clear()
+        opens(m, 1l, turn)
+        var inscope said <- says(m, 1l, -1l, 30l, 16l)
+        t |> success(said.accepted > 0l)
+        m->end(1l, StreamEnd(keep = true, head = "tale"))
+        var inscope saved <- m->context_save(path)
+        t |> equal(saved.why, "")
+        opens(m, 3l, [for (i in range64(300l)); 1000l + i % 50l])       // a pass of another's folds in what a round leaves owed
+        var inscope again <- m->context_save(later)
+        t |> equal(again.why, "")
+        t |> success(sequence_equal(bytes_of(path), bytes_of(later)), "the file is the same as once another stream was read")
+        m->end(3l, StreamEnd())
+        m->cache_clear()
+        var inscope back <- m->context_restore(path)
+        t |> equal(back.why, "")
+        turn |> push_from(said.toks)
+        let fed = long_length(turn) - 1l
+        turn |> push_from(encode(words, " Nobody knew why the road stopped", false))
+        t |> equal(opens(m, 2l, turn), fed, "all that was fed")
+        var inscope on <- says(m, 2l, -1l, 40l, 16l)
+        m->end(2l, StreamEnd())
+        var inscope want <- alone(m, turn, 40l, 1l)
+        t |> equal(on.toks, want.toks)
+    }
+    rmdir_rec(dir)
+}
+
 //! takes `left` tokens, whichever, and none after them
 class private Few : TokenConstraint {
     left : int64
@@ -1160,6 +1204,107 @@ def test_qwen35_blocks_and_the_cache(t : T?) {
         t |> equal(back_again.toks, want_back.toks, "back from the extra cache")
         t |> success(back_again.accepted >= 20l, "{back_again.accepted} of {back_again.drafted} accepted")
     }
+}
+
+[test(description = "a conversation a block drafter drafted for comes back from a file with the drafter's rows: its next turn drafts and says what it does in place", timeout = 120)]
+def test_qwen35_blocks_saved(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_drafts_saved", err)
+    let path = path_join(dir, "a.ctx")
+    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l)) $(var m; words) {
+        return if (m->info().home != "metal")
+        var inscope turn <- encode(words, OVER_AND_OVER)
+        opens(m, 1l, turn)
+        var inscope said <- says(m, 1l, -1l, 40l, 16l)
+        m->end(1l, StreamEnd(keep = true, head = "first"))
+        turn |> push_from(said.toks)
+        var inscope saved <- m->context_save(path)
+        t |> equal(saved.why, "")
+        var inscope replies : array<array<int64>>
+        for (from_file in [false, true]) {
+            if (from_file) {
+                m->cache_clear()
+                for (id in [4l, 5l]) {      // the slots' rings get rows of others
+                    opens(m, id, [for (i in range64(300l)); 1000l + id * 100l + i % 50l])
+                }
+                for (id in [4l, 5l]) {
+                    m->end(id, StreamEnd())
+                }
+                var inscope back <- m->context_restore(path)
+                t |> equal(back.why, "")
+            }
+            let fed = opens(m, 2l, turn)
+            t |> equal(fed, long_length(turn) - 1l)
+            t |> equal(rows_seen(m, 2l), fed + 1l, "the drafter has every row there was, and the one read since")
+            var inscope on <- says(m, 2l, -1l, 40l, 16l)
+            t |> success(on.accepted >= 30l, "{on.accepted} of {on.drafted} accepted")
+            replies |> emplace(on.toks)
+            m->end(2l, StreamEnd())
+        }
+        t |> equal(replies[1], replies[0], "in place, and from the file")
+    }
+    rmdir_rec(dir)
+}
+
+[test(description = "a conversation that ends on a round some of whose block was turned down is saved, and comes back with as many of the drafter's rows as it has tokens", timeout = 60)]
+def test_qwen35_blocks_saved_past_a_refusal(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_refusal_saved", err)
+    let path = path_join(dir, "a.ctx")
+    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 1l)) $(var m; words) {
+        return if (m->info().home != "metal")
+        let prompt <- encode(words, STORY)
+        var past = 0
+        for (n in range64(2l, 10l)) {
+            m->cache_clear()
+            opens(m, 1l, prompt)
+            var inscope said <- says(m, 1l, -1l, n, 16l)
+            let fed = long_length(prompt) + long_length(said.toks) - 1l
+            past += rows_seen(m, 1l) > fed ? 1 : 0
+            m->end(1l, StreamEnd(keep = true, head = "tale"))
+            var inscope saved <- m->context_save(path)
+            t |> equal(saved.why, "")
+            m->cache_clear()
+            var inscope back <- m->context_restore(path)
+            t |> equal(back.why, "", "after {n} tokens")
+            t |> equal(back.tokens, fed)
+        }
+        t |> success(past > 0, "{past} of them ended with rows of refused drafts")
+    }
+    rmdir_rec(dir)
+}
+
+[test(description = "the file of a conversation is the same whatever another one left in its slot: nothing of that one is in it", timeout = 60)]
+def test_qwen35_blocks_saved_alone(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_alone_saved", err)
+    with_block_drafter(t, LlmSettings(ctx = 700l, streams = 1l)) $(var m; words) {
+        return if (m->info().home != "metal")
+        let prompt <- encode(words, OVER_AND_OVER)
+        for (name in ["fresh", "behind"]) {
+            if (name == "behind") {
+                m->cache_clear()
+                opens(m, 2l, [for (i in range64(600l)); 1000l + i % 50l])
+                says(m, 2l, -1l, 20l, 16l)
+                m->end(2l, StreamEnd())
+                m->cache_clear()
+            }
+            opens(m, 1l, prompt)        // no reply: its rounds are as long as the drafts of the one before stood, and their sums round otherwise
+            m->end(1l, StreamEnd(keep = true, head = "short"))
+            var inscope saved <- m->context_save(path_join(dir, name))
+            t |> equal(saved.why, "")
+            m->cache_clear()
+        }
+        var inscope fresh <- bytes_of(path_join(dir, "fresh"))
+        var inscope behind <- bytes_of(path_join(dir, "behind"))
+        t |> equal(long_length(fresh), long_length(behind))
+        var other = 0l
+        for (a, b in fresh, behind) {
+            other += a != b ? 1l : 0l
+        }
+        t |> equal(other, 0l, "bytes that differ, of {long_length(fresh)}")
+    }
+    rmdir_rec(dir)
 }
 
 //! the length of the span of rows the block drafter has for stream `id`

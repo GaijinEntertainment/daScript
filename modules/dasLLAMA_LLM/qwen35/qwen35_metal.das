@@ -16,7 +16,9 @@ require dasllama/dasllama_metal_kernels   // the deltanet groups
 require dasllama/dasllama_metal_memory
 require dasllama/dasllama_metal_mul
 require dasllama/dasllama_metal_weight_image
+require dasllama/dasllama_prefix   // ContextFile
 require dasllama/dasllama_sampler
+require dasllama_llm/dasllama_context_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
@@ -24,6 +26,7 @@ require qwen35/qwen35_dflash_metal
 require qwen35/qwen35_file
 require qwen35/qwen35_tower_metal
 require daslib/cmp
+require daslib/fio
 require daslib/linq
 require daslib/math_boost   // round_up
 require daslib/strings_boost
@@ -578,6 +581,92 @@ class Qwen35Metal : LlmModel {
     def override drop_all : void {
         drop_ahead()
         end_all(book)
+    }
+
+    // ===== a finished conversation in a file =====
+
+    def context_cut : ContextCut => ContextCut(mark = context_weights_mark(host_at(out_norm), shape.dim) ^ int64(hash("qwen35 metal")),
+        drafter = block_drafter == null ? 0l : context_weights_mark(host_at(block_drafter.join_norm), shape.dim),
+        planes = 2l * sizes.layers, row_bytes = kv_dim(shape) * 2l, state_bytes = int64(sizes.state),
+        ring_row_bytes = block_drafter == null ? 0l : block_drafter->ring_row_bytes(), ring_rows = block_drafter == null ? 0l : block_drafter.shape.window)
+
+    //! where a conversation of slot `slot` lies, in the order a file has it; the GPU is done with it
+    def each_part(slot : int64; kept : KeptContext; blk : block<(at : MetalSpan; bytes : int64) : void>) {
+        let whole = MetalSpan(buf = arena)
+        for (nth in range64(2l * sizes.layers)) {
+            invoke(blk, whole + row_at(slot, nth, 0l), long_length(kept.rows) * kv_dim(shape) * 2l)
+        }
+        if (kept.ring_lo < kept.ring_to) {
+            block_drafter->each_kept(ring_of(slot), kept.ring_lo, kept.ring_to, blk)
+        }
+        for (s in kept.states) {
+            invoke(blk, whole + state_of(slot, s.save), int64(sizes.state))
+        }
+    }
+
+    def override context_save(path : string) : ContextFile {
+        drop_ahead()
+        settle_owed()
+        land(gpu.sent)
+        let slot = kept_last(book)
+        if (slot < 0l) return <- ContextFile(why = "no finished conversation is kept")
+        var inscope kept <- kept_context(book, slot)
+        if (block_drafter != null) {
+            let has = seen_from(block_drafter.seen[slot], long_length(kept.rows), block_drafter.shape.window)      // the last round left the rows of refused drafts too
+            kept.ring_lo = has.lo
+            kept.ring_to = has.to
+        }
+        let cut = context_cut()
+        var out = ContextFile(tokens = long_length(kept.rows))
+        fopen(path, "wb") $(f) {
+            if (f == null) {
+                out.why = "'{path}' does not open for writing"
+                return
+            }
+            out.bytes = write_context_header(f, cut, kept)
+            each_part(slot, kept) $(at, bytes) {
+                out.bytes += write_bytes(f, host_at(at), bytes)
+            }
+            if (out.bytes != context_bytes(cut, kept)) {
+                out.why = "'{path}' took {out.bytes} of {context_bytes(cut, kept)} bytes: the disk is full, or the write failed"
+            }
+        }
+        return <- out
+    }
+
+    def override context_restore(path : string) : ContextFile {
+        drop_ahead()
+        var out = ContextFile()
+        fopen(path, "rb") $(f) {
+            if (f == null) {
+                out.why = "'{path}' does not open"
+                return
+            }
+            var inscope kept : KeptContext
+            out.why = read_context_header(f, path, context_cut(), plan.ctx, shape.vocab, kept)
+            return if (!empty(out.why))
+            out.tokens = long_length(kept.rows)
+            out.bytes = int64(stat(path).size)
+            kept.states |> resize(min(long_length(kept.states), plan.checkpoints + 1l))
+            var inscope s <- make_room(book)
+            out.why = s.answer.why
+            return if (!empty(out.why))
+            take_opening(s)
+            land(gpu.sent)
+            var left = 0l
+            each_part(s.slot, kept) $(at, bytes) {
+                left += bytes - read_bytes(f, host_at(at), bytes)
+            }
+            if (left != 0l) {
+                out.why = "'{path}' does not read to its end"
+                return
+            }
+            if (block_drafter != null) {
+                block_drafter.seen[s.slot] = DflashSeen(lo = kept.ring_lo, to = kept.ring_to)
+            }
+            put_back(book, s.slot, kept)
+        }
+        return <- out
     }
 
     // ===== a pass =====

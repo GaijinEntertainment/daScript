@@ -121,11 +121,10 @@ def begin_stream(var b : SlotBook; var ask : StreamAsk) : Start {
     } elif (from.rows > 0l) {
         start.back <- take_cached(b.extra, CacheHit(page = from.page, rows = from.rows, state = from.save), now)
     }
-    var st & = unsafe(b.slots[at])
-    if (!goes_on && long_length(st.rows) >= LEAST_OPENING) {
-        var inscope states <- states_of(st)
-        start.away <- put_away(b.extra, st.rows, states, st.head, now)
+    if (!goes_on) {
+        start.away <- vacate(b, at, now)
     }
+    var st & = unsafe(b.slots[at])
     drop_saves(st, at == from.slot ? from.rows : 0l)
     if (from.rows > 0l && at != from.slot && !empty(st.saves)) {
         start.save = 0l
@@ -146,6 +145,14 @@ def begin_stream(var b : SlotBook; var ask : StreamAsk) : Start {
     st.ask <- ask
     start.answer = BeginAnswer(state = BeginState.ok, cached = from.rows, keeps = st.ask.no_cache ? 0l : long_length(st.saves))
     return <- start
+}
+
+//! what the extra cache takes of slot `at` before another prompt has it
+def private vacate(var b : SlotBook; at, now : int64) : PutAway {
+    let st & = unsafe(b.slots[at])
+    if (long_length(st.rows) < LEAST_OPENING) return <- PutAway()
+    var inscope states <- states_of(st)
+    return <- put_away(b.extra, st.rows, states, st.head, now)
 }
 
 def private refused(why : string) : Start => <- Start(answer = BeginAnswer(state = BeginState.refused, why = why))
@@ -412,8 +419,69 @@ def kept_prompts(b : SlotBook) : array<CachedPrompt> {
     return <- kept
 }
 
+//! A finished conversation out of its slot, or into one
+struct KeptContext {
+    rows : array<int64>
+    asked : int64                       //! `Slot`'s
+    head : string
+    states : array<SlotState>           //! the one after its last row (save = -1), then its checkpoints, the most wanted first
+    ring_lo : int64                     //! the rows a block drafter's ring has of it: none where the two are the same
+    ring_to : int64
+}
+
+//! the free slot of the conversation that ended last, -1 = none is kept
+def kept_last(b : SlotBook) : int64 {
+    var at = -1l
+    for (st, i in b.slots, count()) {
+        if (keeps_rows(st) && (at < 0l || st.used > b.slots[at].used)) {
+            at = int64(i)
+        }
+    }
+    return at
+}
+
+def kept_context(b : SlotBook; slot : int64) : KeptContext {
+    let st & = unsafe(b.slots[slot])
+    return <- KeptContext(rows := st.rows, asked = st.asked, head = st.head, states <- states_of(st))
+}
+
+//! A free slot for a conversation from elsewhere, and nothing in it any more: what it had goes `away`. No free one = the answer is not ok
+def make_room(var b : SlotBook) : Start {
+    let at = unused_longest(b)
+    if (at < 0l) return <- refused("every slot has a stream")
+    let now = ++b.clock
+    var start = Start(slot = at)
+    start.away <- vacate(b, at, now)
+    forget(b.slots[at])
+    start.answer.state = BeginState.ok
+    return <- start
+}
+
+//! ... and the conversation is in it, as if it had just ended there. Its state i + 1 stands in checkpoint i: those there is no place for were
+//! dropped by the caller
+def put_back(var b : SlotBook; slot : int64; var kept : KeptContext) {
+    var st & = unsafe(b.slots[slot])
+    for (s in kept.states) {
+        if (s.save >= 0l) {
+            st.saves[s.save] = Checkpoint(at = s.at, opening = s.opening)
+        }
+    }
+    st.asked = kept.asked
+    st.head = clone_string(kept.head)
+    st.rows |> clear()                  // it has room for a whole context, reserved at load
+    st.rows |> push_from(kept.rows)
+    st.used = ++b.clock
+    st.born = ref_time_ticks()
+    st.hits = 0l
+    st.last_hit = 0l
+}
+
 def drop_kept(var b : SlotBook) : CacheDropped {
     var gone = drop_cached(b.extra)
+    let last = kept_last(b)
+    if (last >= 0l) {
+        gone.context = long_length(b.slots[last].rows)
+    }
     for (st in b.slots) {
         if (keeps_rows(st)) {
             gone.parked++
