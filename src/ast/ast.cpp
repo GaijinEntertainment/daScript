@@ -2032,8 +2032,9 @@ namespace das {
         auto cexpr = clonePtr<ExprSwizzle>(expr);
         Expression::clone(cexpr);
         cexpr->mask = mask;
+        cexpr->fields = fields;
         cexpr->value = value->clone();
-        cexpr->no_promotion = no_promotion;
+        cexpr->fieldFlags = fieldFlags;
         return cexpr;
     }
 
