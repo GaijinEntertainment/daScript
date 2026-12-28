@@ -73,7 +73,7 @@ struct KeepAt {
 //! One stream's part of a prefill call. The server cuts the prompts; the model runs exactly these rows
 struct PrefillAsk {
     id : int64
-    rows : int64    //! the stream's next prompt tokens; a media span is inside them whole, or not at all
+    rows : int64    //! the stream's next prompt tokens; a media span is inside them whole, or not at all, but where the model `cuts_media`
     keep_at : array<KeepAt>  //! the checkpoints to leave within these rows, their end included; a family that can resume anywhere ignores them
 }
 
@@ -102,6 +102,7 @@ struct LlmInfo {
     prefill_ride : int64        //! rows past a full call that ride it for less than a call of their own
     prefill_whole : bool        //! a prompt goes in one call, whatever its length
     prefill_joint : bool        //! a call takes several streams
+    cuts_media : bool           //! a call may end inside a media span and the next one go on there: a long picture does not keep decoding streams waiting whole
     keep_gap : int64            //! the fewest rows between two checkpoints worth keeping
     keep_inside : int64         //! the checkpoints one call takes strictly inside a stream's rows; the rest end a call
     picks_top : bool            //! a device picks a sampled row's largest logits out; false = the host reads every row whole

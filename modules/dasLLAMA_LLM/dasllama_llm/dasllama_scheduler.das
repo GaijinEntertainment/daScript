@@ -1145,7 +1145,7 @@ def private media_rows(sch : Scheduler; info : LlmInfo; st : Stream; si : int) :
 
 //! one stream's next call of its own
 def private lone_ask(sch : Scheduler; info : LlmInfo; st : Stream) : PrefillAsk {
-    let si = span_ahead(st)
+    let si = info.cuts_media ? -1 : span_ahead(st)
     let media = si >= 0 ? media_rows(sch, info, st, si) : 0l
     return <- PrefillAsk(id = st.id, rows = media) if (media > 0l)
     let left = (si >= 0 ? st.spans[si].at : long_length(st.prompt)) - st.n_prefilled   //! never past the next media span's start

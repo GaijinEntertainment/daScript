@@ -575,6 +575,36 @@ def test_scheduler_fake_picture(t : T?) {
     delete prompt
 }
 
+[test(description = "A long picture is read a chunk at a time where the model cuts media spans, and a stream that decodes has a token between two of them; where it does not, the span's one call holds the stream up")]
+def test_scheduler_fake_cut_picture(t : T?) {
+    let SPAN = 90l
+    for (cuts in [true, false]) {
+        var model = new FakeModel(cuts = cuts)
+        var sch <- create_scheduler(model, 32l, [prefill_decode_steps = 1l])
+        submit(sch, PendingReq(id = 1l, prompt <- [for (k in range64(9l)); k], max_new = 40l))
+        var prompt <- [for (k in range64(SPAN + 20l)); k >= 10l && k < SPAN + 10l ? media_position_id(79ul, k - 10l) : k]
+        var req = PendingReq(id = 2l, prompt := prompt, max_new = 4l)
+        req.spans |> emplace(MediaSpan(at = 10l, n = SPAN, rows <- [for (x in range64(SPAN * 8l)); float(x)]))
+        submit(sch, req)
+        var between = 0         // the other stream's tokens ahead of this one's first
+        var started = false
+        var inscope got <- drain(sch) $(var _live : Scheduler; var events : array<SchedEvent>; tick : int) {
+            for (e in events) {
+                started ||= e.stream == 2l
+                between += !started && e.stream == 1l && tick > 0 ? 1 : 0
+            }
+        }
+        t |> equal(model.widest, cuts ? 16l : SPAN + 16l, "the most rows of a call")
+        t |> success(cuts ? between >= 6 : between <= 3, "{cuts ? "cut" : "whole"}: {between} tokens of the other stream while the picture is read")
+        var inscope want <- lone(prompt, 4l)
+        got |> get(2l) $(r) {
+            t |> success(same(r.toks, want), "its lone reply")
+        }
+        delete sch
+        delete prompt
+    }
+}
+
 [test(description = "A request's end says what its media took to be made into rows, the caller's part and the model's together; one with no media asks the model nothing")]
 def test_scheduler_fake_encode_time(t : T?) {
     var sch <- create_scheduler(new FakeModel(sees = true), 32l)
