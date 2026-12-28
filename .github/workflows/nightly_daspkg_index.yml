@@ -56,7 +56,7 @@ jobs:
       # fails on a missing X11 extension)
       run: |
         set -eux
-        wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key \
+        curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --max-time 30 https://apt.llvm.org/llvm-snapshot.gpg.key \
           | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
         codename=$(lsb_release -cs)
         echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-23 main" \
