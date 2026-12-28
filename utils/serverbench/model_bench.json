@@ -99,6 +99,7 @@
             "drafter": "drafters/gemma-4-E2B-it-dflash2-GGUF/gemma-4-E2B-it-dflash2-Q8_0.gguf"
         },
         "Qwen3.5-0.8B-MTP-Q8_0": {
+            "count_alone": true,
             "family": "qwen35",
             "projector": "mmproj-Qwen3.5-0.8B-F16.gguf",
             "arms": ["off", "nextn"]

@@ -4,7 +4,7 @@ How the benches of this folder read a chat server; a section is cited by its anc
 carries the client clock around a live chat server's turns and what its figures are
 (`#served-turn-instrument`), the third-party servers it reads under the same clock,
 and the model bench, which reads a model's own rates through a server
-(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`); the bench's shared-base pass, the runner's card pass and the load bench's long system prompt are `ARCHITECTURE_BASE.md`, and the picture rows, the load pass and the family check `ARCHITECTURE_PASSES.md`. The engine's benchmark rig, its tune gate and its instrumentation rails are
+(`#model-bench`, `#model-bench-runner`), and the load bench, a server's throughput under a standing load of agents (`#load-bench`); the bench's shared-base pass, the runner's card pass and the load bench's long system prompt are `ARCHITECTURE_BASE.md`, and the picture rows, the row check, the load pass and the family check `ARCHITECTURE_PASSES.md`. The engine's benchmark rig, its tune gate and its instrumentation rails are
 `../../modules/dasLLAMA/ARCHITECTURE_MEASUREMENT.md`.
 
 ### The served-turn instrument {#served-turn-instrument}
@@ -179,7 +179,7 @@ opening of the answer is a printed `EYEBALL <mode> <ask>` line and a record of t
 order to ten, each other reply must hold one of its ask's words, a reply that spent its tokens on reasoning has no answer
 to read, and a reply that reads wrong is a refusal that ends the run before its first timed cell (`EYEBALL FAILED`, exit
 1). An entry's `eyeball_reply_tokens` gives the turn room where a model reasons ahead of every answer (gpt-oss). The arms'
-plain long-reply run and the wide pass ride a server the plain run has read and ask nothing.
+plain long-reply run and the wide pass ride a server the plain run has read and take no eyeball; their rows have the check of `ARCHITECTURE_PASSES.md#row-check`.
 
 The ultralong pass is off unless asked for (`--ultralong`, or `--only ultralong` for it alone): one more server start under
 the entry's `ultralong_server` - the model's whole context, one stream - and the rows of prompts of 65536 and 131072 tokens
@@ -228,7 +228,7 @@ A row is named as the ladder names its rows, with the context a decode ran after
 arm: `pp4096`, `tg128+4096`, `pp4096@4`, `tg128@8`, `tg512+4096:dflash2`. A row carries its flags -
 `noisy`, `cliff` (a rate under a share of the rung before it, at twice the length), `stall` (one gap
 between reply chunks far past the median), `scaling` (a combined rate under the width before it),
-`unfair` (a wave's last first text far past its first) - and they are what the bench is for: a
+`unfair` (a wave's last first text far past its first), `broken` (a reply of its check reads wrong) - and they are what the bench is for: a
 pathological case shows as a flagged or refused row without a reader comparing columns.
 
 ### The model bench's runner and its cards {#model-bench-runner}

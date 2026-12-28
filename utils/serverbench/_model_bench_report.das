@@ -182,14 +182,15 @@ def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> 
     let rates = both_sides_cell(rate_text(a_rate), rate_text(b_rate))
     let times = times_text(a_rate, b_rate)
     let flags = flags_text(label_of(ours, "ours"), a.flags, label_of(theirs, "reference"), b.flags)
+    let checks = both_sides_cell(check_text(a), check_text(b))
     let prompt = a.prompt_tokens > 0l ? a.prompt_tokens : b.prompt_tokens
     if (row.section == Section.prefill) {
-        return <- [row.name, "{prompt}", rates, times, flags]
+        return <- [row.name, "{prompt}", rates, times, checks, flags]
     } elif (row.section == Section.decode) {
-        return <- [row.name, "{prompt}", rates, times, both_sides_cell(seconds_text(a.ttft_ms), seconds_text(b.ttft_ms)), flags]
+        return <- [row.name, "{prompt}", rates, times, both_sides_cell(seconds_text(a.ttft_ms), seconds_text(b.ttft_ms)), checks, flags]
     } elif (row.section == Section.streams) {
         return <- [row.name, "{row.key.width}", rates, times, both_sides_cell(rate_text(a.stream_tok_s), rate_text(b.stream_tok_s)),
-            both_sides_cell(seconds_text(a.done_ms), seconds_text(b.done_ms)), flags]
+            both_sides_cell(seconds_text(a.done_ms), seconds_text(b.done_ms)), checks, flags]
     } elif (row.section == Section.pictures) {
         return <- [row.name, both_sides_cell("{a.prompt_tokens}", "{b.prompt_tokens}"), both_sides_cell(seconds_text(a.ttft_ms), seconds_text(b.ttft_ms)),
             both_sides_cell(seconds_text(a.encode_ms), seconds_text(b.encode_ms)), rates, times, flags]
@@ -205,7 +206,7 @@ def private row_cells(row : PageRow; ours, theirs : ReportSide) : array<string> 
         let plain = slice(row.name, 0, find(row.name, ":"))
         return <- [row.name, rates, times,
             both_sides_cell(over_text(a.tok_s, row_of(ours, plain).tok_s), over_text(b.tok_s, row_of(theirs, plain).tok_s)),
-            both_sides_cell(share_text(a.draft_n_accepted, a.draft_n), share_text(b.draft_n_accepted, b.draft_n)), flags]
+            both_sides_cell(share_text(a.draft_n_accepted, a.draft_n), share_text(b.draft_n_accepted, b.draft_n)), checks, flags]
     }
     return <- [row.name, rates, times, flags]
 }
@@ -220,6 +221,11 @@ def private wave_rate(key : RowKey; row : TestRow) : double
 def private cached_text(row : TestRow) : string => row.cached_tokens > 0l ? "{row.cached_tokens}" : "-"
 
 def private quotes_text(row : TestRow) : string => row.quotes > 0 ? "{row.quotes_right} of {row.quotes}" : "-"
+
+//! a reply of the row's check read wrong
+def private is_broken(row : TestRow) : bool => !empty(row.check) && row.check != "ok"
+
+def private check_text(row : TestRow) : string => empty(row.check) ? "-" : (is_broken(row) ? "BROKEN" : "ok")
 
 def private section_title(section : Section) : string {
     if (section == Section.behind) {
@@ -248,17 +254,17 @@ def private section_headers(section : Section) : array<string> {
     } elif (section == Section.based) {
         return <- ["row", "streams", "prompt tokens", "off the cache", "tok/s, the streams summed", "x", "tok/s, one stream", "wave done, s", "sections quoted right", "flags"]
     } elif (section == Section.prefill) {
-        return <- ["row", "prompt tokens", "tok/s", "x", "flags"]
+        return <- ["row", "prompt tokens", "tok/s", "x", "replies", "flags"]
     } elif (section == Section.decode) {
-        return <- ["row", "prompt tokens", "tok/s", "x", "first text, s", "flags"]
+        return <- ["row", "prompt tokens", "tok/s", "x", "first text, s", "replies", "flags"]
     } elif (section == Section.streams) {
-        return <- ["row", "streams", "tok/s over the wave", "x", "tok/s, one stream", "wave done, s", "flags"]
+        return <- ["row", "streams", "tok/s over the wave", "x", "tok/s, one stream", "wave done, s", "replies", "flags"]
     } elif (section == Section.pictures) {
         return <- ["row", "prompt tokens", "first text, s", "encode, s", "tok/s", "x", "flags"]
     } elif (section == Section.load) {
         return <- ["row", "agents", "tok/s", "x", "flags"]
     } elif (section == Section.arms) {
-        return <- ["row", "tok/s", "x", "over the plain row", "accepted of drafted", "flags"]
+        return <- ["row", "tok/s", "x", "over the plain row", "accepted of drafted", "replies", "flags"]
     }
     return <- ["row", "tok/s", "x", "flags"]
 }

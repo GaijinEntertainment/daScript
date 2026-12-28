@@ -27,7 +27,7 @@ options indenting = 4
 // for the shortest cell and for every width cell; a warm-up turn that fails refuses its cell.
 // Flags, printed on the row and written with it: `noisy` (cv past 3%), `cliff` (a rate under `cliff_share` of the rung
 // before it: a prefill rate at twice the length or more, a decode rate at any later rung), `stall` (one gap between
-// reply chunks past `stall_times` the median gap).
+// reply chunks past `stall_times` the median gap), `broken` (a reply of the row's untimed check reads wrong).
 // The width rows follow the ladder, at the config's `width_lengths`: a wave of 2, 4 (and under `--wide` 8, 16, 32)
 // streams a rep, each its own prompt and its own task, sent at once. A width row is the streams summed - their prompt tokens over the
 // time to the wave's last first text, their decode rates added - named `pp4096@4`, `tg128+4096@4`, `tg128@4` - with the wave's
@@ -186,6 +186,7 @@ struct BenchTurn {
     draft_n_accepted : int64
     reply_head : string         //! the reply's opening, for a reader checking the model answered the task
     answer : string             //! the opening of the reply's answer, its reasoning left out: what the eyeball reads
+    answer_end : string         //! ... and its last characters: a reply that comes apart late shows here
 }
 
 let CV_NOISY_WIDE_PCT = 6.0        //! a width row's: several streams at once spread more
@@ -480,6 +481,7 @@ def wave_turns(args : BenchArgs; prompts : array<string>; budget, timeout_s : in
                         landed.finish = clone_string(turn.finish)
                         landed.reply_head = clone_string(turn.reply_head)
                         landed.answer = clone_string(turn.answer)
+                        landed.answer_end = clone_string(turn.answer_end)
                         turns |> emplace(landed)
                     }
                 }
@@ -610,6 +612,90 @@ def private drafts_note(arm : string; draft_n, accepted : int64) : string {
     return empty(arm_suffix(arm)) ? "" : ", NO draft reported"
 }
 
+let CHECK_REPLY = 128       //! a row check's reply, tokens: the count to twenty and the code, with room around them; an entry's `eyeball_reply_tokens` over it
+let CHECK_COUNT_TO = 20     //! the count runs this far, ahead of the code: a reply that comes apart on the way never gives it
+let CHECK_DEPTH = 10        //! the code stands one part in this many into the context: early, so a prompt that lost its head loses it
+
+let CODE_COLORS = fixed_array("amber", "cobalt", "crimson", "ivory", "olive", "scarlet", "silver", "violet")
+let CODE_THINGS = fixed_array("anchor", "bridge", "falcon", "garden", "hammer", "lantern", "marble", "walnut")
+
+//! the code stream `i` of a row's check is to give back: 64 streams have 64 codes, and neighbors share no word
+def check_code(i : int) : string
+    => "{CODE_COLORS[i % length(CODE_COLORS)]} {CODE_THINGS[(i + i / length(CODE_COLORS)) % length(CODE_THINGS)]}"
+
+//! a check's prompt: `chars` characters of `base` with `code` stated early in them, then the ask for it and a count; an empty `code` is not asked for
+def check_prompt(base, nonce, code : string; chars : int) : string {
+    let ask = (empty(code) ? "Write the numbers from 1 to {CHECK_COUNT_TO} separated by commas. Write nothing else."
+        : "The text above states a secret phrase of two words, a color and a thing. Write the numbers from 1 to {CHECK_COUNT_TO} separated by commas, then a new line, then that secret phrase. Write nothing else.")
+    let held = min(chars, length(base))
+    let cut = held / CHECK_DEPTH
+    return build_string() $(var w) {
+        w |> write("Reference id {nonce} (not part of the task).\n\n")
+        w |> write(slice(base, 0, cut))
+        w |> write(empty(code) ? "" : "\n\nThe secret phrase is: {code}.\n\n")
+        w |> write(slice(base, cut, held))
+        w |> write("\n\nThe task: ")
+        w |> write(ask)
+    }
+}
+
+//! why a check's `turn` reads wrong, "" where it counts on and gives back its own `code`; an empty one asks for the count alone
+def check_why(code : string; turn : BenchTurn) : string {
+    let unread = empty(code) ? unread_why(turn) : eyeball_why(EyeballAsk(name = "check", prompt = "", words = code), turn)
+    return unread if (!empty(unread))
+    return count_runs_on("{turn.answer}\n", CHECK_COUNT_TO) ? "" : "the numbers do not run on to {CHECK_COUNT_TO}"
+}
+
+//! a check's wave read: how many replies are right, why the first wrong one is not ("" where none is), and the reply to look at
+def private check_wave(args : BenchArgs; name : string; prompts, codes : array<string>; budget, timeout_s : int) : tuple<right : int; why : string; reply : string> {
+    var turns <- wave_turns(args, prompts, budget, timeout_s)
+    var first_why = ""
+    var reply = ""
+    var right = 0
+    for (turn in turns) {
+        turn.cell = "{name} check"
+        append_line(args.raw, sprint_json(turn, false))
+        let why = check_why(codes[turn.rep], turn)
+        right += empty(why) ? 1 : 0
+        let first_wrong = !empty(why) && empty(first_why)
+        if (first_wrong) {
+            first_why = length(prompts) == 1 ? why : "stream {turn.rep}: {why}"
+        }
+        if (first_wrong || empty(reply)) {
+            reply = replace(empty(turn.answer) ? turn.reply_head : turn.answer, "\n", " ")
+        }
+    }
+    delete turns
+    return (right = right, why = first_why, reply = reply)
+}
+
+//! What a timed reply does not show - that its prompt was read, each stream its own, and that a reply holds together: one untimed
+//! turn a stream at the length and width of the rows just recorded under `prefill` and `decode`. Its verdict and a reply go into
+//! those rows; one that reads wrong flags them `broken` and is a refusal of the run
+[arch(at = "ARCHITECTURE_PASSES.md#row-check")]
+def private check_rows(args : BenchArgs; s : Settings; prefill, decode, base, run : string; chars, width, timeout_s : int; var into : RunOut) {
+    let name = key_exists(into.tests, decode) ? decode : prefill
+    return if (!key_exists(into.tests, name))   // a cell that is another row's base alone
+    var inscope codes <- [for (i in range(width)); s.count_alone ? "" : check_code(i)]
+    var inscope prompts <- [for (code, i in codes, count()); check_prompt(base, "{run}-{name}-check-{i}", code, chars)]
+    let got = check_wave(args, name, prompts, codes, max(CHECK_REPLY, s.eyeball_reply_tokens), timeout_s)
+    for (row in [prefill, decode]) {
+        into.tests |> get(row) $(var r) {
+            r.check = empty(got.why) ? "ok" : got.why
+            r.check_reply = got.reply
+            if (!empty(got.why)) {
+                r.flags = empty(r.flags) ? "broken" : "{r.flags},broken"
+            }
+        }
+    }
+    if (empty(got.why)) {
+        print("CHECK {name}: ok, {got.right} of {width} | {got.reply}\n")
+        return
+    }
+    print("CHECK {name}: FAILED, {got.right} of {width} right - {got.why} | {got.reply}\n")
+    into.refused |> push(Refusal(cell = "{name} check", why = got.why))
+}
+
 //! One rung's cell as its rows, printed and - but in the wide pass, whose one-stream cells are its base alone - recorded:
 //! the prefill row of a context rung of the plain pass, and the decode row with the turn's draft counts.
 def private rung_rows(args : BenchArgs; s : Settings; kinds : RowKinds; row_label, pp_name, tg_name : string; len : int; cell : Cell; last_pp, last_tg : float; doubled, first : bool; var into : RunOut) {
@@ -662,6 +748,7 @@ def private length_ladder(args : BenchArgs; s : Settings; kinds : RowKinds; row_
             break
         }
         rung_rows(args, s, kinds, row_label, pp_name, tg_name, len, cell, last_pp, last_tg, last_len > 0 && len >= 2 * last_len, first, into)
+        check_rows(args, s, pp_name, tg_name, base, run, cell.cut_chars, 1, first ? FIRST_TIMEOUT_S : turn_timeout_s(turn_s), into)
         if (len > 0) {
             last_pp = cell.prefill.median
         }
@@ -730,6 +817,7 @@ def private width_rows(args : BenchArgs; s : Settings; row_label, base, run : st
         into.tests |> insert(tg_name, tg_row)
         print("{row_label}  {tg_name}: {cell.decode.median:.1f} tok/s combined over {width} streams (cv {cell.decode.cv:.1f}%), the wave done after {cell.done_ms / 1000.0:.2f} s{flag_note(tg_flags)}\n")
         before_tg = cell.decode.median
+        check_rows(args, s, pp_name, tg_name, base, run, one_stream.cut_chars, width, turn_timeout_s(turn_s), into)
     }
 }
 
@@ -845,8 +933,8 @@ let EYEBALL_ASKS <- [
     EyeballAsk(name = "sum", prompt = "What is 2 + 2? Answer with the number only.", words = "4,four")]
 
 //! the numbers of `reply` run on in order - from six, or from one where the reply opens on the sequence it was given - to
-//! `EYEBALL_COUNT_TO` at least; its last number is not read where no character follows it, since the reply's cut may have split it
-def count_runs_on(reply : string) : bool {
+//! `last` at least; its last number is not read where no character follows it, since the reply's cut may have split it
+def count_runs_on(reply : string; last : int = EYEBALL_COUNT_TO) : bool {
     var want = 0
     var n = -1
     var reached = 0
@@ -861,14 +949,20 @@ def count_runs_on(reply : string) : bool {
             n = -1
         }
     }
-    return reached >= EYEBALL_COUNT_TO
+    return reached >= last
+}
+
+//! why `turn` has no answer to read, "" when it has one
+def private unread_why(turn : BenchTurn) : string {
+    let unserved = unserved_why(turn)
+    return unserved if (!empty(unserved) || !empty(turn.answer))
+    return "the reply's {turn.completion_tokens} tokens were reasoning, with no answer after it"
 }
 
 //! why `turn`'s reply to `ask` reads wrong, "" when it reads right
 def eyeball_why(ask : EyeballAsk; turn : BenchTurn) : string {
-    let unserved = unserved_why(turn)
-    return unserved if (!empty(unserved))
-    return "the reply's {turn.completion_tokens} tokens were reasoning, with no answer after it" if (empty(turn.answer))
+    let unread = unread_why(turn)
+    return unread if (!empty(unread))
     if (empty(ask.words)) {
         return count_runs_on(turn.answer) ? "" : "the numbers do not run on from 6 to {EYEBALL_COUNT_TO}"
     }
@@ -986,6 +1080,7 @@ def chat_turn(url, model_id : string; var messages : array<ChatMessage>; budget,
     turn.draft_n_accepted = int64(got.res.timings.draft_n_accepted)
     turn.reply_head = got.marks.head
     turn.answer = text_head(got.res.content, ANSWER_HEAD_CHARS)
+    turn.answer_end = text_end(got.res.content, ANSWER_HEAD_CHARS)
     if (!got.res.ok) {
         turn.error = "{got.res.error.kind} {got.res.error.status} {got.res.error.message}"
     }

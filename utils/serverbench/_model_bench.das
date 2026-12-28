@@ -43,6 +43,7 @@ struct Settings {
     @optional arm_reply_tokens : int       //! the reply of a speculative arm's rows, and of the plain rows they are read against: long enough to be past the reply's opening
     @optional reps : int
     @optional cell_seconds : int
+    @optional count_alone : bool           //! too small a model to give a phrase back out of a text: its rows' checks ask it for the count alone
     @optional arms : array<string>         //! the arms a runner starts a server for, in order; `off` is the plain one and runs the whole ladder
     @optional drafter : string             //! the draft model of the arms that take one, a path under the models directory
     @optional drafters : table<string; string>   //! an arm's own draft model, where a model has more than one
@@ -97,6 +98,8 @@ struct TestRow {
     @optional cached_tokens : int64   //! a behind row's prompt tokens read off the cache: its rate is over the rest
     @optional quotes : int            //! a shared-base row's replies, each asked to quote a section of the base
     @optional quotes_right : int      //! ... and the ones that opened on their section's text
+    @optional check : string          //! what the row's untimed check read: "ok", why it read wrong, "" for a row that asks none
+    @optional check_reply : string    //! ... and a reply of it, the first wrong one's where one is
     @optional flags : string
 }
 
@@ -202,6 +205,7 @@ def private overlay(var base : Settings; over : Settings) {
     base.eyeball_reply_tokens = over.eyeball_reply_tokens > 0 ? over.eyeball_reply_tokens : base.eyeball_reply_tokens
     base.reps = over.reps > 0 ? over.reps : base.reps
     base.cell_seconds = over.cell_seconds > 0 ? over.cell_seconds : base.cell_seconds
+    base.count_alone ||= over.count_alone
     base.cliff_share = over.cliff_share > 0.0 ? over.cliff_share : base.cliff_share
     base.stall_times = over.stall_times > 0.0 ? over.stall_times : base.stall_times
     base.unfair_times = over.unfair_times > 0.0 ? over.unfair_times : base.unfair_times
