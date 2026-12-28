@@ -115,7 +115,8 @@ the call, where the call itself read the variable first: `f(n, bump(n))` with `b
 by reference.
 
 `classifyArguments` therefore records, for each argument, whether a later one has an effect
-(`effectsAfter`): it calls something with observable effects, or is a shape the walk does not
+(`effectsAfter`): it calls something with observable effects, indexes a mutable table, which
+inserts the key, or is a shape the walk does not
 know. With such an argument behind it, a variable that is written anywhere in the caller, and
 an expression that reads one, bind a local of their own, set at the argument's place in call
 order. A variable that is a reference, as the loop variable over an array is, binds one whether or

@@ -323,9 +323,7 @@ namespace das {
         }
     protected:
         void propagateAt ( ExprAt * at ) {
-            if ( at->subexpr->type->isHandle() && at->subexpr->type->annotation->isIndexMutable(at->index->type) ) {
-                propagateWrite(at->subexpr);
-            } else if ( at->subexpr->type->isGoodTableType() ) {
+            if ( isMutatingIndex(at) ) {
                 propagateWrite(at->subexpr);  // note: this makes it so tab[foo] modifies itself
             } else {
                 propagateRead(at->subexpr);

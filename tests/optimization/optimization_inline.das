@@ -2963,3 +2963,34 @@ def test_loop_variable_argument_is_a_snapshot(t : T?) {
     }
     t |> equal(total, 789)
 }
+
+[inline]
+def size_of_table(tab : table<int; int>) : int {
+    let size = length(tab)
+    return size
+}
+
+[test(description = "a table index that inserts its key runs before an inlined call to its right that reads the table")]
+def test_table_insert_before_an_inlined_read(t : T?) {
+    var tab <- { 1 => 10 }
+    let sum = unsafe(tab[2]) * 100 + size_of_table(tab)
+    t |> equal(sum, 2)
+}
+
+[inline]
+def value_after_size(value : int; tab : table<int; int>) : int => length(tab) * 10 + value
+
+var private g_sizes : table<int; int>
+
+[inline]
+def value_after_global_size(value : int) : int => length(g_sizes) * 10 + value
+
+[test(description = "a table index argument inserts its key before the inlined body reads the table")]
+def test_table_insert_argument_before_an_inlined_read(t : T?) {
+    var tab <- { 1 => 1 }
+    let sum = unsafe(value_after_size(tab[5], tab))
+    t |> equal(sum, 20)
+    g_sizes |> clear()
+    let global = unsafe(value_after_global_size(g_sizes[5]))
+    t |> equal(global, 10)
+}
