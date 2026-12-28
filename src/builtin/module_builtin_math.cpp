@@ -327,6 +327,7 @@ namespace das {
     float4x4 float4x4_look_at(float3 eye, float3 at, float3 up) {
         mat44f mat;
         v_mat44_make_look_at(mat, eye, at, up);
+        v_mat44_make_affine(mat);
         return reinterpret_cast<float4x4&>(mat);
     }
 
