@@ -18,6 +18,7 @@ require qwen35/qwen35_file
 require qwen35/qwen35_tower public
 require daslib/math_boost
 require math
+require strings
 require vulkan
 
 //! The tower on a Vulkan card: its weights beside the trunk's, in Q8_0, and the launches the trunk's driver records into commands of
@@ -109,6 +110,30 @@ class Qwen35TowerVulkan {
     //! a slice's place in what has a row a patch. It is as long whatever the picture's size, and on a card with memory of its own
     //! starts where every picture's does, so there its bindings are made once
     def const slice_at(r : RailBuf; row, bytes : int64) : RailBuf => rows_at(r, row, min(WINDOW, r.bytes / bytes - row), bytes)
+
+    //! Sizes of pictures that between them end in every kind of last window, at every place one starts: a multiply takes its kernel by the
+    //! window's rows, and its bindings by the start too
+    def const every_size(k : VulKit; blk : block<(n : int64) : void>) {
+        for (each in [1l, BLOCK * BLOCK]) {         // the layers' windows are of patches, the last multiplies' of blocks
+            let most = most_patches() / each
+            var inscope ends : table<string; int64>
+            each_run(window_rows(min(WINDOW, most))) $(run) {
+                let way = build_string() $(var w) {
+                    each_mul() $(m) {
+                        write(w, window_way(k, m, run))
+                    }
+                }
+                if (!key_exists(ends, way)) {
+                    ends |> insert(way, run.rows)
+                }
+            }
+            for (start in range64((most + WINDOW - 1l) / WINDOW)) {
+                for (rows in values(ends)) {
+                    invoke(blk, min(start * WINDOW + rows, most) * each)
+                }
+            }
+        }
+    }
 
     //! The `n` patches on the desk into rows of the trunk's. `cut` runs wherever the parts share memory, and often enough between for
     //! a command that ends there to be a short one
