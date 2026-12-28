@@ -111,7 +111,7 @@ class Qwen35DflashVulkan {
     def const all_keys : RailBuf => RailBuf(dev = keys, bytes = rings_bytes, bit = RINGS_BIT)
     def const all_values : RailBuf => RailBuf(dev = values, bytes = rings_bytes, bit = RINGS_BIT)
 
-    def const ring_row_bytes : int64 => 2l * shape.layers * kv_dim(shape) * 2l
+    def const ring_row_bytes : int64 => dflash_ring_row_bytes(shape)
 
     //! where rows `lo .. to` of stream `slot`'s ring lie: each layer's keys, then each one's values. The rest of a ring may be of another conversation
     def const each_kept(slot, lo, to : int64; blk : block<(at : RailBuf) : void>) {

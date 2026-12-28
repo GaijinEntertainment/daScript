@@ -13,7 +13,9 @@ require dasllama/dasllama_gpu_knee   // the attention's raced split
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_prefix   // context_weights_mark
 require dasllama/dasllama_sampler
+require dasllama_llm/dasllama_context_file
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots
@@ -21,6 +23,7 @@ require qwen35/qwen35_card
 require qwen35/qwen35_dflash_cuda
 require qwen35/qwen35_file
 require qwen35/qwen35_tower_cuda
+require daslib/fio
 require daslib/strings_boost   // join
 require math
 
@@ -326,6 +329,124 @@ class Qwen35Cuda : LlmModel {
                 DnBaArgs(npos = uint(run.rows), dim = uint(shape.dim), nvh = nvh, xstride = uint(shape.dim), obase_b = first, obase_g = second, ostride = nvh),
                 dn_ba_wgs(run.rows, shape.value_heads))
         }
+    }
+
+    // ===== a finished conversation in a file =====
+
+    //! the bytes of a state's history in a file: of its two images the one that stands
+    def const standing_bytes : int64 => layers_of(file, true) * history_floats(shape) * 4l
+
+    def const context_cut : ContextCut => ContextCut(mark = context_weights_mark(f32_at(file.weights, file.out_norm), shape.dim) ^ int64(hash("qwen35 cuda")),
+        drafter = block_drafter != null ? context_weights_mark(f32_at(block_drafter.file.weights, block_drafter.file.join_norm), shape.dim) : head ? context_weights_mark(f32_at(file.weights, file.drafter.row_norm), shape.dim) : 0l,
+        planes = 2l * attentions, row_bytes = int64(row_bytes(shape)), state_bytes = int64(state_bytes(shape, file)) + standing_bytes() + (head ? shape.dim * 4l : 0l),
+        ring_row_bytes = block_drafter == null ? 0l : block_drafter->ring_row_bytes(), ring_rows = block_drafter == null ? 0l : block_drafter.shape.window)
+
+    //! where a conversation of slot `slot` lies on the card, in the order a file has it
+    def each_part(slot : int64; talk : KeptContext; blk : block<(at : uint64; bytes : int64) : void>) {
+        for (nth in range64(2l * attentions)) {
+            invoke(blk, row_at(slot, nth, 0l), long_length(talk.rows) * int64(row_bytes(shape)))
+        }
+        if (talk.ring_lo < talk.ring_to) {
+            block_drafter->each_kept(slot, talk.ring_lo, talk.ring_to, blk)
+        }
+        for (one in talk.states) {
+            let place = state_place(plan, slot, one.save)
+            invoke(blk, state_at(place, 0l), int64(state_bytes(shape, file)))
+            for (nth in range64(layers_of(file, true))) {
+                invoke(blk, floats + uint64(history_float(shape, file, place, nth, image[place])) * 4ul, history_floats(shape) * 4l)
+            }
+            if (head) {
+                invoke(blk, last_at(place), shape.dim * 4l)
+            }
+        }
+    }
+
+    //! `bytes` bytes at `at` a desk's worth at a time
+    def const each_piece(at : uint64; bytes : int64; blk : block<(piece : uint64; n : int64) : void>) {
+        let most = desk_out_bytes(shape)
+        for (nth in range64((bytes + most - 1l) / most)) {
+            invoke(blk, at + uint64(nth * most), min(bytes - nth * most, most))
+        }
+    }
+
+    //! The drafting head's rows of a conversation's last token are none of its own, for want of the token after it: an earlier conversation's
+    //! may lie there, or what a round made of a neighbour's token. No file is to have them, and the next turn writes them
+    def clear_last_head_rows(slot, rows : int64) {
+        return if (!head)
+        for (nth in [attentions - 1l, 2l * attentions - 1l]) {
+            sent(cuda_memset_d8(row_at(slot, nth, rows - 1l), 0u8, row_bytes(shape), s))
+        }
+    }
+
+    def override context_save(path : string) : ContextFile {
+        cud_bind()
+        let slot = kept_last(book)
+        if (slot < 0l) return <- ContextFile(why = "no finished conversation is kept")
+        var inscope talk <- kept_context(book, slot)
+        if (block_drafter != null) {
+            let has = seen_from(block_drafter.seen[slot], long_length(talk.rows), block_drafter.shape.window)
+            talk.ring_lo = has.lo
+            talk.ring_to = has.to
+        }
+        clear_last_head_rows(slot, long_length(talk.rows))
+        let cut = context_cut()
+        var out = ContextFile(tokens = long_length(talk.rows))
+        fopen(path, "wb") $(f) {
+            if (f == null) {
+                out.why = "'{path}' does not open for writing"
+                return
+            }
+            out.bytes = write_context_header(f, cut, talk)
+            each_part(slot, talk) $(at, bytes) {
+                each_piece(at, bytes) $(piece, n) {
+                    sent(cuda_memcpy_dtoh(desk_out.host, piece, uint64(n), s))
+                    await_card()
+                    out.bytes += write_bytes(f, desk_out.host, n)
+                }
+            }
+            if (out.bytes != context_bytes(cut, talk)) {
+                out.why = "'{path}' took {out.bytes} of {context_bytes(cut, talk)} bytes: the disk is full, or the write failed"
+            }
+        }
+        return <- out
+    }
+
+    def override context_restore(path : string) : ContextFile {
+        cud_bind()
+        var out = ContextFile()
+        fopen(path, "rb") $(f) {
+            if (f == null) {
+                out.why = "'{path}' does not open"
+                return
+            }
+            var inscope talk : KeptContext
+            out.why = read_context_header(f, path, context_cut(), plan.ctx, shape.vocab, talk)
+            return if (!empty(out.why))
+            out.tokens = long_length(talk.rows)
+            out.bytes = int64(stat(path).size)
+            talk.states |> resize(min(long_length(talk.states), plan.checkpoints + 1l))
+            var inscope start <- make_room(book)
+            out.why = start.answer.why
+            return if (!empty(out.why))
+            take_opening(start)
+            var left = 0l
+            each_part(start.slot, talk) $(at, bytes) {
+                each_piece(at, bytes) $(piece, n) {
+                    left += n - read_bytes(f, desk_out.host, n)
+                    sent(cuda_memcpy_htod(piece, desk_out.host, uint64(n), s))
+                    await_card()
+                }
+            }
+            if (left != 0l) {
+                out.why = "'{path}' does not read to its end"
+                return
+            }
+            if (block_drafter != null) {
+                block_drafter.seen[start.slot] = DflashSeen(lo = talk.ring_lo, to = talk.ring_to)
+            }
+            put_back(book, start.slot, talk)
+        }
+        return <- out
     }
 
     // ===== prefill =====

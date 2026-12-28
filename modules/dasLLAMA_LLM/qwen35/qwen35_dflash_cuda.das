@@ -100,6 +100,19 @@ class Qwen35DflashCuda {
     def const layer_bytes : uint64 => uint64(shape.window * kv_dim(shape)) * 2ul
     def const keys_at(slot, l : int64) : uint64 => rings + uint64(slot) * dflash_ring_bytes(shape) + uint64(2l * l) * layer_bytes()
 
+    def const ring_row_bytes : int64 => dflash_ring_row_bytes(shape)
+
+    //! where rows `lo .. to` of stream `slot`'s ring lie: each layer's keys, then its values. The rest of a ring may be of another conversation
+    def const each_kept(slot, lo, to : int64; blk : block<(at : uint64; bytes : int64) : void>) {
+        let row = kv_dim(shape) * 2l
+        for (l in range64(shape.layers)) {
+            for (plane in [keys_at(slot, l), keys_at(slot, l) + layer_bytes()]) {
+                kv_ring_runs(lo, to, shape.window) $(_pos, n, place) {
+                    invoke(blk, plane + uint64(place * row), n * row)
+                }
+            }
+        }
+    }
 
     //! a window's rows are kept as halves where that is all its join reads
     def const kept_as_halves(k : CudKit; run : MulRun) : bool => !run.step && mul_forms(k, join, run) == CudForms.half
