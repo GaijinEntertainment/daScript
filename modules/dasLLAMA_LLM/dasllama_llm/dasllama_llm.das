@@ -203,7 +203,7 @@ struct LlmSettings {
     extra_tokens : int64            //! room for conversations that lost their slot; 0 = none
     extra_checkpoints : int64 = -1l //! the states there; -1 = the plan's pick
     drafter : string            //! a drafter file ("" = the one the model's file has, or that is published beside it)
-    drafts : int64 = -1l        //! the most tokens drafted ahead of a step for a stream (a card's homes: for one that is alone); 0 = none; -1 = the family's pick
+    drafts : int64 = -1l        //! the most tokens drafted ahead of a step for a stream (on CUDA: for one that is alone); 0 = none; -1 = the family's pick
     must_draft : bool           //! a model with nothing to draft with is refused, not served plain
     tower : string              //! the file the model sees through, "" = it takes no pictures
     picture_cap : int64         //! the most tokens a picture takes, a larger one is scaled down; 0 = the family's pick
