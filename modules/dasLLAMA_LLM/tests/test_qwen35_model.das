@@ -324,10 +324,17 @@ def test_qwen35_dropped_step(t : T?) {
         t |> success(asks[0].feed != odd, "control: the odd token is not the pick")
         longer |> push(odd)
         m->end(0l, StreamEnd())
-        var inscope alone : array<array<int64>>
-        alone |> push_clone(longer)
-        alone |> push_clone(second)
-        var inscope want <- greedy(m, alone, 12l, 2048l)
+        var ask = StreamAsk(id = 0l)
+        ask.prompt := longer
+        m->begin(ask)
+        for (rows in [long_length(first), 1l, 1l, 1l, 1l]) {    // as the stream below reads them: kernels of one row and of several round otherwise
+            var inscope read <- [PrefillAsk(id = 0l, rows = rows)]
+            m->prefill(read)
+        }
+        var inscope want <- go_on(m, 0l, -1l, 12)
+        m->end(0l, StreamEnd())
+        var inscope joins <- [clone_to_move(second)]
+        var inscope joined_want <- greedy(m, joins, 12l, 2048l)
         // the same, the odd token fed over the pick, a neighbour coming and going on the way
         var inscope both <- [DecodeAsk(id = 0l, feed = open_stream(m, 0l, first))]
         for (_ in range(3)) {
@@ -355,9 +362,9 @@ def test_qwen35_dropped_step(t : T?) {
             }
         }
         m->end(0l, StreamEnd())
-        t |> equal(said, want[0], "the stream that was there all along")
+        t |> equal(said, want, "the stream that was there all along")
         for (i in range(length(joined))) {
-            t |> equal(joined[i], want[1][i], "the one that joined, token {i}")
+            t |> equal(joined[i], joined_want[0][i], "the one that joined, token {i}")
         }
     }
 }
