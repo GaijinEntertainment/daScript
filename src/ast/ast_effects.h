@@ -3,6 +3,7 @@
 #include "daScript/ast/ast.h"
 
 namespace das {
+    struct ExprAt;
     bool nodeRaises ( Expression * expr );
     bool callRaises ( Function * fn );
     bool isCheckedAccess ( const Expression * expr );
@@ -16,6 +17,7 @@ namespace das {
     void armFoldingLoopBudget ();
     void spendFoldingLoopBudget ( Context & context );
     bool droppable ( Expression * expr );
+    bool isMutatingIndex ( const ExprAt * expr );
     Expression * peelCasts ( Expression * expr );
     bool rootsInVar ( Expression * expr );
     bool isPlace ( Expression * expr );

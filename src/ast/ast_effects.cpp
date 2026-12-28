@@ -44,6 +44,11 @@ namespace das {
         return !static_cast<ExprField *>(expr)->unsafeDeref;
     }
 
+    bool isMutatingIndex ( const ExprAt * expr ) {
+        auto indexed = expr->subexpr->type;
+        return ( indexed->isHandle() && indexed->annotation->isIndexMutable(expr->index->type) ) || indexed->isGoodTableType();
+    }
+
     // src/ast/ARCHITECTURE_INLINE_PASS.md#unreferenced-instances
     bool canOnlyBeCalled ( const Function * fn ) {
         return fn->privateFunction && fn->body && !fn->builtIn && !fn->isTemplate

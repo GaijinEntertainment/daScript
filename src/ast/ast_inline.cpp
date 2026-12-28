@@ -1358,6 +1358,7 @@ namespace das {
                 if ( !stableGlobals && isGlobalRooted(sub) ) return false;
                 return safe(sub);
             }
+            if ( e->rtti_isAt() && isMutatingIndex(static_cast<ExprAt *>(e)) ) return false;
             if ( e->rtti_isCallFunc() ) {
                 auto fn = static_cast<ExprCallFunc *>(e)->func;
                 if ( fn ? fn->hasObservableEffects() : e->rtti_isCall() ) return false;

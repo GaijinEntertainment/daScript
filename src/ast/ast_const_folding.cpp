@@ -228,10 +228,8 @@ namespace das {
         }
     // at
         virtual ExpressionPtr visit ( ExprAt * expr ) override {
-            bool mutatingIndex = ( expr->subexpr->type->isHandle() && expr->subexpr->type->annotation->isIndexMutable(expr->index->type) )
-                || expr->subexpr->type->isGoodTableType();
             inheritEffects(expr, expr->subexpr, expr->index);
-            expr->noSideEffects &= !mutatingIndex;
+            expr->noSideEffects &= !isMutatingIndex(expr);
             return Visitor::visit(expr);
         }
     // safe at
