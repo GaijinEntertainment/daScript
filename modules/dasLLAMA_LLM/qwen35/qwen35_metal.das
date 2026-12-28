@@ -23,7 +23,9 @@ require dasllama_llm/dasllama_slots
 require qwen35/qwen35_dflash_metal
 require qwen35/qwen35_file
 require qwen35/qwen35_tower_metal
+require daslib/cmp
 require daslib/linq
+require daslib/math_boost   // round_up
 require daslib/strings_boost
 require math
 
@@ -40,9 +42,10 @@ let private TILE_KEYS = 16l             //! the fewest keys the tiled attention 
 let private HEAD = 256l                 //! the one width of an attention head this family has
 let private HALVES = HEAD / 128l        //! the attention's partial sums are kept in heads of 128
 let private ALL_QUERIES_ROWS = 4l       //! from here on a round's attention is faster off one reading of its keys
-let private DRAFTS = 3l                 //! the tokens a round drafts off the file's head, where the settings do not say
+let private DRAFTS = 3l                 //! the tokens a round drafts for a stream off the file's head, where the settings do not say
 let private WORTH = 0.15                //! a draft that stands less often than this costs a round more than it gives
 let private BLOCK_WORTH = 0.02          //! ... where a block of them costs the same however many are asked for
+let private ROUND_ROWS = 2l * ROWS_A_PASS //! the rows of a round of three streams or four that a block drafter drafts for: the head's drafts come one pass each, and more of them give nothing
 let private OPENER = 16l               //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
 //! one stream's rows in a prefill pass
@@ -126,7 +129,7 @@ struct private WindowSpans {
     pairs : MulX
 }
 
-//! a decode step's scratch, `ROWS_A_PASS` rows each
+//! the scratch of a decode step or a round, a row each of `pass_rows`
 struct private StepSpans {
     x : MetalSpan
     normed : MulX
@@ -168,15 +171,25 @@ struct private Flight {
     @do_not_delete cbs : array<MetalCommandBuffer?>
 }
 
-//! A round's scratch: a lone stream's next token and the ones drafted behind it, `ROWS_A_PASS` rows in all. Row 0 of the tables
-//! is the position before the first of them: the head's rows lie one behind the trunk's
+//! One stream of a round: the token it feeds and the drafts behind it are the pass's rows from `row0` on
+struct private Drafting {
+    ask : int64                         //! its place in the call
+    slot : int64
+    at : int64                          //! the position its token is fed at
+    n : int64                           //! the tokens drafted
+    row0 : int64
+    from : Draws
+}
+
+//! A round's scratch, `pass_rows` rows in all: each stream's next token and the ones drafted behind it. The head drafts a token
+//! for every stream at a time: its ids and its rows of the tables lie draft by draft, a stream's rows one behind the trunk's
 struct private HeadSpans {
-    tok : MetalSpan                     //! the token fed, then the drafts as the GPU finds them
+    tok : MetalSpan                     //! each stream's token fed, then its drafts as the GPU finds them
+    line : MetalSpan                    //! the same ids draft by draft: every stream's token, then every one's first draft
     cosines : MetalSpan
     sines : MetalSpan
     route : MetalSpan
-    groups : MetalSpan                  //! the stream's rows as one group
-    owes : MetalSpan                    //! what of the round before it is still to be folded into its states
+    owes : MetalSpan                    //! what of the round before it is still to be folded into each stream's states
     fold_groups : MetalSpan             //! ... where that is done with no round behind it
     fold_owes : MetalSpan
     tokens : MetalSpan                  //! the rows of the tokens, normed
@@ -188,13 +201,13 @@ struct private HeadSpans {
     tapes : MetalSpan[2]                //! what each row of a round did to every deltanet's state: a round reads one and writes the other
 }
 
-//! The last round's rows that were kept: every deltanet's state stands ahead of them until they are folded into it
+//! A stream's rows of the last round that were kept: every deltanet's state stands ahead of them until they are folded into it
 struct private Owed {
-    slot : int64 = -1l                  //! -1 = nothing is owed
+    slot : int64 = -1l
     rows : int64
-    laid : int64                        //! the rows the round's tape is laid out for
-    tape : int64
-    carry : MetalSpan                   //! the trunk's row of the last of them, normed
+    row0 : int64                        //! where its rows of the round begin on the tape
+    laid : int64                        //! ... and how many they are
+    carry : MetalSpan                   //! the trunk's row of the last one kept, normed
 }
 
 //! the plans of the multiplies the drafting head has beside its layer's
@@ -241,6 +254,7 @@ def private head_plans(s : Qwen35Shape; join : KqFmt; f : LayerFormats; rows : i
 }
 
 let private GROUP_BYTES = 48ul          //! a group's words as the deltanet kernels read them
+let private OWES_BYTES = 16ul           //! ... and those of what it is still owed
 
 def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed : bool; var tower : Qwen35TowerMetal?) : WindowSpans {
     var w : WindowSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
@@ -300,24 +314,23 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
 //! the values a deltanet's tape has of a row: its projected row, its keys, what it changed the state by, its decays
 def private tape_floats(s : Qwen35Shape) : int64 => conv_dim(s) + s.key_heads * s.state + value_dim(s) + s.value_heads
 
-def private lay_head(var b : MetalBump; s : Qwen35Shape; deltanets : int64; headed : bool) : HeadSpans {
-    let n = ROWS_A_PASS
+def private lay_head(var b : MetalBump; s : Qwen35Shape; n, deltanets : int64; headed : bool) : HeadSpans {
     var w : HeadSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(n) * 4ul)
-    w.cosines = take_floats(b, n + 1l, s.rope / 2l)
-    w.sines = take_floats(b, n + 1l, s.rope / 2l)
-    w.route = take(b, uint64(n + 1l) * ROUTE_ROW_BYTES)
-    w.groups = take(b, GROUP_BYTES)
-    w.owes = take(b, 16ul)
-    w.fold_groups = take(b, GROUP_BYTES)
-    w.fold_owes = take(b, 16ul)
+    w.line = take(b, uint64(n + TEAM) * 4ul)
+    w.cosines = take_floats(b, n + TEAM, s.rope / 2l)
+    w.sines = take_floats(b, n + TEAM, s.rope / 2l)
+    w.route = take(b, uint64(n + TEAM) * ROUTE_ROW_BYTES)
+    w.owes = take(b, uint64(n) * OWES_BYTES)
+    w.fold_groups = take(b, uint64(n) * GROUP_BYTES)
+    w.fold_owes = take(b, uint64(n) * OWES_BYTES)
     if (headed) {
         w.tokens = take_floats(b, n, s.dim)
         w.befores = take_floats(b, n, s.dim)
         w.pairs = take_rows(b, n, 2l * s.dim, true)
         w.x = take_floats(b, n, s.dim)
         w.normed = take_rows(b, n, s.dim, true)
-        w.logits = take_floats(b, 1l, s.vocab)
+        w.logits = take_floats(b, round_up(TEAM, ROWS_A_PASS), s.vocab)     // a multiply writes whole tiles of rows
     }
     for (tape in w.tapes) {
         tape = take_floats(b, deltanets * n, tape_floats(s))
@@ -330,17 +343,16 @@ def private all_queries_pieces(s : Qwen35Shape; rows, keys : int64) : int64 =>
     attn_step_pieces(keys, metal_attn_all_tgs(), s.kv_heads * attn_all_rgroups(rows, s.heads / s.kv_heads))
 
 //! the most values a step's partial sums take, a row a stream or, from two rows up, one stream's drafts
-def private step_parts(s : Qwen35Shape; drafts : bool) : int64 {
-    var most = max(attn_d_part_floats(ROWS_A_PASS, s.heads, s.head, attn_d_groups(1l << 40l)), attn_d_part_floats(1l, s.heads, s.head, attn_tile_pieces(1l << 30l)))
-    for (rows in range64(2l, drafts ? ROWS_A_PASS + 1l : 2l)) {
+def private step_parts(s : Qwen35Shape; n : int64; drafts : bool) : int64 {
+    var most = max(attn_d_part_floats(n, s.heads, s.head, attn_d_groups(1l << 40l)), attn_d_part_floats(1l, s.heads, s.head, attn_tile_pieces(1l << 30l)))
+    for (rows in range64(2l, drafts ? n + 1l : 2l)) {
         most = max(most, attn_d_part_floats(rows, s.heads, s.head, attn_tile_far_pieces(rows, 1l, s.heads, s.kv_heads, HEAD, 1l << 30l, true)))
         most = max(most, attn_d_part_floats(rows, s.heads, s.head, all_queries_pieces(s, rows, 1l << 30l)))
     }
     return most
 }
 
-def private lay_step(var b : MetalBump; s : Qwen35Shape; drafts : bool) : StepSpans {
-    let n = ROWS_A_PASS
+def private lay_step(var b : MetalBump; s : Qwen35Shape; n : int64; drafts : bool) : StepSpans {
     let wide = max(q_dim(s), value_dim(s))
     var w : StepSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.x = take_floats(b, n, s.dim)
@@ -348,7 +360,7 @@ def private lay_step(var b : MetalBump; s : Qwen35Shape; drafts : bool) : StepSp
     w.qkv = take_floats(b, n, max(2l * (q_dim(s) + kv_dim(s)), conv_dim(s)))
     w.z = take_floats(b, n, wide)
     w.gates = take_floats(b, n, gate_rows(s))
-    w.parts = take_floats(b, 1l, step_parts(s, drafts))
+    w.parts = take_floats(b, 1l, step_parts(s, n, drafts))
     if (drafts) {
         w.queries = take(b, uint64(attn_all_q_halves(n, s.kv_heads, s.heads / s.kv_heads)) * 2ul)
     }
@@ -361,8 +373,7 @@ def private lay_step(var b : MetalBump; s : Qwen35Shape; drafts : bool) : StepSp
     return w
 }
 
-def private lay_desk(var b : MetalBump; s : Qwen35Shape; headed : bool) : Desk {
-    let n = ROWS_A_PASS
+def private lay_desk(var b : MetalBump; s : Qwen35Shape; n : int64; headed : bool) : Desk {
     var w : Desk   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(n) * 4ul)
     w.cosines = take_floats(b, n, s.rope / 2l)
@@ -427,8 +438,9 @@ class Qwen35Metal : LlmModel {
     table_in : MetalPlane                       //! the token table, and the head: one plane where the file ties them
     table_out : MetalPlane
     out_norm : MetalSpan
-    drafts : int64                              //! the most tokens a round drafts for a lone stream, whoever drafts them; 0 = no rounds
-    depth : DraftDepth = DraftDepth()           //! ... in the next round
+    drafts : int64                              //! the most tokens a round drafts for a stream, whoever drafts them; 0 = no rounds
+    depths : array<DraftDepth>                  //! ... in each slot's next round
+    worth : float                               //! `DraftDepth`'s
     likely : int64                              //! the lowest token ids a draft is picked from
     block_drafter : Qwen35DflashMetal?          //! the DFlash file's; null = none, and the file's drafting head drafts where there is one
     tower : Qwen35TowerMetal?                   //! what makes a picture into rows; null = the model takes none
@@ -438,7 +450,8 @@ class Qwen35Metal : LlmModel {
     token_norm : MetalSpan
     row_norm : MetalSpan
     head_norm : MetalSpan
-    owed : Owed = Owed()
+    owed : array<Owed>                          //! a stream of the last round each
+    tape : int64                                //! the tape that round wrote
     w : WindowSpans
     d : StepSpans
     h : HeadSpans
@@ -452,7 +465,8 @@ class Qwen35Metal : LlmModel {
     sines : array<float>
     segs : array<Segment>
     all_queries : bool                          //! this GPU runs the attention that reads a round's keys once for all its queries
-    lone : bool                                 //! the rows being encoded are one stream's, one behind another
+    pass_rows : int64 = ROWS_A_PASS             //! the most rows of a step or a round
+    round_streams : int64                            //! the rows being encoded are a round's of so many streams, a stream's one behind another; 0 = a step's
     gpu : MetalPass
     @do_not_delete enc : MetalComputeEncoder?   //! the open pass's
 
@@ -1161,11 +1175,7 @@ class Qwen35Metal : LlmModel {
     def override decode(asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : void {
         delete out
         out <- [for (a in asks); DecodeAnswer(id = a.id)]
-        if (long_length(asks) == 1l && drafts_for(asks[0]) > 0l) {
-            round(asks[0], out[0])
-            return
-        }
-        var inscope fed : array<int64>      // the asks of the step being gathered
+        var inscope fed : array<int64>      // the asks of the pass being gathered
         for (a, i in asks, count()) {
             var st & = unsafe(book.slots[held(book, a.id)])
             if (a.feed < 0l) {
@@ -1176,13 +1186,22 @@ class Qwen35Metal : LlmModel {
                 st.s.recent |> push(a.feed)
                 fed |> push(int64(i))
                 if (long_length(fed) == ROWS_A_PASS) {
-                    step(asks, fed, long_length(asks) <= ROWS_A_PASS, out)
+                    step_or_round(asks, fed, out)
                     fed |> clear()
                 }
             }
         }
         if (!empty(fed)) {
+            step_or_round(asks, fed, out)
+        }
+    }
+
+    def step_or_round(asks : array<DecodeAsk>; fed : array<int64>; var out : array<DecodeAnswer>) {
+        var inscope team <- drafting(asks, fed)
+        if (empty(team)) {
             step(asks, fed, long_length(asks) <= ROWS_A_PASS, out)
+        } else {
+            round(asks, team, out)
         }
     }
 
@@ -1211,7 +1230,7 @@ class Qwen35Metal : LlmModel {
         }
         land(now.cbs)
         let picks = unsafe(reinterpret<uint?>(host_at(desks[now.desk].pick)))
-        let top = sel_landing_at(host_at(desks[now.desk].top), ROWS_A_PASS, long_length(fed))
+        let top = sel_landing_at(host_at(desks[now.desk].top), pass_rows, long_length(fed))
         for (i, slot, r in fed, slots, count()) {
             var st & = unsafe(book.slots[slot])
             live[slot] ^= 1l
@@ -1433,8 +1452,8 @@ class Qwen35Metal : LlmModel {
 
     //! a row of each stream through deltanet `l`: from the state its group names into the other, the gated row into `d.att`
     def step_state(l, rows : int64) {
-        if (lone) {
-            fold(l, rows, h.groups, h.owes)
+        if (round_streams > 0l) {
+            fold(l, rows, round_streams, seat.groups, h.owes)
             return
         }
         let y & = unsafe(layers[l])
@@ -1514,8 +1533,8 @@ class Qwen35Metal : LlmModel {
     def step_attend(l, rows, keys : int64) {
         let y & = unsafe(layers[l])
         rope_rows_in(y, shape.heads, rows, seat.cosines, seat.sines, seat.route)
-        let all = all_queries && lone && rows >= ALL_QUERIES_ROWS && keys >= ATTN_TILE_FAR
-        let tiled = all ? all_queries_pieces(shape, rows, keys) : attn_tile_far_pieces(rows, lone ? 1l : rows, shape.heads, shape.kv_heads, HEAD, keys, true)
+        let all = all_queries && round_streams == 1l && rows >= ALL_QUERIES_ROWS && keys >= ATTN_TILE_FAR
+        let tiled = all ? all_queries_pieces(shape, rows, keys) : attn_tile_far_pieces(rows, round_streams == 0l ? rows : round_streams, shape.heads, shape.kv_heads, HEAD, keys, true)
         let pieces = tiled > 0l ? tiled : attn_d_groups(keys)
         if (tiled > 0l) {
             far_attention(l, 2l * (q_dim(shape) + kv_dim(shape)), rows, keys, pieces, all)
@@ -1610,125 +1629,231 @@ class Qwen35Metal : LlmModel {
         }
     }
 
-    // ===== rounds: a lone stream's next tokens drafted, by the file's head or a block drafter, and scored together =====
+    // ===== rounds: the streams' next tokens drafted, by the file's head or a block drafter, and scored together =====
 
-    //! the tokens to draft behind the one this ask feeds; 0 = it is a plain step's
+    //! the most tokens to draft behind the one this ask feeds; 0 = one token is all it takes
     def drafts_for(ask : DecodeAsk) : int64 {
-        return 0l if (drafts == 0l || ask.feed < 0l)
-        let st & = unsafe(book.slots[held(book, ask.id)])
+        let slot = held(book, ask.id)
+        let st & = unsafe(book.slots[slot])
         let rows = long_length(st.rows)
         return 0l if (rows == 0l || st.s.constrain != null)     // a constraint may take a draft and nothing after it: the draft is fed by then
-        return clamp(min(ask.max_tokens, plan.ctx - rows) - 1l, 0l, depth.next)
+        return clamp(min(ask.max_tokens, plan.ctx - rows) - 1l, 0l, depths[slot].next)
     }
 
-    def round(ask : DecodeAsk; var ans : DecodeAnswer) {
+    //! The streams of these asks with a draft each in turn for as long as the pass has a row free, those with the most ahead;
+    //! empty = they take a plain step
+    def drafting(asks : array<DecodeAsk>; fed : array<int64>) : array<Drafting> {
+        var team : array<Drafting>
+        let streams = long_length(fed)
+        return <- team if (drafts == 0l || streams > TEAM)
+        team <- [for (i in fed); Drafting(ask = i, slot = held(book, asks[i].id))]
+        var left = (streams > 2l ? pass_rows : ROWS_A_PASS) - streams
+        for (nth in range64(1l, drafts + 1l)) {
+            for (g in team) {
+                if (left > 0l && drafts_for(asks[g.ask]) >= nth) {
+                    g.n++
+                    left--
+                }
+            }
+        }
+        sort(team) <| cmp_by(-_.n, _.ask)
+        if (team[0].n == 0l) {
+            team |> clear()
+        }
+        var row0 = 0l
+        for (g in team) {
+            g.at = long_length(book.slots[g.slot].rows)
+            g.row0 = row0
+            row0 += g.n + 1l
+        }
+        return <- team
+    }
+
+    def round(asks : array<DecodeAsk>; var team : array<Drafting>; var out : array<DecodeAnswer>) {
         drop_ahead()
-        let slot = held(book, ask.id)
-        if (owed.slot != slot) {
-            settle_owed()
+        settle_all_but(team)
+        for (g in team) {
+            let st & = unsafe(book.slots[g.slot])
+            g.from = draws_from(st, true)
+            if (g.from.top && g.n > 0l && !penalties_off(st.ask.sampler)) {   // what a draft's own row is penalized for is not known yet
+                g.from = Draws.row
+            }
         }
-        let n = drafts_for(ask)
-        var st & = unsafe(book.slots[slot])
-        st.s.recent |> push(ask.feed)
-        var from = draws_from(st, true)
-        if (from.top && !penalties_off(st.ask.sampler)) {   // what a draft's own row is penalized for is not known yet
-            from = Draws.row
-        }
-        var waited <- send_round(slot, n, ask.feed, from)
+        var waited <- send_round(asks, team)
         land(waited)
-        if (owed.slot == slot) {
-            live[slot] ^= 1l
+        for (o in owed) {
+            live[o.slot] ^= 1l
         }
-        feed_token(st, ask.feed)
-        ans.drafted = n
-        ans.accepted = take_round(st, n, from, ans)
-        learn(depth, n, ans.accepted, drafts)
-        owed = Owed(slot = slot, rows = 1l + ans.accepted, laid = n + 1l, tape = 1l - owed.tape, carry = row_of(d.normed.f32, ans.accepted))
+        owed |> clear()
+        tape = 1l - tape
+        let top = sel_landing_at(host_at(seat.top), pass_rows, rows_of(team))
+        for (g in team) {
+            var st & = unsafe(book.slots[g.slot])
+            var ans & = unsafe(out[g.ask])
+            feed_token(st, asks[g.ask].feed)
+            ans.drafted = g.n
+            ans.accepted = take_round(st, g, top, ans)
+            learn(depths[g.slot], g.n, ans.accepted, drafts)
+            owed |> emplace(Owed(slot = g.slot, rows = 1l + ans.accepted, row0 = g.row0, laid = g.n + 1l, carry = row_of(d.normed.f32, g.row0 + ans.accepted)))
+        }
     }
 
-    //! The drafts, each off the one before it, then the trunk over the token fed and all of them, then the head's own rows for the
-    //! drafts again, now off the trunk's rows. A block drafter's come of one pass, and the trunk's rows go to its ring instead. What is
-    //! to be waited for is returned
-    def send_round(slot, n, feed : int64; from : Draws) : array<MetalCommandBuffer?> {
-        let at = long_length(book.slots[slot].rows)
-        let rows = n + 1l
-        *unsafe(reinterpret<uint?>(host_at(h.tok))) = uint(feed)
-        rope_into(h.cosines, h.sines, 0l, slot, at - 1l, rows + 1l)
-        for (r in range64(rows + 1l)) {
-            route_into(h.route, r, slot, at + r)
+    def const rows_of(team : array<Drafting>) : int64 => team[length(team) - 1].row0 + team[length(team) - 1].n + 1l
+
+    //! The drafts, each off the one before it, then the trunk over every stream's token and drafts, then the head's own rows for the
+    //! drafts again, now off the trunk's rows. A block drafter's come of one pass, and the trunk's rows go to their rings instead.
+    //! What is to be waited for is returned
+    def send_round(asks : array<DecodeAsk>; team : array<Drafting>) : array<MetalCommandBuffer?> {
+        let rows = rows_of(team)
+        var keys = 0l
+        var draws : Draws
+        seat = desks[0]
+        for (g, i in team, count()) {
+            keys = max(keys, g.at + g.n + 1l)
+            let from = g.from
+            draws |= from
+            lay_drafting(g, int64(i))
         }
-        group_into(h.groups, 0l, 0l, rows, slot, live[slot], live[slot] ^ 1l)
-        owes_into(h.owes, owed.slot == slot ? owed.rows : 0l)
         enc = open_pass(gpu, k)
         if (head >= 0l) {
-            draft_all(slot, n, at)
+            draft_all(asks, team)
         } else {
-            block_drafter.next_turn()
-            block_drafter.draft(enc, slot, ring_of(slot), feed, at, n, table_in, table_out, h.tok)
-            send_pass(gpu)
-            enc = open_pass(gpu, k)
+            draft_blocks(asks, team)
         }
         seat = desks[0]
-        seat.cosines = rope_row(h.cosines, 1l)
-        seat.sines = rope_row(h.sines, 1l)
-        seat.route = h.route + ROUTE_ROW_BYTES
-        lone = true
-        trunk(h.tok, rows, at + rows)
-        lone = false
+        round_streams = long_length(team)
+        trunk(h.tok, rows, keys)
+        round_streams = 0l
         step_head(rows, out_norm, shape.vocab)
-        if (from.best) {
+        if (draws.best) {
             step_pick(rows, shape.vocab)
-        } elif (from.top) {
-            for (r in range64(rows)) {
-                ask_top(book.slots[slot], unsafe(reinterpret<void?>(host_at(seat.top_asks))), r)
-            }
+        }
+        if (draws.top) {
             step_top(rows)
         }
-        if (head >= 0l) {
-            norm_rows(d.normed.f32, row_norm, h.befores, n)
-            head_rows(h.tok + 4ul, n, seat.cosines, seat.sines, seat.route)
+        if (head >= 0l) {       // a stream's first row here follows another's last: it goes where that one's next round writes
+            norm_rows(d.normed.f32, row_norm, h.befores, rows - 1l)
+            head_rows(h.tok + 4ul, rows - 1l, seat.cosines, seat.sines, seat.route)
         }
         send_pass(gpu)
         var cbs <- gpu.sent
         if (block_drafter != null) {
-            var inscope runs <- [DflashRun(slot = slot, ring = ring_of(slot), rows = rows, pos = at)]
+            var inscope runs <- [for (g in team); DflashRun(slot = g.slot, ring = ring_of(g.slot), row0 = g.row0, rows = g.n + 1l, pos = g.at)]
             keep_seen(runs, rows)
         }
         return <- cbs
     }
 
-    //! the drafting head's drafts, the GPU at work on the first of them while the rest is encoded
-    def draft_all(slot, n, at : int64) {
-        var inscope plans <- head_plans(shape, join.fmt, kinds[layers[head].kind], 1l, true, box)
-        for (i in range64(n)) {
-            draft(i, at + i, i == 0l ? carry_of(slot) : d.normed.f32, plans)
-            if (i == 0l) {
+    //! what the trunk's rows of stream `nth` of a round are read by, on the seat
+    def lay_drafting(g : Drafting; nth : int64) {
+        rope_into(seat.cosines, seat.sines, g.row0, g.slot, g.at, g.n + 1l)
+        for (r in range64(g.n + 1l)) {
+            route_into(seat.route, g.row0 + r, g.slot, g.at + r + 1l)
+            if (g.from.top) {
+                ask_top(book.slots[g.slot], unsafe(reinterpret<void?>(host_at(seat.top_asks))), g.row0 + r)
+            }
+        }
+        group_into(seat.groups, nth, g.row0, g.n + 1l, g.slot, live[g.slot], live[g.slot] ^ 1l)
+        let o = owed_at(g.slot)
+        owes_into(h.owes, nth, o < 0 ? Owed() : owed[o], g.row0)
+    }
+
+    def draft_blocks(asks : array<DecodeAsk>; team : array<Drafting>) {
+        block_drafter.next_turn()
+        var inscope blocks : array<BlockAsk>
+        blocks |> reserve(length(team))
+        for (g in team) {
+            let to = h.tok + uint64(g.row0) * 4ul
+            block_drafter.rope_into(g.row0, g.at, g.n + 1l, true)
+            *unsafe(reinterpret<uint?>(host_at(to))) = uint(asks[g.ask].feed)
+            if (g.n > 0l) {
+                blocks |> push(BlockAsk(slot = g.slot, ring = ring_of(g.slot), feed = asks[g.ask].feed, pos = g.at, n = g.n, to = to + 0ul))
+            }
+        }
+        block_drafter.draft(enc, blocks, table_in, table_out)
+        send_pass(gpu)
+        enc = open_pass(gpu, k)
+    }
+
+    //! The drafting head's drafts, one for every stream at a time, the GPU at work on the first while the rest are encoded. A stream
+    //! that drafts nothing takes the first with the others: its row of the head's is what a later draft reads
+    def draft_all(asks : array<DecodeAsk>; team : array<Drafting>) {
+        let line = length(team) == 1 ? h.tok : h.line       // one stream's lie as the trunk reads them
+        var ids = unsafe(reinterpret<uint?>(host_at(line)))
+        var toks = unsafe(reinterpret<uint?>(host_at(h.tok)))
+        var row = 0l
+        for (g, i in team, count()) {
+            unsafe {
+                ids[i] = uint(asks[g.ask].feed)
+                toks[g.row0] = uint(asks[g.ask].feed)
+            }
+        }
+        for (nth in range64(team[0].n)) {
+            for (g in team) {
+                if (nth == 0l || g.n > nth) {
+                    rope_into(h.cosines, h.sines, row, g.slot, max(g.at - 1l + nth, 0l), 1l)
+                    route_into(h.route, row, g.slot, max(g.at + nth, 1l))
+                    row++
+                }
+            }
+        }
+        var from = 0l                   // the ids this draft follows, and its rows of the tables
+        var to = long_length(team)
+        row = 0l
+        for (nth in range64(team[0].n)) {
+            var streams = 0l
+            for (g in team) {
+                streams += nth == 0l || g.n > nth ? 1l : 0l
+            }
+            draft(team, nth, streams, row, line + uint64(from) * 4ul, line + uint64(to) * 4ul)
+            if (length(team) > 1) {
+                for (i in range64(streams)) {
+                    if (team[i].n > nth) {
+                        copy_row(enc, k, line + uint64(to + i) * 4ul, h.tok + uint64(team[i].row0 + nth + 1l) * 4ul, 1l)
+                    }
+                }
+                fence(enc)
+            }
+            if (nth == 0l) {
                 send_pass(gpu)
                 enc = open_pass(gpu, k)
             }
+            from = to
+            to += streams
+            row += streams
         }
     }
 
-    //! the tokens the rows of a round give, each as a step of its own would, up to the first that is not the draft behind it; how many were
-    def take_round(var st : Slot; n : int64; from : Draws; var ans : DecodeAnswer) : int64 {
+    //! the tokens a stream's rows of a round give, each as a step of its own would, up to the first that is not the draft behind it; how many were
+    def take_round(var st : Slot; g : Drafting; top : SelLanding; var ans : DecodeAnswer) : int64 {
         let toks = unsafe(reinterpret<uint?>(host_at(h.tok)))
         let picks = unsafe(reinterpret<uint?>(host_at(seat.pick)))
-        let top = sel_landing_at(host_at(seat.top), ROWS_A_PASS, n + 1l)
         var ended = false
-        for (r in range64(n + 1l)) {
-            row_says(st, from, r, picks, top, seat.logits, ans)
-            return r if (long_length(ans.toks) <= r || r == n || ended)
+        for (r in range64(g.n + 1l)) {
+            row_says(st, g.from, g.row0 + r, picks, top, seat.logits, ans)
+            return r if (long_length(ans.toks) <= r || r == g.n || ended)
             let tok = ans.toks[r]
-            return r if (tok != int64(unsafe(toks[r + 1l])))
+            return r if (tok != int64(unsafe(toks[g.row0 + r + 1l])))
             ended = has_value(st.ask.stop_ids, tok)     // what is said past a stop stays unfed
             feed_token(st, tok)
-            st.s.recent |> push(tok)        // nolint:PERF006 - three at most, onto a reply's worth
+            st.s.recent |> push(tok)        // nolint:PERF006 - a few at most, onto a reply's worth
         }
-        return n
+        return g.n
+    }
+
+    //! a slot's place in `owed`; -1 = it is owed nothing
+    def const owed_at(slot : int64) : int {
+        for (o, i in owed, count()) {
+            return i if (o.slot == slot)
+        }
+        return -1
     }
 
     //! ... of slot `slot` as it stands
-    def carry_of(slot : int64) : MetalSpan => owed.slot == slot ? owed.carry : carry_at(slot, live[slot])
+    def carry_of(slot : int64) : MetalSpan {
+        let o = owed_at(slot)
+        return o < 0 ? carry_at(slot, live[slot]) : owed[o].carry + 0ul
+    }
 
     def const rope_row(rows : MetalSpan; r : int64) : MetalSpan => rows + uint64(r * (shape.rope / 2l)) * 4ul
 
@@ -1741,27 +1866,39 @@ class Qwen35Metal : LlmModel {
         pair_up(plans.join, h.tokens, h.befores, h.pairs, to, rows)
     }
 
-    //! draft `i` of a round, its row over `keys` keys: from token `i` of `h.tok` and the row `before` it, into token `i + 1`
-    def draft(i, keys : int64; before : MetalSpan; plans : HeadPlans) {
-        seat.cosines = rope_row(h.cosines, i)
-        seat.sines = rope_row(h.sines, i)
-        seat.route = h.route + uint64(i) * ROUTE_ROW_BYTES
+    //! draft `nth` of a round for its first `streams` streams, their rows of the tables from `row` on: from the ids at `toks`, each
+    //! behind the row before it, into those at `to`
+    def draft(team : array<Drafting>; nth, streams, row : int64; toks, to : MetalSpan) {
+        seat.cosines = rope_row(h.cosines, row)
+        seat.sines = rope_row(h.sines, row)
+        seat.route = h.route + uint64(row) * ROUTE_ROW_BYTES
         seat.logits = h.logits
-        seat.pick = h.tok + uint64(i + 1l) * 4ul
-        norm_rows(before, row_norm, h.befores, 1l)
-        head_input(h.tok + uint64(i) * 4ul, 1l, plans, d.x)
-        if (fused) {
+        seat.pick = to + 0ul
+        if (nth == 0l) {
+            for (i in range64(streams)) {
+                norm_rows(carry_of(team[i].slot), row_norm, row_of(h.befores, i), 1l)
+            }
+        } else {
+            norm_rows(d.normed.f32, row_norm, h.befores, streams)
+        }
+        var inscope plans <- head_plans(shape, join.fmt, kinds[layers[head].kind], streams, true, box)
+        head_input(toks, streams, plans, d.x)
+        var keys = 0l
+        for (i in range64(streams)) {
+            keys = max(keys, team[i].at + nth)
+        }
+        if (fused && streams == 1l) {
             step_attention_one(head, keys)
             step_rest_one(head)
             norm_rows(d.x, head_norm, d.normed.f32, 1l)
         } else {
-            var inscope own <- layer_plans(shape, kinds[layers[head].kind], 1l, true, true, box)
-            step_norm(layers[head].attn_norm, 1l)
-            step_attention(head, 1l, keys, own)
-            step_rest(head, 1l, own)
+            var inscope own <- layer_plans(shape, kinds[layers[head].kind], streams, true, true, box)
+            step_norm(layers[head].attn_norm, streams)
+            step_attention(head, streams, keys, own)
+            step_rest(head, streams, own)
         }
-        step_head(1l, head_norm, likely)
-        step_pick(1l, likely)
+        step_head(streams, head_norm, likely)
+        step_pick(streams, likely)
     }
 
     //! The drafting head's K/V rows of `toks`, `h.befores` being the trunk's rows before each, normed: what its next draft reads
@@ -1776,43 +1913,60 @@ class Qwen35Metal : LlmModel {
         rope_rows_in(y, 0l, rows, cos_at, sin_at, route)
     }
 
-    //! `rows` rows of the last round's tape are to be folded
-    def owes_into(to : MetalSpan; rows : int64) {
-        *unsafe(reinterpret<uint4?>(host_at(to))) = uint4(uint(rows), 0u, uint(owed.laid), 0u)
+    //! what group `nth` is owed of the last round's tape; its own rows lie from row `now` of this round's on
+    def owes_into(to : MetalSpan; nth : int64; was : Owed; now : int64) {
+        unsafe {
+            reinterpret<uint4?>(host_at(to))[nth] = uint4(uint(was.rows), uint(was.row0 * tape_floats(shape)), uint(was.laid), uint(now * tape_floats(shape)))
+        }
     }
 
-    //! Deltanet `l` over the rows of the one group at `group`, ahead of them the last round's that `owes` names, off its tape: the state
+    //! Deltanet `l` over the rows of `streams` groups, ahead of them the last round's that `owes` names, off its tape: the state
     //! past those goes to where the group says, what the rows themselves do to it to the other tape alone
-    def fold(l, rows : int64; group, owes : MetalSpan) {
+    def fold(l, rows, streams : int64; groups, owes : MetalSpan) {
         let y & = unsafe(layers[l])
         let whole = MetalSpan(buf = arena)
         let ka = deltanet_args(l, rows, rows > 0l)
-        let tape = uint64(y.nth * ROWS_A_PASS * tape_floats(shape)) * 4ul
+        let own = uint64(y.nth * pass_rows * tape_floats(shape)) * 4ul
         use_kernel(enc, k, "MetalDnRowsFoldSt16_metal_dn_rows_fold")
         bind(enc, 0, (d.qkv, whole, y.conv, whole, d.gates + y.write_at, d.gates + y.decay_at, y.decay, y.decay_bias, d.att.f32, whole,
-            group, ka, whole, d.z, y.out_norm))
-        bind(enc, 15, (d.qkv, h.tapes[owed.tape] + tape, h.tapes[1l - owed.tape] + tape, owes))
-        go(enc, 4l * shape.state, shape.value_heads, 1l)
+            groups, ka, whole, d.z, y.out_norm))
+        bind(enc, 15, (d.qkv, h.tapes[tape] + own, h.tapes[1l - tape] + own, owes))
+        go(enc, 4l * shape.state, shape.value_heads, 1l, streams)
         fence(enc)
     }
 
-    //! The last round's rows folded into the states of its stream, with no round behind it: ahead of anything else that reads them, or
-    //! writes a step's scratch. Sent, not waited for
     def settle_owed {
-        return if (owed.slot < 0l)
-        group_into(h.fold_groups, 0l, 0l, 0l, owed.slot, live[owed.slot], live[owed.slot])
-        owes_into(h.fold_owes, owed.rows)
+        let nobody : array<Drafting>
+        settle_all_but(nobody)
+    }
+
+    //! The last round's rows folded into the states of its streams, all but those of the round about to be sent, which folds its own:
+    //! ahead of anything else that reads them, or writes a step's scratch. Sent, not waited for
+    def settle_all_but(but : array<Drafting>) {
+        var n = 0l
+        for (o in owed) {
+            continue if (any(but) $(g) => g.slot == o.slot)
+            group_into(h.fold_groups, n, 0l, 0l, o.slot, live[o.slot], live[o.slot])
+            owes_into(h.fold_owes, n, o, 0l)
+            n++
+        }
+        return if (n == 0l)
         enc = open_pass(gpu, k)
         for (y, l in layers, count()) {
             if (y.deltanet) {
-                fold(int64(l), 0l, h.fold_groups, h.fold_owes)
+                fold(int64(l), 0l, n, h.fold_groups, h.fold_owes)
             }
         }
-        if (head >= 0l) {
-            copy_row(enc, k, owed.carry, carry_at(owed.slot, live[owed.slot]), shape.dim)
+        var inscope left : array<Owed>
+        for (o in owed) {
+            if (any(but) $(g) => g.slot == o.slot) {
+                left |> push(o)
+            } elif (head >= 0l) {
+                copy_row(enc, k, o.carry, carry_at(o.slot, live[o.slot]), shape.dim)
+            }
         }
+        owed <- left
         send_pass(gpu)
-        owed = Owed()
     }
 
     def step_pick(rows, ids : int64) {
@@ -1826,10 +1980,10 @@ class Qwen35Metal : LlmModel {
         fence(enc)
     }
 
-    //! the largest logits of each row, for the host to draw from
     //! a plane (`SEL_PLANE_*`) of what the kernel that picks the largest logits leaves
-    def const top_plane(k : int64) : MetalSpan => seat.top + uint64(cls_sel_plane_off(k, ROWS_A_PASS))
+    def const top_plane(k : int64) : MetalSpan => seat.top + uint64(cls_sel_plane_off(k, pass_rows))
 
+    //! the largest logits of each row, for the host to draw from
     def step_top(rows : int64) {
         use_kernel(enc, k, "metal_cls_select")
         bind(enc, 0, (seat.logits, seat.top_asks, top_plane(SEL_PLANE_HDR), top_plane(SEL_PLANE_IDS),
@@ -2037,16 +2191,16 @@ def private kind_of(var m : Qwen35Metal; y : LayerSpans; f32_gates : bool) : int
 def private lay_scratch(var m : Qwen35Metal; var b : MetalBump; ctx : int64; muls : uint64) {
     let headed = m.head >= 0l
     m.w = lay_window(b, m.shape, ctx, headed, m.tower)
-    m.d = lay_step(b, m.shape, m.drafts > 0l)
+    m.d = lay_step(b, m.shape, m.pass_rows, m.drafts > 0l)
     if (m.drafts > 0l) {
-        m.h = lay_head(b, m.shape, layers_of(m.file, true), headed)
+        m.h = lay_head(b, m.shape, m.pass_rows, layers_of(m.file, true), headed)
     }
     for (desk in m.desks) {
-        desk = lay_desk(b, m.shape, headed)
+        desk = lay_desk(b, m.shape, m.pass_rows, headed)
     }
     m.muls = take(b, muls)
     if (m.block_drafter != null) {
-        m.block_drafter.lay_scratch(b, WINDOW)
+        m.block_drafter.lay_scratch(b, WINDOW, m.pass_rows)
         m.block_drafter.muls = m.muls
     }
     if (m.tower != null) {
@@ -2059,6 +2213,10 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
     var why = ""
     let headed = m.head >= 0l
     let ring = m.block_drafter == null ? 0ul : m.block_drafter.ring_bytes()
+    if (m.block_drafter != null && (mem_ask(how).streams == AUTO || how.streams > 2l)) {
+        let wide = serves_rows(m, ROUND_ROWS) && m.block_drafter.serves_rows(m.table_out.fmt, ROUND_ROWS)
+        m.pass_rows = wide ? ROUND_ROWS : ROWS_A_PASS
+    }
     let muls = mul_scratch_most(m, why)
     if (!empty(why)) return why
     var count = MetalBump()
@@ -2084,44 +2242,62 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
 //! every shape of pass there is over the weights, a decode step's of `step_rows` rows at most: `blk` gets a pass's plans, a group
 //! of multiplies at a time, and what they multiply
 def private each_plans(m : Qwen35Metal; step_rows : int64; blk : block<(plans : array<MulPlan>; what : string) : void>) {
+    for (rows in range64(1l, WINDOW + 1l)) {
+        each_layer_plan(m, rows, false, blk)
+    }
+    for (rows in range64(1l, step_rows + 1l)) {
+        each_decode_plan(m, rows, blk)
+    }
+}
+
+def private each_layer_plan(m : Qwen35Metal; rows : int64; decode : bool; blk : block<(plans : array<MulPlan>; what : string) : void>) {
     let s & = unsafe(m.shape)
-    for (decode in [false, true]) {
-        for (rows in range64(1l, (decode ? step_rows : WINDOW) + 1l)) {
-            for (f in m.kinds) {
-                var inscope p <- layer_plans(s, f, rows, decode, decode, m.box)
-                for (group in [unsafe(addr(p.qkv)), unsafe(addr(p.out)), unsafe(addr(p.gate_up)), unsafe(addr(p.down))]) {
-                    invoke(blk, *group, "a layer's rows")
-                }
-            }
-            if (m.head >= 0l) {
-                var inscope p <- head_plans(s, m.join.fmt, m.kinds[m.layers[m.head].kind], rows, decode, m.box)
-                invoke(blk, p.join, "the drafting head's rows")
-                invoke(blk, p.kv, "the drafting head's rows")
-            }
-            if (decode) {
-                var inscope scored <- [pick_mul(mul_ask(m.table_out.fmt, s.vocab, s.dim, rows, true), m.box)]
-                invoke(blk, scored, "the vocabulary")
-                if (rows == 1l && m.head >= 0l) {
-                    var inscope drafted <- [pick_mul(mul_ask(m.table_out.fmt, m.likely, s.dim, rows, true), m.box)]
-                    invoke(blk, drafted, "the vocabulary of a draft")
-                }
-            }
+    for (f in m.kinds) {
+        var inscope p <- layer_plans(s, f, rows, decode, decode, m.box)
+        for (group in [unsafe(addr(p.qkv)), unsafe(addr(p.out)), unsafe(addr(p.gate_up)), unsafe(addr(p.down))]) {
+            invoke(blk, *group, "a layer's rows")
         }
     }
+    if (m.head >= 0l) {
+        var inscope p <- head_plans(s, m.join.fmt, m.kinds[m.layers[m.head].kind], rows, decode, m.box)
+        invoke(blk, p.join, "the drafting head's rows")
+        invoke(blk, p.kv, "the drafting head's rows")
+    }
+}
+
+//! a decode pass's of `rows` rows
+def private each_decode_plan(m : Qwen35Metal; rows : int64; blk : block<(plans : array<MulPlan>; what : string) : void>) {
+    let s & = unsafe(m.shape)
+    each_layer_plan(m, rows, true, blk)
+    var inscope scored <- [pick_mul(mul_ask(m.table_out.fmt, s.vocab, s.dim, rows, true), m.box)]
+    invoke(blk, scored, "the vocabulary")
+    if (rows <= TEAM && m.head >= 0l) {
+        var inscope drafted <- [pick_mul(mul_ask(m.table_out.fmt, m.likely, s.dim, rows, true), m.box)]
+        invoke(blk, drafted, "the vocabulary of a draft")
+    }
+}
+
+//! a decode pass of so many rows has a kernel for its every multiply
+def private serves_rows(m : Qwen35Metal; rows : int64) : bool {
+    var served = true
+    each_decode_plan(m, rows) $(plans, _what) {
+        served &&= muls_served(plans)
+    }
+    return served
 }
 
 //! the most scratch any pass's multiplies take, and whether every pass has a kernel for each
 def private mul_scratch_most(m : Qwen35Metal; var why : string&) : uint64 {
     var most = 0ul
     let s & = unsafe(m.shape)
-    each_plans(m, ROWS_A_PASS) $(plans, what) {
+    each_plans(m, m.pass_rows) $(plans, what) {
         if (empty(why) && !muls_served(plans)) {
             why = "no kernel multiplies {what}: {s.dim}, {s.ffn}, {q_dim(s)}, {kv_dim(s)}, {conv_dim(s)}, {value_dim(s)}, {s.vocab}"
         }
         most = max(most, muls_scratch(plans))
     }
     if (m.block_drafter != null) {
-        m.block_drafter.each_plans(m.table_out.fmt) $(plans) {
+        m.block_drafter.each_plans(m.table_out.fmt, m.pass_rows) $(plans) {
             if (empty(why) && !muls_served(plans)) {
                 why = "no kernel multiplies the block drafter's rows"
             }
@@ -2142,15 +2318,19 @@ def private mul_scratch_most(m : Qwen35Metal; var why : string&) : uint64 {
 //! what this model goes the slow way for, a line each: a kernel its weights' format has none of
 def private slow_paths(m : Qwen35Metal) : array<string> {
     var inscope gaps : table<KqFmt; MulHas>
-    each_plans(m, clamp(m.plan.streams, m.drafts + 1l, ROWS_A_PASS)) $(plans, _what) {
+    let together = min(m.plan.streams, TEAM)
+    each_plans(m, clamp(m.plan.streams, together * (m.drafts + 1l), m.pass_rows)) $(plans, _what) {
         note_missing(gaps, plans)
     }
     var out <- missing_lines(formats_of(m.file.weights), gaps)
+    if (m.block_drafter != null && together > 2l && m.pass_rows < ROUND_ROWS) {
+        out |> push("no kernel multiplies {ROUND_ROWS} rows of every format at once: {together} streams that draft share {m.pass_rows}")
+    }
     if (m.drafts > 0l && !m.all_queries) {
         out |> push("the attention that reads a round's keys once is not for this GPU: from {ATTN_TILE_FAR} keys on, a round reads them again for every eight queries")
     }
     if (m.block_drafter != null) {
-        out |> push_from(m.block_drafter.slow_paths(m.table_out.fmt))
+        out |> push_from(m.block_drafter.slow_paths(m.table_out.fmt, m.pass_rows))
     }
     if (!empty(m.file.headless)) {
         out |> push("nothing is drafted: {m.file.headless}")
@@ -2171,7 +2351,7 @@ def private open_block_drafter(var m : Qwen35Metal; how : LlmSettings) : string 
     let why = serve_dflash(f)
     return why if (!empty(why))
     m.drafts = drafts_of(f.shape, how)
-    m.depth = DraftDepth(worth = BLOCK_WORTH, next = m.drafts)
+    m.worth = BLOCK_WORTH
     m.block_drafter = new Qwen35DflashMetal(shape = f.shape, k = unsafe(addr(m.k)), box = m.box, likely = m.likely)
     m.block_drafter.file <- f
     return ""
@@ -2194,7 +2374,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     why = refuse_file(file, how)
     var m = new Qwen35Metal(shape = file.shape, box = box_picks())
     m.drafts = file.shape.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, ROWS_A_PASS - 1l) : 0l
-    m.depth = DraftDepth(worth = WORTH, next = m.drafts)
+    m.worth = WORTH
     m.likely = draft_ids(m.shape)
     m.file <- file
     if (empty(why)) {
@@ -2243,6 +2423,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     m.said.said = unsafe(addr(m.file.words))
     m.book <- make_slots(m.plan, m.shape.vocab, false, OPENER)
     m.live |> resize(m.plan.streams)
+    m.depths <- [for (_ in range64(m.plan.streams)); DraftDepth(worth = m.worth, next = m.drafts)]
     if (m.block_drafter != null) {
         m.block_drafter.seen |> resize(m.plan.streams)
     }

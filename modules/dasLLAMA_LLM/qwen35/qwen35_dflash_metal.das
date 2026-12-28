@@ -18,6 +18,7 @@ require dasllama_llm/dasllama_llm
 require qwen35/qwen35_dflash public
 require qwen35/qwen35_file
 require daslib/fio
+require daslib/math_boost   // round_up
 require math
 
 //! The DFlash2 file on Metal: its weights behind the trunk's, a ring of keys and values a stream, and the passes the trunk's driver
@@ -28,6 +29,7 @@ let private IMAGE = ImageKind(family = "qwen35-dflash", home = "metal", version 
 let private HEAD = 128l                 //! the width of an attention head the block's kernel has
 
 let private KEEP = 1024l                //! the rows of a window made into keys and values at a time
+let TEAM = 4l                           //! the most streams that draft together, their drafts in one pass: past them a plain step gives more
 let private TURNS = 3l                  //! the passes in flight at once: the one waited for, the one sent ahead of it, and what a pass before them still keeps
 
 //! rows of a pass that follow each other in one stream
@@ -67,9 +69,21 @@ struct private DflashPlans {
     down : array<MulPlan>
 }
 
-//! a block's scratch, `ROWS_A_PASS` rows each
+//! a stream's block to draft
+struct BlockAsk {
+    slot : int64
+    ring : MetalSpan
+    feed : int64                        //! the token its drafts follow, and the position it is to be fed at
+    pos : int64
+    n : int64                           //! the drafts wanted
+    to : MetalSpan                      //! where they land: the token fed, then they
+}
+
+//! the scratch of the blocks that go through the layers together, one behind another
 struct private BlockSpans {
-    tok : MetalSpan                     //! the token to feed, then the masks
+    tok : MetalSpan                     //! each block's token to feed, then its masks: a round's streams each have a place here and in the tables
+    cosines : MetalSpan
+    sines : MetalSpan
     x : MetalSpan
     normed : MulX
     factors : MetalSpan
@@ -83,7 +97,8 @@ struct private BlockSpans {
     up : MetalSpan
     out : MetalSpan
     logits : MetalSpan
-    narrowed : MetalSpan                //! the rows in the selector's width
+    drafted : MulX                      //! the rows that draft, normed, a block's behind another's
+    narrowed : MetalSpan                //! ... in the selector's width
     slice_ids : MetalSpan
     slice_vals : MetalSpan
     ids : MetalSpan                     //! a row's candidates
@@ -103,13 +118,18 @@ struct private KeepSpans {
     sines : MetalSpan
 }
 
+//! the partial sums of a block's attention: the most pieces its keys are cut in
+def private part_floats(s : DflashShape) : int64 => s.rows * s.heads * DF_FLASH_PIECES * (HEAD + 2l)
+
 class Qwen35DflashMetal {
     file : DflashFile = DflashFile()
     shape : DflashShape
     @do_not_delete k : MetalKit?        //! the trunk's driver's
     box : BoxPicks = BoxPicks()
     layers : array<DflashSpans>
-    plans : array<DflashPlans>
+    plans : array<DflashPlans>          //! a layer's each for one block, then for two, ...
+    blocks : int64 = 1l                 //! the blocks that go through the layers together
+    pass_rows : int64 = ROWS_A_PASS     //! the most rows of a step or a round
     join : MetalPlane
     join_norm : MetalSpan
     out_norm : MetalSpan
@@ -137,19 +157,26 @@ class Qwen35DflashMetal {
         turn = (turn + 1l) % TURNS
     }
 
-    def const turn_row(rows : MetalSpan; r : int64) : MetalSpan => rows + uint64((turn * ROWS_A_PASS + r) * (shape.head / 2l)) * 4ul
+    def const turn_row(rows : MetalSpan; r : int64) : MetalSpan => rows + uint64((turn * pass_rows + r) * (shape.head / 2l)) * 4ul
 
     //! rows `row ..` of a pass are positions `pos ..`
     def rope_into(row, pos, rows : int64; decode : bool) {
+        let past = uint64(row * shape.head / 2l) * 4ul
+        rope_to(decode ? turn_row(step.cosines, row) : window.cosines + past, decode ? turn_row(step.sines, row) : window.sines + past, pos, rows)
+    }
+
+    def rope_to(cosines, sines : MetalSpan; pos, rows : int64) {
         let none : array<float>
         build_rope_tabs(cos_rows, sin_rows, shape.theta, 1.0, 1.0, none, false, pos, rows, shape.head)
-        let past = uint64(row * shape.head / 2l) * 4ul
         let bytes = rows * shape.head / 2l * 4l
         unsafe {
-            memcpy(host_at(decode ? turn_row(step.cosines, row) : window.cosines + past), addr(cos_rows[0]), bytes)
-            memcpy(host_at(decode ? turn_row(step.sines, row) : window.sines + past), addr(sin_rows[0]), bytes)
+            memcpy(host_at(cosines), addr(cos_rows[0]), bytes)
+            memcpy(host_at(sines), addr(sin_rows[0]), bytes)
         }
     }
+
+    //! block `nth`'s rows of some `wide` values each
+    def const block_of(rows : MetalSpan; nth, wide : int64) : MetalSpan => rows + uint64(nth * shape.rows * wide) * 4ul
 
     //! the rows a step or a round took, `rows` in all, into their streams' rings: a row there may be a token's that does not stand, for
     //! the stream then goes on ahead of it
@@ -192,7 +219,7 @@ class Qwen35DflashMetal {
         convert(enc, join_plan, rows, n, wide)
         var inscope join_site <- [mul_site(join, dim, s.joined, dim)]
         multiply(enc, join_plan, join_site, n, wide)
-        norm(enc, s.joined, join_norm, s.normed, asked)
+        norm(enc, s.joined, join_norm, s.normed, asked, decode)
         for (y, l in layers, count()) {
             var inscope kv <- kv_plans(y, asked, decode)
             var inscope sites <- [mul_site(y.k, kvd, s.k, kvd), mul_site(y.v, kvd, s.v, kvd)]
@@ -237,98 +264,135 @@ class Qwen35DflashMetal {
 
     // ===== the block =====
 
-    //! `n` tokens drafted behind `feed`, which is to be position `pos` of the stream whose ring this is: the token and the drafts
-    //! land in `to`
-    def draft(enc : MetalComputeEncoder?; slot : int64; ring : MetalSpan; feed, pos, n : int64; table_in, table_out : MetalPlane; to : MetalSpan) {
-        let rows = shape.rows
+    //! The drafts of a round's streams, `blocks` of them through the layers at a time
+    def draft(enc : MetalComputeEncoder?; asks : array<BlockAsk>; table_in, table_out : MetalPlane) {
+        let all = long_length(asks)
+        for (a, i in asks, count()) {
+            lay_block(a, int64(i))
+        }
+        var first = 0l
+        while (first < all) {
+            let n = min(all - first, blocks)
+            encode_table_rows(enc, *k, table_in, block_of(b.tok, first, 1l), b.x, shape.dim, n * shape.rows)
+            fence(enc)
+            for (l in range64(shape.layers)) {
+                let y & = unsafe(layers[l])
+                let p & = unsafe(plans[(n - 1l) * shape.layers + l])
+                attend(enc, y, p, l, asks, first, n)
+                feed_forward(enc, y, p, n * shape.rows)
+            }
+            pick(enc, asks, first, n, table_out)
+            first += n
+        }
+    }
+
+    //! what the rows of the round's block `nth` are read by
+    def lay_block(a : BlockAsk; nth : int64) {
         unsafe {
-            var toks = reinterpret<uint?>(host_at(b.tok))
-            for (r in range64(rows)) {
-                toks[r] = uint(r == 0l ? feed : shape.mask)
+            var toks = reinterpret<uint?>(host_at(block_of(b.tok, nth, 1l)))
+            for (r in range64(shape.rows)) {
+                toks[r] = uint(r == 0l ? a.feed : shape.mask)
             }
         }
-        rope_into(0l, pos, rows, true)
-        go_on(seen[slot], pos, shape.window)
-        encode_table_rows(enc, *k, table_in, b.tok, b.x, shape.dim, rows)
-        fence(enc)
-        for (y, p, l in layers, plans, count()) {
-            attend(enc, y, p, int64(l), ring, first_seen(seen[slot], shape, pos), pos)
-            feed_forward(enc, y, p)
-        }
-        pick(enc, n, table_out, to)
+        rope_to(block_of(b.cosines, nth, shape.head / 2l), block_of(b.sines, nth, shape.head / 2l), a.pos, shape.rows)
+        go_on(seen[a.slot], a.pos, shape.window)
     }
 
-    //! a row's mix with the row before it, `side` 0 into a sublayer and 1 out of it
-    def mix(enc : MetalComputeEncoder?; x, y, base : MetalSpan; side : int64) {
+    //! a row's mix with the row before it in its block, `side` 0 into a sublayer and 1 out of it
+    def mix(enc : MetalComputeEncoder?; x, y, base : MetalSpan; side, rows : int64) {
         use_kernel(enc, *k, "metal_dflash_conv")
         bind(enc, 0, (x, y, b.factors, base,
-            GkDflashConvArgs(dim = uint(shape.dim), g = uint(shape.group), side = uint(side), convk = 2u, rows = uint(shape.rows))))
-        go(enc, 256l, shape.rows * shape.dim, 256l)
+            GkDflashConvArgs(dim = uint(shape.dim), g = uint(shape.group), side = uint(side), convk = 2u, rows = uint(rows), blk = uint(shape.rows))))
+        go(enc, 256l, rows * shape.dim, 256l)
         fence(enc)
     }
 
-    def rope_heads(enc : MetalComputeEncoder?; x, weights : MetalSpan; heads : int64) {
-        let cosines = turn_row(step.cosines, 0l)
+    def rope_heads(enc : MetalComputeEncoder?; x, weights : MetalSpan; heads, rows : int64; cosines, sines : MetalSpan) {
         use_kernel(enc, *k, "metal_pf_qkn_rope")
-        bind(enc, 0, (x, x, x, x, cosines, weights, turn_row(step.sines, 0l), cosines))
+        bind(enc, 0, (x, x, x, x, cosines, weights, sines, cosines))
         bind(enc, 10, (x,
             GkQknRopeArgs(hs = uint(HEAD), half = uint(HEAD / 2l), neox = 1u, nh = uint(heads), eps = shape.eps, win = 1u,
-            qrow = uint(heads * HEAD), cosrow = uint(HEAD / 2l), nreal = uint(shape.rows))))
-        go(enc, HEAD / 2l, heads, 1l, shape.rows)
+            qrow = uint(heads * HEAD), cosrow = uint(HEAD / 2l), nreal = uint(rows))))
+        go(enc, HEAD / 2l, heads, 1l, rows)
     }
 
-    //! layer `l`'s attention over the ring's rows from position `lo` on and the block's own
-    def attend(enc : MetalComputeEncoder?; y : DflashSpans; p : DflashPlans; l : int64; ring : MetalSpan; lo, pos : int64) {
-        let rows = shape.rows
+    //! layer `l`'s attention of `n` blocks, from `first` on: each over its ring's rows that stand and its own
+    def attend(enc : MetalComputeEncoder?; y : DflashSpans; p : DflashPlans; l : int64; asks : array<BlockAsk>; first, n : int64) {
+        let rows = n * shape.rows
         let qd = q_dim(shape)
         let kvd = kv_dim(shape)
-        norm(enc, b.x, y.attn_norm, b.normed, rows)
+        let cosines = block_of(b.cosines, first, shape.head / 2l)
+        let sines = block_of(b.sines, first, shape.head / 2l)
+        norm(enc, b.x, y.attn_norm, b.normed, rows, true)
         var inscope factor_site <- [mul_site(y.attn_mix, mix_dim(shape), b.factors, mix_dim(shape))]
         multiply(enc, p.attn_mix, factor_site, shape.dim, b.normed)
-        mix(enc, b.normed.f32, b.mixed.f32, y.attn_base, 0l)
+        mix(enc, b.normed.f32, b.mixed.f32, y.attn_base, 0l, rows)
         convert(enc, p.qkv, rows, shape.dim, b.mixed)
         var inscope sites <- [mul_site(y.q, qd, b.q, qd), mul_site(y.k, kvd, b.k, kvd), mul_site(y.v, kvd, b.v, kvd)]
         multiply(enc, p.qkv, sites, shape.dim, b.mixed)
-        rope_heads(enc, b.q, y.q_norm, shape.heads)
-        rope_heads(enc, b.k, y.k_norm, shape.kv_heads)
+        rope_heads(enc, b.q, y.q_norm, shape.heads, rows, cosines, sines)
+        rope_heads(enc, b.k, y.k_norm, shape.kv_heads, rows, cosines, sines)
         fence(enc)
-        let pieces = df_flash_pieces(lo, pos - lo)
-        let kv_mul = shape.heads / shape.kv_heads
-        let keys = ring + uint64(l * shape.window * kvd) * 2ul
-        use_kernel(enc, *k, "metal_dflash_flash")
-        bind(enc, 0, (b.q, b.k, b.v, keys, keys + ring_half(), pieces == 1l ? b.att.f32 : b.parts,
-            DfFlashArgs(rows = uint(rows), pos0 = uint(pos), lo = uint(lo), nctx = uint(pos - lo), w = uint(shape.window), nheads = uint(shape.heads), grp = uint(kv_mul),
-            scale = 1.0 / sqrt(float(HEAD)), pieces = uint(pieces), direct = pieces == 1l ? 1u : 0u, causal = shape.causal ? 1u : 0u)))
-        metal_dispatch_threadgroups(enc, uint3(uint(pieces), uint(gk_dflash_attn_tile_wgs(rows, shape.heads, kv_mul, 1l)), 1u), uint3(128u, 1u, 1u))
+        var merged = false
+        for (nth in range64(n)) {
+            let pieces = score_block(enc, l, asks[first + nth], nth)
+            merged ||= pieces > 1l
+        }
         fence(enc)
-        if (pieces > 1l) {
-            use_kernel(enc, *k, "metal_dflash_attn_merge")
-            bind(enc, 0, (b.parts, b.att.f32,           // `nctx` is not the keys there are: the merge counts its tiles off it, and this makes them `pieces`
-                GkDflashAttnArgs(rows = uint(rows), pos0 = uint(pos), lo = uint(lo), nctx = uint(pieces * int64(GK_DFLASH_ATTN_TILE) - rows), w = uint(shape.window), hs = uint(HEAD),
-                nheads = uint(shape.heads), grp = uint(kv_mul), scale = 1.0 / sqrt(float(HEAD)), causal = shape.causal ? 1u : 0u)))
-            go(enc, 256l, shape.heads * rows, 1l)
+        if (merged) {
+            for (nth in range64(n)) {
+                merge_block(enc, asks[first + nth], nth)
+            }
             fence(enc)
         }
         convert(enc, p.out, rows, qd, b.att)
         var inscope out_site <- [mul_site(y.o, shape.dim, b.out, shape.dim)]
         multiply(enc, p.out, out_site, qd, b.att)
-        mix_into_x(enc, y.attn_base)
+        mix_into_x(enc, y.attn_base, rows)
     }
 
-    def mix_into_x(enc : MetalComputeEncoder?; base : MetalSpan) {
-        mix(enc, b.out, b.mixed.f32, base, 1l)
+    def const parts_of(nth : int64) : MetalSpan => b.parts + uint64(nth * part_floats(shape)) * 4ul
+
+    //! the pass's block `nth` over its keys, in so many pieces: more than one are still to be joined
+    def score_block(enc : MetalComputeEncoder?; l : int64; a : BlockAsk; nth : int64) : int64 {
+        let rows = shape.rows
+        let lo = first_seen(seen[a.slot], shape, a.pos)
+        let pieces = df_flash_pieces(lo, a.pos - lo)
+        let kv_mul = shape.heads / shape.kv_heads
+        let keys = a.ring + uint64(l * shape.window * kv_dim(shape)) * 2ul
+        use_kernel(enc, *k, "metal_dflash_flash")
+        bind(enc, 0, (b.q, b.k, b.v, keys, keys + ring_half(), pieces == 1l ? b.att.f32 : parts_of(nth),
+            DfFlashArgs(rows = uint(rows), pos0 = uint(a.pos), lo = uint(lo), nctx = uint(a.pos - lo), w = uint(shape.window), nheads = uint(shape.heads), grp = uint(kv_mul),
+            scale = 1.0 / sqrt(float(HEAD)), rbase = uint(nth * rows), pieces = uint(pieces), direct = pieces == 1l ? 1u : 0u, causal = shape.causal ? 1u : 0u)))
+        metal_dispatch_threadgroups(enc, uint3(uint(pieces), uint(gk_dflash_attn_tile_wgs(rows, shape.heads, kv_mul, 1l)), 1u), uint3(128u, 1u, 1u))
+        return pieces
+    }
+
+    def merge_block(enc : MetalComputeEncoder?; a : BlockAsk; nth : int64) {
+        let rows = shape.rows
+        let lo = first_seen(seen[a.slot], shape, a.pos)
+        let pieces = df_flash_pieces(lo, a.pos - lo)
+        return if (pieces == 1l)
+        use_kernel(enc, *k, "metal_dflash_attn_merge")
+        bind(enc, 0, (parts_of(nth), b.att.f32,         // `nctx` is not the keys there are: the merge counts its tiles off it, and this makes them `pieces`
+            GkDflashAttnArgs(rows = uint(rows), pos0 = uint(a.pos), lo = uint(lo), nctx = uint(pieces * int64(GK_DFLASH_ATTN_TILE) - rows), w = uint(shape.window), hs = uint(HEAD),
+            nheads = uint(shape.heads), grp = uint(shape.heads / shape.kv_heads), scale = 1.0 / sqrt(float(HEAD)), rbase = uint(nth * rows), causal = shape.causal ? 1u : 0u)))
+        go(enc, 256l, shape.heads * rows, 1l)
+    }
+
+    def mix_into_x(enc : MetalComputeEncoder?; base : MetalSpan; rows : int64) {
+        mix(enc, b.out, b.mixed.f32, base, 1l, rows)
         use_kernel(enc, *k, "MetalAdd_metal_ew2")
-        bind(enc, 0, (b.x, b.mixed.f32, uint(shape.rows * shape.dim), 1.0))
-        go(enc, 64l, shape.rows * shape.dim, 64l)
+        bind(enc, 0, (b.x, b.mixed.f32, uint(rows * shape.dim), 1.0))
+        go(enc, 64l, rows * shape.dim, 64l)
         fence(enc)
     }
 
-    def feed_forward(enc : MetalComputeEncoder?; y : DflashSpans; p : DflashPlans) {
-        let rows = shape.rows
-        norm(enc, b.x, y.ffn_norm, b.normed, rows)
+    def feed_forward(enc : MetalComputeEncoder?; y : DflashSpans; p : DflashPlans; rows : int64) {
+        norm(enc, b.x, y.ffn_norm, b.normed, rows, true)
         var inscope factor_site <- [mul_site(y.ffn_mix, mix_dim(shape), b.factors, mix_dim(shape))]
         multiply(enc, p.ffn_mix, factor_site, shape.dim, b.normed)
-        mix(enc, b.normed.f32, b.mixed.f32, y.ffn_base, 0l)
+        mix(enc, b.normed.f32, b.mixed.f32, y.ffn_base, 0l, rows)
         convert(enc, p.gate_up, rows, shape.dim, b.mixed)
         var inscope sites <- [mul_site(y.gate, shape.ffn, b.gate.f32, shape.ffn), mul_site(y.up, shape.ffn, b.up, shape.ffn)]
         multiply(enc, p.gate_up, sites, shape.dim, b.mixed)
@@ -342,39 +406,68 @@ class Qwen35DflashMetal {
         fence(enc)
         var inscope down_site <- [mul_site(y.down, shape.dim, b.out, shape.dim)]
         multiply(enc, p.down, down_site, shape.ffn, b.gate)
-        mix_into_x(enc, y.ffn_base)
+        mix_into_x(enc, y.ffn_base, rows)
     }
 
-    //! the drafts of the block's rows 1 .. n: each row's candidates by the trunk's own output table, then a walk over them from the token fed
-    def pick(enc : MetalComputeEncoder?; n : int64; table_out : MetalPlane; to : MetalSpan) {
-        norm(enc, b.x + uint64(shape.dim) * 4ul, out_norm, b.normed, n)
-        var inscope asks <- pick_plans(table_out.fmt, n)
+    //! The drafts of `n` blocks, from `first` on: the candidates of each row that drafts by the trunk's own output table, then a walk
+    //! over a block's from the token it feeds
+    def pick(enc : MetalComputeEncoder?; asks : array<BlockAsk>; first, n : int64; table_out : MetalPlane) {
+        var rows = 0l
+        for (nth in range64(n)) {
+            let wanted = asks[first + nth].n
+            let from = b.x + uint64((nth * shape.rows + 1l) * shape.dim) * 4ul
+            if (n == 1l) {
+                norm(enc, from, out_norm, b.drafted, wanted, true)
+            } else {
+                norm_floats(enc, from, out_norm, b.drafted.f32 + uint64(rows * shape.dim) * 4ul, wanted)
+            }
+            rows += wanted
+        }
+        fence(enc)
+        var inscope own <- pick_plans(table_out.fmt, rows, n == 1l)
+        convert(enc, own, rows, shape.dim, b.drafted)
         var inscope sites <- [mul_site(table_out, likely, b.logits, likely), mul_site(select, shape.rank, b.narrowed, shape.rank)]
-        multiply(enc, asks, sites, shape.dim, b.normed)
+        multiply(enc, own, sites, shape.dim, b.drafted)
         let slices = gk_dflash_topk_slices(likely)
         let top = gk_dflash_topk_args(likely, shape.top)
         use_kernel(enc, *k, "metal_dflash_topk_slices")
         bind(enc, 0, (b.logits, b.logits, b.slice_ids, b.slice_vals, top.slices))
-        go(enc, 256l, slices * n, 1l)
+        go(enc, 256l, slices * rows, 1l)
         fence(enc)
         use_kernel(enc, *k, "metal_dflash_topk_merge")
         bind(enc, 0, (b.slice_vals, b.slice_ids, b.ids, b.vals, top.merge))
-        go(enc, 256l, n, 1l)
+        go(enc, 256l, rows, 1l)
         fence(enc)
-        use_kernel(enc, *k, "metal_dflash_walk_split")
-        bind(enc, 0, (b.tok, b.narrowed, b.ids, b.vals, before.w, before.w, before.strips, before.strips, after.w, after.w, after.strips, after.strips))
-        bind(enc, 12, (b.best, b.confidence,
-            GkDflashWalkArgs(rank = uint(shape.rank), k = uint(shape.top), nd = uint(n), pfmt = uint(kq_walk_code(before.fmt)), nfmt = uint(kq_walk_code(after.fmt)))))
-        go(enc, 256l, shape.top, 1l, n)
+        walk(enc, asks, first, n)
+    }
+
+    def walk(enc : MetalComputeEncoder?; asks : array<BlockAsk>; first, n : int64) {
+        var row = 0l
+        for (nth in range64(first, first + n)) {
+            let lists = uint64(row * shape.top) * 4ul
+            use_kernel(enc, *k, "metal_dflash_walk_split")
+            bind(enc, 0, (block_of(b.tok, nth, 1l), b.narrowed + uint64(row * shape.rank) * 4ul, b.ids + lists, b.vals + lists, before.w, before.w, before.strips, before.strips,
+                after.w, after.w, after.strips, after.strips))
+            bind(enc, 12, (b.best + lists, b.confidence + lists,
+                GkDflashWalkArgs(rank = uint(shape.rank), k = uint(shape.top), nd = uint(asks[nth].n), pfmt = uint(kq_walk_code(before.fmt)), nfmt = uint(kq_walk_code(after.fmt)))))
+            go(enc, 256l, shape.top, 1l, asks[nth].n)
+            row += asks[nth].n
+        }
         fence(enc)
-        use_kernel(enc, *k, "metal_dflash_chase")
-        bind(enc, 0, (b.tok, b.ids, b.best, b.confidence, to, DflashChaseArgs(nd = uint(n), k = uint(shape.top))))
-        go(enc, 32l, 1l, 1l)
+        row = 0l
+        for (nth in range64(first, first + n)) {
+            let lists = uint64(row * shape.top) * 4ul
+            use_kernel(enc, *k, "metal_dflash_chase")
+            bind(enc, 0, (block_of(b.tok, nth, 1l), b.ids + lists, b.best + lists, b.confidence + lists, asks[nth].to, DflashChaseArgs(nd = uint(asks[nth].n), k = uint(shape.top))))
+            go(enc, 32l, 1l, 1l)
+            row += asks[nth].n
+        }
         fence(enc)
     }
 
-    def const pick_plans(scored : KqFmt; n : int64) : array<MulPlan> =>
-        <- [pick_mul(mul_ask(scored, likely, shape.dim, n, true), box), pick_mul(mul_ask(select.fmt, shape.rank, shape.dim, n, true), box)]
+    //! `x_free` = the norm ahead writes what the multiplies read
+    def const pick_plans(scored : KqFmt; n : int64; x_free : bool) : array<MulPlan> =>
+        <- [pick_mul(mul_ask(scored, likely, shape.dim, n, true, x_free), box), pick_mul(mul_ask(select.fmt, shape.rank, shape.dim, n, true, x_free), box)]
 
     // ===== what the passes share =====
 
@@ -395,17 +488,24 @@ class Qwen35DflashMetal {
         fence(enc)
     }
 
-    //! `rows` rows normed, in every form so many are multiplied in
-    def norm(enc : MetalComputeEncoder?; x, weights : MetalSpan; to : MulX; rows : int64) {
-        let grouped = rows > 2l && rows <= ROWS_A_PASS
+    //! `rows` rows normed, in every form a pass multiplies so many in
+    def norm(enc : MetalComputeEncoder?; x, weights : MetalSpan; to : MulX; rows : int64; decode : bool) {
+        let grouped = decode && rows > 2l
         use_kernel(enc, *k, grouped ? "MetalRmsNormHXT_metal_rmsnorm" : "MetalRmsNormHX_metal_rmsnorm")
         bind(enc, 0, (x, weights, to.f32, uint(shape.dim), shape.eps))
         bind(enc, 5, to.half)
         if (grouped) {
             bind(enc, 6, (to.grouped, to.sums))
         }
-        go(enc, rows > ROWS_A_PASS ? 256l : norm_threads(shape.dim), rows, 1l)
+        go(enc, decode ? norm_threads(shape.dim) : 256l, rows, 1l)
         fence(enc)
+    }
+
+    //! ... as floats alone
+    def norm_floats(enc : MetalComputeEncoder?; x, weights, to : MetalSpan; rows : int64) {
+        use_kernel(enc, *k, "MetalRmsNorm_metal_rmsnorm")
+        bind(enc, 0, (x, weights, to, uint(shape.dim), shape.eps))
+        go(enc, norm_threads(shape.dim), rows, 1l)
     }
 
     // ===== at load =====
@@ -421,15 +521,40 @@ class Qwen35DflashMetal {
             q = plane_at(w, from + l.q), k = plane_at(w, from + l.k), v = plane_at(w, from + l.v), o = plane_at(w, from + l.o),
             q_norm = norm_at(w, from + l.q_norm), k_norm = norm_at(w, from + l.k_norm), attn_mix = plane_at(w, from + l.attn_mix), attn_base = norm_at(w, from + l.attn_base),
             ffn_mix = plane_at(w, from + l.ffn_mix), ffn_base = norm_at(w, from + l.ffn_base), gate = plane_at(w, from + l.gate), up = plane_at(w, from + l.up), down = plane_at(w, from + l.down))]
-        let s = shape
-        let asked = @capture(= s, = box)(fmt : KqFmt; d, n : int64; free : bool) : MulPlan {
-            return <- pick_mul(mul_ask(fmt, d, n, s.rows, true, free), box)
+        blocks = 1l
+        while (blocks < TEAM && all_served(blocks + 1l)) {
+            blocks++
         }
-        plans <- [for (y in layers); DflashPlans(attn_mix <- [invoke(asked, y.attn_mix.fmt, mix_dim(s), s.dim, true)],
-            qkv <- [invoke(asked, y.q.fmt, q_dim(s), s.dim, false), invoke(asked, y.k.fmt, kv_dim(s), s.dim, false), invoke(asked, y.v.fmt, kv_dim(s), s.dim, false)],
-            out <- [invoke(asked, y.o.fmt, s.dim, q_dim(s), false)], ffn_mix <- [invoke(asked, y.ffn_mix.fmt, mix_dim(s), s.dim, true)],
-            gate_up <- [invoke(asked, y.gate.fmt, s.ffn, s.dim, false), invoke(asked, y.up.fmt, s.ffn, s.dim, false)],
-            down <- [invoke(asked, y.down.fmt, s.dim, s.ffn, true)])]
+        plans |> clear()
+        plans |> reserve(blocks * shape.layers)
+        for (n in range64(1l, blocks + 1l)) {
+            for (y in layers) {
+                var inscope p <- block_plans(y, n * shape.rows)
+                plans |> emplace(p)
+            }
+        }
+    }
+
+    //! a layer's over `rows` rows
+    def const block_plans(y : DflashSpans; rows : int64) : DflashPlans {
+        let s = shape
+        return <- DflashPlans(attn_mix <- [plan(y.attn_mix.fmt, mix_dim(s), s.dim, rows, true)],
+            qkv <- [plan(y.q.fmt, q_dim(s), s.dim, rows, false), plan(y.k.fmt, kv_dim(s), s.dim, rows, false), plan(y.v.fmt, kv_dim(s), s.dim, rows, false)],
+            out <- [plan(y.o.fmt, s.dim, q_dim(s), rows, false)], ffn_mix <- [plan(y.ffn_mix.fmt, mix_dim(s), s.dim, rows, true)],
+            gate_up <- [plan(y.gate.fmt, s.ffn, s.dim, rows, false), plan(y.up.fmt, s.ffn, s.dim, rows, false)],
+            down <- [plan(y.down.fmt, s.dim, s.ffn, rows, true)])
+    }
+
+    def const plan(fmt : KqFmt; d, n, rows : int64; x_free : bool) : MulPlan => <- pick_mul(mul_ask(fmt, d, n, rows, true, x_free), box)
+
+    //! every multiply of `n` blocks together has a kernel, and one for as many rows as their drafts
+    def const all_served(n : int64) : bool {
+        for (y in layers) {
+            for (f in [y.attn_mix.fmt, y.q.fmt, y.k.fmt, y.v.fmt, y.o.fmt, y.ffn_mix.fmt, y.gate.fmt, y.up.fmt, y.down.fmt, select.fmt]) {
+                return false if (n * shape.rows > decode_rows(mul_has(f)))
+            }
+        }
+        return true
     }
 
     //! `rows` = the rows multiplied at a time, `most` = a pass's, `turns` = the sets of them the host has at once
@@ -445,12 +570,16 @@ class Qwen35DflashMetal {
         return s
     }
 
-    def lay_scratch(var m : MetalBump; window_rows : int64) {
-        let n = ROWS_A_PASS
+    //! `most` = the rows of the trunk's widest step or round
+    def lay_scratch(var m : MetalBump; window_rows, most : int64) {
+        pass_rows = most
+        let n = round_up(blocks * shape.rows, ROWS_A_PASS)      // a multiply writes whole tiles of rows
         let s = shape
-        step = lay_keep(m, n, n, TURNS, true)
+        step = lay_keep(m, most, most, TURNS, true)
         window = lay_keep(m, KEEP, window_rows, 1l, false)
-        b.tok = take_floats(m, 1l, n)
+        b.tok = take_floats(m, TEAM, s.rows)
+        b.cosines = take_floats(m, TEAM * s.rows, s.head / 2l)
+        b.sines = take_floats(m, TEAM * s.rows, s.head / 2l)
         b.x = take_floats(m, n, s.dim)
         b.normed = take_rows(m, n, s.dim, true)
         b.factors = take_floats(m, n, mix_dim(s))
@@ -458,23 +587,24 @@ class Qwen35DflashMetal {
         b.q = take_floats(m, n, q_dim(s))
         b.k = take_floats(m, n + DF_FLASH_STEP, kv_dim(s))
         b.v = take_floats(m, n + DF_FLASH_STEP, kv_dim(s))
-        b.parts = take_floats(m, n * s.heads * DF_FLASH_PIECES, HEAD + 2l)
+        b.parts = take_floats(m, blocks, part_floats(s))
         b.att = take_rows(m, n, q_dim(s), true)
         b.gate = take_rows(m, n, s.ffn, true)
         b.up = take_floats(m, n, s.ffn)
         b.out = take_floats(m, n, s.dim)
-        b.logits = take_floats(m, n, likely)
-        b.narrowed = take_floats(m, n, s.rank)
-        b.slice_ids = take_floats(m, n * gk_dflash_topk_slices(likely), s.top)
-        b.slice_vals = take_floats(m, n * gk_dflash_topk_slices(likely), s.top)
-        b.ids = take_floats(m, n, s.top)
-        b.vals = take_floats(m, n, s.top)
-        b.best = take_floats(m, n, s.top)
-        b.confidence = take_floats(m, n, s.top)
+        b.drafted = take_rows(m, most, s.dim, true)
+        b.logits = take_floats(m, most, likely)
+        b.narrowed = take_floats(m, most, s.rank)
+        b.slice_ids = take_floats(m, most * gk_dflash_topk_slices(likely), s.top)
+        b.slice_vals = take_floats(m, most * gk_dflash_topk_slices(likely), s.top)
+        b.ids = take_floats(m, most, s.top)
+        b.vals = take_floats(m, most, s.top)
+        b.best = take_floats(m, most, s.top)
+        b.confidence = take_floats(m, most, s.top)
     }
 
     //! the plans of every pass there is, a group of multiplies at a time
-    def const each_plans(scored : KqFmt; blk : block<(asks : array<MulPlan>) : void>) {
+    def const each_plans(scored : KqFmt; most : int64; blk : block<(asks : array<MulPlan>) : void>) {
         for (p in plans) {
             invoke(blk, p.attn_mix)
             invoke(blk, p.qkv)
@@ -483,13 +613,13 @@ class Qwen35DflashMetal {
             invoke(blk, p.gate_up)
             invoke(blk, p.down)
         }
-        for (n in range64(1l, shape.rows)) {
-            var inscope asks <- pick_plans(scored, n)
+        for (n in range64(1l, blocks == 1l ? shape.rows : most)) {
+            var inscope asks <- pick_plans(scored, n, true)
             invoke(blk, asks)
         }
-        for (rows in range64(1l, ROWS_A_PASS + KEEP / 32l + 1l)) {
-            let decode = rows <= ROWS_A_PASS
-            let asked = decode ? rows : (rows - ROWS_A_PASS) * 32l
+        for (rows in range64(1l, most + KEEP / 32l + 1l)) {
+            let decode = rows <= most
+            let asked = decode ? rows : (rows - most) * 32l
             var inscope join_plan <- join_plans(asked, decode)
             invoke(blk, join_plan)
             for (y in layers) {
@@ -499,10 +629,19 @@ class Qwen35DflashMetal {
         }
     }
 
+    //! every pass has a kernel for each of its multiplies, `most` rows in a step or a round
+    def const serves_rows(scored : KqFmt; most : int64) : bool {
+        var served = true
+        each_plans(scored, most) $(asks) {
+            served &&= muls_served(asks)
+        }
+        return served
+    }
+
     //! what its weights go the slow way for, a line each
-    def const slow_paths(scored : KqFmt) : array<string> {
+    def const slow_paths(scored : KqFmt; most : int64) : array<string> {
         var inscope gaps : table<KqFmt; MulHas>
-        each_plans(scored) $(asks) {
+        each_plans(scored, most) $(asks) {
             note_missing(gaps, asks)
         }
         var out : array<string>

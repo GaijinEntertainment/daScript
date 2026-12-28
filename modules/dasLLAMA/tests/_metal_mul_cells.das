@@ -15,6 +15,7 @@ require dasllama/dasllama_convert
 require dasllama/dasllama_gguf
 require daslib/f16_cvt
 require daslib/math_bits
+require daslib/math_boost
 require daslib/strings_boost
 require strings
 require math
@@ -97,7 +98,7 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
     var p1 <- make_plane(f, d, n, 99u)
     var x <- make_rows(rows, n, 5u)
     x |> resize(pad * n)
-    var spans <- [for (b in [uint64(pad * n) * 4ul, uint64(pad * n) * 2ul, uint64(8l * n) * 2ul, uint64(n) * 4ul]); span_of(k, b)]
+    var spans <- [for (b in [uint64(pad * n) * 4ul, uint64(pad * n) * 2ul, uint64(TILED_ROWS * n) * 2ul, uint64(n) * 4ul]); span_of(k, b)]
     let mx = MulX(f32 = spans[0], half = spans[1], grouped = spans[2], sums = spans[3])
     fill(mx.f32, x)
     let stride = decode ? d * 2l : d
@@ -113,7 +114,7 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
     }
     let sites <- [for (w, s, y in ws, ss, ys); mul_site(metal_plane(f, w, s, d * n), d, y, stride)]
     in_pass(k) $(enc) {
-        encode_convert(enc, k, plans[0], decode ? 8l : pad, n, mx)
+        encode_convert(enc, k, plans[0], decode ? round_up(rows, ROWS_A_PASS) : pad, n, mx)
         fence(enc)
         encode_muls(enc, k, plans, sites, n, mx, scratch)
     }
@@ -181,6 +182,8 @@ def run_q8_forms(t : T?) {
         run_cell(t, k, f, 2l, 512l, 1024l, true, true, box, [MulForm.rows2])
         run_cell(t, k, f, 3l, 512l, 1024l, true, true, box, [MulForm.rows8])
         run_cell(t, k, f, 8l, 576l, 768l, true, false, box, [MulForm.rows8])
+        run_cell(t, k, f, 9l, 512l, 1024l, true, true, box, [MulForm.rows8])
+        run_cell(t, k, f, TILED_ROWS, 576l, 768l, true, false, box, [MulForm.rows8])
         for (free in [true, false]) {
             run_cell(t, k, f, 5l, 512l, 2048l, false, free, box, [MulForm.split16])
             run_cell(t, k, f, 40l, 512l, 1024l, false, free, box, [MulForm.split])
@@ -322,15 +325,15 @@ def run_forms(t : T?; f : KqFmt) {
         let has = mul_has(f)
         let box = BoxPicks()
         let few = has.matrix8 ? MulForm.rows8 : MulForm.walk
+        let crowns = get_metal_tensor_crowns()
+        set_metal_tensor_crowns("mulmm_q8")         // which kernel a row alone takes is the box's race otherwise
         run_cell(t, k, f, 1l, 64l, 1024l, true, true, box, [MulForm.gemv])
         run_cell(t, k, f, 1l, 256l, 4096l, true, true, box, [MulForm.gemv])
         run_cell(t, k, f, 1l, 2048l, 256l, true, true, box, [MulForm.gemv])
-        let crowns = get_metal_tensor_crowns()
-        for (raced in ["mulmm_q8", "mulmm_q8,kq_gemv_{f}_f4"]) {     // a wide row's kernel is the box's race to pick
+        for (raced in ["mulmm_q8,kq_gemv_{f}_f4", "mulmm_q8"]) {
             set_metal_tensor_crowns(raced)
             run_cell(t, k, f, 1l, 2048l, 4096l, true, true, box, [MulForm.gemv])
         }
-        set_metal_tensor_crowns(crowns)
         for (free in [true, false]) {
             run_cell(t, k, f, 2l, 512l, 1024l, true, free, box, [MulForm.rows2])
             run_cell(t, k, f, 2l, 2048l, 256l, true, free, box, [MulForm.rows2])
@@ -339,6 +342,10 @@ def run_forms(t : T?; f : KqFmt) {
             run_cell(t, k, f, 7l, 2048l, 256l, true, free, box, [has.matrix8 ? few : MulForm.tile8])
             run_cell(t, k, f, 8l, 576l, 768l, true, free, box, [has.matrix8 ? few : MulForm.split8])
             run_cell(t, k, f, 8l, 512l, 2048l, true, free, box, [has.matrix8 ? few : MulForm.split8])
+            if (has.matrix8) {
+                run_cell(t, k, f, 13l, 2048l, 256l, true, free, box, [few])
+                run_cell(t, k, f, TILED_ROWS, 512l, 1024l, true, free, box, [few])
+            }
             run_cell(t, k, f, 5l, 512l, 2048l, false, free, box, [MulForm.split16])
             run_cell(t, k, f, 40l, 512l, 1024l, false, free, box, [MulForm.split])
         }
@@ -365,6 +372,7 @@ def run_forms(t : T?; f : KqFmt) {
             run_cell(t, k, f, 65l, 512l, 1024l, false, free, box, [MulForm.split, MulForm.gemv])
             run_cell(t, k, f, 66l, 512l, 256l, false, free, grid, [MulForm.tile, MulForm.rows2])
         }
+        set_metal_tensor_crowns(crowns)
         run_table_rows(t, k, f)
         if (metal_fuses(f)) {
             run_fused(t, k, f)

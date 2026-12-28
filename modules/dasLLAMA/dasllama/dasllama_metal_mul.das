@@ -456,7 +456,8 @@ def private encode_walk(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; q
     go(enc, c.threads, s.d, c.per)
 }
 
-def private encode_eight(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; s : MulSite; n : int64; x : MulX) {
+def private encode_eights(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; q : MulPart; s : MulSite; n : int64; x : MulX) {
+    let tiles = q.rows / ROWS_A_PASS
     use_cell(enc, k, s.w.fmt, KernelRole.matrix8)
     if (p.x == XForm.half) {
         bind(enc, 0, (s.w.tail, s.w.strips, x.half))
@@ -467,8 +468,8 @@ def private encode_eight(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; 
     }
     bind(enc, 3, s.y)
     bind(enc, 5, (uint(n), uint(s.stride)))
-    bind_value(enc, 19, 1u)
-    go(enc, 256l, s.d, 16l)
+    bind_value(enc, 19, uint(tiles))
+    go(enc, 256l, s.d * tiles, 16l)
 }
 
 //! `n` floats of `x` into half floats at `to`
@@ -484,8 +485,9 @@ def encode_convert(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; rows, 
         encode_halves(enc, k, x.f32, x.half, rows * n)
     } elif (p.x == XForm.grouped8) {
         use_kernel(enc, k, "MetalRows8Prep_metal_rows8_prep")
-        bind(enc, 0, (x.f32, x.grouped, x.sums, uint(n), uint(ROWS_A_PASS)))
-        go(enc, 256l, n / 32l * ROWS_A_PASS, 256l)
+        let tiled = round_up(rows, ROWS_A_PASS)
+        bind(enc, 0, (x.f32, x.grouped, x.sums, uint(n), uint(tiled)))
+        go(enc, 256l, n / 32l * tiled, 256l)
     }
 }
 
@@ -596,7 +598,7 @@ def private encode_parts(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan; 
         } elif (q.form == MulForm.rows2 || q.form == MulForm.walk) {
             encode_walk(enc, k, p, q, s, n, x)
         } elif (q.form == MulForm.rows8) {
-            encode_eight(enc, k, p, s, n, x)
+            encode_eights(enc, k, p, q, s, n, x)
         } else {
             encode_window(enc, k, p, q, s, n, x, unpacked, part_out(p, q, j, s, partials))
         }

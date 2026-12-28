@@ -22,7 +22,7 @@ enum MulForm {
     none        //!< nothing serves the ask
     gemv        //!< one row
     rows2       //!< two rows, one walk of the weights; past a window's tiles it reads x's f32 rows, as `gemv` does anywhere
-    rows8       //!< three to eight rows on the matrix unit
+    rows8       //!< three rows and up on the matrix unit, in tiles of eight
     walk        //!< three to eight rows, one walk of the weights
     tile8       //!< eight-row tiles
     split8      //!< ... the sum cut into `ways`
@@ -88,7 +88,8 @@ struct MulPlan {
 }
 
 let TILES8_MIN_ROWS = 5l        //!< fewer rows are one walk's: it reads the weights once for four
-let ROWS_A_PASS = 8l            //!< the most streams one decode pass multiplies
+let ROWS_A_PASS = 8l            //!< the decode rows every format multiplies in one pass
+let TILED_ROWS = 32l            //!< ... and those of a format with `MulHas.matrix8`: tiles of `ROWS_A_PASS` in one reading of the weights
 let MOST_SLICES = 32l            //!< the most pieces a plane is unpacked in
 
 def private split_on(tiles, tgs : int64) : bool => tiles * 2l <= tgs
@@ -205,6 +206,9 @@ def private pick_window(a : MulAsk; half : bool; box : BoxPicks; var p : MulPlan
 //! some kernel multiplies `d` rows of `n` weights: whole 64s of rows, whole 256s in a row
 def metal_takes(d, n : int64) : bool => d > 0l && d % 64l == 0l && n > 0l && n % 256l == 0l
 
+//! the most rows of a decode one multiply takes
+def decode_rows(has : MulHas) : int64 => has.matrix8 ? TILED_ROWS : ROWS_A_PASS
+
 //! the plan of one multiply; no part = nothing serves it
 def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
     var p = MulPlan(fmt = a.fmt)
@@ -212,14 +216,14 @@ def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
     if (a.rows == 1l) {
         put(p, MulForm.gemv, 0l, 1l, a.d)
     } elif (a.decode) {
-        return <- p if (a.rows > ROWS_A_PASS)
+        return <- p if (a.rows > decode_rows(a.has))
         if (a.rows == 2l) {
             p.x = a.has.two_half && a.x_free ? XForm.half : XForm.f32
             put(p, MulForm.rows2, 0l, 2l, a.d)
         } elif (a.has.matrix8) {
             p.x = a.has.matrix8_half ? XForm.half : XForm.grouped8
             p.convert = !a.x_free
-            put(p, MulForm.rows8, 0l, ROWS_A_PASS, a.d)
+            put(p, MulForm.rows8, 0l, round_up(a.rows, ROWS_A_PASS), a.d)
         } elif (a.has.tiles8 && a.rows >= TILES8_MIN_ROWS) {
             p.missing.matrix8 = true
             let ways = split_ways(a.d / 64l, a.n, box.split_kq, 256l)

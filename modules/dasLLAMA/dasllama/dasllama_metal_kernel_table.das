@@ -33,7 +33,7 @@ enum KernelRole {
     eight           //!< MetalKqMvB8*, MetalB32MvB8*
     eight_half
     eight_split
-    matrix8         //!< MetalRows8*: eight rows on the matrix unit
+    matrix8         //!< MetalRows8*: tiles of eight rows on the matrix unit, up to four of them
     tile            //!< MetalKqMulMm*T: a window's 32-row tiles on the matrix unit
     tile_half       //!< ... THDb
     tile128         //!< ... T128

@@ -44,7 +44,7 @@ def test_pick_covers(t : T?) {
             }
         }
     }
-    for (r in range64(1l, 9l)) {
+    for (r in range64(1l, TILED_ROWS + 1l)) {
         let p <- covers(t, MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = r, decode = true), BoxPicks())
         t |> equal(p.parts[0].form, r == 1l ? MulForm.gemv : r == 2l ? MulForm.rows2 : MulForm.rows8)
     }
@@ -85,7 +85,8 @@ def test_pick_big_planes(t : T?) {
 [test(description = "A shape no kernel serves gets no part: a driver refuses it at load")]
 def test_pick_refuses(t : T?) {
     for (a in [MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 100l, n = 2048l, rows = 1l), MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 300l, rows = 1l),
-               MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 9l, decode = true), MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l)]) {
+               MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 33l, decode = true), MulAsk(fmt = KqFmt.k2, d = 512l, n = 2048l, rows = 9l, decode = true),
+               MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l)]) {
         t |> success(empty(pick_mul(a, BoxPicks()).parts))
     }
 }

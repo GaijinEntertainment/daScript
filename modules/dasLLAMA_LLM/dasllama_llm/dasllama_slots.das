@@ -340,7 +340,7 @@ def answer(var st : Slot; var ans : DecodeAnswer) {
     }
 }
 
-//! How far a lone stream's next round drafts: on for as long as its last draft stands often enough, by how the drafts did of late
+//! How far a stream's next round drafts: on for as long as its last draft stands often enough, by how the drafts did of late
 struct DraftDepth {
     worth : float               //! a draft that stands less often than this costs a round more than it gives
     next : int64                //! the tokens the next round drafts
