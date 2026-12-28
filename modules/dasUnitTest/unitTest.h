@@ -538,6 +538,14 @@ struct AbiQuat_WrapArg : AbiQuat {
     AbiQuat_WrapArg ( vec4f t ) { value = t; }
 };
 
+struct AbiRotor {
+    vec4f value;
+    explicit operator vec4f () const { return value; }
+};
+struct AbiRotor_WrapArg : AbiRotor {
+    AbiRotor_WrapArg ( vec4f t ) { value = t; }
+};
+
 namespace das {
     template <> struct cast<AbiCtorId> {
         static __forceinline AbiCtorId to ( vec4f x ) { return AbiCtorId(uint32_t(v_extract_xi(v_cast_vec4i(x)))); }
@@ -580,6 +588,11 @@ namespace das {
     template <> struct WrapType<AbiQuat> { enum { value = true }; typedef vec4f type; typedef vec4f rettype; };
     template <> struct WrapRetType<AbiQuat> { typedef vec4f type; };
     template <> struct WrapArgType<AbiQuat> { typedef AbiQuat_WrapArg type; };
+
+    template <> struct cast<AbiRotor> : cast_fVec<AbiRotor> {};
+    template <> struct WrapType<AbiRotor> { enum { value = true }; typedef das::float4 type; typedef das::float4 rettype; };
+    template <> struct WrapRetType<AbiRotor> { typedef vec4f type; };
+    template <> struct WrapArgType<AbiRotor> { typedef AbiRotor_WrapArg type; };
 }
 
 DAS_MOD_API AbiCtorId abi_ctor_id ( int32_t v );
@@ -594,3 +607,11 @@ DAS_MOD_API AbiFloat4 abi_float4 ( float k );
 DAS_MOD_API float abi_float4_sum ( AbiFloat4 a );
 DAS_MOD_API AbiQuat abi_quat ( float k );
 DAS_MOD_API float abi_quat_sum ( AbiQuat q );
+DAS_MOD_API AbiRotor abi_rotor ( das::float4 v );
+DAS_MOD_API das::float4 abi_rotor_value ( AbiRotor r );
+DAS_MOD_API AbiRotor abi_rotor_mul ( AbiRotor a, AbiRotor b );
+DAS_MOD_API AbiRotor abi_rotor_conjugate ( AbiRotor a );
+DAS_MOD_API bool abi_rotor_equ ( AbiRotor a, AbiRotor b );
+DAS_MOD_API void abi_rotor_andand ( AbiRotor & a, AbiRotor b );
+DAS_MOD_API bool abi_bool_and_rotor ( bool a, AbiRotor b );
+DAS_MOD_API bool abi_bool_or_rotor ( bool a, AbiRotor b );

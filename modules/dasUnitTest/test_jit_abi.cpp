@@ -21,6 +21,30 @@ float abi_quat_sum ( AbiQuat q ) {
     return v_extract_x(q.value) + 2.0f * v_extract_y(q.value) + 3.0f * v_extract_z(q.value) + 4.0f * v_extract_w(q.value);
 }
 
+AbiRotor abi_rotor ( das::float4 v ) { return AbiRotor{v_ldu(&v.x)}; }
+das::float4 abi_rotor_value ( AbiRotor r ) {
+    das::float4 v;
+    v_stu(&v.x, r.value);
+    return v;
+}
+AbiRotor abi_rotor_mul ( AbiRotor a, AbiRotor b ) {
+    das::float4 l = abi_rotor_value(a), r = abi_rotor_value(b);
+    return abi_rotor(das::float4(
+        l.w * r.x + l.x * r.w + l.y * r.z - l.z * r.y,
+        l.w * r.y - l.x * r.z + l.y * r.w + l.z * r.x,
+        l.w * r.z + l.x * r.y - l.y * r.x + l.z * r.w,
+        l.w * r.w - l.x * r.x - l.y * r.y - l.z * r.z));
+}
+AbiRotor abi_rotor_conjugate ( AbiRotor a ) {
+    das::float4 v = abi_rotor_value(a);
+    return abi_rotor(das::float4(-v.x, -v.y, -v.z, v.w));
+}
+bool abi_rotor_equ ( AbiRotor a, AbiRotor b ) { return abi_rotor_value(a).w == abi_rotor_value(b).w; }
+void abi_rotor_andand ( AbiRotor & a, AbiRotor b ) { a = abi_rotor_mul(a, b); }
+bool abi_bool_and_rotor ( bool a, AbiRotor ) { return !a; }
+bool abi_bool_or_rotor ( bool a, AbiRotor ) { return !a; }
+
+MAKE_TYPE_FACTORY(AbiRotor, AbiRotor);
 MAKE_TYPE_FACTORY(AbiCtorId, AbiCtorId);
 MAKE_TYPE_FACTORY(AbiCopyId, AbiCopyId);
 MAKE_TYPE_FACTORY(AbiTiny, AbiTiny);
@@ -59,6 +83,15 @@ void Module_UnitTest::addJitAbiTest ( ModuleLibrary & lib ) {
     addAnnotation(new AbiIdAnnotation<AbiCopyId>(lib, "AbiCopyId"));
     addAnnotation(new AbiIdAnnotation<AbiTiny>(lib, "AbiTiny"));
     addAnnotation(new AbiIdAnnotation<AbiTinyF>(lib, "AbiTinyF"));
+    addAnnotation(new AbiIdAnnotation<AbiRotor>(lib, "AbiRotor"));
+    addExtern<DAS_BIND_FUN(abi_rotor)>(*this, lib, "abi_rotor", SideEffects::none, "abi_rotor")->arg("v");
+    addExtern<DAS_BIND_FUN(abi_rotor_value)>(*this, lib, "abi_rotor_value", SideEffects::none, "abi_rotor_value")->arg("r");
+    addExtern<DAS_BIND_FUN(abi_rotor_mul)>(*this, lib, "*", SideEffects::none, "abi_rotor_mul")->args({"a", "b"});
+    addExtern<DAS_BIND_FUN(abi_rotor_conjugate)>(*this, lib, "-", SideEffects::none, "abi_rotor_conjugate")->arg("a");
+    addExtern<DAS_BIND_FUN(abi_rotor_equ)>(*this, lib, "==", SideEffects::none, "abi_rotor_equ")->args({"a", "b"});
+    addExtern<DAS_BIND_FUN(abi_rotor_andand)>(*this, lib, "&&=", SideEffects::modifyArgument, "abi_rotor_andand")->args({"a", "b"});
+    addExtern<DAS_BIND_FUN(abi_bool_and_rotor)>(*this, lib, "&&", SideEffects::none, "abi_bool_and_rotor")->args({"a", "b"});
+    addExtern<DAS_BIND_FUN(abi_bool_or_rotor)>(*this, lib, "||", SideEffects::none, "abi_bool_or_rotor")->args({"a", "b"});
     addExtern<DAS_BIND_FUN(abi_ctor_id)>(*this, lib, "abi_ctor_id", SideEffects::none, "abi_ctor_id")->arg("v");
     addExtern<DAS_BIND_FUN(abi_ctor_id_value)>(*this, lib, "abi_value", SideEffects::none, "abi_ctor_id_value")->arg("id");
     addExtern<DAS_BIND_FUN(abi_copy_id)>(*this, lib, "abi_copy_id", SideEffects::none, "abi_copy_id")->arg("v");
