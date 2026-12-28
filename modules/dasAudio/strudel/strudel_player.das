@@ -556,10 +556,11 @@ def private strudel_process_commands(cmd_fn : function<(cmd : string) : void>) :
 
 // --- Main-thread mode ---
 
-def public strudel_create_channel() {
+def public strudel_create_channel(bus : int = 0) {
     //! Create the PCM stream for main-thread playback. Call once after audio_system_create() and before strudel_tick.
+    //! ``bus`` is the sound bus the stream plays in.
     if (g_sid == 0ul) {
-        g_sid = play_sound_from_pcm_stream(MA_SAMPLE_RATE, MA_CHANNELS)
+        g_sid = play_sound_from_pcm_stream(MA_SAMPLE_RATE, MA_CHANNELS, bus = bus)
         g_tick_status_box = seq_box_create()
         set_status_update(g_sid, g_tick_status_box)
         g_tick_pcm_box = lock_box_create()
