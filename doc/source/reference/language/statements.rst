@@ -566,6 +566,12 @@ when the block exits. The block's own locals are still in scope there:
 
 A ``finally`` block cannot contain ``break``, ``continue``, or ``return`` statements.
 
+A local whose declaration a ``return``, ``break`` or ``continue`` skipped reads as zero in
+``finally``. A reference and a block have no zero, so a ``finally`` that uses one declared
+after such a jump is an error; declare it before the first jump out of the block.
+In a generator, the ``finally`` of a loop body that yields sees the value from the previous
+pass instead of zero.
+
 The ``defer`` macro from ``daslib/defer`` provides a convenient way to add cleanup code
 to the current scope's ``finally`` block:
 

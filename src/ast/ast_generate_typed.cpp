@@ -112,12 +112,13 @@ namespace das {
         else if ( left->rtti_isAt() ) static_cast<ExprAt *>(left)->underClone = true;
     }
 
-    void markScopesEarlyOut ( const vector<ExprBlock *> & scopes ) {
+    void markScopesEarlyOut ( const vector<ExprBlock *> & scopes, Expression * loop ) {
+        Expression * loopBody = nullptr;
+        if ( loop ) loopBody = loop->rtti_isFor() ? static_cast<ExprFor *>(loop)->body : static_cast<ExprWhile *>(loop)->body;
         for ( auto i = scopes.size(); i>0; ) {
             --i;
-            if ( scopes[i]->hasEarlyOut ) break;
             scopes[i]->hasEarlyOut = true;
-            if ( scopes[i]->isClosure ) break;
+            if ( scopes[i]->isClosure || scopes[i]==loopBody ) break;
         }
     }
 

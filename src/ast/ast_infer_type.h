@@ -438,6 +438,7 @@ namespace das {
         bool generatorFinalizerStale = false;
         das_hash_set<const Function *> visitedFunctions;
         bool genericArgumentsFolded = false;
+        const vector<Variable *> &letsOf(ExprBlock *block, const string &name);
         void markScopeLetsUsed(const string &name);
 
     protected:
@@ -775,7 +776,7 @@ namespace das {
         virtual ExpressionPtr visit(ExprUnsafe *expr) override;
         // ExprGoto
         const das_hash_set<int32_t> &labelsOf(ExprBlock *blk);
-        bool findLabel(int32_t label);
+        bool leaveScopesToLabel(int32_t label);
         virtual ExpressionPtr visit(ExprGoto *expr) override;
         // ExprReader
         virtual ExpressionPtr visit(ExprReader *expr) override;
@@ -873,6 +874,7 @@ namespace das {
         void inferMakeArrayType(ExprMakeArray *expr, Expression *typeSource);
         void setMakeArrayRecordType(ExprMakeArray *expr);
         virtual void preVisit(ExprBlock *block) override;
+        bool isInOwnFinally(Variable *var);
         virtual void preVisitBlockFinal(ExprBlock *block) override;
         virtual void preVisitBlockArgument(ExprBlock *block, const VariablePtr &var, bool lastArg) override;
         virtual ExpressionPtr visitBlockArgumentInit(ExprBlock *block, const VariablePtr &arg, Expression *that) override;

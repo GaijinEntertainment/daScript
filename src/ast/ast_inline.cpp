@@ -3735,6 +3735,7 @@ namespace das {
             bool forceInscopePod;
             vector<ExprBlock *> scopes;
             vector<ExprBlock *> returnTargets;
+            vector<Expression *> loops;
             vector<bool> inFinally;
             ExprReturn * firstReturn = nullptr;
             int returnCount = 0;
@@ -3742,6 +3743,11 @@ namespace das {
             virtual void preVisitExpression ( Expression * expr ) override {
                 Visitor::preVisitExpression(expr);
                 if ( expr->userSaidItsSafe && !expr->generated ) func->hasUnsafe = true;
+                if ( expr->rtti_isFor() || expr->rtti_isWhile() ) loops.push_back(expr);
+            }
+            virtual ExpressionPtr visitExpression ( Expression * expr ) override {
+                if ( expr->rtti_isFor() || expr->rtti_isWhile() ) loops.pop_back();
+                return Visitor::visitExpression(expr);
             }
             virtual void preVisit ( ExprBlock * block ) override {
                 Visitor::preVisit(block);
@@ -3788,11 +3794,11 @@ namespace das {
                 return Visitor::visit(expr);
             }
             virtual ExpressionPtr visit ( ExprBreak * expr ) override {
-                markScopesEarlyOut(scopes);
+                markScopesEarlyOut(scopes, loops.back());
                 return Visitor::visit(expr);
             }
             virtual ExpressionPtr visit ( ExprContinue * expr ) override {
-                markScopesEarlyOut(scopes);
+                markScopesEarlyOut(scopes, loops.back());
                 return Visitor::visit(expr);
             }
             virtual void preVisit ( ExprLet * expr ) override {
@@ -3809,7 +3815,7 @@ namespace das {
             }
             virtual ExpressionPtr visit ( ExprVar * expr ) override {
                 if ( expr->local && expr->variable ) {
-                    expr->variable->used_in_finally = inFinally.empty() ? false : inFinally.back();
+                    expr->variable->used_in_finally |= !inFinally.empty() && inFinally.back();
                 } else if ( expr->block ) {
                     expr->thisBlock = !returnTargets.empty() && expr->pBlock==returnTargets.back();
                 }

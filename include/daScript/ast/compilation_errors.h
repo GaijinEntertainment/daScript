@@ -494,6 +494,7 @@ namespace das
     ,   cant_yield_in_try_recover                                   =   30953
     ,   cant_yield_in_block_finally                                 =   30954
     ,   cant_yield_in_module_with                                   =   30955
+    ,   cant_use_skipped_local_in_finally                           =   30956
 
 // unsafe_*
 

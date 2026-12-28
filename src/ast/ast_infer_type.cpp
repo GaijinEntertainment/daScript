@@ -1297,10 +1297,11 @@ namespace das {
         }
         return it->second;
     }
-    bool InferTypes::findLabel(int32_t label) {
+    bool InferTypes::leaveScopesToLabel(int32_t label) {
         for (auto it = scopes.rbegin(), its = scopes.rend(); it != its; ++it) {
             auto blk = *it;
             if (labelsOf(blk).count(label)) return true;
+            blk->hasEarlyOut = true;
             if (blk->isClosure) break;
         }
         return false;
@@ -1332,7 +1333,7 @@ namespace das {
         if (labelsOf(scopes.back()).count(expr->label)) {
             scopes.back()->hasExitByLabel = false;
         }
-        if (!expr->subexpr && !findLabel(expr->label)) {
+        if (!expr->subexpr && !leaveScopesToLabel(expr->label)) {
             error("can't find label " + to_string(expr->label), "", "",
                   expr->at, CompilationError::lookup_label);
         }
@@ -4859,6 +4860,14 @@ namespace das {
         auto carrier = local.findLast("`erased`" + name);
         return carrier ? carrier->type->argTypes[0] : nullptr;
     }
+    bool InferTypes::isInOwnFinally(Variable *var) {
+        for (size_t i = 0; i != scopes.size(); ++i) {
+            if (!inFinally[i]) continue;
+            auto &lets = letsOf(scopes[i], var->name);
+            if (find(lets.begin(), lets.end(), var) != lets.end()) return true;
+        }
+        return false;
+    }
     ExpressionPtr InferTypes::visit(ExprVar *expr) {
         const bool isDotQualifier = pendingDotQualifier == expr;
         pendingDotQualifier = nullptr;
@@ -4880,7 +4889,13 @@ namespace das {
             if (cloneResolvedType(expr, var->type)) {
                 expr->type->ref = true;
             }
-            var->used_in_finally = inFinally.empty() ? false : inFinally.back();
+            const bool inOwnFinally = isInOwnFinally(var);
+            var->used_in_finally |= inOwnFinally;
+            if (inOwnFinally && var->early_out && (var->type->ref || var->type->isGoodBlockType())) {
+                error("can't use " + var->name + " in the finally section, a return, break or continue may skip its declaration at line "
+                      + to_string(var->at.line), "", "declare it before the first return, break or continue",
+                      expr->at, CompilationError::cant_use_skipped_local_in_finally);
+            }
             if (consumeDepth) {
                 var->consumed = true;
             }
@@ -5203,33 +5218,33 @@ namespace das {
         if (!loop.size())
             error("'break' without a loop", "", "",
                   expr->at, CompilationError::invalid_break);
-        markEarlyOut();
+        else markScopesEarlyOut(scopes, loop.back());
         return Visitor::visit(expr);
     }
     ExpressionPtr InferTypes::visit(ExprContinue *expr) {
         if (!loop.size())
             error("'continue' without a loop", "", "",
                   expr->at, CompilationError::invalid_continue);
-        markEarlyOut();
+        else markScopesEarlyOut(scopes, loop.back());
         return Visitor::visit(expr);
+    }
+    const vector<Variable *> &InferTypes::letsOf(ExprBlock *block, const string &name) {
+        auto &lets = blockLets[block];
+        if (lets.size != block->list.size()) {
+            lets.byName.clear();
+            lets.size = block->list.size();
+            for (auto stmt : block->list) {
+                if (!stmt->rtti_isLet()) continue;
+                for (auto & var : static_cast<ExprLet *>(stmt)->variables) {
+                    lets.byName[var->name].push_back(var);
+                }
+            }
+        }
+        return lets.byName[name];
     }
     void InferTypes::markScopeLetsUsed(const string &name) {
         for (auto block : scopes) {
-            auto &lets = blockLets[block];
-            if (lets.size != block->list.size()) {
-                lets.byName.clear();
-                lets.size = block->list.size();
-                for (auto stmt : block->list) {
-                    if (!stmt->rtti_isLet()) continue;
-                    for (auto & var : static_cast<ExprLet *>(stmt)->variables) {
-                        lets.byName[var->name].push_back(var);
-                    }
-                }
-            }
-            auto it = lets.byName.find(name);
-            if (it != lets.byName.end()) {
-                for (auto var : it->second) var->marked_used = true;
-            }
+            for (auto var : letsOf(block, name)) var->marked_used = true;
         }
     }
     struct MarkNamedVariablesUsed : Visitor {
@@ -6264,13 +6279,7 @@ namespace das {
         return Visitor::visitLetInit(expr, var, init);
     }
     ExpressionPtr InferTypes::visit(ExprLet *expr) {
-        if (func && func->generator) {
-            // only topmost
-            //  which in case of generator is 2, due to
-            //  def GENERATOR { with LAMBDA { ...collapse here... } }
-            if (!blocks.empty() || scopes.size() != 2) {
-                return Visitor::visit(expr);
-            }
+        if (func && func->generator && blocks.empty() && scopes.size() == 2) {
             for (auto &var : expr->variables) {
                 if (var->type->isAutoOrAlias()) {
                     error("type not ready yet", "", "", var->at, CompilationError::not_resolved_yet_local_type);
