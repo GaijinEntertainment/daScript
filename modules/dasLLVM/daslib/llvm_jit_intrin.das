@@ -176,6 +176,7 @@ let g_intrin_lookup <- {
     "math::abs" => @@intrinsic_math_abs,
     "math::mad" => @@intrinsic_math_mad_op3,
     "math::lerp" => @@intrinsic_math_lerp_op3,
+    "math::__strict_lerp" => @@intrinsic_math_lerp_op3,
     "math::rcp" => @@intrinsic_math_rcp,
     "math::rcp_est" => @@intrinsic_math_vecmath,
     "math::exp" => @@intrinsic_math_vecmath,

@@ -1,7 +1,7 @@
 # dasLLVM architecture - the fast-math stamp
 
 Companion to `ARCHITECTURE.md`: what `options fast_math` does to the emitted IR, which
-instructions it leaves alone, and the one annotation that takes a function out of it.
+instructions it leaves alone, and what takes a function out of it or puts one in.
 
 ## The stamp is per instruction, and `[never_fast_math]` withholds it {#never-fast-math}
 
@@ -39,6 +39,27 @@ cache keys (`ARCHITECTURE_CODEGEN_IDENTITY.md`, the section "Codegen identity - 
 The annotation acts on the LLVM tiers only. The interpreter never reassociates, and a C++ AOT
 build under `DAS_FAST_MATH` compiles every translation unit with the host compiler's fast-math
 flag, which no das annotation reaches.
+
+The module a function was written in can decide too (`float_mode_attribute`,
+`daslib/llvm_jit_plan.das`). A function of an `options strict_math` module gets the same
+`das-never-fast-math`, and one of an `options fast_math` module gets `das-fast-math`
+(`JIT_FAST_MATH_ATTR`), which asks for the stamp in a program that does not have the option. So the
+stamp pass runs for every program: with the option it stamps what is not marked `never`, without it
+only what is marked `fast`. The cache keys fold both marks. A function is
+strict or fast by the options of the module its text stands in, and `get_float_mode` answers it.
+
+An exe runs the initializers of all globals, of every module, in one function. It is marked `never`
+whatever the modules say (`generate_globals_initialization_fn`, `daslib/llvm_jit.das`), block
+literals in an initializer included: a strict module keeps its bits, and code that runs once has
+nothing to gain from the stamp.
+
+## A strict function drops the hints that reorder a sum {#strict-loop-hints}
+
+LLVM reorders the float sum of a loop that carries `llvm.loop.vectorize.enable` or a
+`llvm.loop.vectorize.width` above one, with no fast-math flag on the addition: it takes the hint for
+the permission. So `attach_loop_metadata` (`daslib/llvm_jit.das`) leaves the hints `vectorize` and
+`vectorize_width` out of a strict function. LLVM still vectorizes such a loop where that keeps the
+order. The other hints change no result.
 
 ## The stamp covers arithmetic, never a conversion {#stamp-scope}
 

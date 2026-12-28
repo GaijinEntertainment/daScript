@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xf3ae90fd8d3b7d81ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x91e8dffe5a15f88bul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -55,7 +55,8 @@ def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
 def private apply_fast_math_to_module(m : LLVMOpaqueModule?) {
     var fn = LLVMGetFirstFunction(m)
     while (fn != null) {
-        if (!has_fn_attr(fn, JIT_NEVER_FAST_MATH_ATTR)) {
+        if (g_jit_fast_math ? !has_fn_attr(fn, JIT_NEVER_FAST_MATH_ATTR)
+                : has_fn_attr(fn, JIT_FAST_MATH_ATTR)) {
             for_each_instruction(fn) $(inst) {
                 // authored flags win — the blanket stamp only fills instructions with no explicit FMF
                 if (LLVMCanValueUseFastMathFlags(inst) != 0 && LLVMGetFastMathFlags(inst) == 0u
@@ -750,9 +751,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
         verify_module_or_panic(buckets[pname])
         // fileinfo ctors ride llvm.global_ctors (private; the link appends all, LoadLibrary runs every one)
         generate_global_ctors_dtors(jit_target, g_prim_t, false)
-        if (g_jit_fast_math) {
-            apply_fast_math_to_module(g_mod)
-        }
+        apply_fast_math_to_module(g_mod)
         apply_strict_aliasing_to_module(g_mod)
         let slot_list = collect_partition_slots(slots_before)
         g_split_parts |> push(JitSplitPart(ctx = g_ctx, mod = g_mod, engine = g_engine, prim_t = g_prim_t,
@@ -794,9 +793,7 @@ def private run_split_codegen(prog : Program?; ctx : Context?; funcs : array<Fun
             let no_funcs : array<FunctionPtr>
             verify_module_or_panic(no_funcs)
             generate_global_ctors_dtors(jit_target, g_prim_t, false)
-            if (g_jit_fast_math) {
-                apply_fast_math_to_module(g_mod)
-            }
+            apply_fast_math_to_module(g_mod)
             apply_strict_aliasing_to_module(g_mod)
             let obj_final = artifact_path("{output_path}.p{length(order)}_{ptag}", JitArtifact.object)
             let obj = "{obj_final}.{publish_token}.tmp"
@@ -1239,9 +1236,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                     panic("Internal jit error. AOT address globals left unresolved by the globinit ctor: {join(unresolved, ", ")}\n")
                 }
             }
-            if (g_jit_fast_math) {
-                apply_fast_math_to_module(g_mod)
-            }
+            apply_fast_math_to_module(g_mod)
             apply_strict_aliasing_to_module(g_mod)
             if (in_memory) {
                 // the in-memory engine carries no cpu or features of its own

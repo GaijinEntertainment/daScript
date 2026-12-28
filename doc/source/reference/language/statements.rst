@@ -336,7 +336,9 @@ interpreter, AOT and JIT alike (``dont_unroll`` does not; see ``loop_unroll_cost
    * - ``unroll_and_jam``, ``unroll_and_jam_disable``
      - Unroll this outer loop and merge the copies of its inner loop, or forbid that.
    * - ``vectorize``, ``vectorize_disable``
-     - Vectorize the loop, or forbid that.
+     - Vectorize the loop, or forbid that. ``vectorize`` and ``vectorize_width`` allow LLVM to add
+       the elements of a float sum in another order, so a function of an ``options strict_math``
+       module ignores them.
    * - ``vectorize_width = N``
      - Vectorize with ``N`` elements in a vector.
    * - ``vectorize_predicate``

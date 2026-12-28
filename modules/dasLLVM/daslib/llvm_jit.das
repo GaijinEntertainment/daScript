@@ -850,6 +850,13 @@ class public LlvmJitVisitor : AstVisitor {
         }
     }
 
+    def mark_float_mode(fn : LLVMOpaqueValue?; owner : Function?) {
+        let attribute = float_mode_attribute(owner)
+        if (!empty(attribute)) {
+            LLVMAddTargetDependentFunctionAttr(fn, attribute, "")
+        }
+    }
+
     [arch(at="../ARCHITECTURE_JIT_ENTRY.md#partition-local")]
     def add_llvm_functions(fun : FunctionPtr) {
         thisFunc = fun
@@ -858,9 +865,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_llvm_function_pair(fnmna, isCMRES(fun), fun.arguments, fun.result, null,
             fun.annotations, g_jit_split_active && !partition_local, partition_local)
         LLVMAddTargetDependentFunctionAttr(ffunc, JIT_IMPL_ATTR, "")
-        if (is_never_fast_math(fun.annotations)) {
-            LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
-        }
+        mark_float_mode(ffunc, fun)
         mark_strict_aliasing(ffunc, fun)
         mark_strict_aliasing(wfunc, fun)
         thisFunc = null
@@ -927,9 +932,7 @@ class public LlvmJitVisitor : AstVisitor {
             build_llvm_function_pair(copy, isCMRES(callee), callee.arguments, callee.result, null,
                 callee.annotations)
             target_for_class(ffunc, copy_klass)
-            if (is_never_fast_math(callee.annotations)) {
-                LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
-            }
+            mark_float_mode(ffunc, callee)
             mark_strict_aliasing(ffunc, callee)
             mark_strict_aliasing(wfunc, callee)
             ffunc = own_impl
@@ -7462,9 +7465,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_llvm_function_pair(fnmna, isCmres, thisBlock.arguments, thisBlock.returnType, captureType, expr.annotations)
         // function pair
         ffunc = LLVMGetNamedFunction(g_mod, fnmna.impl())
-        if (func != null && is_never_fast_math(func.annotations)) {
-            LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
-        }
+        mark_float_mode(ffunc, func)
         wfunc = LLVMGetNamedFunction(g_mod, fnmna.publ())
         if (func != null) {
             mark_strict_aliasing(ffunc, func)
@@ -8381,9 +8382,12 @@ class public LlvmJitVisitor : AstVisitor {
         } else failed("unknown loop hint '{a.name}'")
     }
 
+    [arch(at = "../ARCHITECTURE_FAST_MATH.md#strict-loop-hints")]
     def attach_loop_metadata(branch_inst : LLVMValueRef; args : AnnotationArgumentList) {
+        let keep_order = get_float_mode(thisFunc) == FloatMode.strict
         var operands : array<LLVMOpaqueMetadata?>
         for (a in args) {
+            continue if (keep_order && (a.name == "vectorize" || a.name == "vectorize_width"))
             append_loop_hint_operand(operands, a)
         }
         attach_loop_ops(g_ctx, branch_inst, operands)
@@ -8637,6 +8641,7 @@ def public generate_class_copies(target : JitTarget; prog : Program?; ctx : Cont
 }
 
 // Generates function to initialize all global variables.
+[arch(at = "../ARCHITECTURE_FAST_MATH.md#never-fast-math")]
 def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?; prog : Program?;
                                               var types : PrimitiveTypes?;
                                               uids : UidNodes?;
@@ -8674,7 +8679,9 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
 
             // dummy Function with 0 arguments so get_context_param returns LLVMGetParam(ffunc, 0u)
             var dummyFunc <- new Function(name := fn_name)
+            dummyFunc.moreFlags2.strictMath = true
             visitor.thisFunc = dummyFunc
+            visitor.mark_float_mode(globals_fn, dummyFunc)
 
             prog |> for_each_module() $(mod) {
                 mod |> for_each_global() $(glob) {

@@ -1,4 +1,5 @@
 options gen2
+options fast_math
 
 require _llvm_tune_fat_shared_lib
 require _llvm_tune_fat_shared_lib2

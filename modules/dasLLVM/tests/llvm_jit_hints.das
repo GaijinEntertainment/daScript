@@ -109,6 +109,42 @@ def test_never_fast_math_keeps_flags_off(t : T?) {
     t |> success(find(fast, "fmul reassoc nsz contract double") >= 0, "an unmarked function is stamped under options fast_math:\n{fast}")
     expect_unstamped(t, function_ir(out, "`precise_mac Cd Cd Cd implementation"), "the [never_fast_math] function")
     expect_unstamped(t, function_ir(out, "_block_ Cd implementation"), "a block literal in a [never_fast_math] function")
+    t |> success(find(out, "STRICT 4") >= 0, "the strict function ran: {tail(out)}")
+    expect_unstamped(t, function_ir(out, "::strict_mac Cd Cd Cd implementation"),
+        "a function of a strict_math module")
+}
+
+[test(description = "in a program without fast_math the function of an options fast_math module is stamped, and one of an options strict_math module and one of the program itself are not, in a build of one LLVM module and in a split one", timeout = 1200)]
+def test_a_module_chooses_its_stamp(t : T?) {
+    for (build in [array<string>(), ["--jit-split-modules=1", "--jit-obj-cache=0"]]) {
+        let out = jit_dump(t, "modules/dasLLVM/tests/_float_mode_root.das", build)
+        t |> success(find(out, "MODES 4 4 4") >= 0, "the fixture ran: {tail(out)}")
+        let fast = function_ir(out, "::fast_module_mac Cd Cd Cd implementation")
+        t |> success(find(fast, "fmul reassoc nsz contract double") >= 0,
+            "the function of the fast_math module is stamped, {build}:\n{fast}")
+        expect_unstamped(t, function_ir(out, "::strict_mac Cd Cd Cd implementation"),
+            "a function of a strict_math module, {build}")
+        expect_unstamped(t, function_ir(out, "`plain_mac Cd Cd Cd implementation"),
+            "a function of the program, {build}")
+    }
+}
+
+[test(description = "a [vectorize] and a [vectorize_width] loop of an options strict_math module add their floats in the order written, and a [vectorize] loop of a module without the option adds them by lanes", timeout = 1200)]
+def test_strict_loops_keep_their_order(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_float_mode_root.das", [])
+    t |> success(find(out, "SUMS true true") >= 0,
+        "both sums are the interpreter's: {tail(out)}")
+    let hinted = function_ir(out, "`plain_hinted_sum C1`Lt`f`Gt`A implementation")
+    t |> success(find(hinted, "vector.reduce.fadd") >= 0, "the hint is obeyed:\n{hinted}")
+}
+
+[test(description = "options strict_math and options fast_math of a module each change the fold both JIT cache keys take")]
+def test_float_mode_rekeys_the_jit_cache(t : T?) {
+    let plain = fold_source_function_hints(t, two_functions("", true))
+    let strict = fold_source_function_hints(t, two_functions("options strict_math", true))
+    let fast = fold_source_function_hints(t, two_functions("options fast_math", true))
+    t |> success(plain != strict && plain != fast && strict != fast,
+        "{plain:x} {strict:x} {fast:x}")
 }
 
 [test(description = "under options fast_math f32_to_f16(float(d)) keeps both its roundings: no fptrunc or fpext carries a flag, the program runs under -jit, and the double whose float is a tie between two halves rounds to the even half 0x3C00", timeout = 1200)]

@@ -1,4 +1,5 @@
 options gen2
+options strict_math
 
 module _llvm_tune_fat_shared_lib public
 
@@ -11,8 +12,9 @@ require daslib/tune public
     covers = "_llvm_tune_fat_shared_lib2")]
 struct private ScopeDecl {}
 
+//! two multiplies that fast math makes one
 [hint(alwaysinline)]
-def fat_shared_scale(x : int) : int => x * 10
+def fat_shared_scale(x : int) : int => int(double(x) * 2.5lf * 4.0lf)
 
 [hint(noinline)]
 def private fat_shared_each(n : int; blk : block<(v : int) : void>) {

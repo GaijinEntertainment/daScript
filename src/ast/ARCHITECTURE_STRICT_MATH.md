@@ -25,6 +25,7 @@ cannot ask for both, and the policy beats a module's `fast_math`.
 
 The mode decides which `math` functions a call finds (`#twin-swap`), which folds the optimizer
 makes, and which calls the inliner splices (`ARCHITECTURE_INLINE_PASS.md#float-mode-boundary`).
+dasLLVM reads it too: it decides whether an instruction may round differently.
 
 A strict function pins the sign of a zero as well, so `x + 0.0` stays an addition. The bits of a
 NaN are pinned nowhere.

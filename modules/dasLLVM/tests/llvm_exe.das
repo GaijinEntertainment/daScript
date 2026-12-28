@@ -187,6 +187,22 @@ def test_exe_shared_module_function_address(t : T?) {
     rmdir_rec_result(dir)
 }
 
+let private STRICT_GLOBALS_ROOT = "modules/dasLLVM/tests/_exe_strict_globals_root.das"
+
+[test(description = "a global of an options strict_math module is computed in the order written in the standalone exe of an options fast_math program, in a block literal of its initializer too", timeout = 1200)]
+def test_exe_strict_globals(t : T?) {
+    let dir_r = create_temp_directory_result("llvm_exe_strict_globals")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    let out = build_and_run(t, dir, "strict_globals", STRICT_GLOBALS_ROOT, [], [])
+    t |> success(find(out, "GLOBALS 4cbebc20 4cbebc20") >= 0,
+        "1e8 + 3 + 3 stays 1e8: {tail(out)}")
+    rmdir_rec_result(dir)
+}
+
 let private WIDE_VECTORS_ROOT = "modules/dasLLVM/tests/_exe_wide_vectors_root.das"
 
 [test(description = "a standalone exe that computes with wide vectors - arithmetic, constructors, lanes, halves, a struct field, an array, a global, a block, a function pointer and a lambda - prints what the interpreter prints, and refuses a by-name call of a function with a wide result, which the interpreter runs", timeout = 1200)]

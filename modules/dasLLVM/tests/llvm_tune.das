@@ -696,7 +696,7 @@ def test_llvm_tune_fat_template(t : T?) {
     }
 }
 
-[test(description = "a fat split -exe whose two modules each hold a kernel over one always-inline helper links and keeps no wrapper of a block nothing calls through, and every clone answers", timeout = 1200)]
+[test(description = "a fat split -exe whose two modules each hold a kernel over one always-inline helper links and keeps no wrapper of a block nothing calls through, every clone answers, and the helper of a strict_math module keeps its two multiplies in each class copy, in an options fast_math program", timeout = 1200)]
 def test_llvm_tune_fat_split_shared_helper(t : T?) {
     if (!jit_enabled()) {
         t |> success(true)
@@ -715,6 +715,13 @@ def test_llvm_tune_fat_split_shared_helper(t : T?) {
             "--jit-split-modules=-1 --jit-dump", ["fat_one", "fat_two"], box_classes, winners)
         t |> success(empty(function_ir(join(lb, "\n"), "_block_ Ci")),
             "the wrapper of a block nothing calls through is dropped")
+        for (c in box_classes) {
+            continue if (c == ladder[length(ladder) - 1])
+            let clone = function_ir(join(lb, "\n"),
+                "fat_two__fat_{replace(c, "-", "_")} Ci Ci implementation")
+            t |> success(find(clone, ", 2.500000e+00") >= 0 && find(clone, ", 4.000000e+00") >= 0,
+                "the {c} copy is strict:\n{clone}")
+        }
         run_pinned(t, exe, box_classes) $(c, lr) {
             t |> success(lr |> has("SHARED 530 470 0"),
                 "both {c} clones answer through the helper\n{join(lr, "\n")}")

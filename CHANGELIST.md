@@ -72,6 +72,7 @@
 
 - **`options strict_math` and `CodeOfPolicies::strict_math`** - float arithmetic and the functions of `math` give the same bits on any CPU, operating system and compiler of the runtime, in the interpreter, the LLVM JIT and the x86-64 JIT. The option acts on its module, the policy on the whole program. Strict code calls daslang's own `sin`, `exp`, `pow` and the others, for `float`, `double` and every vector, never fuses a multiply with an add, and its float expressions are not simplified in a way that can change a bit. AOT is outside the promise: the flags of the C++ compiler decide there.
 - **Functions of different float modes are not inlined into each other** - a `strict_math` and a `fast_math` function each stay a call from any other code; a function of a module that sets neither is inlined anywhere, and rounds as its caller does.
+- **`options fast_math` of a module acts on that module in the LLVM JIT** - the flags went on every function of the program or on none, by the option of the main file. The main file's option still covers every module that sets neither option.
 - **`get_float_mode(func)` of `daslib/ast`** - `strict`, `fast` or `unspecified`, for a macro.
 - **ABI: `CodeOfPolicies` gains `strict_math`** - `DAS_ABI_VERSION` is 25; a shared module built against earlier headers is rebuilt.
 

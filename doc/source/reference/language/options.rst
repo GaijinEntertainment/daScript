@@ -188,6 +188,10 @@ Optimization
        ``CodeOfPolicies::fast_math``. Conflicts with ``strict_math`` in the same module.
 
        A function of a ``fast_math`` module is inlined only into ``fast_math`` code.
+
+       The folds and the JIT's flags act on the module that sets the option. In the main file of a
+       program the LLVM JIT's flags reach every module that sets neither ``fast_math`` nor
+       ``strict_math``.
    * - ``strict_math``
      - bool
      - false
