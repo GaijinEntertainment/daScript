@@ -986,7 +986,7 @@ def scene_round(load : LoadJob; lanes : array<SceneJob>; var samples : array<Sce
         }
         var turn_job = load
         jobs |> push_archive(turn_job)   // the last archive is the chat turn's: the lanes take theirs first
-        with_channel(length(lanes) + 1) $(out) {
+        with_stream(length(lanes) + 1) $(var out : Stream?) {
             with_atomic32() $(state) {
                 with_atomic32() $(armed) {
                     for (_lane in lanes) {
@@ -998,9 +998,9 @@ def scene_round(load : LoadJob; lanes : array<SceneJob>; var samples : array<Sce
                                 }
                                 while (state |> get == LOAD_DECODING) {
                                     let sent = ref_time_ticks()
-                                    let sample = scene_request(job)
+                                    var sample = scene_request(job)
                                     break if (state |> get != LOAD_DECODING)   //! a request the turn did not outlast is not the scene's
-                                    out |> push_clone(sample)
+                                    out |> push_archive(sample)
                                     while (state |> get == LOAD_DECODING && get_time_usec(sent) / 1000 < job.period_ms) {
                                         sleep(1u)
                                     }
@@ -1018,17 +1018,18 @@ def scene_round(load : LoadJob; lanes : array<SceneJob>; var samples : array<Sce
                         jobs |> pop_archive() $(var job : LoadJob) {
                             let turn = run_turn(Plan(url = job.url, model = job.model), "You are a storyteller.", job.question, job.budget, state)
                             state |> set(LOAD_ENDED)
-                            out |> push_clone(SceneSample(lane = SCENE_CHAT, value = empty(turn.why) ? reply_rate(turn.completion_tokens, float(turn.gen_us)) : -1.0, why = turn.why))
+                            var sample = SceneSample(lane = SCENE_CHAT, value = empty(turn.why) ? reply_rate(turn.completion_tokens, float(turn.gen_us)) : -1.0, why = turn.why)
+                            out |> push_archive(sample)
                         }
                         jobs |> release
                         out |> notify_and_release
                     }
-                    out |> for_each_clone() $(sample : SceneSample#) {
-                        var landed : SceneSample
-                        landed := sample
-                        landed.why = clone_string(sample.why)   // the text lives in its thread's heap, which goes with the thread
-                        landed.round = round
-                        samples |> emplace(landed)
+                    var more = true
+                    while (more) {
+                        more = out |> pop_archive() $(var sample : SceneSample) {
+                            sample.round = round
+                            samples |> emplace(sample)
+                        }
                     }
                 }
             }
@@ -1066,7 +1067,7 @@ def private scene_alone(load : LoadJob; var lanes : array<SceneJob>; reps : int;
     let plan = Plan(url = load.url, model = load.model)
     for (_rep in range(reps)) {
         let turn = run_turn(plan, "You are a storyteller.", load.question, load.budget)
-        alone |> push(SceneSample(lane = SCENE_CHAT, value = empty(turn.why) ? reply_rate(turn.completion_tokens, float(turn.gen_us)) : -1.0))
+        alone |> push(SceneSample(lane = SCENE_CHAT, value = empty(turn.why) ? reply_rate(turn.completion_tokens, float(turn.gen_us)) : -1.0, why = turn.why))
     }
     return <- alone
 }

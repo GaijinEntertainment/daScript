@@ -11,6 +11,7 @@ require ../model_bench_rows.das
 require ../model_bench_run.das
 require ../model_bench_compare.das
 require ../load_bench.das
+require ../served_bench.das
 require ../_served_turn.das
 require ../_model_bench.das
 require ../_model_bench_report.das
@@ -22,7 +23,7 @@ require ../../../modules/dasLLAMA/tests/_fake_chat_server.das
 
 // The passes past the model bench's text rows: a question about a picture, a standing load, a family against the shared engine.
 
-[test(description = "Against a fake chat server a load run whose first agent sends pictures has one in every turn of that agent's conversations and in none of the other's, reads the server's encode time off each, and writes the run's two rates as rows; every conversation of an agent opens on a picture of its own; picture settings that cannot run are refused", timeout = 600)]
+[test(description = "Against a fake chat server a load run whose first agent sends pictures has one in every turn of that agent's conversations and in none of the other's, reads the server's encode time off each, writes every turn's last words to the raw file and the run's two rates as rows; every conversation of an agent opens on a picture of its own; picture settings that cannot run are refused", timeout = 600)]
 def test_load_bench_pictures(t : T?) {
     with_test_server(type<FakeChatServer>) $(url) {
         let raw = path_join(test_temp_dir(), "load_pictures_{ref_time_ticks()}.jsonl")
@@ -333,6 +334,22 @@ def test_drafter_wave_on_page(t : T?) {
     t |> success(find(row, "| - / BROKEN ") >= 0, "a side whose replies read wrong: {row}")
     delete ours
     delete theirs
+}
+
+[test(description = "Beside a chat turn of the scene a lane the server refuses says why in its sample, read once its thread has gone")]
+def test_scene_says_why(t : T?) {
+    with_test_server(type<FakeChatServer>) $(url) {
+        let load = LoadJob(url = url, model = "ok", question = "ask", budget = 8)
+        var lanes <- [SceneJob(lane = 0, tts = true, url = url, payload = "hello", period_ms = 5000)]     // the fake speaks no speech
+        var samples : array<SceneSample>
+        scene_round(load, lanes, samples)
+        var whys <- [for (smp in samples); smp.why; where smp.lane == 0]
+        t |> equal(length(whys), 1, "one request a period")
+        t |> equal(whys |> join(", "), "HTTP 501")
+        delete whys
+        delete samples
+        delete lanes
+    }
 }
 
 [test(description = "--full-card stands for the family, the wide pass and the load pass, and for no family beside a server of another engine")]

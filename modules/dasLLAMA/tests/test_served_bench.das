@@ -216,6 +216,9 @@ def test_synthesis_and_scene_against_fakes(t : T?) {
                     var failed <- [for (smp in samples); smp.value; where smp.lane == 1]
                     t |> equal(length(paced), 1, "one request, then the wait the turn ends")
                     t |> success(length(failed) == 1 && failed[0] < 0.0, "the failed request: {failed}")
+                    for (smp in samples) {
+                        t |> equal(smp.why, smp.lane == 1 ? "HTTP 500" : "", "what lane {smp.lane}'s request said, its thread gone")
+                    }
                     delete paced
                     delete failed
                     delete samples
