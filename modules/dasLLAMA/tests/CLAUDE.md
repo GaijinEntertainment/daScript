@@ -5253,8 +5253,7 @@ the fake chat turn outlasts two fast reps and is refused when the reps outlive t
 turn carries no reply text, and when the loaded text differs from the idle one. The model bench's cells
 (`../../../utils/serverbench/model_bench_rows.das` and its runner `model_bench_run.das`, the fake `_fake_chat_server.das`, which
 `_fake_chat_root.das` serves as a child process): `test_model_bench_rules` (the prompt's id line, a turn's refusals and
-the behind pass's own, a wave's task a stream, the eyeball's rules, the ultralong and behind ladders, the corpus
-repeated behind its seam, the behind pass's base and timed message,
+the behind pass's own, a wave's task a stream, the eyeball's rules, the behind pass's base and timed message,
 an entry's settings over the defaults, the row flags), `test_model_bench_against_a_fake_server` (a turn, a cell, a
 wave of eight with its end and its control of one), `test_model_bench_driver` (a whole run: the eyeball's replies and
 the run a wrong one stops, the ladder's and the widths' row
@@ -5313,7 +5312,9 @@ failing model or lane refused alone, a lane too slow for the turn refused for it
 the flags refused when they would report no row of a mode they ask for, and the scene's lanes
 off the flags.
 `utils/serverbench/tests/test_bench_passes.das` holds the rest of the benches' cells: the model bench's picture rows
-(`image640x480`), the load bench's agents that send pictures, and the runner's `--load` pass and `--family-check`. It and
+(`image640x480`), the check behind a row, a drafter's wave on the page, the ultralong and behind ladders with the corpus
+repeated behind its seam, the load bench's agents that send pictures, and the runner's plain starts, `--full-card`, `--load`
+pass, `--family-check` and table of runs side by side. It and
 `test_served_bench.das` share a fixture, `_bench_fixture.das` beside it.
 `test_site_records.das` - model-free: the records-vs-site drift gate - `merge_site_records`
 (required by relative path, pays the engine compile) regenerated in memory and byte-compared

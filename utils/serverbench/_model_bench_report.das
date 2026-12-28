@@ -15,6 +15,8 @@ require strings
 //! one server's side of a page: what ran, and its rows joined over its run files; `engine` is "" for a side with no card
 struct ReportSide {
     engine : string
+    model : string
+    drafters : string   //! the draft models its servers were started with, comma-joined
     backend : string
     box : string
     date : string
@@ -133,20 +135,22 @@ def private section_of(key : RowKey) : Section {
 }
 
 def private page_rows(ours, theirs : RunOut) : array<PageRow> {
-    var names : table<string>
-    for (name in keys(ours.tests)) {
-        names |> insert(name)
-    }
+    var inscope names <- { for (name in keys(ours.tests)); name }
     for (name in keys(theirs.tests)) {
         names |> insert(name)
     }
+    return <- rows_of(names)
+}
+
+//! the rows of those names, in the order a page has them
+def private rows_of(names : table<string>) : array<PageRow> {
     var rows : array<PageRow>
+    rows |> reserve(length(names))
     for (name in keys(names)) {
         let key = row_key(name)
         rows |> push(PageRow(section = section_of(key), name = name, key = key))
     }
     sort(rows) <| cmp_by(int(_.section), _.key.behind, _.key.arm, _.key.width, _.key.length, _.key.reply, _.name)
-    delete names
     return <- rows
 }
 
@@ -379,4 +383,55 @@ def model_report(entry : string; ours, theirs : ReportSide) : string {
     }
     delete rows
     return text
+}
+
+//! a row of one run beside other runs': its rate, for several streams' replies with the seconds their wave took, prompts included; BROKEN where
+//! its replies were checked and one is wrong; "" for a row the run does not have
+def private run_cell(row : PageRow; side : ReportSide) : string {
+    let test = row_of(side, row.name)
+    return "" if (test.tok_s <= 0.0lf)
+    var cell = rate_text(test.tok_s)
+    if (row.key.decode && row.key.width > 1 && test.done_ms > 0.0lf) {
+        cell += " in {seconds_text(test.done_ms)} s"
+    }
+    return is_broken(test) ? "{cell} BROKEN" : cell
+}
+
+//! a table's line: its name, then what `text` says of each run
+def private runs_line(name : string; sides : array<ReportSide>; text : block<(side : ReportSide) : string>) : array<string> {
+    var line <- [name]
+    line |> reserve(1 + length(sides))
+    for (side in sides) {
+        line |> push(invoke(text, side))
+    }
+    return <- line
+}
+
+//! One table over any number of runs of one model, a line a row and a column a run, and above it what each run was
+def runs_table(names : array<string>; sides : array<ReportSide>) : string {
+    var inscope headers <- ["run"]
+    headers |> push_from(names)
+    var inscope about : array<array<string>>
+    about |> emplace(runs_line("server", sides) $(side) => side.engine)
+    about |> emplace(runs_line("model", sides) $(side) => side.model)
+    about |> emplace(runs_line("drafters", sides) $(side) => side.drafters)
+    about |> emplace(runs_line("gpu", sides) $(side) => side.gpu)
+    about |> emplace(runs_line("backend", sides) $(side) => side.backend)
+    about |> emplace(runs_line("date", sides) $(side) => side.date)
+    about |> emplace(runs_line("commit", sides) $(side) => side.commit)
+    let what = table_text(headers, about)
+    var inscope known : table<string>
+    for (side in sides) {
+        for (name in keys(side.run.tests)) {
+            known |> insert(name)
+        }
+    }
+    var inscope rows <- rows_of(known)
+    var inscope cells : array<array<string>>
+    cells |> reserve(length(rows))
+    for (row in rows) {
+        cells |> emplace(runs_line(row.name, sides) $(side) => run_cell(row, side))
+    }
+    headers[0] = "tok/s"
+    return "{what}\n\n{table_text(headers, cells)}\n"
 }

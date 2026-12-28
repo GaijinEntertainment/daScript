@@ -9,10 +9,12 @@ require daslib/strings_boost
 require daslib/json_boost
 require ../model_bench_rows.das
 require ../model_bench_run.das
+require ../model_bench_compare.das
 require ../load_bench.das
 require ../_served_turn.das
 require ../_model_bench.das
 require ../_model_bench_report.das
+require ../_model_bench_files.das
 require ../_pictures.das
 require _bench_fixture
 require ../../../tests/dasHV/_dashv_test_common.das   // with_test_server
@@ -343,6 +345,61 @@ def test_full_card(t : T?) {
     delete all
     delete theirs
     delete plain
+}
+
+[test(description = "Runs of one model side by side: a column a run, a blank where a run has no such row, BROKEN where its replies read wrong, a wave with the seconds it took, and the draft models off the card's command lines")]
+def test_runs_side_by_side(t : T?) {
+    t |> equal(drafters_in("srv -m a.gguf --drafter d/one.gguf ; srv --drafter d/two.gguf ; srv --drafter e/one.gguf"), "one.gguf, two.gguf", "each once, by name")
+    t |> equal(drafters_in("srv -m a.gguf --drafter"), "", "a flag with nothing after it")
+    var sides : array<ReportSide>   // nolint:STYLE012 - a side holds a table, which an array literal does not take
+    sides |> emplace(ReportSide(engine = "das fam", model = "a.gguf", run = RunOut(tests <- { "pp2048" => TestRow(tok_s = 900.0lf, check = "ok"),
+        "tg128@2" => TestRow(tok_s = 50.0lf, done_ms = 5450.0lf, check = "stream 1: lost") })))
+    sides |> emplace(ReportSide(engine = "other", model = "a.gguf", run = RunOut(tests <- { "pp2048" => TestRow(tok_s = 1000.0lf) })))
+    let text = runs_table(["ours", "theirs"], sides)
+    var inscope rows : table<string; string>
+    for (line in split(text, "\n")) {
+        var inscope cells <- [for (cell in split(line, "|")); strip(cell)]
+        if (length(cells) > 3) {
+            rows |> insert(cells[1], join([for (i in range(2, length(cells) - 1)); cells[i]], "/"))
+        }
+    }
+    t |> equal(rows?["tok/s"] ?? "", "ours/theirs", "a column a run")
+    t |> equal(rows?["server"] ?? "", "das fam/other")
+    t |> equal(rows?["pp2048"] ?? "", "900.0/1000")
+    t |> equal(rows?["tg128@2"] ?? "", "50.0 in 5.45 s BROKEN/", "a wrong reply is said, and a row the other run does not have is blank")
+    delete sides
+}
+
+[test(description = "The compare script puts the runs it is given side by side, the reference's files of a folder where `:ref` asks for them; a run that names no folder, a folder with no row of the model and a config that does not read are each told by name")]
+def test_compare_script(t : T?) {
+    for (text, want in ["m5=logs/m5", "sg=logs/x:ref", "a=C:/b=c"], ["m5 logs/m5 ", "sg logs/x .ref", "a C:/b=c "]) {
+        let asked = run_asked(text)
+        t |> equal("{asked.name} {asked.dir} {asked.side}", want, "name, folder and side; a folder keeps its own colon and `=`")
+    }
+    for (bad in ["logs/m5", "=logs/m5", "m5="]) {
+        t |> equal(run_asked(bad).name, "", "'{bad}'")
+    }
+    let dir = runner_test_dir("model_bench_compare")
+    let config = bench_test_config(t, "model_bench_compare")
+    write_side(dir, "stub", 100.0lf)
+    write_side(dir, "stub.ref", 50.0lf)
+    let empty_dir = path_join(dir, "none")
+    mkdir_rec(empty_dir)
+    var args = CompareArgs(model = "stub", config = config)
+    for (runs, said in [["one={dir}", "other={dir}:ref"], [dir], ["one={dir}", "two={empty_dir}"], ["one={empty_dir}:ref"]],
+            ["", "{dir} is not <name>=<folder>", "{empty_dir} has no row of stub", "{empty_dir} has no reference row of stub"]) {
+        args.run := runs
+        let res = compared(args)
+        t |> success(empty(said) ? res.ok : !res.ok && find(res.text, said) >= 0, "{runs}: {res.text}")
+        if (res.ok) {
+            var inscope cells <- [for (cell in split(row_lines_of(res.text, "pp400"), "|")); strip(cell)]
+            t |> equal(join(cells, "/"), "/pp400/100.0/50.0/", "a column a run, in the order they were asked for")
+        }
+    }
+    args.config = path_join(dir, "none.json")
+    t |> success(find(compared(args).text, "none.json does not read") >= 0, "a config that is not there")
+    delete args
+    runner_test_done(dir, config)
 }
 
 [test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]
