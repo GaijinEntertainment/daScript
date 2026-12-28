@@ -829,7 +829,6 @@ namespace das {
             if ( !value ) return nullptr;
             auto copy = static_cast<ExprSwizzle *>(expr->clone());
             copy->value = value;
-            copy->fields = static_cast<ExprSwizzle *>(expr)->fields;
             copy->type->ref = false;
             return copy;
         } else if ( strcmp(expr->__rtti, "ExprCall")==0 ) {

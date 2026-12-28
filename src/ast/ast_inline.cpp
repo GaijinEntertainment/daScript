@@ -416,11 +416,6 @@ namespace das {
                     for ( size_t vi=0, vis=das::min(cf->iteratorVariables.size(), cf->sources.size()); vi!=vis; ++vi ) {
                         cf->iteratorVariables[vi]->loop_source = cf->sources[vi];
                     }
-                } else if ( o->rtti_isSwizzle() ) {
-                    auto os = static_cast<ExprSwizzle *>(o);
-                    auto cs = static_cast<ExprSwizzle *>(c);
-                    cs->fields = os->fields;
-                    cs->fieldFlags = os->fieldFlags;
                 } else if ( o->rtti_isField() || o->rtti_isSafeField() || o->rtti_isAsVariant()
                         || o->rtti_isSafeAsVariant() || o->rtti_isIsVariant() ) {
                     auto of = static_cast<ExprField *>(o);

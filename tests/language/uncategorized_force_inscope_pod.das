@@ -3,6 +3,9 @@ options gen2
 // right`; the needs_container_finalize rows ride the same policy
 options force_inscope_pod
 require dastest/testing_boost public
+// a module of its own: the inscope-pod rewrites here re-infer every
+// function of this file, which would rebuild lost swizzle lanes
+require _swizzle_default_helper
 
 // A local reference may bind to an ARGUMENT: the storage lives in a
 // frame that outlives the binding, exactly like a local. The hard
@@ -58,6 +61,11 @@ def private make_bag(n : int) : Bag {
     var b : Bag
     b.xs |> push(n)
     return <- b
+}
+
+[test(description = "a swizzle default argument keeps its lanes when the call resolves in a later infer pass")]
+def test_swizzle_default_argument(t : T?) {
+    t |> equal(lanes_of_late_call(), float3(0.5, 0.75, 1.0))
 }
 
 [test(description = "a local reference bound to a var argument, or to a field of one, writes through to the caller's value")]
