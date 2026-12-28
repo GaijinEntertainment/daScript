@@ -64,6 +64,13 @@ def private float_to_unsigned(v2 : float2; v3 : float3;
                               v4 : float4) : tuple<a : uint2; b : uint3; c : uint4> =>
     (a = uint2(v2), b = uint3(v3), c = uint4(v4))
 
+[test(description = "the last column of look_at is 0, 0, 0, 1, so a point it moves keeps its w")]
+def test_look_at_last_column(t : T?) {
+    let view = look_at(float3(1.0, 2.0, 3.0), float3(0.0), float3(0.0, 1.0, 0.0))
+    t |> equal(float4(view[0].w, view[1].w, view[2].w, view[3].w), float4(0.0, 0.0, 0.0, 1.0))
+    t |> equal(view[3].xyz, float3(1.0, 2.0, 3.0))
+}
+
 [test(description = "A uint vector with the top bit set converts to float as an unsigned value, and a float past 2^31 converts to uint, lane by lane as the scalar casts do, for 2, 3 and 4 lanes.")]
 def test_unsigned_vector_conversions(t : T?) {
     let top = g_abs_top_bit + 256u
