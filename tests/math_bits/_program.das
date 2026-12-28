@@ -13,7 +13,7 @@ require daslib/math_bits
 require daslib/random
 require _rows
 
-//! a multiple of 2, 4 and 8
+//! a multiple of 3 and 16
 let COUNT = 6144
 
 //! one stream of numbers in every shape a function takes
@@ -23,6 +23,7 @@ struct Inputs {
     v3 : array<float3>
     v4 : array<float4>
     v8 : array<vfloat8>
+    v16 : array<vfloat16>
     d1 : array<double>
     i1 : array<int>
     i2 : array<int2>
@@ -96,6 +97,7 @@ def fill_vectors(var to : Inputs) {
         int4(n[i * 4], n[i * 4 + 1], n[i * 4 + 2], n[i * 4 + 3])]
     to.u4 <- [for (v in to.i4); uint4(v)]
     to.v8 <- [for (i in range(COUNT / 8)); vfloat8(to.v4[i * 2], to.v4[i * 2 + 1])]
+    to.v16 <- [for (i in range(COUNT / 16)); vfloat16(to.v8[i * 2], to.v8[i * 2 + 1])]
 }
 
 def fill_inputs() {
@@ -159,7 +161,7 @@ def sine_beside_cosine(x : auto(TT)) : TT {
 def refracted(v, n : auto(TT)) : TT => refract(v, n, 0.7)
 
 def elementary_rows() {  // nolint:STYLE037 - a loop a row, one after another
-    bits_rows("sin", "v1 v2 v3 v4 v8 d1", X)
+    bits_rows("sin", "v1 v2 v3 v4 v8 v16 d1", X)
     bits_rows("cos", "v1 v2 v3 v4 v8 d1", X)
     bits_rows("tan", "v1 v2 v3 v4 v8 d1", X)
     bits_rows("asin", "v1 v2 v3 v4 v8 d1", X)
@@ -249,13 +251,13 @@ def geometry_rows() {  // nolint:STYLE037 - a loop a row, one after another
     bits_rows("normalize", "v2 v3 v4 v8", X)
     bits_rows("fast_normalize", "v2 v3 v4 v8", X)
     bits_rows("length", "v2 v3 v4 v8", X)
-    bits_rows("hadd", "v2 v3 v4 v8", X)
+    bits_rows("hadd", "v2 v3 v4 v8 v16", X)
     bits_rows("length_sq", "v2 v3 v4", X)
     bits_rows("inv_length", "v2 v3 v4", X)
     bits_rows("inv_length_sq", "v2 v3 v4", X)
     bits_rows("hmin", "v2 v3 v4", X)
     bits_rows("hmax", "v2 v3 v4", X)
-    bits_rows("dot", "v2 v3 v4 v8", X, Y)
+    bits_rows("dot", "v2 v3 v4 v8 v16", X, Y)
     bits_rows("distance", "v2 v3 v4 v8", X, Y)
     bits_rows("distance_sq", "v2 v3 v4", X, Y)
     bits_rows("inv_distance", "v2 v3 v4", X, Y)
@@ -282,6 +284,15 @@ def matrix_of(x, y, z : float3) : float3x3 {
     return m
 }
 
+def affine_of(x, y, z : float3) : float3x4 {
+    var m : float3x4
+    m[0] = x
+    m[1] = y
+    m[2] = z
+    m[3] = float3(1.0, 2.0, 3.0)
+    return m
+}
+
 def matrix_vector(x, y, z : auto(TT)) : TT => matrix_of(x, y, z) * z
 def matrix_matrix(x, y, z : auto(TT)) : TT => (matrix_of(x, y, z) * matrix_of(z, x, y))[1]
 def matrix_inverse(x, y, z : float4) : float4 => inverse(matrix_of(x, y, z))[2]
@@ -289,7 +300,45 @@ def matrix_determinant(x, y, z : auto(TT)) : float => determinant(matrix_of(x, y
 def slerped(x, y, z : float4) : float4 => quat_slerp(z.x, x, y)
 def quat_rotated(q, v : float4) : float3 => quat_mul_vec(q, v.xyz)
 
-def matrix_rows() {
+def affine_vector(x, y, z : float3) : float3 => affine_of(x, y, z) * z
+def affine_rotated(x, y, z : float3) : float3 => rotate(affine_of(x, y, z), z)
+def affine_matrix(x, y, z : float3) : float3 => (affine_of(x, y, z) * affine_of(z, x, y))[3]
+def affine_determinant(x, y, z : float3) : float => determinant(affine_of(x, y, z))
+def affine_inverse(x, y, z : float3) : float3 => inverse(affine_of(x, y, z))[3]
+def affine_orthonormal_inverse(x, y, z : float3) : float3 =>
+    orthonormal_inverse(affine_of(x, y, z))[3]
+def affine_quat(x, y, z : float3) : float4 => quat(affine_of(x, y, z))
+def matrix_quat(x, y, z : auto) : float4 => quat(matrix_of(x, y, z))
+def quat_of_angles(v : float3) : float4 => quat_from_euler(v.x, v.y, v.z)
+def quat_about(axis, angle : float3) : float4 => quat_from_unit_vec_ang(axis, angle.x)
+def scales_and_depth(m : float4x4) : float4 => float4(m[0].x, m[1].y, m[2].z, m[3].z)
+def perspective(v : float4) : float4 => scales_and_depth(persp_forward(v.x, v.y, v.z, v.w))
+def perspective_reversed(v : float4) : float4 =>
+    scales_and_depth(persp_reverse(v.x, v.y, v.z, v.w))
+def looked_at(eye, at, up : float3) : float4 => look_at(eye, at, up)[3]
+def composed(pos, rot, scale : float4) : float4 => compose(pos.xyz, rot, scale.xyz)[1]
+def decomposed_position(x, y, z : float4) : float3 {
+    var pos, scale : float3
+    var rot : float4
+    var m = matrix_of(x, y, z)
+    m[3] = z
+    decompose(m, pos, rot, scale)
+    return pos
+}
+def decomposed_rotation(x, y, z : float4) : float4 {
+    var pos, scale : float3
+    var rot : float4
+    decompose(matrix_of(x, y, z), pos, rot, scale)
+    return rot
+}
+def decomposed_scale(x, y, z : float4) : float3 {
+    var pos, scale : float3
+    var rot : float4
+    decompose(matrix_of(x, y, z), pos, rot, scale)
+    return scale
+}
+
+def matrix_rows() {  // nolint:STYLE037 - a loop a row, one after another
     bits_rows("matrix_vector", "v3 v4", X, Y, Z)
     bits_rows("matrix_matrix", "v3 v4", X, Y, Z)
     bits_rows("matrix_determinant", "v3 v4", X, Y, Z)
@@ -299,6 +348,24 @@ def matrix_rows() {
     bits_rows("quat_rotated", "v4", X, Y)
     bits_rows("quat_from_euler", "v3", X)
     bits_rows("quat_from_unit_arc", "v3", X, Y)
+    bits_rows("matrix_quat", "v3 v4", X, Y, Z)
+    bits_rows("affine_vector", "v3", X, Y, Z)
+    bits_rows("affine_rotated", "v3", X, Y, Z)
+    bits_rows("affine_matrix", "v3", X, Y, Z)
+    bits_rows("affine_determinant", "v3", X, Y, Z)
+    bits_rows("affine_inverse", "v3", X, Y, Z)
+    bits_rows("affine_orthonormal_inverse", "v3", X, Y, Z)
+    bits_rows("affine_quat", "v3", X, Y, Z)
+    bits_rows("quat_of_angles", "v3", X)
+    bits_rows("quat_about", "v3", X, Y)
+    bits_rows("euler_from_quat", "v4", X)
+    bits_rows("perspective", "v4", X)
+    bits_rows("perspective_reversed", "v4", X)
+    bits_rows("looked_at", "v3", X, Y, Z)
+    bits_rows("composed", "v4", X, Y, Z)
+    bits_rows("decomposed_position", "v4", X, Y, Z)
+    bits_rows("decomposed_rotation", "v4", X, Y, Z)
+    bits_rows("decomposed_scale", "v4", X, Y, Z)
 }
 
 //! calls on literals: daslang folds them, or LLVM does

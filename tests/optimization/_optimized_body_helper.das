@@ -122,6 +122,32 @@ def public optimizer_log_lines(t : T?; name, src, prefix : string) : int {
     return count
 }
 
+def public with_compiled(t : T?; source : string; libraries : table<string; string>;
+                         policy : FloatMode;
+                         blk : block<(program : ProgramPtr; optimizer_log : string) : void>) {
+    //! compiles `source` over `libraries`, sources by module name, under
+    //! the policy `strict_math`, `fast_math` or neither
+    var inscope access <- make_file_access("")
+    for (name, text in keys(libraries), values(libraries)) {
+        set_file_source(access, "{name}.das", text)
+    }
+    set_file_source(access, "compiled_main.das", source)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.strict_math = policy == FloatMode.strict
+            cop.fast_math = policy == FloatMode.fast
+            cop.log_optimization = true
+            let root = "compiled_main.das"
+            compile_file(root, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "the program compiles: {issues}")
+                if (ok) {
+                    invoke(blk, program, string(issues))
+                }
+            }
+        }
+    }
+}
+
 def public compiled_body_of(t : T?; name, src, fn : string) : string {
     var body = ""
     using() $(var cop : CodeOfPolicies) {

@@ -611,9 +611,10 @@ def public flatten_function(var func : FunctionPtr; whitelist : table<string>; m
 
 [macro_function]
 def public flatten_no_fast_math : bool {
-    //! True when the COMPILING module sets `options _flatten_no_fast_math = true` — the user
-    //! opt-out of flatten's value-changing rewrites; bit-exact passes ignore it. COMPILE-TIME ONLY
-    //! (panics outside a compile): patch code reads it once, runtime tools pass their flag explicitly.
+    //! True when the COMPILING module sets `options strict_math` or
+    //! `options _flatten_no_fast_math`: flatten makes only bit-exact
+    //! rewrites. COMPILE-TIME ONLY (panics outside a compile).
+    return true if (compiling_module().moduleFlags.strictMath)
     return compiling_program()._options |> find_arg("_flatten_no_fast_math") ?as tBool ?? false
 }
 

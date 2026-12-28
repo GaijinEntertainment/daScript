@@ -10,3 +10,5 @@ Function reads its context's function or global RTTI tables at runtime, or calls
 Function compiles, simulates or invokes other code (compile, invoke_in_context and the like): a builtin is marked where its module registers it, a function compiled from source when its body calls or takes the address of a marked function. Under a parallel compile, the modules that can use the macros of a macro context reaching such a function compile alone.
 Function carries ``[no_capture_string]`` - it keeps no string argument past the call, whatever it writes into its other arguments.
 Function carries ``[try_inline]`` - its calls are spliced where that can be done, with no size budget, and stay calls where it cannot.
+Function was made from a block of a strict function (``options strict_math``) - a lambda or a generator rounds as the function its block stood in.
+Function was made from a block of a function of an ``options fast_math`` module.

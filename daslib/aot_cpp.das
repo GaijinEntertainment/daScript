@@ -1644,6 +1644,10 @@ class public CppAot : AstVisitor {
         if (fun.flags.noAot) return false;
         return !fun.moreFlags.isTemplate;
     }
+    def in_fast_math_region(fn : FunctionPtr) : bool {
+        let mode = get_float_mode(fn)
+        return mode == FloatMode.fast || (fastMath && mode == FloatMode.unspecified)
+    }
     def override preVisitFunction(fn : FunctionPtr) {
         flow.ret_ptr = fn.result.flags.ref;
         flow.ret_slot = fn.result.isVoid ? "" : describeCppType(fn.result, DescribeConfig(skip_const = true,
@@ -1652,7 +1656,7 @@ class public CppAot : AstVisitor {
                 || aotFuncName(program, fn) == aot_filter_function)) {
             write(*ss, "\n/*<<AOT_FUNC_BEGIN>>*/");
         }
-        if (fastMath) {
+        if (in_fast_math_region(fn)) {
             write(*ss, "\nDAS_FAST_MATH_PUSH");
         }
         write(*ss, inlineFunctions ? "\ninline " : "\n");
@@ -1717,7 +1721,7 @@ class public CppAot : AstVisitor {
         } else {
             write(*ss, "\n");
         }
-        if (fastMath) {
+        if (in_fast_math_region(fn)) {
             write(*ss, "DAS_FAST_MATH_POP\n");
         }
         if (!empty(aot_filter_function) && (fn.name == aot_filter_function

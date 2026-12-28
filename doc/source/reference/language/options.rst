@@ -185,7 +185,34 @@ Optimization
        of a NaN that an operation produces (``0.0 / 0.0``, ``x * -1.0`` with a NaN ``x``) - IEEE 754
        leaves them unspecified, and the interpreter, the JIT, AOT and the constant folder may differ
        there; a NaN constant keeps its bits in every tier. Also available as
-       ``CodeOfPolicies::fast_math``.
+       ``CodeOfPolicies::fast_math``. Conflicts with ``strict_math`` in the same module.
+
+       A function of a ``fast_math`` module is inlined only into ``fast_math`` code.
+   * - ``strict_math``
+     - bool
+     - false
+     - Float arithmetic and the functions of ``math`` give the same bits on every box: any CPU, any
+       operating system, any compiler of the runtime, in the interpreter and under both JITs. The
+       module calls daslang's own ``sin``, ``exp``, ``pow`` and the others in place of the C
+       library's and the CPU's, a multiply and an add always round twice, and no float expression is
+       reordered or simplified in a way that can change a bit. ``_est`` functions are the exact ones.
+       Outside its range a function of a ``float`` answers as the C library's does: ``log(-1.0)`` is
+       NaN, and ``log(0.0)`` is minus infinity.
+       The functions of the module are slower. The option acts on its own module, on the generics
+       defined there wherever they are used, and on what the module makes of the generics of a
+       library that sets neither option. ``CodeOfPolicies::strict_math`` turns it on for the whole
+       program.
+
+       A strict function and one that is not strict are not inlined into each other, with one
+       exception: a function of a module that sets neither ``strict_math`` nor ``fast_math`` may be
+       inlined into a strict caller, and that copy is strict. Where it stays a call, it is not.
+
+       Not covered: C++ AOT, where the flags of the C++ compiler decide; shaders and other GPU code;
+       a runtime built with the fast-math flags of its compiler (CMake's ``DAS_FAST_MATH``); the sign
+       and the payload of a NaN; a ``float`` too large for the ``int`` it is converted to; C++
+       functions a host binds; a function whose native code a generator writes (``[llvm_code]``,
+       ``[tune]``); a thread the host set to another rounding mode or to flush denormals to zero;
+       the initializer of a field, where a plain module derives a structure from the strict one.
    * - ``fusion``
      - bool
      - true

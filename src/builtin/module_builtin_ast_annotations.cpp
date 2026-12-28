@@ -308,6 +308,7 @@ namespace das {
         // ENUMS
         addEnumeration(new EnumerationSideEffects());
         addEnumeration(new EnumerationCaptureMode());
+        addEnumeration(new EnumerationFloatMode());
         // THE MAGNIFICENT TWO
         addTypeInfoMacro(new AstTypeDeclMacro());
         addTypeInfoMacro(new AstFunctionMacro());

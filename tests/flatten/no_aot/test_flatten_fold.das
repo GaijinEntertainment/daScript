@@ -162,6 +162,19 @@ def private flattened_source(t : T?; proj, path : string) : string {
     return replace(text, "shader_dsl_primitives::", "")
 }
 
+def private flat_body_under_strict_math(t : T?) : string {
+    var body = ""
+    let source = ("options gen2\noptions strict_math\nrequire daslib/flatten\n" +
+        "[export, flatten]\ndef tailed(x : float) : float => (x + 0.25) + 0.5 + x * 0.0\n")
+    compile("strict_flatten", source, CodeOfPolicies()) $(ok; program; issues) {
+        t |> success(ok, "compiles: {issues}")
+        for_each_function(get_this_module(program), "tailed_flat") $(func) {
+            body = "{describe(func.body)}"
+        }
+    }
+    return body
+}
+
 def private trimmed_without_cr(text : string) : string => strip(replace(text, "\r", ""))
 
 // Compile `path` and return describe() of each `*_flat` twin body,
@@ -465,6 +478,12 @@ def test_flatten_fold(t : T?) {  // nolint:STYLE038 — flat list of independent
     t |> run("no-fast-math corpus: option-aware oracle clean") @(t : T?) {
         let n = check_unit(t, "", "{root}/tests/flatten/uncategorized__flatten_no_fast_math.das")
         t |> success(n >= 13, "expected >=13 twins, checked {n}")
+    }
+    t |> run("options strict_math keeps the gated shapes too") @(t : T?) {
+        let body = flat_body_under_strict_math(t)
+        for (kept in ["0.25", "0.5", "* 0f"]) {
+            t |> success(body |> find(kept) >= 0, "{kept} must survive: {body}")
+        }
     }
     t |> run("no-fast-math corpus: gated shapes survive (skip-proof)") @(t : T?) {
         var bodies <- twin_bodies(t, "{root}/tests/flatten/uncategorized__flatten_no_fast_math.das")

@@ -974,6 +974,8 @@ namespace das {
         return prog->findOptionType(option ? option : "");
     }
 
+    FloatMode ast_get_float_mode ( Function * func ) { return func ? func->getFloatMode() : FloatMode::unspecified; }
+
     TypeDeclPtr getUnderlyingValueType ( TypeDecl * type, Context * context, LineInfoArg * at ) {
         if ( !type ) context->throw_error_at(at, "expecting type");
         if ( type->baseType!=Type::tHandle ) context->throw_error_at(at, "expecting handle type");
@@ -2122,6 +2124,9 @@ namespace das {
         addExtern<DAS_BIND_FUN(ast_findMethodFunction)>(*this, lib,  "find_method_function",
             SideEffects::none, "ast_findMethodFunction")
                 ->args({"structPtr","name"});
+        addExtern<DAS_BIND_FUN(ast_get_float_mode)>(*this, lib,  "get_float_mode",
+            SideEffects::none, "ast_get_float_mode")
+                ->arg("func");
         addExtern<DAS_BIND_FUN(get_mangled_name)>(*this, lib,  "get_mangled_name",
             SideEffects::invoke, "get_mangled_name")
                 ->args({"function","context","line"})->setTempStringResult();

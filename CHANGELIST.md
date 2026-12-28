@@ -68,6 +68,13 @@
 - **Under the same policy JIT code calls the host's hook** - native code takes from the same count and calls `os_keepalive_loop`, so a host that panics there stops an endless loop in the LLVM JIT and the x86-64 JIT too. Off, the default, native code is unchanged.
 - **ABI: `Context` gains `keepAliveLeft`** - `DAS_ABI_VERSION` is 24; a shared module built against earlier headers is rebuilt.
 
+#### Strict Math: the Same Bits on Every Box
+
+- **`options strict_math` and `CodeOfPolicies::strict_math`** - float arithmetic and the functions of `math` give the same bits on any CPU, operating system and compiler of the runtime, in the interpreter, the LLVM JIT and the x86-64 JIT. The option acts on its module, the policy on the whole program. Strict code calls daslang's own `sin`, `exp`, `pow` and the others, for `float`, `double` and every vector, never fuses a multiply with an add, and its float expressions are not simplified in a way that can change a bit. AOT is outside the promise: the flags of the C++ compiler decide there.
+- **Functions of different float modes are not inlined into each other** - a `strict_math` and a `fast_math` function each stay a call from any other code; a function of a module that sets neither is inlined anywhere, and rounds as its caller does.
+- **`get_float_mode(func)` of `daslib/ast`** - `strict`, `fast` or `unspecified`, for a macro.
+- **ABI: `CodeOfPolicies` gains `strict_math`** - `DAS_ABI_VERSION` is 25; a shared module built against earlier headers is rebuilt.
+
 #### Math Gives the Same Bits in Every Tier of One Box
 
 - **The interpreter, the LLVM JIT and the x86-64 JIT agree on every function of `math`** - on one box, without `options fast_math`, a program prints the same digits in each. AOT code built by CMake agrees too. Two boxes may still differ: a CPU without a fused multiply-add rounds twice where another rounds once, and `exp`, `pow` and the `double` functions are the platform's C library.

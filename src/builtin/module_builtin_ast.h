@@ -143,6 +143,8 @@ DAS_BASE_BIND_ENUM(das::SideEffects, SideEffects,
 DAS_BASE_BIND_ENUM(das::CaptureMode, CaptureMode,
     capture_any, capture_by_copy, capture_by_reference, capture_by_clone, capture_by_move)
 
+DAS_BASE_BIND_ENUM(das::FloatMode, FloatMode, unspecified, strict, fast)
+
 namespace das {
 
     class Module_Ast : public Module {

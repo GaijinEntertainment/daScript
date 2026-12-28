@@ -67,6 +67,10 @@ namespace das {
         if (pFn->module->name == "$" && mod->name == "builtin") {
             return true;
         }
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#twin-swap
+        if (pFn->isStrictTwin()) {
+            return true;
+        }
         if (pFn->fromGeneric) {
             auto origin = pFn->getOrigin();
             return (origin->module == mod) || (origin->module == thisMod);
@@ -1987,6 +1991,10 @@ namespace das {
         }
         if (functions.size() == 1) {
             auto funcC = functions.back();
+            // src/ast/ARCHITECTURE_STRICT_MATH.md#twin-swap
+            if ( funcC->builtIn && (func ? func->getFloatMode() : thisModule->getFloatMode()) == FloatMode::strict ) {
+                if ( auto twin = funcC->getStrictReplacement() ) funcC = twin;
+            }
             if ( inArgumentInit && funcC==func ) {
                 error("recursive call in argument initializer is not allowed", "", "", expr->at, CompilationError::recursion_argument);
                 return nullptr;

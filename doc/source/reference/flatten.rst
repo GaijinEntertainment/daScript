@@ -449,7 +449,8 @@ Public API
     uninferred afterward — re-infer before reading types.
 
 ``flatten_no_fast_math : bool``
-    True when the *compiling* module sets ``options _flatten_no_fast_math = true``.
+    True when the *compiling* module sets ``options _flatten_no_fast_math = true``
+    or ``options strict_math``.
     Compile-time only (annotation/backend patch code reads it once per cycle and
     threads the bool into the passes below); a runtime tool driving the passes
     directly passes its own flag instead.

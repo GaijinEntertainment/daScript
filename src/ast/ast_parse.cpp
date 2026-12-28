@@ -1734,6 +1734,15 @@ namespace das {
         }
         program->thisModule->doNotAllowUnsafe = !access->canModuleBeUnsafe(program->thisModule->name, fileName);
         program->thisModule->aliasingAllowed = !program->options.getBoolOption("no_aliasing", true);
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode
+        bool strictMath = program->options.getBoolOption("strict_math", false);
+        bool fastMath = program->options.getBoolOption("fast_math", false);
+        if ( strictMath && fastMath ) {
+            program->stickyError("options strict_math and options fast_math exclude each other", "", "",
+                LineInfo(), CompilationError::invalid_options);
+        }
+        program->thisModule->strictMath = strictMath || policies.strict_math;
+        program->thisModule->fastMath = fastMath && !policies.strict_math;
         if ( policies.solid_context || program->options.getBoolOption("solid_context",false) ) {
             program->thisModule->isSolidContext = true;
         }
@@ -2527,7 +2536,9 @@ namespace das {
     }
 
     static ProgramPtr addDefaultDependencies ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
-            TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
+            TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies & policies ) {
+        // src/ast/ARCHITECTURE_SHARED.md#shared-promotion
+        policies.ignore_shared_modules |= policies.strict_math;
         [[maybe_unused]] auto builtinModule = Module::require("$");
         DAS_ASSERTF(builtinModule, "Somehow `builtin` module is missing.");
         bool allGood = addExtraDependency("builtin", get_builtin_path(access), walk.missing, walk.circular, walk.notAllowed, walk.req,

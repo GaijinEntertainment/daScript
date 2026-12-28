@@ -205,15 +205,24 @@ through `_DAS_AOT_SWEEP_EXCLUDE`.
 
 `math_bits/` holds no `[test]`. `_program.das` computes the functions of `math` over a fixed set of
 inputs and writes the bits of the results, a file per function and argument type: the elementary
-functions, the roundings, the arithmetic and the geometry of vectors, and the products, the inverse
-and the determinant of matrices, the quaternion ones included. The functions that build a matrix or
-take one apart, and the `float3x4` forms, have no row: every tier calls the runtime for them.
+functions, the roundings, the arithmetic and the geometry of vectors, and the functions of matrices
+and quaternions, a row of the result where that is a matrix.
 `_compare.das` starts it on one box in the interpreter and in each tier its command line names -
 LLVM's JIT, dasAsm's, an AOT binary - and fails on every row whose bits differ; a NaN equals any
 other NaN. A process per tier is what a `[test]` cannot give: inside one JIT-compiled test file the
 expected value is compiled by the tier under test. The target `run_tests_math_bits`
 (`math_bits/CMakeLists.txt`) names the tiers the build has, and `run_build` runs it outside Debug.
-A fast-math build has no such target: there the compiler may reorder the sums of any one tier.
+A fast-math build has no such target: there the compiler may reorder the sums of any one tier, and
+the interpreter's own division, `min` and `floor` are outside the promise of `options strict_math`.
+
+The same target runs the check a second time with `--strict`, for `options strict_math`
+(`src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode`). `_program_strict.das` is the same program under
+the option. The interpreter and the two JITs run it, on x86-64 each JIT once more for a CPU without
+AVX, and there is no AOT tier, which the option does not cover. The bits of the interpreter must
+also equal `_strict_bits.txt`, one file for every box, and that is what shows a compiler or a CPU
+that answers differently. A line of it holds sixteen results spread over a row and a hash of all
+of them. The rows that turn a float into an integer are not in it: out of the integer's range the
+answer is the CPU's. `--strict --save` writes the file.
 
 ## What the web lane can read {#web-lane}
 

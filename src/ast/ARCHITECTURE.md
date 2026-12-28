@@ -12,8 +12,8 @@ modules, `ARCHITECTURE_TEMP_STRINGS.md` which call is a temporary string site,
 `ARCHITECTURE_LITERAL_MOVE.md` a literal or comprehension element that moves its source,
 `ARCHITECTURE_STATIC_MEMBERS.md` a static member reached through its type, `ARCHITECTURE_SIMULATE.md`
 who builds a function's code, when a macro heap is collected, `ARCHITECTURE_CLOSURES.md` closure
-blocks and the literals made from them, `ARCHITECTURE_SEMANTIC_HASH.md` the hash of a type's data.
-The rest of inference, with parsing and simulation, is in `skills/internal/cpp_codebase_notes.md` (repo-only).
+blocks and literals, `ARCHITECTURE_SEMANTIC_HASH.md` type hashes, `ARCHITECTURE_STRICT_MATH.md`
+float modes; `skills/internal/cpp_codebase_notes.md` (repo-only) parsing, simulation and the rest.
 
 ## Returned locals captured by blocks or heap literals {#return-local-storage}
 

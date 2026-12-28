@@ -1006,16 +1006,33 @@ namespace das {
     public:
         using PassVisitor::visit;
         ConstFolding( const ProgramPtr & prog, int32_t round ) : FoldingVisitor(prog, round) {
-            fastMath = prog->options.getBoolOption("fast_math", prog->policies.fast_math);
+            fastProgram = prog->options.getBoolOption("fast_math", prog->policies.fast_math);
+            moduleMode = prog->thisModule->getFloatMode();
+            setFloatMode(moduleMode);
         }
     public:
         vector<Function *> needRun;
     protected:
+        FloatMode moduleMode = FloatMode::unspecified;
+        bool fastProgram = false;
         bool fastMath = false;
-        // sign-of-zero-only bit differences (x+0, 0-x): float32 is not bit-exact across das
-        // tiers so they are always fair game; double IS bit-exact and needs fast_math; int is exact
+        bool strictMath = false;
+        void setFloatMode ( FloatMode mode ) {
+            strictMath = mode == FloatMode::strict;
+            fastMath = mode == FloatMode::fast || (mode == FloatMode::unspecified && fastProgram);
+        }
+        virtual void preVisit ( Function * fn ) override {
+            FoldingVisitor::preVisit(fn);
+            setFloatMode(fn->getFloatMode());
+        }
+        virtual FunctionPtr visit ( Function * fn ) override {
+            setFloatMode(moduleMode);
+            return FoldingVisitor::visit(fn);
+        }
+        // only the sign of a zero changes (x+0, 0-x)
         bool zeroSignLaxOk ( Type bt ) const {
-            return bt==Type::tDouble ? fastMath : true;
+            if ( !isFPFamily(bt) ) return true;
+            return bt==Type::tDouble ? fastMath : !strictMath;
         }
         // folds that change values for inf/NaN inputs (x*0, x-x): fast_math only for FP
         bool valueChangeOk ( Type bt ) const {
@@ -1283,7 +1300,7 @@ namespace das {
             }
             // algebraic identities. only for the builtin operators on basic types; laxity per fold:
             //   exact           - always on (bit-identical for every input but a NaN, whose sign IEEE 754 leaves unspecified)
-            //   zeroSignLaxOk   - sign-of-zero-only difference (float32 always, double under fast_math)
+            //   zeroSignLaxOk   - sign-of-zero-only difference (float32 outside strict math, double under fast_math)
             //   valueChangeOk   - inf/NaN results change (FP under fast_math only)
             if ( expr->func->builtIn && expr->type && !expr->type->ref ) {
                 const auto bt = expr->type->baseType;

@@ -25,4 +25,22 @@ set(NANO_SHARED_SRC
     ${DASLANG_NANO_ROOT}/src/simulate/runtime_table.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/simulate_gc_pod.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/standalone_ctx_utils.cpp
+    ${DASLANG_NANO_ROOT}/src/simulate/strict_math.cpp
+    ${DASLANG_NANO_ROOT}/src/simulate/strict_math_matrix.cpp
 )
+
+# include/daScript/simulate/ARCHITECTURE_STRICT_MATH.md#strict-source-flags
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND MSVC)
+    set(NANO_STRICT_MATH_FLAGS "/clang:-fno-fast-math;/clang:-ffp-contract=off")
+elseif(NOT MSVC)
+    set(NANO_STRICT_MATH_FLAGS "-fno-fast-math;-ffp-contract=off")
+elseif(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(NANO_STRICT_MATH_FLAGS "/arch:SSE2")
+endif()
+if(NOT MSVC AND NOT EMSCRIPTEN AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "86")
+    list(APPEND NANO_STRICT_MATH_FLAGS -msse2 -mfpmath=sse)
+endif()
+set_source_files_properties(
+    ${DASLANG_NANO_ROOT}/src/simulate/strict_math.cpp
+    ${DASLANG_NANO_ROOT}/src/simulate/strict_math_matrix.cpp
+    PROPERTIES COMPILE_OPTIONS "${NANO_STRICT_MATH_FLAGS}")

@@ -22,7 +22,7 @@ for step, with one change - a block fills each module where the parser would.
 - `requireDefaultModules` and `buildDaScriptModule` take the policies by reference and OR a
   dependency's `options threadlock_context` into
   them, as `compileDaScript` does, so the main module is built with the flag its dependencies
-  asked for.
+  asked for. `strict_math` sets `ignore_shared_modules` in them the same way.
 - `buildDaScriptProgram` is the parse of the main file: the fill builds the program's own
   nameless module, which is inferred with the policies' `export_all`, and the program then gets
   the tail `compileDaScript` gives an executable (`finalizeCompiledProgram`, then the

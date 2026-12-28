@@ -7,7 +7,7 @@ namespace das {
 
     // bump when CodeOfPolicies changes layout or meaning without changing size — a field
     // reorder/repurpose, or an insert that lands in a padding pocket (sizeof can't see those)
-    #define DAS_POLICIES_VERSION    11
+    #define DAS_POLICIES_VERSION    12
 
     // per-binary linkage for the ABI-stamp functions: at -O0 gcc/clang emit them as weak
     // default-visibility symbols, and the dynamic linker would bind every binary to the FIRST
@@ -115,6 +115,7 @@ namespace das {
         /*option*/ bool no_optimizations = false;                  // disable optimizations, regardless of settings; the compile's shared dependencies stay private to it (src/ast/ARCHITECTURE_SHARED.md#shared-promotion)
         /*option*/ bool no_fold_unsafe = false;                    // keep the `unsafe { }` wrapper in the AST after infer (tooling that walks a compiled program: the scope is invisible once foldUnsafe runs)
         /*option*/ bool fast_math = false;                         // allow VALUE-SAFE float optimizations with bit differences (reassociation, FMA contraction, signed-zero laxity); inf/NaN semantics are preserved — no rcp division, no nan-compare flips (JIT stamps reassoc|nsz|contract only). doubles stay bit-exact unless this is on
+        /*option*/ bool strict_math = false;                       // the same float bits on every box: own math functions, no fused multiply-add, no fast math (src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode)
         /*option*/ bool disable_dse = false;                       // disable the dead-store-elimination pass
         /*option*/ bool disable_cse = false;                       // disable the common-subexpression-elimination pass
         /*option*/ bool disable_sink = false;                      // disable the pass that sinks a pure local into the one `if` arm reading it

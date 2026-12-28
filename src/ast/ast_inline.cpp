@@ -880,6 +880,18 @@ namespace das {
             return nullptr;
         }
 
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#twin-swap
+        class StrictTwinCalls : public Visitor {
+        protected:
+            virtual bool canVisitQuoteSubexpression ( ExprQuote * ) override { return false; }
+            virtual void preVisitExpression ( Expression * expr ) override {
+                Visitor::preVisitExpression(expr);
+                auto fn = callLikeFunc(expr);
+                auto twin = fn ? fn->getStrictReplacement() : nullptr;
+                if ( twin ) static_cast<ExprCallFunc *>(expr)->func = twin;
+            }
+        };
+
         // src/ast/ARCHITECTURE_EFFECTS.md#collecting-caller
         bool argumentMayCollect ( const Expression * callLike ) {
             bool may = false;
@@ -1016,12 +1028,14 @@ namespace das {
         // collects splice sites, each tagged with its (block, index) statement anchor
         class InlineCollect : public Visitor {
         public:
-            InlineCollect ( const AutoInlineCfg & cfg, TextWriter * log = nullptr ) : cfg(cfg), logs(log) {}
+            InlineCollect ( const Function * caller, const AutoInlineCfg & cfg, TextWriter * log = nullptr )
+                : cfg(cfg), callerMode(caller->getFloatMode()), logs(log) {}
             vector<PlannedSite> sites;      // in visit order: within a block, increasing index
             vector<PlannedLoop> loops;
             int64_t heldBytes = 0;
         protected:
             const AutoInlineCfg & cfg;
+            FloatMode callerMode;
             int finallyDepth = 0;
             TextWriter * logs = nullptr;    // log_optimization sink; a degraded [inline] contract must be visible
             vector<StmtAnchor> blockStack;
@@ -1063,6 +1077,15 @@ namespace das {
                     if ( moduleNeverInlines(callee) ) {         // stays a plain call
                         if ( logs && (kind==SiteKind::MustCall || callee->tryInline) ) {
                             *logs << "INLINE  declined " << callee->name << " - `options never_inline` module " << callee->module->name << "\n";
+                        }
+                        return;
+                    }
+                    // src/ast/ARCHITECTURE_INLINE_PASS.md#float-mode-boundary
+                    auto mode = callee->getFloatMode();
+                    if ( mode != FloatMode::unspecified && mode != callerMode ) {
+                        if ( logs ) {
+                            *logs << "INLINE  declined " << callee->name << " - it is compiled with options "
+                                << (mode == FloatMode::strict ? "strict_math" : "fast_math") << " and its caller is not\n";
                         }
                         return;
                     }
@@ -2567,7 +2590,7 @@ namespace das {
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
             if ( logOpt && callerCfg.functions && callerTooHeavy(caller) ) callerCfg.functions = false;
             if ( again ) callerCfg.budgetExempt = nullptr;
-            InlineCollect collect(callerCfg, logOpt ? logs : nullptr);
+            InlineCollect collect(caller, callerCfg, logOpt ? logs : nullptr);
             caller->body->visit(collect);
             if ( !logOpt && callerCfg.functions ) {
                 bool anyAuto = any_of(collect.sites.begin(), collect.sites.end(), [](const PlannedSite & site) {
@@ -2614,7 +2637,13 @@ namespace das {
                 unrollLoop(site, callerCfg);
             }
             bool spliced = changed;
-            if ( spliced ) forgetBody(caller);
+            if ( spliced ) {
+                forgetBody(caller);
+                if ( caller->getFloatMode() == FloatMode::strict ) {
+                    StrictTwinCalls twins;
+                    caller->body->visit(twins);
+                }
+            }
             changed |= changedBefore;
             return spliced;
         }
@@ -2623,7 +2652,7 @@ namespace das {
         void InlinePatch::reportUnsplicedCalls ( Function * caller ) {
             if ( moduleNeverInlines(caller) ) return;
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
-            InlineCollect collect(callerCfg);
+            InlineCollect collect(caller, callerCfg);
             caller->body->visit(collect);
             for ( auto & site : collect.sites ) {
                 if ( site.kind!=SiteKind::MustCall || keptCalls.count(site.callLike) ) continue;

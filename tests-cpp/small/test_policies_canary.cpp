@@ -28,7 +28,7 @@ TEST_CASE("CodeOfPolicies ABI canary") {
     CHECK_FALSE(checkCodeOfPoliciesStamp(bad));
 }
 
-TEST_CASE("the loop unroll and forward policies reach CodeOfPolicies through the C API") {
+TEST_CASE("the loop unroll, forward and strict math policies reach CodeOfPolicies through the C API") {
     das_policies * pol = das_policies_make();
     auto policies = (CodeOfPolicies *) pol;
     CHECK_EQ(policies->loop_unroll_cost, 8);
@@ -37,5 +37,8 @@ TEST_CASE("the loop unroll and forward policies reach CodeOfPolicies through the
     CHECK_FALSE(policies->disable_forward);
     REQUIRE(das_policies_set_bool(pol, DAS_POLICY_DISABLE_FORWARD, 1) == 1);
     CHECK(policies->disable_forward);
+    CHECK_FALSE(policies->strict_math);
+    REQUIRE(das_policies_set_bool(pol, DAS_POLICY_STRICT_MATH, 1) == 1);
+    CHECK(policies->strict_math);
     das_policies_release(pol);
 }

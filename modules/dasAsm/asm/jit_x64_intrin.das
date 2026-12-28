@@ -181,6 +181,7 @@ let private INTRINSICS <- {
     intrinsic_key("math", "saturate") => @@saturate_of,
     intrinsic_key("math", "mad") => @@mad_of,
     intrinsic_key("math", "lerp") => @@lerp_of,
+    intrinsic_key("math", "__strict_lerp") => @@lerp_of,
     intrinsic_key("math", "step") => @@step_of,
     intrinsic_key("math", "smoothstep") => @@smoothstep_of,
     intrinsic_key("math", "radians") => @@angle_of,

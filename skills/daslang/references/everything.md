@@ -637,7 +637,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 
 ## math
 
-The MATH module contains floating point math functions and constants (trigonometry, exponentials, clamping, interpolation, noise, and vector/matrix operations). Floating point results are rounded, and how depends on the box. Where the CPU has a fused multiply-add, `mad` and the multiply-adds inside `sin`, `cos`, `tan` and the vector `tanh` round once, elsewhere twice. `rcp_est` and `rsqrt_est` start from the CPU's own table. `exp` and `pow` of a `float` or a `double`, among others, come from the C library of the platform. On one box the interpreter, the LLVM JIT and the x86-64 JIT give the same bits, the sign and payload of a NaN aside, unless the program sets `options fast_math` or is compiled for a CPU class other than the box's. `log` of a `float` and the vector `exp`, `exp2`, `log`, `log2` and `pow` are estimates; for the last bits of precision use `double`.
+The MATH module contains floating point math functions and constants (trigonometry, exponentials, clamping, interpolation, noise, and vector/matrix operations). Floating point results are rounded, and how depends on the box. Where the CPU has a fused multiply-add, `mad` and the multiply-adds inside `sin`, `cos`, `tan` and the vector `tanh` round once, elsewhere twice. `rcp_est` and `rsqrt_est` start from the CPU's own table. `exp` and `pow` of a `float` or a `double`, among others, come from the C library of the platform. On one box the interpreter, the LLVM JIT and the x86-64 JIT give the same bits, the sign and payload of a NaN aside, unless the program sets `options fast_math` or is compiled for a CPU class other than the box's. Under `options strict_math` the bits are the same on every box. `log` of a `float` and the vector `exp`, `exp2`, `log`, `log2` and `pow` are estimates; for the last bits of precision use `double`.
 
 
 ### Constants
@@ -3978,6 +3978,7 @@ The AST module provides access to the abstract syntax tree representation of das
 ### Enumerations
 
 - `CaptureMode` - Enumeration with lambda variables capture modes.
+- `FloatMode` - How a function rounds floats.
 - `SideEffects` - Enumeration with all possible side effects of expression or function.
 
 ### Handled structures
@@ -4576,6 +4577,7 @@ The AST module provides access to the abstract syntax tree representation of das
 - `get_distinct_underlying_type` - Returns the workhorse type a distinct type annotation wraps (`float` for `typedef distinct Meters = float`).
 - `get_field_type` - Returns the type of a field if the target is a structure, variant, tuple, handled type, or pointer to any of those, or null otherwise.
 - `get_file_source_line` - Reads a single source line from a FileInfo and invokes the block with the line text as a temporary string.
+- `get_float_mode` - Returns how `func` rounds floats: `strict` or `fast` when the module its text stands in sets `options strict_math` or `options fast_math`, or the compilation policy sets `strict_math` for the whole program.
 - `get_func_aot_prefix` - Returns the AOT function prefix string for the specified function.
 - `get_function_aot_hash` - The hash `program` matches `function` against AOT with: its semantic hash folded with the semantic hashes of every function it depends on.
 - `get_handled_type_field_type` - Returns the runtime type information for a field within a handled (C++-bound) type annotation.

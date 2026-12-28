@@ -1076,6 +1076,7 @@ src/builtin/module_builtin_vector.cpp
 src/builtin/module_builtin_vector_ctor.cpp
 src/builtin/module_builtin_array.cpp
 src/builtin/module_builtin_math.cpp
+src/builtin/module_builtin_math_strict.cpp
 src/builtin/module_builtin_string.cpp
 src/builtin/module_builtin_rtti.h
 src/builtin/module_builtin_rtti.cpp
@@ -1200,6 +1201,8 @@ src/simulate/standalone_ctx_utils.cpp
 src/simulate/cpu_supports.cpp
 src/simulate/fused_math.cpp
 src/simulate/fused_math_kernels.cpp
+src/simulate/strict_math.cpp
+src/simulate/strict_math_matrix.cpp
 src/simulate/simulate_exceptions.cpp
 src/simulate/simulate_gc.cpp
 src/simulate/simulate_gc_pod.cpp
@@ -1278,6 +1281,20 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     COMPILE_FLAGS "-fexceptions"
   )
 endif()
+
+# include/daScript/simulate/ARCHITECTURE_STRICT_MATH.md#strict-source-flags
+IF("${CMAKE_CXX_COMPILER_ID}" MATCHES "Clang" AND MSVC)
+  set(DAS_STRICT_MATH_FLAGS "/clang:-fno-fast-math;/clang:-ffp-contract=off")
+ELSEIF(NOT MSVC)
+  set(DAS_STRICT_MATH_FLAGS "-fno-fast-math;-ffp-contract=off")
+ELSEIF(CMAKE_SIZEOF_VOID_P EQUAL 4)
+  set(DAS_STRICT_MATH_FLAGS "/arch:SSE2")
+ENDIF()
+IF(NOT MSVC AND NOT EMSCRIPTEN AND CMAKE_SIZEOF_VOID_P EQUAL 4 AND CMAKE_SYSTEM_PROCESSOR MATCHES "86")
+  list(APPEND DAS_STRICT_MATH_FLAGS -msse2 -mfpmath=sse)
+ENDIF()
+set_source_files_properties(src/simulate/strict_math.cpp src/simulate/strict_math_matrix.cpp
+  PROPERTIES COMPILE_OPTIONS "${DAS_STRICT_MATH_FLAGS}")
 
 IF(NOT MSVC)
   # fmt's vendored format-inl.h noreturn helper: GCC needs -Wno-error, clang -Wno-invalid-noreturn
@@ -2090,6 +2107,8 @@ SET(DAS_SIMULATE_INCLUDES
     include/daScript/simulate/for_loop_hooks.h
     include/daScript/simulate/fs_file_info.h
     include/daScript/simulate/fused_math.h
+    include/daScript/simulate/strict_math.h
+    include/daScript/simulate/aot_builtin_strict_math.h
     include/daScript/simulate/hash.h
     include/daScript/simulate/heap.h
     include/daScript/simulate/interop.h
@@ -2204,6 +2223,8 @@ install(FILES
     ${PROJECT_SOURCE_DIR}/src/simulate/runtime_table.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/simulate_gc_pod.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/standalone_ctx_utils.cpp
+    ${PROJECT_SOURCE_DIR}/src/simulate/strict_math.cpp
+    ${PROJECT_SOURCE_DIR}/src/simulate/strict_math_matrix.cpp
     DESTINATION src/simulate
 )
 

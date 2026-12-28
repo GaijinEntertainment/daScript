@@ -6,7 +6,8 @@ multiply-add, ``mad`` and the multiply-adds inside ``sin``, ``cos``, ``tan`` and
 table. ``exp`` and ``pow`` of a ``float`` or a ``double``, among others, come from the C
 library of the platform. On one box the interpreter, the LLVM JIT and the x86-64 JIT give
 the same bits, the sign and payload of a NaN aside, unless the program sets
-``options fast_math`` or is compiled for a CPU class other than the box's. ``log`` of a
+``options fast_math`` or is compiled for a CPU class other than the box's. Under
+``options strict_math`` the bits are the same on every box. ``log`` of a
 ``float`` and the vector ``exp``, ``exp2``, ``log``, ``log2`` and ``pow`` are estimates; for
 the last bits of precision use ``double``.
 

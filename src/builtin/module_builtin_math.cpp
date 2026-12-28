@@ -958,11 +958,13 @@ namespace das {
                 SideEffects::none,"pack_float_to_byte")->arg("x");
             addExternInline<DAS_BIND_FUN(unpack_byte_to_float)>(*this, lib, "unpack_byte_to_float",
                 SideEffects::none,"unpack_byte_to_float")->arg("x");
+            addStrictMath(*this, lib);
             // and check everything
             verifyAotReady();
         }
         virtual ModuleAotType aotRequire ( TextWriter & tw ) const override {
             tw << "#include \"daScript/simulate/aot_builtin_math.h\"\n";
+            tw << "#include \"daScript/simulate/aot_builtin_strict_math.h\"\n";
             return ModuleAotType::cpp;
         }
     };

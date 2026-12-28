@@ -12,8 +12,8 @@ a round changes nothing and reports nothing, every `[inline]` call still in a bo
 pass skipped without a reason. `reportUnsplicedCalls` turns each into a compile error, which is
 the contract of the annotation: a call splices, or the compile says why not.
 
-Four things are left alone, because their calls stay calls by rule: a caller or a callee in an
-`options never_inline` module, a build with `options disable_inline`, an initializer of a
+Five things are left alone, because their calls stay calls by rule: a caller or a callee in an
+`options never_inline` module, a callee of another float mode (`#float-mode-boundary`), a build with `options disable_inline`, an initializer of a
 global variable or a structure field, which the lint pass reports on its own, and a call of a
 forwarding function a pass instrumented (`ARCHITECTURE_INLINE.md#inline-forwarding-body`).
 
@@ -149,6 +149,25 @@ The removal of unused symbols (`Program::removeUnusedSymbols`) walks the same re
 ones to a removed function to null. The default value of a parameter does not make a function used,
 because inference has already copied the value into the calls. So the function goes and the
 expression stays, and writing the module to the module cache would read the freed function.
+
+## A splice never changes how a body rounds {#float-mode-boundary}
+
+`strict_math` and `fast_math` belong to the text of a function
+(`ARCHITECTURE_STRICT_MATH.md#float-mode`), and a spliced body is compiled with its caller. So a
+call splices when the callee has no mode of its own, or the same mode as the caller:
+
+| callee | caller | |
+|---|---|---|
+| unspecified | any | splices, and rounds as the caller does |
+| strict | strict | splices |
+| fast | fast | splices |
+| strict | unspecified or fast | stays a call |
+| fast | unspecified or strict | stays a call |
+
+The rule covers `[inline]` and `[try_inline]` too, and an `[inline]` call it keeps is no error: a
+library that asks for strict math must still work for a caller that does not. `log_optimization`
+writes a line for each. LLVM may inline across the modes afterwards, because its flags stand on the
+instructions and travel with them.
 
 ## Asking for a splice {#try-inline}
 

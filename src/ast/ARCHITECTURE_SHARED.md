@@ -20,7 +20,8 @@ program requires a daslib module first is the filesystem's choice: a lint test t
 fixture with optimizations off runs before `tests/linq` on APFS and after it on ext4 and NTFS.
 A compile with optimizations off still reuses a module promoted earlier. The MCP server, the LSP and the lint runner outside its
 shared-modules mode set `ignore_shared_modules` beside `no_optimizations`, so they neither promote
-nor reuse. `promote_shared_unoptimized` is the override: a compile under `no_optimizations` that sets it
+nor reuse. `policies.strict_math` sets it too: it changes which functions a body calls
+(`ARCHITECTURE_STRICT_MATH.md#twin-swap`). `promote_shared_unoptimized` is the override: a compile under `no_optimizations` that sets it
 promotes its shared dependencies as an optimizing compile would, for a process that compiles many
 programs under one policy set and never serializes them - the lint's shared-modules mode, where
 the unoptimized body serves every later file and the AOT-stub mismatch has nothing to reach. A

@@ -1986,3 +1986,68 @@ def test_log_changes_no_splice(t : T?) {
         t |> success(!has(b, "mixed("), "'{settings}' leaves a call: {b}")
     }
 }
+
+let private FLOAT_MODES = fixed_array("plain", "strict", "fast")
+
+def private float_mode_options(mode : string) : string =>
+    mode == "plain" ? "" : "options {mode}_math\n"
+
+def private float_mode_library(mode : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n{float_mode_options(mode)}module {mode}_library public\n")
+        w |> write("[inline]\ndef {mode}_must(x : float) : float => x * 3.0 + 1.0\n")
+        w |> write("[try_inline]\ndef {mode}_tried(x : float) : float => x * 5.0 + 1.0\n")
+        w |> write("def {mode}_generic(x : auto(TT)) : TT => x * TT(7.0) + TT(1.0)\n")
+    }
+}
+
+//! the body of `target` in a program of the mode `caller` that calls
+//! into a library of each mode
+def private float_mode_target(t : T?; caller : string;
+                              policy : FloatMode = FloatMode.unspecified) : string {
+    let libraries <- {for (mode in FLOAT_MODES); "{mode}_library" => float_mode_library(mode)}
+    let main_source = build_string() $(w) {
+        w |> write("options gen2\n{float_mode_options(caller)}")
+        for (mode in FLOAT_MODES) {
+            w |> write("require {mode}_library\n")
+        }
+        w |> write("[export]\ndef target(var r : array<float>; x : float) \{\n")
+        for (mode in FLOAT_MODES) {
+            w |> write("    r |> push({mode}_must(x))\n    r |> push({mode}_tried(x))\n")
+            w |> write("    r |> push({mode}_generic(x))\n")
+        }
+        w |> write("\}\n")
+    }
+    var body = ""
+    with_compiled(t, main_source, libraries, policy) $(program, _log) {
+        for_each_function(get_this_module(program), "target") $(func) {
+            body = "{describe(func.body)}"
+        }
+    }
+    t |> success(!empty(body), "the body of target is found")
+    return body
+}
+
+[test(description = "an [inline] function, a [try_inline] one and the instance of a small generic splice into a caller of another module when their module sets neither strict_math nor fast_math, or the option of the caller's module; else all three stay calls")]
+def test_no_splice_across_float_modes(t : T?) {
+    for (caller in FLOAT_MODES) {
+        let body = float_mode_target(t, caller)
+        for (callee in FLOAT_MODES) {
+            let splices = callee == "plain" || callee == caller
+            for (kind in ["must", "tried", "generic"]) {
+                t |> equal(!has(body, "{callee}_{kind}"), splices,
+                    "{callee}_{kind} in a {caller} caller: {body}")
+            }
+        }
+    }
+}
+
+[test(description = "under the policy strict_math every module of the program is strict, fast_math modules included, so every call splices")]
+def test_strict_policy_makes_one_float_mode(t : T?) {
+    let body = float_mode_target(t, "plain", FloatMode.strict)
+    for (callee in FLOAT_MODES) {
+        for (kind in ["must", "tried", "generic"]) {
+            t |> success(!has(body, "{callee}_{kind}"), "{callee}_{kind} is spliced: {body}")
+        }
+    }
+}

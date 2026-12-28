@@ -743,6 +743,8 @@ namespace das {
         cfun->flags = flags;
         cfun->moreFlags = moreFlags;
         cfun->moreFlags2 = moreFlags2;
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode
+        cfun->setFloatMode(getFloatMode());
         cfun->sideEffectFlags = sideEffectFlags;
         cfun->inferStack = inferStack;
         cfun->classParent = classParent;
@@ -1058,6 +1060,41 @@ namespace das {
         } else {
             return nullptr;
         }
+    }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode
+    FloatMode Function::getFloatMode() const {
+        if ( strictMath ) return FloatMode::strict;
+        if ( fastMath ) return FloatMode::fast;
+        return module ? module->getFloatMode() : FloatMode::unspecified;
+    }
+
+    void Function::setFloatMode ( FloatMode mode ) {
+        strictMath = mode == FloatMode::strict;
+        fastMath = mode == FloatMode::fast;
+    }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#twin-swap
+    bool Function::isStrictTwin() const {
+        return builtIn && module && module->name == "math"
+            && name.compare(0, strlen(STRICT_MATH_PREFIX), STRICT_MATH_PREFIX) == 0;
+    }
+
+    Function * Function::getStrictReplacement() const {
+        if ( !builtIn || !module || module->name != "math" ) return nullptr;
+        string base = name;
+        for ( const string suffix : { "_est", "_std" } ) {
+            if ( base.size() <= suffix.size() ) continue;
+            size_t stem = base.size() - suffix.size();
+            if ( base.compare(stem, string::npos, suffix) == 0 ) base.resize(stem);
+        }
+        const string mangled = getMangledName();
+        const size_t from = mangled.find("::") + 2;
+        auto named = [&]( const string & as ) {
+            return module->findFunction(mangled.substr(0, from) + as + mangled.substr(from + name.size()));
+        };
+        if ( auto twin = named(STRICT_MATH_PREFIX + base) ) return twin;
+        return base == name ? nullptr : named(base);
     }
 
     FunctionPtr Function::getOrigin() const {

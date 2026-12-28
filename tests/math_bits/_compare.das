@@ -6,6 +6,9 @@ options no_aot = true // a script a CMake target runs, not a test
 //! Runs `_program.das` in the interpreter and in each other tier the
 //! command line names, all on this box, and compares the bits. Exits
 //! with 1 when any tier differs; a NaN equals every other NaN.
+//! Under `--strict` the program has `options strict_math`, each JIT
+//! runs for the box and for the oldest x86-64, and the bits have to
+//! be the ones in `_strict_bits.txt`.
 
 require daslib/clargs
 require daslib/fio
@@ -25,9 +28,17 @@ struct Config {
     @clarg_doc = "Compare AOT: the binary _program.das is compiled into"
     aot : string
 
+    @clarg_doc = "Compare strict math: the tiers, and the bits saved in _strict_bits.txt"
+    strict : bool
+
+    @clarg_doc = "With --strict: write _strict_bits.txt from the interpreter's bits"
+    save : bool
+
     @clarg_doc = "Keep the dumps in this folder"
     keep : string
 }
+
+let HERE = path_join(get_das_root(), "tests/math_bits")
 
 //! one way to run the program
 struct Tier {
@@ -36,29 +47,43 @@ struct Tier {
     dir : string
 }
 
-def add_tier(var tiers : array<Tier>; root, name, mode : string; argv : array<string>) {
+def add_tier(var tiers : array<Tier>; cfg : Config; root, name, mode : string;
+             argv : array<string>; cpu_class : string = "") {
     let dir = path_join(root, name)
     mkdir_rec(dir)
     var tier = Tier(name = name, dir = dir, argv := argv)
-    let program = path_join(get_das_root(), "tests/math_bits/_program.das")
-    tier.argv |> push_from(["-no-module-cache", program, "--", mode, dir])
+    let program = cfg.strict ? "_program_strict.das" : "_program.das"
+    tier.argv |> push_from(["-no-module-cache", path_join(HERE, program), "--"])
+    if (!empty(cpu_class)) {
+        tier.argv |> push_from(["--jit-target-arch", cpu_class])
+    }
+    tier.argv |> push_from([mode, dir])
     tiers |> emplace(tier)
+}
+
+let OLDEST_X64 = "x86-base"
+
+def add_jit(var tiers : array<Tier>; cfg : Config; root, name : string; argv : array<string>) {
+    tiers |> add_tier(cfg, root, name, "jit", argv)
+    if (cfg.strict && get_architecture_name() == "x86_64") {
+        tiers |> add_tier(cfg, root, "{name}-{OLDEST_X64}", "jit", argv, OLDEST_X64)
+    }
 }
 
 def tiers_of(cfg : Config; root : string) : array<Tier> {
     let host = get_host_binary()
     var tiers : array<Tier>
-    tiers |> add_tier(root, "interpreted", "interpreted", [host])
+    tiers |> add_tier(cfg, root, "interpreted", "interpreted", [host])
     if (cfg.llvm) {
-        tiers |> add_tier(root, "llvm", "jit", [host, "-jit", "-jit-no-cache"])
+        tiers |> add_jit(cfg, root, "llvm", [host, "-jit", "-jit-no-cache"])
     }
     if (cfg.dasasm) {
         let driver = path_join(get_das_root(), "modules/dasAsm/asm/just_in_time_x64_asm.das")
-        tiers |> add_tier(root, "dasasm", "jit",
+        tiers |> add_jit(cfg, root, "dasasm",
             [host, "-jit", "-jit-no-cache", "-jit-driver", driver])
     }
     if (!empty(cfg.aot)) {
-        tiers |> add_tier(root, "aot", "aot", [cfg.aot])
+        tiers |> add_tier(cfg, root, "aot", "aot", [cfg.aot])
     }
     return <- tiers
 }
@@ -181,9 +206,77 @@ def rows_in(dir : string) : array<string> {
     return <- rows
 }
 
+let VALUES_SHOWN_PER_ROW = 16
+
+def with_canonical_nan(v : uint) : uint => is_nan_bits(v) ? 0x7fc00000u : v
+def with_canonical_nan(v : uint64) : uint64 => is_nan_bits(v) ? 0x7ff8000000000000ul : v
+
+//! a row on one line: its name, the hash of all its values, some of
+//! them, evenly spaced
+def line_of(row : string; values : array<auto(TT)>) : string {
+    let floats = !(row |> ends_with(".i32"))
+    var hash = 14695981039346656037ul
+    for (v in values) {
+        hash = (hash ^ uint64(floats ? with_canonical_nan(v) : v)) * 1099511628211ul
+        hash ^= hash >> 32ul
+    }
+    let step = max(1, length(values) / VALUES_SHOWN_PER_ROW)
+    return build_string() $(var w) {
+        w |> write("{row} {hash:016x}")
+        for (i in range(min(VALUES_SHOWN_PER_ROW, length(values)))) {
+            let v = floats ? with_canonical_nan(values[i * step]) : values[i * step]
+            w |> write(typeinfo sizeof(type<TT>) == 8 ? " {v:016x}" : " {v:08x}")
+        }
+    }
+}
+
+//! a float too large for an int converts as the CPU likes
+def is_saved(row : string) : bool {
+    let fn = split(row, ".")[0]
+    return !(fn == "floori" || fn == "ceili" || fn == "roundi" || fn == "trunci")
+}
+
+def lines_of(tier : Tier; rows : array<string>) : array<string> {
+    var lines : array<string>
+    for (row in rows) {
+        continue if (!is_saved(row))
+        let path = path_join(tier.dir, row)
+        lines |> push(row |> ends_with(".f64") ? line_of(row, load(path, type<uint64>))
+            : line_of(row, load(path, type<uint>)))
+    }
+    return <- lines
+}
+
+def save_bits(path : string; lines : array<string>) {
+    panic("can't write {path}") if (!fwrite(path, "{join(lines, "\n")}\n"))
+    to_log(LOG_INFO, "{length(lines)} rows are in {path}\n")
+}
+
+//! the number of rows whose bits are not the saved ones
+def compare_with_saved(path : string; lines : array<string>) : int {
+    let text = replace(fread(path), "\r", "")
+    var saved <- {for (line in split(text, "\n")); split(line, " ")[0] => line; where !empty(line)}
+    var differs = 0
+    for (line in lines) {
+        let row = split(line, " ")[0]
+        let expected = saved?[row] ?? "{row} is not saved"
+        saved |> erase(row)
+        continue if (expected == line)
+        to_log(LOG_ERROR, "  saved: {expected}\n  here:  {line}\n")
+        differs++
+    }
+    for (row in keys(saved)) {
+        to_log(LOG_ERROR, "  {row}: saved, but the program has no such row\n")
+        differs++
+    }
+    to_log(differs == 0 ? LOG_INFO : LOG_ERROR,
+        "{differs} of {length(lines)} rows differ from the saved bits\n")
+    return differs
+}
+
 def run_and_compare(cfg : Config; root : string) : int {
     let tiers <- tiers_of(cfg, root)
-    if (length(tiers) < 2) {
+    if (length(tiers) < 2 && !cfg.strict) {
         to_log(LOG_ERROR, "nothing to compare: name --llvm, --dasasm or --aot\n")
         return 1
     }
@@ -192,6 +285,15 @@ def run_and_compare(cfg : Config; root : string) : int {
     var differs = 0
     for (i in range(1, length(tiers))) {
         differs += compare(tiers[0], tiers[i], rows)
+    }
+    if (cfg.strict) {
+        let path = path_join(HERE, "_strict_bits.txt")
+        let lines <- lines_of(tiers[0], rows)
+        if (cfg.save) {
+            save_bits(path, lines)
+        } else {
+            differs += compare_with_saved(path, lines)
+        }
     }
     return differs == 0 ? 0 : 1
 }

@@ -3,6 +3,7 @@ options no_aot     // runs the AOT emitter in-process; an AOT build tests nothin
 
 require daslib/aot_cpp
 require daslib/ast
+require daslib/fio
 require strings
 require dastest/testing_boost public
 
@@ -98,6 +99,31 @@ def test_kept_unused_symbols_emit(t : T?) {
     let keptFunctions = 6
     t |> success(length(wraps) >= keptFunctions,
         "at least {keptFunctions} wrappers, got {length(wraps)}")
+}
+
+[test(description = "The emitter opens a fast-math region around a function of an options fast_math module, and under the policy fast_math around one of a module without an option, but never around one of an options strict_math module", timeout = 1200)]
+def test_fast_math_regions_follow_the_float_mode(t : T?) {
+    let made = create_temp_directory_result("aot_float_mode")
+    if (!(made is value)) {
+        t |> failure("no temporary folder")
+        return
+    }
+    let folder = made as value
+    let path = path_join(folder, "float_mode.das")
+    for (head, by_option, by_policy in ["", "options fast_math\n", "options strict_math\n"],
+            [false, true, false], [true, true, false]) {
+        fwrite(path, "options gen2\n{head}[export]\ndef tripled(x : float) : float => x * 3.0\n")
+        for (policy, expected in [false, true], [by_option, by_policy]) {
+            using() $(var cop : CodeOfPolicies) {
+                cop.fast_math = policy
+                let cpp = aot(path, false, false, cop)
+                t |> success(!empty(cpp), "emitter produced output")
+                t |> equal(find(cpp, "DAS_FAST_MATH_PUSH") >= 0, expected,
+                    "'{head}', policy fast_math {policy}")
+            }
+        }
+    }
+    rmdir_rec(folder)
 }
 
 [test(description = "A program struct or enum named like a runtime, std or bound C++ name gets the _S or _E prefix in AOT C++; any other name stays as written", timeout = 1200)]

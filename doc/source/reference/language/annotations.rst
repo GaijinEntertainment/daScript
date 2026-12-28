@@ -354,6 +354,10 @@ Optimization and AOT
             return saturate(x)
         }
 
+    One call stays a call and is no error: a function of an ``options strict_math`` or
+    ``options fast_math`` module called from code that is not, because the splice would change how
+    it rounds. ``options log_optimization`` names each such call.
+
     Leaf arguments (constants and variables) substitute textually; pure single-use
     arguments substitute in place; everything else binds a temporary at the call site,
     preserving call-order evaluation of side effects.

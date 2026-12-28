@@ -10,6 +10,8 @@ namespace das {
         return ft;
     }
 
+    void addStrictMath ( Module & mod, const ModuleLibrary & lib );
+
     class Module_BuiltIn : public Module {
     public:
         Module_BuiltIn();
