@@ -35,8 +35,10 @@ a local of its own. That copy is needed only when the body can tell the two apar
 the parameter, takes its address, or hands it on by reference. `ParamReadScan` already counts
 those uses as place reads and reference-argument reads, from the shape of the body it is about
 to splice. With none of them, `classifyArguments` handles the parameter like a non-`var` one: a
-variable or a constant substitutes, a pure expression read once substitutes, anything else binds
-a local.
+constant substitutes, a variable does unless the callee or a later argument can write it, a pure
+expression does when it is read once, and anything else binds a local. A pure expression that can
+panic (`evaluationMayRaise`) substitutes only when the body is sure to read it, with no effect
+before the read (`returnAlwaysReads`): a parameter that is never read would lose the panic.
 
 A pointer parameter read to reach its pointee - the base of a field, an index or a dereference -
 is a value read, whatever is then done to the pointee. The write flags the side-effect pass
@@ -171,8 +173,10 @@ The literal is then evaluated at the loop header, after every statement the body
 of the loop. An element that is not a constant must be safe to move (`isReorderSafe`). When the
 callee has observable effects, or an argument after this one has an effect, a read of a global
 is not safe to move, and the element may read only locals nothing else can reach
-(`argReadsOnlyPrivateLocals`). A splice that needs a scope of its own binds the array to a
-local as before.
+(`argReadsOnlyPrivateLocals`). An element that can panic moves only to a loop that always runs: one
+that no `if` or `try` holds and no `return` precedes (`loopMayNotRun`), in a callee without
+effects. Anywhere else the panic would be lost, or come after an effect. A splice that needs a
+scope of its own binds the array to a local as before.
 
 The loop variable is typed against the parameter, so it is constant when the parameter is. The
 literal is not, and no inference runs after a splice: `InlineBodyRewriter` gives the variable

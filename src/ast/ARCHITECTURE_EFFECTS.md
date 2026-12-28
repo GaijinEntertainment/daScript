@@ -70,10 +70,14 @@ none of its body, and whatever the body raises surfaces where the block is invok
 Both visitors take the node rule from `nodeRaises` and the call rule from `callRaises`
 (`ast_effects.cpp`). `ExprAt` raises unless its bound check is gone (`noBoundCheck`); `ExprPtr2Ref`
 and an `ExprField` through a pointer raise unless the dereference is unchecked (`unsafeDeref`, where
-a null pointer is undefined behavior, not a raise); `ExprAsVariant`, `ExprAssert` and an `ExprInvoke`
-(its target is unknown) always raise. Only a pass that deletes
-an evaluation asks, and only through `droppable`, which wants `noSideEffects` and no `mayRaise` together. CSE does not: it reuses the first
-evaluation, which still raises.
+a null pointer is undefined behavior, not a raise); an `ExprNullCoalescing` is an `ExprPtr2Ref` too
+and does not raise, since null gives the default; `ExprAsVariant`, `ExprAssert` and an `ExprInvoke`
+(its target is unknown) always raise. A pass that deletes
+an evaluation asks through `droppable`, which wants `noSideEffects` and no `mayRaise` together. The
+inliner asks about an evaluation it moves (`evaluationMayRaise`, `ast_inline.cpp`): the flags are
+stale while it runs, so it walks the expression with the same two rules. It walks into a block
+literal too, which costs at most one more local. CSE does not ask: it reuses the first evaluation,
+which still raises.
 
 ## An unchecked caller covers what is spliced into it {#unchecked-splices}
 
