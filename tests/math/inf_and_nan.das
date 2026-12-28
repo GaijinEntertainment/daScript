@@ -296,3 +296,37 @@ def test_parse_of_inf_and_nan(t : T?) {
         t |> success(result == ConversionResult.invalid_argument, text)
     }
 }
+
+def private half_of(bits : uint) : half => opaque(unsafe(reinterpret<half>(uint16(bits))))
+
+[test(description = "halves compare as numbers on every host, a fast-math one too: the two zeros are equal, a NaN is unequal to everything and in no order, and negative numbers, subnormals and infinities are in order; two vectors with zeros of either sign are equal, and one with a NaN lane is unequal to itself")]
+def test_half_compare(t : T?) {
+    let ascending = [0xfc00u, 0xc000u, 0xbc00u, 0x8001u, 0x0000u, 0x0001u, 0x3c00u, 0x7c00u]
+    for (i in range(length(ascending))) {
+        for (j in range(length(ascending))) {
+            let a = half_of(ascending[i])
+            let b = half_of(ascending[j])
+            t |> equal(eq(a, b), i == j)
+            t |> equal(neq(a, b), i != j)
+            t |> equal(less(a, b), i < j)
+            t |> equal(leq(a, b), i <= j)
+            t |> equal(greater(a, b), i > j)
+            t |> equal(geq(a, b), i >= j)
+        }
+    }
+    let zeros = half2(half_of(0x0000u), half_of(0x8000u))
+    t |> success(eq(zeros, half2(zeros.y, zeros.x)), "the zeros of a vector are equal")
+    t |> success(eq(zeros.x, zeros.y) && !less(zeros.y, zeros.x), "the two zeros are equal")
+    for (bits in [0x7c01u, 0x7e00u, 0xfe00u]) {
+        let nan_half = half_of(bits)
+        for (other in [0x3c00u, 0x7c00u, 0xfc00u, bits]) {
+            let b = half_of(other)
+            t |> success(!eq(nan_half, b) && neq(nan_half, b), "{bits:x} is unequal to {other:x}")
+            t |> success(!less(nan_half, b) && !leq(nan_half, b), "{bits:x} is not below {other:x}")
+            t |> success(!greater(nan_half, b) && !geq(nan_half, b),
+                "{bits:x} is not above {other:x}")
+        }
+        let pair = half2(half_of(0x3c00u), nan_half)
+        t |> success(!eq(pair, pair) && neq(pair, pair), "a vector with a NaN lane is unequal")
+    }
+}
