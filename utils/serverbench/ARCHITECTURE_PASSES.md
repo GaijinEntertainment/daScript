@@ -1,8 +1,8 @@
 # serverbench Architecture - pictures, the standing load, one engine against another
 
 Companion to `ARCHITECTURE.md`; a section is cited by its anchor. This document carries the model bench's picture rows
-(`#picture-rows`), the runner's load pass (`#load-pass`) and its check of a model family's own code against the shared
-engine (`#family-check`).
+(`#picture-rows`), the check behind the ladder's and the waves' rows (`#row-check`), the runner's load pass (`#load-pass`) and its check of a
+model family's own code against the shared engine (`#family-check`).
 
 ### The picture rows {#picture-rows}
 
@@ -43,3 +43,13 @@ shared engine gets no projector, so neither side's load pass sends pictures: the
 to `family_check/` under the run's folder, emptied of the entry's earlier run files first, so a reference another server left or a
 pass this check does not run is not compared. A run fails on a slower row, on a side that failed, and where the two sides share no
 row, since a check that compared nothing has passed nothing.
+
+### The row check {#row-check}
+
+A rate says nothing of a prompt that was not read, of a stream that got another stream's reply, or of a reply that came apart.
+So behind the timed turns of a length, a width and a drafter the bench sends one more turn a stream at the same three, untimed.
+Each stream's prompt states a two-word phrase of its own a tenth of the way in, and asks for a count from 1 to 20 and then the
+phrase. A row whose replies are not all right carries the flag `broken`, and the run refuses it by name and ends in exit 1. The
+prompt is a fresh one, so the check of a long row costs one more reading of it. An entry whose model is too small to find a
+phrase in a text (`count_alone`) is asked for the count alone. The wide pass's one-stream cells are the base of its waves and no
+rows, so they ask nothing; nor do the rows of the picture, behind, shared-base and load passes.

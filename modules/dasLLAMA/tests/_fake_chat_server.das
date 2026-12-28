@@ -48,6 +48,18 @@ def private eyeball_ask_of(body : string) : int {
     return -1
 }
 
+//! the reply to a row's check: the count, and the code its prompt states, but under `fakelost`; the stock words to any other request
+def private check_words(body : string) : array<string> {
+    let count_on = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+    let mark = "The secret phrase is: "
+    let at = find(body, mark)
+    if (at < 0) {
+        return <- find(body, "Write the numbers from 1 to 20 separated by commas. Write nothing else.") >= 0 ? [count_on] : eyeball_words(-1)
+    }
+    let code = slice(body, at + length(mark), find(body, ".", at))
+    return <- [count_on, "\\n", find(body, "fakelost") >= 0 ? "None" : code]
+}
+
 //! a reply's three words: a working model's to eyeball ask `at`, the stock ones to any other request (-1)
 def private eyeball_words(at : int) : array<string> {
     if (at == 0) {
@@ -186,6 +198,7 @@ def private fake_sized_tokens(body : string) : int {
 //! `fakestop<n>` (the first n replies to stream 0 of a based wave end early - cut after one token, or ended by the model's
 //! own stop at `FAKE_STOP_TOKENS` - and every whole reply counts the request's `max_tokens`); the model bench's eyeball
 //! asks get a working model's replies, but under `fakewrongeyes`, `fakefailreps` serves them, and `fakedrift` words every sky reply apart from the one before;
+//! a row's check gets the count and the code its prompt states, no code under `fakelost`;
 //! a streamed question for a picture's color is answered off the picture, wrongly under `fakeblind`
 class FakeChatServer : HvWebServer {
     def override onInit {
@@ -222,7 +235,7 @@ class FakeChatServer : HvWebServer {
             let stopped = !cut && fake_ends_early(body, "fakestop")
             let oneword = cut || find(body, "\"model\":\"oneword\"") >= 0
             if (find(body, "\"model\":\"notext\"") < 0) {
-                var inscope words <- pictured ? picture_words(body) : eyeball_words(sees)
+                var inscope words <- pictured ? picture_words(body) : (sees < 0 ? check_words(body) : eyeball_words(sees))
                 if (sees == 0 && find(body, "fakedrift") >= 0) {
                     words[2] = " wins {g_fake_sky_asks++}"
                 }

@@ -10,6 +10,7 @@ require daslib/json_boost
 require ../model_bench_rows.das
 require ../model_bench_run.das
 require ../load_bench.das
+require ../_served_turn.das
 require ../_model_bench.das
 require ../_model_bench_report.das
 require ../_pictures.das
@@ -253,6 +254,66 @@ def test_longest_prompts(t : T?) {
     delete at_140k
     delete at_70k
     delete at_short
+}
+
+[test(description = "Behind a row's timed turns each stream gives back the phrase of its own prompt and counts to twenty: the row carries the verdict and a reply; where a server loses the head of its prompts every row stands flagged and the run is refused; an entry asked for the count alone is not held to the phrase", timeout = 600)]
+def test_row_checks(t : T?) {
+    let config = bench_test_config(t, "model_bench_row_checks")
+    with_test_server(type<FakeChatServer>) $(base_url) {
+        var codes : table<string>
+        for (i in range(64)) {
+            codes |> insert(check_code(i))
+        }
+        t |> equal(length(codes), 64, "64 streams have 64 codes")
+        let asked = check_prompt("0123456789abcdefghij", "n1", "ivory anchor", 20)
+        t |> success(find(asked, "01\n\nThe secret phrase is: ivory anchor.\n\n23456789abcdefghij\n\nThe task: ") > 0, "the code stands a tenth into the context: {asked}")
+        let count_on = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+        t |> equal(check_why("ivory anchor", BenchTurn(ttft_us = 1000l, answer = "{count_on}\nIvory anchor")), "", "the count and the code, in any case")
+        t |> success(find(check_why("ivory anchor", BenchTurn(ttft_us = 1000l, answer = "{count_on}\nolive garden")), "holds none of: ivory anchor") >= 0, "another stream's code")
+        t |> success(find(check_why("ivory anchor", BenchTurn(ttft_us = 1000l, answer = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, ivory anchor")), "do not run on") >= 0, "a count that breaks off")
+        t |> success(text_end("abcdef", 3) == "def" && text_end("ab", 3) == "ab", "a reply's end")
+        var res : RunOut
+        t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub"), res), 0, "every row's check reads right")
+        for (name, row in keys(res.tests), values(res.tests)) {
+            t |> success(row.check == "ok" && find(row.check_reply, "19, 20 ") >= 0 && find(row.flags, "broken") < 0, "{name} carries its check: {row.check}, {row.check_reply}, flags '{row.flags}'")
+        }
+        var lost : RunOut
+        t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized-fakelost", config = config, entry = "stub"), lost), 1, "a server that loses the head of its prompts")
+        t |> success(length(lost.tests) == length(res.tests) && length(lost.refused) == 5, "every row stands with its rate, a refusal a check: {length(lost.tests)} rows, {length(lost.refused)} refused")
+        for (name, row in keys(lost.tests), values(lost.tests)) {
+            t |> success(find(row.check, "holds none of") >= 0 && find(row.flags, "broken") >= 0 && row.tok_s > 0.0lf, "{name} is flagged: {row.check}, flags '{row.flags}'")
+        }
+        let counting = path_join(test_temp_dir(), "model_bench_counting_{ref_time_ticks()}.json")
+        t |> success(fwrite(counting, fread(config) |> replace("\"stub\":\{", "\"stub\":\{\"count_alone\":true,")))
+        var counted : RunOut
+        t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized-fakelost", config = counting, entry = "stub"), counted), 0, "a model asked for the count alone is not held to the code")
+        remove(counting)
+        delete counted
+        delete codes
+        delete res
+        delete lost
+    }
+    remove(config)
+}
+
+[test(description = "A check that asks for the count alone reads a reply with no phrase as right, and one whose count breaks, that never came or that never left its reasoning as wrong; an entry of the config asks for it by its own word")]
+def test_count_alone(t : T?) {
+    let count = "1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20"
+    let turn = BenchTurn(ttft_us = 1000l, answer = count, completion_tokens = 60l)
+    t |> equal(check_why("", turn), "", "the count alone is what a small model is asked for")
+    t |> success(!empty(check_why("amber anchor", turn)), "control: a model asked for the phrase has to give it")
+    t |> success(find(check_why("", BenchTurn(ttft_us = 1000l, answer = "1, 2, 3, 5, 5", completion_tokens = 9l)), "do not run on") >= 0, "a count that breaks is wrong")
+    t |> equal(check_why("", BenchTurn(error = "http 500 down")), "http 500 down", "a reply that never came is told as that")
+    t |> success(find(check_why("", BenchTurn(ttft_us = 1000l, completion_tokens = 128l)), "128 tokens were reasoning") >= 0, "and one that never left its reasoning")
+    t |> success(find(check_prompt("some text of a file", "n", "", 19), "secret") < 0, "it is not asked for a phrase it was not given")
+    var config : BenchConfig
+    t |> success(sscan_json("\{\"defaults\":\{},\"models\":\{\"small\":\{\"count_alone\":true},\"big\":\{}}}", config))
+    var small <- settings_of(config, "small")
+    var big <- settings_of(config, "big")
+    t |> success(small.s.count_alone && !big.s.count_alone, "an entry's own word")
+    delete small
+    delete big
+    delete config
 }
 
 [test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]

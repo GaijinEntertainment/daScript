@@ -238,6 +238,7 @@ struct LoadTurn {
     note_tokens : int           //! the note the step asked for
     encode_ms : float           //! the server's own time for the encode of the turn's pictures
     reasoning_chars : int       //! the reply's reasoning, in characters: 0 from a model that did not think
+    ended_on : string           //! the last words of the reply, of its reasoning where nothing came after it
     finish : string
     error : string              //! the transport or HTTP failure, "" for a turn that streamed
 }
@@ -337,6 +338,7 @@ def send_turn(url, model_id : string; var messages : array<ChatMessage>; budget 
         served.turn.error = "the stream carried no usage chunk (stream_options.include_usage)"
     }
     served.turn.reasoning_chars = length(got.res.reasoning)
+    served.turn.ended_on = text_end(empty(got.res.content) ? got.res.reasoning : got.res.content, ANSWER_HEAD_CHARS)
     served.turn.encode_ms = got.res.timings.encode_ms
     served.reply = clone_string(got.res.content)
     served.calls <- got.res.tool_calls

@@ -26,6 +26,18 @@ def text_head(text : string; limit : int) : string {
     return slice(text, 0, cut)
 }
 
+//! the last `limit` bytes of `text`, less the bytes of a character the cut would split
+def text_end(text : string; limit : int) : string {
+    return text if (length(text) <= limit)
+    var cut = length(text) - limit
+    peek_data(text) $(d) {
+        while (cut < length(text) && (int(d[cut]) & 0xC0) == 0x80) {
+            cut++
+        }
+    }
+    return slice(text, cut)
+}
+
 //! the client clock's marks over one streamed reply, in microseconds from the send
 struct ReplyMarks {
     first_us : int64 = -1l      //! the first chunk carrying reply text; -1 when none came
