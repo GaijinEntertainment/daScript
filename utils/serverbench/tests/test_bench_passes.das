@@ -22,7 +22,7 @@ require ../../../modules/dasLLAMA/tests/_fake_chat_server.das
 
 // The passes past the model bench's text rows: a question about a picture, a standing load, a family against the shared engine.
 
-[test(description = "Against a fake chat server a load run whose first agent sends pictures has one in every turn of that agent's conversations and in none of the other's, reads the server's encode time off each, and writes the run's two rates as rows; every conversation of an agent opens on a picture of its own; picture settings that cannot run are refused", timeout = 600)]
+[test(description = "Against a fake chat server a load run whose first agent sends pictures has one in every turn of that agent's conversations and in none of the other's, reads the server's encode time off each, keeps each reply's last words in the raw lines, and writes the run's two rates as rows; every conversation of an agent opens on a picture of its own; picture settings that cannot run are refused", timeout = 600)]
 def test_load_bench_pictures(t : T?) {
     with_test_server(type<FakeChatServer>) $(url) {
         let raw = path_join(test_temp_dir(), "load_pictures_{ref_time_ticks()}.jsonl")
@@ -33,6 +33,7 @@ def test_load_bench_pictures(t : T?) {
             continue if (empty(line))
             var turn : LoadTurn
             t |> success(sscan_json(line, turn), "a raw line reads back")
+            t |> equal(turn.ended_on, "one two three", "the reply's last words outlive its thread")
             if (turn.agent == 0) {
                 firsts += turn.step == 0 ? 1 : 0
                 later += turn.step > 0 ? 1 : 0

@@ -498,6 +498,7 @@ def run_agents(var jobs_in : array<AgentJob>) : array<LoadTurn> {
                         landed.called = clone_string(turn.called)
                         landed.finish = clone_string(turn.finish)
                         landed.error = clone_string(turn.error)
+                        landed.ended_on = clone_string(turn.ended_on)
                         turns |> emplace(landed)
                     }
                 }
