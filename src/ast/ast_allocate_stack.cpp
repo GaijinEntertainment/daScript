@@ -186,6 +186,10 @@ namespace das {
             }
             return Visitor::visit(block);
         }
+        virtual void preVisitFor ( ExprFor * expr, const VariablePtr & var, bool last ) override {
+            Visitor::preVisitFor(expr, var, last);
+            needsStableStorage.insert(var);
+        }
     // ExprReturn
         virtual void preVisit ( ExprReturn * expr ) override {
             Visitor::preVisit(expr);

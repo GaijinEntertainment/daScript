@@ -17,13 +17,13 @@ The rest of inference, with parsing and simulation, is in `skills/internal/cpp_c
 
 ## Returned locals captured by blocks or heap literals {#return-local-storage}
 
-`VarCMRes` can alias a returned local to the caller's result buffer. That storage is
-addressed through the current context's `abiCMRES`. A heap-mode array literal
-temporarily redirects `abiCMRES` to its element buffer. A block invoked by another
-function can run with that function's result buffer; its captured stack frame does
-not restore the defining function's `abiCMRES`. Locals referenced inside either
-shape therefore retain stack storage and are copied or moved on return. The check
-covers both reads and writes, including references nested in another block.
+`VarCMRes` can alias a returned local to the caller's result buffer. That storage is addressed
+through the current context's `abiCMRES`. A heap-mode array literal temporarily redirects
+`abiCMRES` to its element buffer. A block invoked by another function can run with that function's
+result buffer; its captured stack frame does not restore the defining function's `abiCMRES`.
+Locals referenced inside either shape therefore retain stack storage and are copied or moved on
+return. The check covers both reads and writes, including references nested in another block. The
+variable of a `for` loop keeps its storage too: the loop writes it there.
 
 ## The module-cache read in `trySerializeProgramModule` (`ast_parse.cpp`) {#module-cache-read}
 
