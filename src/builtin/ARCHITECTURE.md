@@ -252,3 +252,14 @@ nothing. `daslib/builtin.das` calls them from every function that can add a key,
 The table index and the set insert refuse, at compile time, a temporary key of any type that
 can be temporary. The `static_if` is what keeps a temporary string from reaching them; a
 temporary pointer has no copy to make and is refused.
+
+## A JIT calls the C library directly {#c-library-addresses}
+
+`exp`, `exp2`, `log2`, `pow`, `sinh`, `cosh` and `tanh` of a float, and those with `sin`, `cos`,
+`tan` and `log` of a double, are bound to one-line wrappers of the C library's functions. A JIT that
+called the wrapper would jump twice more to reach the function: through the import table of the
+library, and on MSVC through a stub in front of that - 0.4 to 0.7 ns on calls of 2 to 4. So
+`jitCallsCLibrary` (`module_builtin_math.cpp`) sets the address both JITs call (`builtinAddress`) to
+the function's own. Its result is the wrapper's, bit for bit. The link name stays the wrapper's, so
+an executable and an AOT object link what the runtime exports. A 32-bit MSVC build sets none: there
+`exp`, `exp2`, `log2` and `pow` of a float are vecmath's (`sim_policy.h`).

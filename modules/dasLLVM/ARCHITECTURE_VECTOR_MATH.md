@@ -108,7 +108,8 @@ and of a vector, and all of these with `sin`, `cos`, `tan` and `log` of a double
 library the runtime is linked with (`calls_c_library`). Their last bits belong to that library.
 LLVM's intrinsics for them become calls of the library the DLL is linked with, and on Windows the
 two differ by an ulp or two. So the JIT has no intrinsic for them (`has_intrinsic`), and the call
-goes to the runtime's own function, as any other builtin's does.
+goes to the runtime's own function, as any other builtin's does. The runtime hands a JIT the
+address of the library's function there, in place of its wrapper's.
 
 Under `options fast_math` the `@llvm.*` intrinsics stay: the program asks for speed over bits, and
 the optimizer knows them - `pow(x, 2.0)` becomes a product.
