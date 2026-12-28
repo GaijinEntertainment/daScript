@@ -23,8 +23,8 @@ below know no family; they stand beside the families, not in the platform, while
   saved beside each of its states there.
 - **`dasllama_llm/dasllama_context_file.das`** - a finished conversation in a file: what the slot book knows of it, then the
   driver's own bytes, a block drafter's ring among them. The file names the weights, the home and the drafter it was made
-  beside, and is refused by a server that differs in any of them before a slot is touched. Metal and Vulkan do this; the
-  other homes answer that they keep no context file.
+  beside, and is refused by a server that differs in any of them before a slot is touched. Qwen3.5 does this on every GPU
+  home; on the CPU it answers that it keeps no context file, as Llama does.
 - **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device. The mapping,
   the tensor checks and the image a family is served from are the platform's: `dasllama_weight_file`,
   `dasllama_metal_memory`, `dasllama_metal_weight_image`, `dasllama_cuda_weight_image`,

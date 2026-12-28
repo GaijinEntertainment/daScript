@@ -837,6 +837,9 @@ def private cut_of(var m : LlmModel?) : ContextCut {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         return unsafe(reinterpret<Qwen35Metal?>(m))->context_cut() if (m->info().home == "metal")
     }
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        return unsafe(reinterpret<Qwen35Cuda?>(m))->context_cut() if (m->info().home == "cuda")
+    }
     static_if (typeinfo builtin_module_exists(vulkan)) {
         return unsafe(reinterpret<Qwen35Vulkan?>(m))->context_cut() if (m->info().home == "vulkan")
     }

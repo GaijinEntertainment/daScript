@@ -231,8 +231,9 @@ def first_seen(seen : DflashSeen; s : DflashShape; pos : int64) : int64 {
 //! ... and how many of a prefill pass's rows, its last ones, a ring is to have: the drafter reaches back a window from the prompt's end
 def rows_in_reach(s : DflashShape; prompt, pos, rows : int64) : int64 => clamp(pos + rows - (prompt - s.window), 0l, rows)
 
-//! the bytes of a stream's ring on a card, its keys and its values as halves
-def dflash_ring_bytes(s : DflashShape) : uint64 => uint64(s.layers * s.window * kv_dim(s)) * 4ul
+//! the bytes of one position in a stream's ring, its keys and its values as halves, and those of a ring on a card
+def dflash_ring_row_bytes(s : DflashShape) : int64 => s.layers * kv_dim(s) * 4l
+def dflash_ring_bytes(s : DflashShape) : uint64 => uint64(s.window * dflash_ring_row_bytes(s))
 
 let DFLASH_HALF_SCALE = 1.0 / 16.0      //! what a window's rows are multiplied by to fit in halves; the norm past the join undoes it
 

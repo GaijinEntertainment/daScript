@@ -151,7 +151,7 @@ class Qwen35DflashMetal {
     //! the bytes of a ring's keys, every layer's `window` rows and the step of rows the attention's kernel may read past them; its values are as many, behind
     def const ring_half : uint64 => uint64(shape.layers * shape.window + DF_FLASH_STEP) * uint64(kv_dim(shape)) * 2ul
     def const ring_bytes : uint64 => 2ul * ring_half()
-    def const ring_row_bytes : int64 => 2l * shape.layers * kv_dim(shape) * 2l
+    def const ring_row_bytes : int64 => dflash_ring_row_bytes(shape)
 
     //! where rows `lo .. to` of a ring lie: each layer's keys, then each one's values. The rest of a ring may be of another conversation
     def const each_kept(ring : MetalSpan; lo, to : int64; blk : block<(at : MetalSpan; bytes : int64) : void>) {

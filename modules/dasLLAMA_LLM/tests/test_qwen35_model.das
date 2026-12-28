@@ -506,7 +506,7 @@ def test_qwen35_saved_conversation(t : T?) {
     with_qwen35(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope none <- m->context_save(path)
-        if (m->info().home != "metal" && m->info().home != "vulkan") {
+        if (m->info().home == "cpu") {
             t |> success(find(none.why, "keeps no context file") >= 0, "{m->info().home} says so")
             return
         }
@@ -576,7 +576,7 @@ def test_qwen35_saved_in_pieces(t : T?) {
     var err = ""
     let dir = create_temp_directory("qwen35_pieces", err)
     let path = path_join(dir, "long.ctx")
-    let homes <- [for (h in homes_here()); h; where h == "metal" || h == "vulkan"]
+    let homes <- [for (h in homes_here()); h; where h != "cpu"]
     with_qwen35(t, LlmSettings(ctx = 18432l, streams = 1l, checkpoints = 1l), homes) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope turn <- told(encode(words, TALE), 0l, 17000l)       // a layer's keys are 17 MB
@@ -602,7 +602,7 @@ def test_qwen35_saved_in_pieces(t : T?) {
 def test_qwen35_saved_into_fewer(t : T?) {
     var err = ""
     let dir = create_temp_directory("qwen35_fewer", err)
-    let homes <- [for (h in homes_here()); h; where h == "metal" || h == "vulkan"]
+    let homes <- [for (h in homes_here()); h; where h != "cpu"]
     var inscope turns, want : array<array<int64>>
     for (places in [4l, 1l]) {
         var nth = 0
