@@ -35,16 +35,3 @@ set_target_properties(libDaScriptNano PROPERTIES FOLDER "nano")
 if(MSVC)
     target_compile_options(libDaScriptNano PRIVATE /wd4100 /wd4127)
 endif()
-
-if(NOT DAS_TOOLS_DISABLED AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
-    add_custom_target(check_nano_arm
-        COMMAND ${CMAKE_COMMAND} -S ${CMAKE_CURRENT_SOURCE_DIR}/arm -B ${CMAKE_BINARY_DIR}/nano-arm
-            -G "${CMAKE_GENERATOR}"
-            -DCMAKE_TOOLCHAIN_FILE=${PROJECT_SOURCE_DIR}/cmake/arm-none-eabi.cmake
-            -DDASLANG_HOST_EXE=$<TARGET_FILE:daslang>
-        COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR}/nano-arm
-        DEPENDS daslang
-        WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
-        COMMENT "Cross-compiling nano for cortex-m4"
-    )
-endif()
