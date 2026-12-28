@@ -14,12 +14,17 @@ An arm that holds the call and is itself a ternary that splits is split in the s
 so the nested ternary that return canonicalization builds from a run of guard returns
 lowers in one round, however many guards it has.
 
+The lowered condition is a statement of its own in front of the one it came from. The splice is
+refused when that statement evaluates something to save before the condition
+(`ARCHITECTURE_INLINE.md#inline-statement-order`).
+
 ## A call under a node the walk does not list {#inline-unlisted-position}
 
 The inliner finds a call inside its statement with `childrenInEvalOrder`, which lists the
 children of each expression kind it knows, in the order they are evaluated. That order is what
 lets a splice move the call's temporaries in front of the statement without passing an earlier
-side effect. A kind the walk does not list hides everything under it.
+side effect. A kind the walk does not list hides everything under it. The method of a method call is
+not an operand: it is a name on the type (`type<Gauge>.level`), and nothing evaluates it.
 
 A site whose statement is still in place, but whose call the walk cannot reach, is therefore
 not a statement an earlier splice rewrote. `unlistedHolderOf` finds the call with a full visit
@@ -125,11 +130,14 @@ not it is written: a write to the storage it refers to does not mark it.
 A read of a global is not an effect. It writes nothing, so it does not change what an argument
 before it reads. It is time-sensitive instead: its value changes when something writes the
 global between the argument's place in the call and the read in the body. Only the callee and
-a later argument can do that, so an argument that reads a global substitutes when the callee
-has no observable effects and no later argument has an effect, and binds a local otherwise.
-`isReorderSafe` is the one walk behind both tests - may this expression move, does this
-argument have an effect - and its `stableGlobals` argument says whether a global read counts
-as stable.
+a later argument can do that, so a global read keeps an argument from substituting only when the
+callee has an observable effect or a later argument has an effect.
+
+`isReorderSafe` is the one walk behind these tests: may this expression move, does this argument
+have an effect, does a statement evaluate an effect before a call
+(`ARCHITECTURE_INLINE.md#inline-statement-order`). `stableGlobals` says whether a global read
+counts as stable, `throughLiterals` whether a literal or a string builder is as safe as its parts
+or is refused.
 
 ## The order of an assignment's two sides {#inline-assignment-order}
 
@@ -157,6 +165,32 @@ also uses). A clone keeps the destination first: inference rewrites every clone 
 type's into a copy or a call, and a handled type's clone is its own `simulateClone`, whose
 order the inliner cannot see. Compound assignments (`+=` and the rest) evaluate the destination
 first in every form, and are listed that way.
+
+## What a statement evaluates before the call {#inline-statement-order}
+
+The body of a spliced call runs in front of its statement, unless it grafts as an expression that
+needs no local, so everything the statement evaluates before the call has to keep its value and
+its effects. `collectSideEffectPrefix` walks from the statement down to the call in the order
+`childrenInEvalOrder` gives, where the right side of `cells[at()] = v` comes first. It returns the
+expressions that are saved to locals first: one with an effect, a global read, a literal, a string
+builder, and one that can panic or change under an effect that comes after it. When nothing the
+statement evaluates up to and including the call has an effect (`quietUpTo`), a read of a local or
+of a place reached through one stays where it is.
+
+The splice is refused where a local cannot hold the value:
+
+- A literal that copies or moves a place - a variable, a field, an element, a dereference - to the
+  left of the call. The element is a reference to that storage, and a local bound to it would see
+  the write. When `quietUpTo` holds, the order cannot be observed and the call is spliced; a move
+  out of a place and a field initializer with an effect count as effects of the literal
+  (`literalHasEffects`).
+- A ternary, `&&` or `||` with something to save on its left, because the lowered condition stands
+  in front of the saved values.
+- A void or an iterator expression, and a constant value that cannot be copied.
+- A value that cannot be copied and may be storage the caller keeps, such as `p ?? none()` over an
+  array: the local would move the array out of `*p`. The call borrows such a value, so it only has
+  to name the same storage: it stays where it is when its operands are private locals
+  (`argReadsOnlyPrivateLocals`), and only one that an effect can redirect is refused.
 
 ## A literal argument that becomes the loop source {#inline-loop-source-argument}
 

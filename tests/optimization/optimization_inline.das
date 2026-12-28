@@ -2994,3 +2994,358 @@ def test_table_insert_argument_before_an_inlined_read(t : T?) {
     let global = unsafe(value_after_global_size(g_sizes[5]))
     t |> equal(global, 10)
 }
+
+var g_step = 1
+[try_inline]
+def next_step(tag : string) : int {
+    g_log += tag
+    g_step ++
+    return g_step
+}
+
+[test(description = "a [try_inline] call in a ternary, && or || arm runs after everything written to its left in the statement, function calls and global reads alike")]
+def test_conditional_arm_keeps_statement_order(t : T?) {
+    let yes = side("", 1) > 0
+    g_log = ""
+    g_step = 1
+    let sum = side("a", 10) + (yes ? next_step("b") : 0)
+    t |> equal(sum, 12)
+    t |> equal(g_log, "ab")
+    g_step = 1
+    let scaled = g_step * 10 + (yes ? next_step("c") : 0)
+    t |> equal(scaled, 12)
+    g_step = 1
+    let same = (g_step > 1) == (yes && next_step("d") > 1)
+    t |> success(!same)
+    g_step = 1
+    let either = (g_step > 1) == (!yes || next_step("e") > 1)
+    t |> success(!either)
+    g_log = ""
+    let nested = side("f", 1) + (yes ? side("g", 2) + (yes ? next_step("h") : 0) : 0)
+    t |> success(nested > 3)
+    t |> equal(g_log, "fgh")
+}
+
+[inline]
+def advance_by_ten(var pos : int&) : int {
+    pos += 10
+    return pos
+}
+
+var private g_place = 1
+
+[inline]
+def advance_global() : int {
+    g_place += 10
+    return g_place
+}
+
+[test(description = "a statement reads a variable before an inlined call of the same statement writes it")]
+def test_read_before_an_inlined_write(t : T?) {
+    var a = 1
+    let sum = a + advance_by_ten(a)
+    t |> equal(sum, 12)
+    var b = 1
+    let scaled = b * 100 + advance_by_ten(b)
+    t |> equal(scaled, 111)
+    g_place = 1
+    let global = g_place * 100 + advance_global()
+    t |> equal(global, 111)
+    var c = 1
+    let less = c < advance_by_ten(c)
+    t |> success(less)
+}
+
+[inline]
+def advance_pointee(var p : int?) : int {
+    *p += 10
+    return *p
+}
+
+struct OrderCell {
+    x : int
+    y : int
+}
+
+[try_inline]
+def advance_cell(var cell : OrderCell) : int {
+    cell.x += 10
+    return cell.x
+}
+
+[test(description = "a statement reads a variable before an inlined call of the same statement writes it through a pointer, a reference local, an array element or a captured block variable")]
+def test_read_before_an_inlined_write_through_an_alias(t : T?) {
+    var a = 1
+    var pa = unsafe(addr(a))
+    let through_pointer = a * 100 + advance_pointee(pa)
+    t |> equal(through_pointer, 111)
+    var cell = OrderCell(x = 1)
+    var px = unsafe(addr(cell.x))
+    let through_field = cell.x * 100 + advance_pointee(px)
+    t |> equal(through_field, 111)
+    var other = OrderCell(x = 1)
+    var same & = unsafe(other)
+    let through_reference = other.x * 100 + advance_cell(same)
+    t |> equal(through_reference, 111)
+    var cells <- [1]
+    var first & = unsafe(cells[0])
+    let through_element = cells[0] * 100 + advance_pointee(unsafe(addr(first)))
+    t |> equal(through_element, 111)
+    var b = 1
+    let grow = $() : int {
+        b += 10
+        return b
+    }
+    let through_block = b * 100 + invoke(grow)
+    t |> equal(through_block, 111)
+}
+
+[try_inline]
+def tripled(x : int) : int {
+    var res = 0
+    for (_ in range(3)) {
+        res += x
+    }
+    return res
+}
+
+[never_inline]
+def advance_by_ten_call(var pos : int&) : int {
+    pos += 10
+    return pos
+}
+
+[test(description = "a read stays in front of a call that is not inlined and writes it, when an effect-free [try_inline] call follows both, alone or in a ternary arm")]
+def test_read_before_a_moved_call(t : T?) {
+    let yes = side("", 1) > 0
+    var a = 1
+    let sum = a * 100 + (advance_by_ten_call(a) + tripled(1))
+    t |> equal(sum, 114)
+    a = 1
+    let with_arm = a * 100 + (advance_by_ten_call(a) + (yes ? tripled(1) : 0))
+    t |> equal(with_arm, 114)
+}
+
+struct OrderPair {
+    cell : OrderCell
+    after : int
+}
+
+struct OrderItems {
+    items : array<int>
+    after : int
+}
+
+[try_inline]
+def clear_items(var items : array<int>) : int {
+    let had = length(items)
+    items |> clear()
+    return had
+}
+
+[test(description = "a literal copies or moves a struct or an array out of a variable, a dereference or an array element before a [try_inline] call in a later element writes it, alone or in a ternary arm")]
+def test_literal_element_before_an_inlined_write(t : T?) {
+    var cell = OrderCell(x = 1, y = 2)
+    let pair = OrderPair(cell = cell, after = advance_cell(cell))
+    t |> equal(pair.cell.x, 1)
+    t |> equal(pair.after, 11)
+    cell.x = 1
+    let two = (cell, advance_cell(cell))
+    t |> equal(two._0.x, 1)
+    cell.x = 1
+    let moved = OrderPair(cell <- cell, after = advance_cell(cell))
+    t |> equal(moved.cell.x, 1)
+    t |> equal(moved.after, 10)
+    t |> equal(cell.y, 0)
+    var items <- [1, 2, 3]
+    let taken <- OrderItems(items <- items, after = clear_items(items))
+    t |> equal(length(taken.items), 3)
+    t |> equal(taken.after, 0)
+    let yes = side("", 1) > 0
+    cell.x = 1
+    let in_arm = OrderPair(cell = cell, after = yes ? advance_cell(cell) : 0)
+    t |> equal(in_arm.cell.x, 1)
+    t |> equal(in_arm.after, 11)
+    var pc = unsafe(addr(cell))
+    cell.x = 1
+    let pointee = OrderPair(cell = *pc, after = advance_cell(cell))
+    t |> equal(pointee.cell.x, 1)
+    var cells <- [OrderCell(x = 1)]
+    let element = OrderPair(cell = cells[0], after = advance_cell(cells[0]))
+    t |> equal(element.cell.x, 1)
+    t |> equal(element.after, 11)
+}
+
+struct OrderNamed {
+    cell : OrderCell
+    name : string
+}
+
+struct OrderNested {
+    cell : OrderCell
+    pair : OrderPair
+}
+
+struct OrderFull {
+    cell : OrderCell
+    items : array<int>
+    after : int
+}
+
+variant OrderShape {
+    cell : OrderCell
+    size : int
+}
+
+[inline]
+def not_negative(x : int) : int {
+    if (x < 0) {
+        return 0
+    }
+    return x
+}
+
+[test(description = "a literal that copies a struct takes an [inline] call that writes nothing in a later element, directly, in a string, in a nested literal, after an array literal, before a moved array and before a call with an effect in its own element")]
+def test_literal_element_before_a_quiet_inlined_call(t : T?) {
+    let cells <- [OrderCell(x = 3, y = 1), OrderCell(x = -4, y = 2)]
+    var total = 0
+    for (cell in cells) {
+        let pair = OrderPair(cell = cell, after = not_negative(cell.x))
+        let two = (cell, not_negative(cell.x))
+        let shaped = (OrderShape(cell = cell), cell, not_negative(cell.x))
+        let named = OrderNamed(cell = cell, name = "n{not_negative(cell.x)}")
+        let nested = OrderNested(cell = cell,
+            pair = OrderPair(cell = cell, after = not_negative(cell.x)))
+        total += pair.cell.x + pair.after + two._0.x + two._1 + shaped._1.x + shaped._2
+        total += nested.cell.x + nested.pair.cell.x + nested.pair.after
+        let full <- OrderFull(cell = cell, items <- [1, 2], after = not_negative(cell.x))
+        total += full.cell.x + full.after + length(full.items)
+        var tail <- [1, 2]
+        let last <- OrderFull(cell = cell, after = not_negative(cell.x), items <- tail)
+        total += last.cell.x + last.after + length(last.items)
+        let mixed = OrderPair(cell = cell, after = not_negative(cell.x) + side("", 1))
+        total += mixed.cell.x + mixed.after
+        total += named.cell.x
+        t |> equal(named.name, cell.x < 0 ? "n0" : "n3")
+    }
+    t |> equal(total, 22)
+}
+
+struct OrderStamped {
+    id : int = next_step("s")
+    cell : OrderCell
+    after : int
+}
+
+[try_inline]
+def step_times(x : int) : int {
+    let step = g_step
+    return step * x
+}
+
+[try_inline]
+def count_items(items : array<int>) : int {
+    let count = length(items)
+    return count
+}
+
+[test(description = "a call that writes nothing still runs after a literal moved a variable out or ran a field initializer to its left")]
+def test_quiet_call_after_a_literal_writes(t : T?) {
+    var items <- [1, 2, 3]
+    items |> push(4)
+    let taken <- OrderItems(items <- items, after = count_items(items))
+    t |> equal(length(taken.items), 4)
+    t |> equal(taken.after, 0)
+    var more <- [1, 2, 3]
+    more |> push(4)
+    let pair <- (items <- more, after = count_items(more))
+    t |> equal(length(pair.items), 4)
+    t |> equal(pair.after, 0)
+    let cells <- [OrderCell(x = 3)]
+    g_step = 1
+    for (cell in cells) {
+        let stamped = OrderStamped(cell = cell, after = step_times(cell.x))
+        t |> equal(stamped.cell.x, 3)
+        t |> equal(stamped.id, 2)
+        t |> equal(stamped.after, 6)
+    }
+}
+
+[test(description = "an assignment finds its element with the index it had before an inlined call on the right side changes the index")]
+def test_destination_before_an_inlined_write(t : T?) {
+    var cells = fixed_array(1, 2, 3)
+    var at = 0
+    cells[at] += move_index(at)
+    t |> equal(cells[0], 2)
+    t |> equal(cells[1], 2)
+}
+
+[inline]
+def move_index(var at : int&) : int {
+    at ++
+    return at
+}
+
+[never_inline]
+def no_items() : array<int> {
+    var none : array<int>
+    return <- none
+}
+
+[never_inline]
+def size_and(items : array<int>; n : int) : int => length(items) * 100 + n
+
+var g_borrowed : array<int>?
+
+[test(description = "an array picked by ?? is still the caller's after a call to its right is inlined, with the pointer in a local and in a global")]
+def test_borrowed_array_before_an_inlined_call(t : T?) {
+    var list <- [1, 2, 3]
+    let p = unsafe(addr(list))
+    var a = 1
+    t |> equal(size_and(p ?? no_items(), advance_by_ten(a)), 311)
+    t |> equal(length(list), 3)
+    g_borrowed = unsafe(addr(list))
+    g_step = 1
+    t |> equal(size_and(g_borrowed ?? no_items(), next_step("b")), 302)
+    t |> equal(length(list), 3)
+}
+
+[inline]
+def step_then_add(x : int) : int => next_step("s") + x
+
+[test(description = "a division that panics to the left of an inlined call, or in its argument, stops the statement before the call has an effect")]
+def test_panic_before_an_inlined_effect(t : T?) {
+    let zero = side("", 0)
+    g_step = 1
+    var res = 0
+    try {
+        res = 10 / zero + next_step("p")
+    } recover {
+        res = -1
+    }
+    t |> equal(res, -1)
+    t |> equal(g_step, 1)
+    try {
+        res = step_then_add(10 / zero)
+    } recover {
+        res = -2
+    }
+    t |> equal(res, -2)
+    t |> equal(g_step, 1)
+}
+
+class OrderScale {
+    scale : int
+    def packed(a, b : int) : int => (a * 100 + b) * scale
+}
+
+[test(description = "a method call compiles and gets both values when an argument after a plain call is inlined")]
+def test_method_with_an_inlined_argument(t : T?) {
+    var scale = new OrderScale(scale = 2)
+    var a = 1
+    let packed = scale->packed(side("", 1), advance_by_ten(a))
+    t |> equal(packed, 222)
+    unsafe {
+        delete scale
+    }
+}
