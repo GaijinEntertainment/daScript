@@ -499,7 +499,7 @@ def test_qwen35_saved_conversation(t : T?) {
     with_qwen35(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
         var inscope none <- m->context_save(path)
-        if (m->info().home != "metal") {
+        if (m->info().home != "metal" && m->info().home != "vulkan") {
             t |> success(find(none.why, "keeps no context file") >= 0, "{m->info().home} says so")
             return
         }
@@ -564,11 +564,38 @@ def test_qwen35_saved_conversation(t : T?) {
     rmdir_rec(dir, err)
 }
 
+[test(description = "a conversation whose rows and states are more than a card's desk takes at once goes to a file and comes back whole", timeout = 120)]
+def test_qwen35_saved_in_pieces(t : T?) {
+    var err = ""
+    let dir = create_temp_directory("qwen35_pieces", err)
+    let path = path_join(dir, "long.ctx")
+    let homes <- [for (h in homes_here()); h; where h == "metal" || h == "vulkan"]
+    with_qwen35(t, LlmSettings(ctx = 18432l, streams = 1l, checkpoints = 1l), homes) $(var m) {
+        let words & = unsafe(*(m->text()->words()))
+        var inscope turn <- told(encode(words, TALE), 0l, 17000l)       // a layer's keys are 17 MB
+        opens(m, 1l, turn)
+        turn |> push_from(reply(m, 1l, long_length(turn), 4))
+        m->end(1l, StreamEnd(keep = true, head = "long"))
+        var inscope saved <- m->context_save(path)
+        t |> equal(saved.why, "")
+        turn |> push_from(encode(words, ENDINGS[0], false))
+        var inscope in_place <- taken_up(m, turn)
+        m->cache_clear()
+        opens(m, 2l, [for (i in range64(17000l)); 1000l + i % 50l])     // the slot gets rows of another
+        reply(m, 2l, 17000l, 1)
+        m->end(2l, StreamEnd())
+        var inscope back <- m->context_restore(path)
+        t |> equal(back.why, "")
+        t |> equal(taken_up(m, turn), in_place, "the next turn")
+    }
+    rmdir_rec(dir, err)
+}
+
 [test(description = "a conversation saved with three checkpoints comes back into a model with places for one: its next turn says what it says where it was saved", timeout = 120)]
 def test_qwen35_saved_into_fewer(t : T?) {
     var err = ""
     let dir = create_temp_directory("qwen35_fewer", err)
-    let homes <- [for (h in homes_here()); h; where h == "metal"]
+    let homes <- [for (h in homes_here()); h; where h == "metal" || h == "vulkan"]
     var inscope turns, want : array<array<int64>>
     for (places in [4l, 1l]) {
         var nth = 0
