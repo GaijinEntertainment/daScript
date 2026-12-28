@@ -23,6 +23,9 @@
 // second-operand rules of the plain-operator compares and min/max below. -mrecip=none too.
 #if defined(_MSC_VER) || defined(__clang__)
 #pragma float_control(precise, on, push)
+#if defined(__clang__)
+#pragma clang fp contract(off) // clang's precise mode turns contraction back on under -ffp-contract=off
+#endif
 #elif defined(__GNUC__)
 #pragma GCC push_options
 #pragma GCC optimize("no-fast-math")
