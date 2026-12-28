@@ -80,8 +80,11 @@ correctness required it, and the alternative that was rejected.
 - **The reinterpret-slot wrapper** (`SimNode_ReinterpretSlot` in `simulate_nodes.h`) - one
   virtual call and a `vec4f` round-trip on a value `reinterpret` whose target reads a different
   eval slot, when its operand is a C++-bound call (an extern, an intrinsic, an operator lowered
-  to one), a function address (`@@f`), or hands the typed eval on to one of them: a cast, an arm
-  of `?:`, the default of `??`. Any other operand simulates to the operand node alone.
+  to one), a function address (`@@f`), or may hand the typed eval on to one of them: a cast, an
+  arm of `?:`, the default of `??`, a fastcall, whose body is one expression and gets the eval
+  its call was asked for. The expression a fastcall returns is judged by the same rule, and a
+  fastcall inside it counts as such a call. There always is one: inference refuses a `void`
+  operand. Any other operand simulates to the operand node alone.
   Correctness required it because such a node answers only some typed evals - `DAS_NODE`
   defines `eval` and one `eval<Kind>` - so `reinterpret<int?>(f())` of a `uint64` extern asked
   `evalPtr` of a node that throws on it. Rejected alternative: every typed eval on every bound

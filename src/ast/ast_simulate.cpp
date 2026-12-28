@@ -1692,19 +1692,24 @@ namespace das
     }
 
     // include/daScript/simulate/ARCHITECTURE_HOT_PATH.md#sanctioned-hot-path-additions
-    static bool answersOnlyItsOwnEval ( const Expression * expr ) {
+    static bool answersOnlyItsOwnEval ( const Expression * expr, bool inFastCall = false ) {
         if ( expr->rtti_isOp3() ) {
             auto op3 = static_cast<const ExprOp3 *>(expr);
-            return answersOnlyItsOwnEval(op3->left) || answersOnlyItsOwnEval(op3->right);
+            return answersOnlyItsOwnEval(op3->left, inFastCall) || answersOnlyItsOwnEval(op3->right, inFastCall);
         } else if ( expr->rtti_isCallFunc() ) {
-            auto call = static_cast<const ExprCallFunc *>(expr);
-            return call->func && call->func->builtIn;
+            auto fn = static_cast<const ExprCallFunc *>(expr)->func;
+            if ( !fn ) return false;
+            if ( fn->builtIn ) return true;
+            if ( !fn->fastCall ) return false;
+            if ( inFastCall ) return true;
+            auto returned = static_cast<const ExprBlock *>(fn->body)->list.back();
+            return answersOnlyItsOwnEval(static_cast<const ExprReturn *>(returned)->subexpr, true);
         } else if ( expr->rtti_isAddr() ) {
             return true;
         } else if ( expr->rtti_isCast() ) {
-            return answersOnlyItsOwnEval(static_cast<const ExprCast *>(expr)->subexpr);
+            return answersOnlyItsOwnEval(static_cast<const ExprCast *>(expr)->subexpr, inFastCall);
         } else if ( expr->rtti_isNullCoalescing() ) {
-            return answersOnlyItsOwnEval(static_cast<const ExprNullCoalescing *>(expr)->defaultValue);
+            return answersOnlyItsOwnEval(static_cast<const ExprNullCoalescing *>(expr)->defaultValue, inFastCall);
         }
         return false;
     }

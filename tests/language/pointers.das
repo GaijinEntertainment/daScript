@@ -708,6 +708,46 @@ def test_reinterpret_of_a_function_address(t : T?) {
     t |> success(low != 0u)
 }
 
+[never_inline]
+def hash_of_text(text : string) : uint64 => hash(text)
+
+[never_inline]
+def hash_through_a_call() : uint64 => hash_of_text(g_reinterpret_text)
+
+[test(description = "a reinterpret of a call to a function whose one statement returns an extern call, or a call of such a function, reads the same bits as through a local")]
+def test_reinterpret_of_a_function_that_returns_an_extern(t : T?) {
+    let via_local = hash_of_text(g_reinterpret_text)
+    let direct = unsafe(reinterpret<double>(hash_of_text(g_reinterpret_text)))
+    t |> equal(unsafe(reinterpret<uint64>(direct)), via_local)
+    let nested = unsafe(reinterpret<double>(hash_through_a_call()))
+    t |> equal(unsafe(reinterpret<uint64>(nested)), via_local)
+}
+
+[never_inline]
+def hash_by_ternary(n : int) : uint64 => n > 0 ? hash_by_ternary(n - 1) : hash(g_reinterpret_text)
+
+var g_reinterpret_nowhere : uint64?
+
+[never_inline]
+def hash_by_default(n : int) : uint64 =>
+    n > 0 ? g_reinterpret_nowhere ?? hash_by_default(n - 1) : hash(g_reinterpret_text)
+
+[never_inline]
+def hash_by_cast(n : int) : double =>
+    unsafe(reinterpret<double>(n > 0
+        ? unsafe(reinterpret<uint64>(hash_by_cast(n - 1))) : hash(g_reinterpret_text)))
+
+[test(description = "a reinterpret of a call to a recursive one-statement function compiles and reads the same bits as through a local, with the recursion in an arm of a ternary, in the default of a ?? and under a reinterpret")]
+def test_reinterpret_of_a_recursive_function(t : T?) {
+    let via_local = hash(g_reinterpret_text)
+    let by_ternary = unsafe(reinterpret<double>(hash_by_ternary(3)))
+    t |> equal(unsafe(reinterpret<uint64>(by_ternary)), via_local, "?:")
+    let by_default = unsafe(reinterpret<double>(hash_by_default(3)))
+    t |> equal(unsafe(reinterpret<uint64>(by_default)), via_local, "??")
+    let by_cast = unsafe(reinterpret<uint64>(hash_by_cast(3)))
+    t |> equal(by_cast, via_local, "reinterpret")
+}
+
 var g_reinterpret_whole = 40l
 var g_reinterpret_real = 1.0lf
 
