@@ -139,7 +139,9 @@ streams already decoding when a prompt arrives, which wait out its prefill.
 other order: that many decode ticks run between two prefill calls while a stream is on its prompt
 (`Scheduler.steps_since_prefill`), a stream starts at its window's end, and a decode tick that emitted an
 event ends ahead of the call it owes (`chunk_owed`), so the caller drains a token to the wire before
-another stream's window. At 1 a decode tick and a prefill call alternate.
+another stream's window. At 1 a decode tick and a prefill call alternate. A picture's rows are read in calls of the same
+length where the model says it can stop inside one (`LlmInfo.cuts_media`), so decode ticks come between them too; for any
+other model the whole picture is one call.
 
 ## The reasoning budget {#think-budget}
 

@@ -90,9 +90,11 @@ class FakeModel : LlmModel {
     begin_ms : uint             //! how long a `begin` takes
     holds_all : bool            //! breaks the contract: says each prompt is in place whole
     sees : bool                 //! takes pictures as they are, a row for each 10 by 10 pixels
+    cuts : bool                 //! ... and media spans in pieces
+    widest : int64              //! the most rows a prefill call had
     passes : int64
     def override const info : LlmInfo =>
-        LlmInfo(family = "fake", home = "cpu", ctx = ctx, max_streams = max_streams, prefill_rows = chunk, prefill_joint = true, dim = 8l,
+        LlmInfo(family = "fake", home = "cpu", ctx = ctx, max_streams = max_streams, prefill_rows = chunk, prefill_joint = true, cuts_media = cuts, dim = 8l,
             media_width = 8l, audio_width = 8l, speculates = depth > 1l, chunk = chunk, chunk_idle = chunk, keep_inside = 4l)
     def override const stats : LlmStats => LlmStats(cache_pages = long_length(cache), kept = "a list")
     def override const picture_grid(width, height : int64) : int2 => sees ? int2(int(width + 9l), int(height + 9l)) / 10 : int2(0)
@@ -148,8 +150,9 @@ class FakeModel : LlmModel {
                 if (a.rows <= 0l || have + a.rows > long_length(st.ask.prompt)) {
                     panic("fake: {a.rows} rows asked at {have} of a {length(st.ask.prompt)}-token prompt")
                 }
+                widest = max(widest, a.rows)
                 for (sp in st.ask.spans) {
-                    if ((have > sp.at && have < sp.at + sp.n) || (have + a.rows > sp.at && have + a.rows < sp.at + sp.n)) {
+                    if (!cuts && ((have > sp.at && have < sp.at + sp.n) || (have + a.rows > sp.at && have + a.rows < sp.at + sp.n))) {
                         panic("fake: a prefill call cuts a media span")
                     }
                 }
