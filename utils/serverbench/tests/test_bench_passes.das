@@ -332,6 +332,19 @@ def test_drafter_wave_on_page(t : T?) {
     delete theirs
 }
 
+[test(description = "--full-card stands for the family, the wide pass and the load pass, and for no family beside a server of another engine")]
+def test_full_card(t : T?) {
+    var all <- spelled_out(RunnerArgs(full_card = true))
+    t |> success(all.family && all.wide && all.load && !all.ultralong, "the whole card but its long prompts")
+    var theirs <- spelled_out(RunnerArgs(full_card = true, llama_server = "l"))
+    t |> success(!theirs.family && theirs.wide && theirs.load, "another engine has no family")
+    var plain <- spelled_out(RunnerArgs())
+    t |> success(!plain.family && !plain.wide && !plain.load, "control: nothing without the flag")
+    delete all
+    delete theirs
+    delete plain
+}
+
 [test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]
 def test_runner_family_lines(t : T?) {
     let dir = runner_test_dir("runner_family_lines")
