@@ -171,6 +171,19 @@ def open_dflash_card(how : LlmSettings; trunk : Qwen35Shape; home : string; unit
 //! why a file of `open_to_draft` cannot be served as the settings ask; "" = it can
 def refuse_opened(f : Qwen35File; how : LlmSettings) : string => empty(f.why) ? refuse_headless(f, without_dflash(how)) : f.why
 
+//! `bytes` of weights on a card with `room` for a model; "" = there may be room for the streams beside them
+def refuse_weights(bytes, room : uint64) : string =>
+    bytes < room ? "" : "the weights take {int64(bytes >> 20ul)} MB, and the card has {int64(room >> 20ul)} MB to give"
+
+//! ... asked ahead of the bake, which writes as many to the disk, with the `beside` bytes of a tower and a block drafter; `blocks` = there
+//! is one, which drafts in the head's place
+def refuse_unbaked(var f : Qwen35File; how : LlmSettings; blocks : bool; beside, slab, room : uint64) : string {
+    if (f.shape.drafts && (blocks || drafts_of(f.shape, how) == 0l)) {
+        drop_head(f)
+    }
+    return refuse_weights(dev_image_bytes(f.weights, slab) + beside, room)
+}
+
 //! The rows of a prefill pass a block drafter keeps: one run a segment at the most, packed one after another on their way into the rings.
 //! Each stream's `seen` goes on to its segment
 def runs_to_keep(segs : array<Segment>; book : SlotBook; var seen : array<DflashSeen>; s : DflashShape) : array<DflashRows> {

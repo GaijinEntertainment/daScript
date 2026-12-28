@@ -1057,6 +1057,28 @@ def private with_cuda_tower(t : T?; blk : block<(path : string; how : LlmSetting
     t |> skip("needs an NVIDIA card, {path} and {how.tower}")
 }
 
+[test(description = "a file whose weights another allocation leaves no room for on an NVIDIA card is refused by their size, and served once the room is back", timeout = 60)]
+def test_qwen35_cuda_full_card(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        with_cuda_tower(t) $(path, how) {
+            let LEFT = 1536ul << 20ul       // of it the plan keeps a gigabyte back
+            let free = cuda_device_unclaimed_memory()
+            if (free <= LEFT) {
+                t |> skip("{free >> 20ul} MB of the card are free")
+                return
+            }
+            let held = cuda_mem_alloc(free - LEFT)
+            t |> success(cuda_memset_d8(held, 0u8, free - LEFT) && cuda_stream_synchronize(null), "a block is taken: {cuda_last_error()}")
+            let full = refuses_qwen35_cuda(path, how)
+            cuda_mem_free(held)
+            t |> success(find(full, "the weights take") >= 0, "beside the block: '{full}'")
+            t |> equal(refuses_qwen35_cuda(path, how), "", "without it")
+        }
+    } else {
+        t |> skip("built without CUDA")
+    }
+}
+
 [test(description = "a deleted model and its tower leave nothing on an NVIDIA card, however often they are loaded", timeout = 120)]
 def test_qwen35_cuda_reloads(t : T?) {
     static_if (typeinfo builtin_module_exists(cuda)) {
