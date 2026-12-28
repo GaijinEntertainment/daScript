@@ -49,7 +49,7 @@ struct Settings {
     @optional drafters : table<string; string>   //! an arm's own draft model, where a model has more than one
     @optional file : string                //! the model under the models directory where it is not `<entry>.gguf`: a file in a folder, or a checkpoint's folder
     @optional cliff_share : float          //! a rate under this share of the rung before it is a cliff
-    @optional stall_times : float          //! a gap between reply chunks past this many median gaps is a stall
+    @optional stall_times : float          //! a gap between reply chunks past this many times the usual one (`has_stall`) is a stall
     @optional unfair_times : float         //! a wave whose last first text comes past this many times its width times the first one's is unfair
     @optional server : ServerPlan
     @optional ultralong_server : ServerPlan   //! the ultralong pass's server: the model's whole context, one stream

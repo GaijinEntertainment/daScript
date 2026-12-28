@@ -227,7 +227,7 @@ hold the rows that ran and nothing in place of the others; the command line they
 A row is named as the ladder names its rows, with the context a decode ran after, the width and the
 arm: `pp4096`, `tg128+4096`, `pp4096@4`, `tg128@8`, `tg512+4096:dflash2`. A row carries its flags -
 `noisy`, `cliff` (a rate under a share of the rung before it, at twice the length), `stall` (one gap
-between reply chunks far past the median), `scaling` (a combined rate under the width before it),
+between reply chunks far past the median, or, with drafts, past a round's time), `scaling` (a combined rate under the width before it),
 `unfair` (a wave's last first text far past its first), `broken` (a reply of its check reads wrong) - and they are what the bench is for: a
 pathological case shows as a flagged or refused row without a reader comparing columns.
 

@@ -27,7 +27,7 @@ options indenting = 4
 // for the shortest cell and for every width cell; a warm-up turn that fails refuses its cell.
 // Flags, printed on the row and written with it: `noisy` (cv past 3%), `cliff` (a rate under `cliff_share` of the rung
 // before it: a prefill rate at twice the length or more, a decode rate at any later rung), `stall` (one gap between
-// reply chunks past `stall_times` the median gap), `broken` (a reply of the row's untimed check reads wrong).
+// reply chunks past `stall_times` the usual one: `has_stall`), `broken` (a reply of the row's untimed check reads wrong).
 // The width rows follow the ladder, at the config's `width_lengths`: a wave of 2, 4 (and under `--wide` 8, 16, 32)
 // streams a rep, each its own prompt and its own task, sent at once. A width row is the streams summed - their prompt tokens over the
 // time to the wave's last first text, their decode rates added - named `pp4096@4`, `tg128+4096@4`, `tg128@4` - with the wave's
@@ -421,7 +421,7 @@ def run_cell(args : BenchArgs; name, base, run : string; chars, reps, budget, ti
         cell.prompt_tokens = turn.prompt_tokens
         cell.draft_n += turn.draft_n
         cell.draft_n_accepted += turn.draft_n_accepted
-        cell.stalled ||= turn.longest_gap_us > STALL_FLOOR_US && float(turn.longest_gap_us) > stall_times * float(turn.median_gap_us)
+        cell.stalled ||= has_stall(turn, stall_times)
     }
     if (empty(cell.why)) {
         cell.prefill = spread_of(prefill)
@@ -577,6 +577,13 @@ def private refuse_cell(var into : RunOut; row_label, name, why : string) : bool
 def private row_of(s : RowSpread; tokens : int64; reps : int; own : float; flags : string) : TestRow
     => TestRow(tok_s = double(s.median), stddev = double(s.cv * s.mean / 100.0), prompt_tokens = tokens, reps = reps,
         server_tok_s = double(own), flags = flags)
+
+//! drafted tokens land a round at a time: the median gap is near 0
+def has_stall(turn : BenchTurn; times : float) : bool {
+    let rounds = turn.completion_tokens - turn.draft_n_accepted
+    let usual = turn.draft_n > 0l && rounds > 0l ? turn.gen_us / rounds : turn.median_gap_us
+    return turn.longest_gap_us > STALL_FLOOR_US && float(turn.longest_gap_us) > times * float(usual)
+}
 
 def flags_of(s : RowSpread; before, cliff_share : float; comparable, stalled : bool) : string {
     var flags : array<string>

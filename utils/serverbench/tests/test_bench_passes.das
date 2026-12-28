@@ -352,6 +352,22 @@ def test_scene_says_why(t : T?) {
     }
 }
 
+[test(description = "A gap past the usual one so many times is a stall: past the median of a plain turn, past the time of a round where the server drafts, whose median gap is next to nothing")]
+def test_stalls(t : T?) {
+    let plain = BenchTurn(gen_us = 5_000_000l, completion_tokens = 100l, median_gap_us = 50_000l, longest_gap_us = 600_000l)
+    t |> success(has_stall(plain, 10.0), "twelve times the median")
+    var slow = plain
+    slow.median_gap_us = 100_000l
+    t |> success(!has_stall(slow, 10.0), "control: six times it")
+    var drafted = plain
+    drafted.draft_n = 80l
+    drafted.draft_n_accepted = 50l
+    drafted.median_gap_us = 60l
+    t |> success(!has_stall(drafted, 10.0), "six rounds, however short the median")
+    drafted.longest_gap_us = 1_100_000l
+    t |> success(has_stall(drafted, 10.0), "eleven rounds")
+}
+
 [test(description = "--full-card stands for the family, the wide pass and the load pass, and for no family beside a server of another engine")]
 def test_full_card(t : T?) {
     var all <- spelled_out(RunnerArgs(full_card = true))
