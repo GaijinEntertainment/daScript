@@ -141,8 +141,8 @@ def difference(base, other : Tier; row : string; expected, actual : array<auto(T
         worst = max(worst, abs(place(a) - place(b)))
     }
     return "" if (differs == 0)
-    let inputs = (row |> starts_with("constant") ? " number {first}"
-        : inputs_of(base.dir, row, first, count))
+    let has_inputs = !(row |> starts_with("constant") || row |> starts_with("running"))
+    let inputs = (has_inputs ? inputs_of(base.dir, row, first, count) : " number {first}")
     return ("{row}: {differs} of {count} differ, by up to {worst} ulp; the first,{inputs}: " +
         "{as_text(expected[first], kind)} {base.name}, " +
         "{as_text(actual[first], kind)} {other.name}")

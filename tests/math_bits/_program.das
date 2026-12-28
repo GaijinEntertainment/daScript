@@ -301,6 +301,41 @@ def matrix_rows() {
     bits_rows("quat_from_unit_arc", "v3", X, Y)
 }
 
+//! sums whose steps a tier must neither reorder nor round apart
+def running_mad(a, b : array<float>) : float {
+    var sum = 0.0
+    for (x, y in a, b) {
+        sum = mad(x, y, sum)
+    }
+    return sum
+}
+def running_product(a, b : array<float>) : float {
+    var sum = 0.0
+    for (x, y in a, b) {
+        sum += x * y
+    }
+    return sum
+}
+def running_dot(a, b : array<float4>) : float {
+    var sum = 0.0
+    for (x, y in a, b) {
+        sum += dot(x, y)
+    }
+    return sum
+}
+
+def running_rows() {
+    let part = 256
+    let parts <- [for (k in range(COUNT / part));
+        [for (i in range(part)); float(N[k * part + i]) * 1.1e-7]]
+    let wide <- [for (p in parts); [for (x in p); float4(x, x * 0.7, x * 0.3, x * 1.9)]]
+    let pairs = length(parts) - 1
+    save("running_mad.v1", [for (k in range(pairs)); running_mad(parts[k], parts[k + 1])])
+    save("running_product.v1",
+        [for (k in range(pairs)); running_product(parts[k], parts[k + 1])])
+    save("running_dot.v1", [for (k in range(pairs)); running_dot(wide[k], wide[k + 1])])
+}
+
 //! calls on literals: daslang folds them, or LLVM does
 def constant_rows() {
     save("constant.v1", [
@@ -333,7 +368,7 @@ def main() {
     save_inputs("y", Y)
     save_inputs("z", Z)
     for (rows in [@@elementary_rows, @@rounding_rows, @@integer_rows, @@arithmetic_rows,
-                  @@geometry_rows, @@matrix_rows, @@constant_rows]) {
+                  @@geometry_rows, @@matrix_rows, @@running_rows, @@constant_rows]) {
         panic("the rows run {tier_of(rows)}, not {tier}") if (tier_of(rows) != tier)
         invoke(rows)
     }

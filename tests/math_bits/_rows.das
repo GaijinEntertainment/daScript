@@ -11,7 +11,8 @@ require daslib/strings_boost
 
 //! `bits_rows("sin", "v1 v3", X)` saves the rows `sin.v1` and
 //! `sin.v3`: the function's results over the fields `v1` and `v3` of
-//! each input.
+//! each input. A function of one number has a row `sin_loop.v1` too:
+//! the same results from a loop the JIT may run several lanes wide.
 [call_macro(name="bits_rows")]
 class BitsRowsMacro : AstCallMacro {
     def override visit(prog : ProgramPtr; mod : Module?;
@@ -29,6 +30,16 @@ class BitsRowsMacro : AstCallMacro {
             let a = expr.arguments[2]
             if (count == 3) {
                 rows |> push <| qmacro(save($v(row), [for (x in $e(a).$f(shape)); $c(fn)(x)]))
+                if (shape |> ends_with("1")) {
+                    let loop_row = "{fn}_loop.{shape}"
+                    rows |> push <| qmacro_block() {
+                        var results <- [for (x in $e(a).$f(shape)); $c(fn)(x)]
+                        for (x, result in $e(a).$f(shape), results) {
+                            result = $c(fn)(x)
+                        }
+                        save($v(loop_row), results)
+                    }
+                }
             } elif (count == 4) {
                 let b = expr.arguments[3]
                 rows |> push <| qmacro(save($v(row),
