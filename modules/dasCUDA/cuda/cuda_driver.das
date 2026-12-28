@@ -17,6 +17,8 @@ let public CUDA_DRIVER_LIBRARY = "nvcuda"
 let public CUDA_DRIVER_LIBRARY_LINUX = "libcuda.so.1;libcuda.so"
 let public NVRTC_LIBRARY = "nvrtc64_140_0;nvrtc64_130_0;nvrtc64_120_0"
 let public NVRTC_LIBRARY_LINUX = "libnvrtc.so.14;libnvrtc.so.13;libnvrtc.so.12;libnvrtc.so"
+let public NVML_LIBRARY = "nvml"
+let public NVML_LIBRARY_LINUX = "libnvidia-ml.so.1;libnvidia-ml.so"
 
 let public CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT = 16
 let public CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE = 38
@@ -51,6 +53,9 @@ def public cuDeviceGet(var device : int&; ordinal : int) : int => 0
 [extern(cdecl, late, name="cuDeviceGetName", windows_library="nvcuda", linux_library="libcuda.so.1;libcuda.so")]
 def public cuDeviceGetName(name : void?; len : int; device : int) : int => 0
 
+[extern(cdecl, late, name="cuDeviceGetPCIBusId", windows_library="nvcuda", linux_library="libcuda.so.1;libcuda.so")]
+def public cuDeviceGetPCIBusId(bus_id : void?; len : int; device : int) : int => 0
+
 [extern(cdecl, late, name="cuDeviceGetAttribute", windows_library="nvcuda", linux_library="libcuda.so.1;libcuda.so")]
 def public cuDeviceGetAttribute(var value : int&; attribute : int; device : int) : int => 0
 
@@ -68,6 +73,9 @@ def public cuDevicePrimaryCtxRelease(device : int) : int => 0
 
 [extern(cdecl, late, name="cuCtxSetCurrent", windows_library="nvcuda", linux_library="libcuda.so.1;libcuda.so")]
 def public cuCtxSetCurrent(ctx : void?) : int => 0
+
+[extern(cdecl, late, name="cuCtxGetDevice", windows_library="nvcuda", linux_library="libcuda.so.1;libcuda.so")]
+def public cuCtxGetDevice(var device : int&) : int => 0
 
 [extern(cdecl, late, name="cuCtxSynchronize", windows_library="nvcuda", linux_library="libcuda.so.1;libcuda.so")]
 def public cuCtxSynchronize() : int => 0
@@ -226,11 +234,27 @@ def public nvrtcDestroyProgram(var prog : void?&) : int => 0
 [extern(cdecl, late, name="nvrtcGetErrorString", windows_library="nvrtc64_140_0;nvrtc64_130_0;nvrtc64_120_0", linux_library="libnvrtc.so.14;libnvrtc.so.13;libnvrtc.so.12;libnvrtc.so")]
 def public nvrtcGetErrorString(result : int) : string => ""
 
+[extern(cdecl, late, name="nvmlInit_v2", windows_library="nvml", linux_library="libnvidia-ml.so.1;libnvidia-ml.so")]
+def public nvmlInit() : int => 0
+
+[extern(cdecl, late, name="nvmlShutdown", windows_library="nvml", linux_library="libnvidia-ml.so.1;libnvidia-ml.so")]
+def public nvmlShutdown() : int => 0
+
+[extern(cdecl, late, name="nvmlDeviceGetHandleByPciBusId_v2", windows_library="nvml", linux_library="libnvidia-ml.so.1;libnvidia-ml.so")]
+def public nvmlDeviceGetHandleByPciBusId(bus_id : void?; var device : void?&) : int => 0
+
+//! `memory` is three uint64: the card's bytes in all, those no program holds, those held
+[extern(cdecl, late, name="nvmlDeviceGetMemoryInfo", windows_library="nvml", linux_library="libnvidia-ml.so.1;libnvidia-ml.so")]
+def public nvmlDeviceGetMemoryInfo(device : void?; memory : void?) : int => 0
+
+def private library_loads(windows, linux : string) : bool =>
+    __dasbind_get_library(get_running_platform_name() == "windows" ? windows : linux) != null
+
 //! the driver library resolves on this box: the process can reach a device at all
-def public cuda_driver_library_loads() : bool {
-    let names = get_running_platform_name() == "windows" ? CUDA_DRIVER_LIBRARY : CUDA_DRIVER_LIBRARY_LINUX
-    return __dasbind_get_library(names) != null
-}
+def public cuda_driver_library_loads() : bool => library_loads(CUDA_DRIVER_LIBRARY, CUDA_DRIVER_LIBRARY_LINUX)
+
+//! NVML, the driver's management library, resolves on this box
+def public cuda_nvml_library_loads() : bool => library_loads(NVML_LIBRARY, NVML_LIBRARY_LINUX)
 
 //! the NVRTC library resolves on this box: kernel text can be compiled here; a box without it still loads cubins
 def public cuda_nvrtc_library_loads() : bool {

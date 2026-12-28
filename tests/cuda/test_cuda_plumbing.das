@@ -123,7 +123,23 @@ def test_cuda_plumbing(t : T?) {
     }
 }
 
-[test(description = "Device queries, register, occupancy and carveout queries, mapped host memory, memset, device-to-device copy and the PDL launch work.")]
+//! the bytes no program holds are what the driver says or, where it says fewer, NVML, whose count falls by a block taken
+def private check_unclaimed(t : T?; free, total : uint64) {
+    let SLACK = 256l << 20l         // what other programs may take or leave between two readings
+    let before = cuda_nvml_free_memory()
+    let unclaimed = int64(cuda_device_unclaimed_memory())
+    let want = before < 0l ? int64(free) : min(int64(free), before)
+    t |> success(abs(unclaimed - want) < SLACK, "{unclaimed} bytes no program holds; the driver says {free}, NVML {before}")
+    if (before > 1024l << 20l && free > 1024ul << 20ul) {
+        let held = cuda_mem_alloc(512ul << 20ul)
+        t |> success(cuda_memset_d8(held, 0u8, 512ul << 20ul) && cuda_stream_synchronize(null), "a block is taken: {cuda_last_error()}")
+        let taken = before - cuda_nvml_free_memory()
+        t |> success(before < int64(total) && taken > SLACK, "NVML sees {before} bytes of this card free, and {taken} fewer beside a block of 512 MB")
+        cuda_mem_free(held)
+    }
+}
+
+[test(description = "Device queries, the memory no program holds, register, occupancy and carveout queries, mapped host memory, memset, device-to-device copy and the PDL launch work.")]
 def test_cuda_host_rails(t : T?) {
     t |> run("device queries, the kernel's register, occupancy and carveout queries, mapped host memory the device reads in place, memset, dtod copy, the PDL launch") <| @(t : T?) {
         if (!cuda_available() || !cuda_nvrtc_available()) {
@@ -140,6 +156,7 @@ def test_cuda_host_rails(t : T?) {
             let total = cuda_device_total_memory(cc)
             let free = cuda_device_free_memory()
             t |> success(total > 0ul && free > 0ul && free <= total, "the memory sizes: {free} of {total} bytes free")
+            check_unclaimed(t, free, total)
 
             var cerr : string
             let opts <- cuda_compile_options(cc)

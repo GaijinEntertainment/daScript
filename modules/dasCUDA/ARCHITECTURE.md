@@ -17,19 +17,20 @@ plain pointers, a by-value argument struct, streams in place of command buffers.
 
 ## Settled decisions
 
-- **Pure daslang: the driver API and NVRTC are dasbind late externs, the OpenGL model.** Both
+- **Pure daslang: the driver API, NVRTC and NVML are dasbind late externs, the OpenGL model.** The
   libraries export plain C functions over handles (`void?`), device addresses (`uint64`) and
-  `int` results, and the surface this module needs carries no structure, so `cuda/cuda_driver.das`
+  `int` results, and the surface this module needs carries next to no structure, so `cuda/cuda_driver.das`
   declares each entry point with `[extern(cdecl, late, name=..., windows_library=...,
   linux_library=...)]` and nothing is compiled: no `cuda.h`, no `nvrtc.h`, no toolkit at build
   time, no C++ binding, and an installed SDK runs it without a rebuild. The structs the wider
   driver API carries - strided 2D and 3D copies, texture descriptors, explicit graph node
   parameters, the virtual-memory allocation properties - sit outside this surface; one that
   becomes needed is a das struct of scalars passed by address, still an extern, never a binder.
-  `cuLaunchKernelEx` is the one so far: `CuLaunchConfig` and `CuLaunchAttribute` in
-  `das_cuda_boost.das` mirror the driver's structs field for field (the attribute's 64-byte
-  value union as eight words), and `cuda_launch` takes that path whenever the programmatic
-  dependent launch flag is on (see "Programmatic dependent launch" below).
+  NVML's memory record is three `uint64` in an array. `cuLaunchKernelEx` takes the other two:
+  `CuLaunchConfig` and `CuLaunchAttribute` in `das_cuda_boost.das` mirror the driver's structs
+  field for field (the attribute's 64-byte value union as eight words), and `cuda_launch` takes
+  that path whenever the programmatic dependent launch flag is on (see "Programmatic dependent
+  launch" below).
 - **The driver binding and its boost serve the interpreter and the JIT, never AOT.** A late
   extern is a dasbind proxy, and the AOT emitter spells a proxy by its mangled name, which no C++
   compiler accepts; `cuda_driver.das`, `das_cuda_boost.das` and the plumbing test under
@@ -170,7 +171,7 @@ keying and one stat a text, and no job is dispatched.
 
 | File | Purpose |
 |---|---|
-| `cuda/cuda_driver.das` | The externs: the driver API in seven families - init and device, context, module and function, memory and copies, streams and events, graphs (stream capture, instantiate, launch, destroy), launch and error text - and NVRTC's program lifecycle; the attribute and flag constants the calls take; the two library probes. |
+| `cuda/cuda_driver.das` | The externs: the driver API in seven families - init and device, context, module and function, memory and copies, streams and events, graphs (stream capture, instantiate, launch, destroy), launch and error text - NVRTC's program lifecycle, and NVML's count of a card's memory; the attribute and flag constants the calls take; the three library probes. |
 | `cuda/das_cuda_boost.das` | Host sugar over the externs: `cuda_available` / `cuda_nvrtc_available`, `with_cuda_context`, the error text and the last-error slot, the live-object registry and its gate (`cuda_log_leaks_if_any`), `cuda_compile`, the shared cubin cache (`cubin_cached`, `cubin_cache_path`, `cubin_prewarm`, `module_from_source`, `function_from_source` - the entry point with its dynamic-shared opt-in), device buffer helpers, `cuda_launch` / `run_compute_1d`, the graph verbs (`cuda_graph_capture` captures a block's launches on a stream into one executable graph, `cuda_graph_launch` replays it as one launch with the parameters as captured, so a step's inputs ride buffers the captured launches read; `cuda_graph_destroy`). |
 | `cuda/cuda_types.das` | The CUDA side of the type rail over `daslib/shader_emit_common` (the lattice spellings) and `daslib/shader_block_layout` (the classes): the half-family predicate and a shared element's byte size. |
 | `cuda/cuda_builtins.das` | The kernel vocabulary: a public re-export of `spirv/spirv_builtins` (the compute IDs, barriers, atomics and the subgroup set), so a class the Vulkan home stamps stamps here unchanged. |
