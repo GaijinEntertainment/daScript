@@ -186,6 +186,28 @@ def public cuda_device_free_memory() : uint64 {
     return free_bytes
 }
 
+//! the bytes of the current context's card that no program holds, as NVML counts them; -1 = NVML does not say
+def public cuda_nvml_free_memory() : int64 {
+    return -1l if (!cuda_nvml_library_loads() || nvmlInit() != 0)
+    var device = 0
+    var bus_id : uint8[32]
+    var card : void?
+    var bytes : uint64[3]
+    let known = (cuCtxGetDevice(device) == 0
+        && cuDeviceGetPCIBusId(unsafe(addr<void?>(bus_id[0])), length(bus_id), device) == 0
+        && nvmlDeviceGetHandleByPciBusId(unsafe(addr<void?>(bus_id[0])), card) == 0
+        && nvmlDeviceGetMemoryInfo(card, unsafe(addr<void?>(bytes[0]))) == 0)
+    nvmlShutdown()
+    return known ? int64(bytes[1]) : -1l
+}
+
+//! the bytes of the card no program holds. On Windows `cuda_device_free_memory` may count what the others hold as free
+def public cuda_device_unclaimed_memory() : uint64 {
+    let free_bytes = cuda_device_free_memory()
+    let unclaimed = cuda_nvml_free_memory()
+    return unclaimed < 0l ? free_bytes : min(free_bytes, uint64(unclaimed))
+}
+
 //! the image NVRTC hands back: a cubin needs an sm_ arch option, PTX takes either
 enum public CudaImage {
     cubin
