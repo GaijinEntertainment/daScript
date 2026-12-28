@@ -2229,3 +2229,52 @@ def test_nested_with_binds_innermost(t : T?) {
         }
     }
 }
+
+var private g_finally_runs = 0
+
+def private finally_of_let(early : bool) {
+    if (early) return
+    let locked = true
+    feint("{locked}")
+} finally {
+    if (locked) {
+        g_finally_runs ++
+    }
+}
+
+def private finally_of_var(early : bool) {
+    if (early) return
+    var locked = true
+    defer() {
+        if (locked) {
+            g_finally_runs ++
+        }
+    }
+    feint("{locked}")
+}
+
+def private finally_of_left_loop() {
+    for (i in range(3)) {
+        if (i == 1) break
+        let locked = true
+        feint("{locked}")
+    } finally {
+        if (locked) {
+            g_finally_runs ++
+        }
+    }
+}
+
+[test(description = "a finally section sees zero in a constant local that a return or a break skipped")]
+def test_finally_reads_an_unreached_constant(t : T?) {
+    g_finally_runs = 0
+    finally_of_let(true)
+    finally_of_var(true)
+    t |> equal(g_finally_runs, 0)
+    finally_of_let(false)
+    finally_of_var(false)
+    t |> equal(g_finally_runs, 2)
+    g_finally_runs = 0
+    finally_of_left_loop()
+    t |> equal(g_finally_runs, 1)
+}

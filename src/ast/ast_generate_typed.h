@@ -16,7 +16,7 @@ namespace das {
     TypeDecl * makeStructCastType ( TypeDecl * subexprT, TypeDecl * castT );
     ExprCall * makeTypedCall ( const LineInfo & at, Function * func, vector<ExpressionPtr> && args );
     void markUnderClone ( Expression * left );
-    void markScopesEarlyOut ( const vector<ExprBlock *> & scopes );
+    void markScopesEarlyOut ( const vector<ExprBlock *> & scopes, Expression * loop = nullptr );
     void resetBlockFlow ( ExprBlock * block );
     void setLetVisibility ( ExprLet * let, ExprBlock * scope );
     void setLetEarlyOut ( ExprLet * let, bool hasEarlyOut );

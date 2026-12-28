@@ -96,7 +96,9 @@ An `[inline]` call would then be an error at a caller that wrote nothing wrong.
 Between two visits, what the inliner knows about the function is computed again: the saved budget
 verdicts, shapes and counts are dropped (`forgetBody`), and the inference flags and access flags are
 set again (`InferFlagRefresh`, `refreshAccessFlags`), because the next visit asks which locals are
-written. The count of places that refer to a private function (`budgetExempt`) is taken once a
+written. `InferFlagRefresh` keeps a `used_in_finally` mark inference made, and marks no scope for a
+`goto`: inference has already turned the initializer of a local a `goto` can skip into an
+assignment. The count of places that refer to a private function (`budgetExempt`) is taken once a
 round, at its start. A copied body copies the calls in it, so only the first visit to a function
 trusts that count; the next round counts again.
 
