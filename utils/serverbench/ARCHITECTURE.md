@@ -203,8 +203,8 @@ full speed - and a base that leaves the timed turn no room refuses the pass. The
 come from the run's own calibration, so one server life's file opens the next life's prompt; the files stay in the
 runner's `--slot-dir` from run to run, a tag a model and side. A restored base carries the rounding of the build that
 recorded it (the engine's context file keeps it; dasLLAMA's serving architecture says how): the pass times what follows a long context and is no
-correctness cell. Our server arms a NextN head by itself for a slot of one stream, so the runner starts this pass and the
-ultralong one with `--mtp=false`: their decode rows are plain rows, as the reference's are.
+correctness cell. Our server drafts by itself off the head a file has - at one stream, and under a family at any number - so the runner gives
+`--mtp=false` to every start but an arm's: their decode rows are plain rows, as the reference's are.
 
 At a model with arms the behind pass carries their rows too, and that is where a drafter is read at depth: a round's
 verify pays attention over the whole context a row, so the depth where an arm stops paying is a row no short ladder holds,

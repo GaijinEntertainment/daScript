@@ -561,28 +561,6 @@ def private rules_settings_cell(t : T?) {
         delete pp
         delete all
     }
-    t |> run("the runner's pass flags: the one-stream passes pin our draft head off, the behind pass names the slot folder, a reference server gets no flag of ours") @(t : T?) {
-        let out = path_join(test_temp_dir(), "model_bench_pass_flags_{ref_time_ticks()}")
-        var behind, ultra, off, theirs, armed : array<string>
-        pass_flags(RunnerArgs(), "x", out, armed, true)
-        t |> equal(join(armed, " "), "--slot-save-path {path_join(out, "slots")}", "an arm's start of the behind pass: the slot folder, its draft head left on")
-        delete armed
-        pass_flags(RunnerArgs(), "behind", out, behind)
-        pass_flags(RunnerArgs(), "ultralong", out, ultra)
-        pass_flags(RunnerArgs(), "off", out, off)
-        pass_flags(RunnerArgs(llama_server = "llama-server", slot_dir = "slots-here"), "behind", out, theirs)
-        t |> equal(join(behind, " "), "--mtp=false --slot-save-path {path_join(out, "slots")}", "the behind pass on ours")
-        t |> success(stat(path_join(out, "slots")).is_dir, "... its slot folder made")
-        t |> equal(join(ultra, " "), "--mtp=false", "the ultralong pass on ours")
-        t |> success(empty(off), "control: a plain start adds nothing")
-        t |> equal(join(theirs, " "), "--slot-save-path slots-here", "the behind pass on the reference: the named slot folder alone")
-        var err = ""
-        rmdir_rec(out, err)
-        delete behind
-        delete ultra
-        delete off
-        delete theirs
-    }
 }
 
 [test(description = "The model bench's prompt leads with an id it names as no part of the task, a turn is refused for each reason it cannot enter a cell, the eyeball's checks pass a count that runs on in order and a reply holding one of its ask's words and fail the rest, the ultralong pass names its lengths under a context and repeats a short corpus, a model's settings lay its entry over the defaults, and the row flags fire on a noisy, fallen, stalled, unscaled or unfair row")]

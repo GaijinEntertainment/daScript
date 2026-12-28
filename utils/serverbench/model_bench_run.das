@@ -686,10 +686,14 @@ def run_server(server : Server; port, boot_secs : int; log, model : string; benc
     return run
 }
 
+//! a start whose rows are read with no drafter: every one but a drafter's own
+[arch(at = "ARCHITECTURE.md#model-bench")]
+def private plain_start(arm : string) : bool => arm == "off" || arm == "wide" || arm == "load" || arm == "ultralong" || arm == "behind"
+
 //! `--mtp=false` stays one argument: our server reads the flag alone as on
 [arch(at = "ARCHITECTURE.md#model-bench")]
 def pass_flags(args : RunnerArgs; arm, out_dir : string; var extra : array<string>; behind_arm : bool = false; card_plain : bool = false) {
-    if ((arm == "behind" || arm == "ultralong" || card_plain) && empty(args.llama_server) && empty(args.server_arg)) {
+    if ((card_plain || plain_start(arm)) && empty(args.llama_server) && empty(args.server_arg)) {
         extra |> push("--mtp=false")
     }
     if (arm == "behind" || behind_arm) {
@@ -716,7 +720,7 @@ def run_arm(args : RunnerArgs; var config : BenchConfig; entry, arm, gguf, out_d
     let port = args.port > 0 ? args.port : DEFAULT_PORT
     let named = drafter_of(s, arm)
     let drafter = empty(named) ? "" : path_join(run_models_dir(args), named)
-    let drafting = arm != "off" && arm != "wide" && arm != "load" && arm != "ultralong" && arm != "behind"
+    let drafting = !plain_start(arm)
     var inscope extra <- arm_flags(config, arm, drafter, reference_side(args))
     pass_flags(args, arm, out_dir, extra, behind_arm, cell.streams > 0 && arm == "off")
     if (drafting && empty(extra)) {
