@@ -440,7 +440,8 @@ This requires ``unsafe`` because the actual runtime type may not match:
     }
 
 **reinterpret** reinterprets the raw bits of a value as a different type.
-This is unsafe and should be used with extreme caution:
+This is unsafe and should be used with extreme caution. A ``void`` expression has no
+value, so reinterpreting one is an error:
 
 .. code-block:: das
 

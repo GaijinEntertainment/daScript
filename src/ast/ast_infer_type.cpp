@@ -3503,6 +3503,11 @@ namespace das {
         if (expr->reinterpret) {
             TypeDecl::clone(expr->type, expr->castType);
             expr->type->ref = expr->subexpr->type->ref;
+            if (expr->subexpr->type->isVoid()) {
+                error("can't reinterpret a void expression, it has no value", "", "",
+                      expr->at, CompilationError::invalid_cast_type);
+                return Visitor::visit(expr);
+            }
             // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#eval-to
             bool wide = expr->subexpr->type->isWideVectorType() || expr->castType->isWideVectorType();
             if (wide && !expr->type->ref && expr->subexpr->type->getSizeOf() != expr->castType->getSizeOf()) {
