@@ -114,7 +114,7 @@ def private parts_on_device(t : T?; k : MetalKit; f : WeightFile) {
 def private planes_refused(t : T?) {
     for (p, want in [FilePlane(fmt = KqFmt.mx4, values = WEIGHTS, n = 1024l), FilePlane(fmt = KqFmt.nv4, values = WEIGHTS, n = 1024l, scale = 2.0),
             FilePlane(values = 576l * 64l, n = 576l), FilePlane(values = 256l * 32l, n = 256l), FilePlane(fmt = KqFmt.k4, values = WEIGHTS, n = 1024l, scale = 2.0, book = true)],
-            ["no Metal kernels multiply", "scales of their own", "multiplies 64 rows of 576", "multiplies 32 rows of 256", "scales of their own"]) {
+            ["no Metal kernels multiply", "a scale of their own", "multiplies 64 rows of 576", "multiplies 32 rows of 256", "a scale of their own"]) {
         var inscope f = WeightFile()
         f.planes |> push(p)
         t |> success(find(refuse_planes(f), want) >= 0, "'{refuse_planes(f)}'")

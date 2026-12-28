@@ -196,10 +196,21 @@ def bake_dev_plane(f : KqFmt; disk : uint8 const?; d, n : int64; @exact_size var
         var qp = sb ? addr(file_quants[0]) : addr(quants[0])
         var sp = sb ? addr(file_scales[0]) : addr(scales[0])
         transcode_groups(f, disk, qp, sp, units, from, q, s)
-        if (sb) {
-            let factor <- [float_bits_to_uint(scale)]
-            kq_gather_rows_dev(f, addr<uint8 const?>(file_quants[0]), addr<uint8 const?>(file_scales[0]), n, d, d, quants, scales, 0l, 0l, factor)
-        }
+    }
+    if (sb) {
+        gather_dev_plane(f, file_quants, file_scales, d, n, quants, scales, scale)
+    }
+}
+
+//! quants and scales of `d` rows of `n` values of a superblock format, in file order, into a card's, `scale` over all of them
+[mint_only(description = "this converts a weight plane into the order a discrete card's kernels read")]
+def gather_dev_plane(f : KqFmt; file_quants, file_scales : array<uint8>; d, n : int64; @exact_size var quants, scales : array<uint8>; scale : float) {
+    let bytes = dev_rows_bytes(f, n, d)
+    let factor <- [float_bits_to_uint(scale)]
+    quants |> reserve_resize(bytes.q)
+    scales |> reserve_resize(bytes.s)
+    unsafe {
+        kq_gather_rows_dev(f, addr<uint8 const?>(file_quants[0]), addr<uint8 const?>(file_scales[0]), n, d, d, quants, scales, 0l, 0l, factor)
     }
 }
 
@@ -383,6 +394,7 @@ def dev_image_stands(f : WeightFile; source : string; kind : ImageKind) : bool {
 def bake_dev_image(f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_dev_image(f, kind.slab)
     var inscope room : array<uint8>
+    var inscope @exact_size file_quants : array<uint8>
     var inscope @exact_size quants : array<uint8>
     var inscope @exact_size scales : array<uint8>
     return write_image(lay.file, source, kind) $(var w) {
@@ -390,6 +402,13 @@ def bake_dev_image(f : WeightFile; source : string; kind : ImageKind) : string {
             break if (w.failed)
             if (p.floats >= 0 && multiplied(p)) {
                 bake_dev_floats(f, p, quants, scales)
+                put_at(w, to.off, quants)
+                put_at(w, to.scales, scales)
+                continue
+            }
+            if (is_folder_coded(p)) {
+                plane_codes(f, p, file_quants, room)
+                gather_dev_plane(p.fmt, file_quants, room, p.values / p.n, p.n, quants, scales, p.scale)
                 put_at(w, to.off, quants)
                 put_at(w, to.scales, scales)
                 continue
@@ -410,7 +429,7 @@ def bake_dev_image(f : WeightFile; source : string; kind : ImageKind) : string {
     }
 }
 
-//! `f`'s planes where its image has them, the GGUF let go
+//! `f`'s planes where its image has them, the file let go
 def serve_dev_image(var f : WeightFile; source : string; kind : ImageKind) : string {
     var inscope lay <- lay_dev_image(f, kind.slab)
     return map_image(f, lay.file, source, kind)

@@ -111,6 +111,12 @@ def hf_snapshot(path : string) : bool {
     return st.is_valid && st.is_dir && fexist(path_join(path, "config.json"))
 }
 
+//! what `general.architecture` says of the snapshot at `dir`: its block drafter's name, or its family's
+def hf_snapshot_arch(dir : string) : string {
+    let top = json_file(path_join(dir, "config.json"))
+    return cfg_has(top, "dflash_config") ? DFLASH_ARCH : hf_family(top?["model_type"] ?? "").arch
+}
+
 def private json_file(path : string) : JsonValue? {
     var err = ""
     var js = read_json(fread(path), err)
@@ -429,7 +435,7 @@ def private hf_push_affine(var m : GGUFMeta; files : array<SafetensorsFile>; hf_
         sskip = row0 * ss[1] * 2l
     }
     let gt = mlx_affine_ggml_type(int(bits), int(group), sdt == "BF16")
-    if (gt < 0 || (sdt != "F16" && sdt != "BF16")) {
+    if (gt < 0 || !is_half_dtype(sdt)) {
         panic("dasLLAMA safetensors: affine triplet '{hf_base}' is {bits}-bit, group {group}, {sdt} scales - the loader serves 4- and 8-bit codes in 64-groups under F16 or BF16 scales, 6-bit codes under BF16")
     }
     let half = ggml_type_of_dtype(sdt, "{hf_base}.scales")
@@ -442,7 +448,7 @@ def private hf_push_affine(var m : GGUFMeta; files : array<SafetensorsFile>; hf_
 //! name and no synthesis read panics by name: the loader never leaves a parameter of the forward unread
 def private hf_refuse_unmapped(fam : HfFamily; name : string) {
     var base = name
-    for (sfx in [".weight", ".scales", ".biases"]) {
+    for (sfx in [".weight", ".scales", ".biases", ".weight_scale_2", ".weight_scale", ".input_scale"]) {
         if (ends_with(name, sfx)) {
             base = slice(name, 0, length(name) - length(sfx))
             break
@@ -499,11 +505,63 @@ def private hf_plain_dims(shape : array<int64>) : array<int64> {
     return <- dims
 }
 
+//! ModelOpt NVFP4 linear `mod`: its codes, at `wl`, as `<stem>.weight`, their block scales as `<stem>.block_scale`; the codes' place in `m.tensors`
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-codes-apart")]
+def private hf_push_fp4(var m : GGUFMeta; files : array<SafetensorsFile>; wl : HfLoc; mod, stem : string) : int {
+    let scale_codes = NV4_SUB_ELEMS / FP4_BYTE_CODES
+    let sl = hf_locate(files, "{mod}.weight_scale")
+    if (wl.shard < 0 || sl.shard < 0) {
+        panic("dasLLAMA safetensors: '{mod}' carries no codes (.weight) with their block scales (.weight_scale)")
+    }
+    let wt & = unsafe(files[wl.shard].tensors[wl.t])
+    let st & = unsafe(files[sl.shard].tensors[sl.t])
+    let shaped = (wt.dtype == "U8" && st.dtype == "F8_E4M3" && length(wt.shape) == 2 && length(st.shape) == 2
+        && st.shape[0] == wt.shape[0] && st.shape[1] * scale_codes == wt.shape[1]
+        && wt.shape[0] * wt.shape[1] * FP4_BYTE_CODES % KQ_SB_ELEMS == 0l)
+    if (!shaped) {
+        panic("dasLLAMA safetensors: '{mod}' (codes {wt.shape} {wt.dtype}, block scales {st.shape} {st.dtype}) is not whole superblocks of U8 FP4 codes, {FP4_BYTE_CODES} a byte, under an F8_E4M3 scale a {NV4_SUB_ELEMS}")
+    }
+    let at = length(m.tensors)
+    let cols = wt.shape[1] * FP4_BYTE_CODES
+    hf_push_info(m, files, wl, "{stem}.weight", GGML_TYPE_FP4_CODES, [cols, wt.shape[0]])
+    hf_push_info(m, files, sl, "{stem}.block_scale", GGML_TYPE_F8_E4M3, [cols / NV4_SUB_ELEMS, wt.shape[0]])
+    m.fp4_block_scales |> insert(at, at + 1)
+    return at
+}
+
+//! ModelOpt linear `mod` of a checkpoint read as it is stored: NVFP4 codes, the tensor's one factor beside them as a GGUF has it
+//! (`<stem>.scale`), or FP8 weights (F8_E4M3), theirs in `m.fp8_scales`
+def private hf_push_modelopt(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>; bases : array<void?>;
+                             at : HfLoc; mod, stem : string) {
+    let t & = unsafe(files[at.shard].tensors[at.t])
+    if (t.dtype == "U8") {
+        hf_push_fp4(m, files, at, mod, stem)
+        gguf_synth_tensor_f32(m, synth, synth_shard, "{stem}.scale", [1l], [hf_read_scale(files, bases, "{mod}.weight_scale_2")])
+        return
+    }
+    m.fp8_scales |> insert(length(m.tensors), hf_read_scale(files, bases, "{mod}.weight_scale"))
+    hf_push_info(m, files, at, "{stem}.weight", GGML_TYPE_F8_E4M3, reversed_dims(t.shape))
+}
+
+//! a small tensor that a GGUF has as F32 - a norm - made so in `synth`, `more` added to each value
+def private hf_push_wide(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>; bases : array<void?>;
+                         name, as_name : string; shape : array<int64>; more : float = 0.0) {
+    var inscope w <- hf_read_f32(files, bases, name)
+    if (more != 0.0) {
+        for (x in w) {
+            x += more
+        }
+    }
+    gguf_synth_tensor_f32(m, synth, synth_shard, as_name, hf_plain_dims(shape), w)
+}
+
+def private is_half_dtype(dtype : string) : bool => dtype == "BF16" || dtype == "F16"
+
 //! every checkpoint tensor the text model reads, renamed to its GGUF name: affine triplets as one logical tensor (their group
 //! off `quant`), a unit-offset gain of a `zero_centred` checkpoint as the f32 1 + w the meta synthesizes into `synth`, the
-//! rest as their dtype
+//! rest as their dtype; `for_image` is `hf_snapshot_meta`'s
 def private hf_push_tensors(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>; bases : array<void?>;
-                            fam : HfFamily; quant : JsonValue?; zero_centred : bool) {
+                            fam : HfFamily; quant : JsonValue?; zero_centred, for_image : bool) {
     for (sh, f in count(), files) {
         for (ti, t in count(), f.tensors) {
             hf_refuse_unmapped(fam, t.name)
@@ -511,15 +569,15 @@ def private hf_push_tensors(var m : GGUFMeta; var synth : array<uint8>; synth_sh
             continue if (empty(suffix))
             let hf_base = slice(t.name, 0, length(t.name) - length(suffix))
             let stem = hf_gguf_stem(fam, hf_base)
-            continue if (empty(stem) || hf_mtp_float_linear(files, fam, hf_base))
-            if (t.dtype == "U32") {
+            continue if (empty(stem) || (!for_image && hf_mtp_float_linear(files, fam, hf_base)))
+            if (for_image && (t.dtype == "U8" || t.dtype == "F8_E4M3")) {
+                hf_push_modelopt(m, synth, synth_shard, files, bases, HfLoc(shard = sh, t = ti), hf_base, stem)
+            } elif (t.dtype == "U32") {
                 hf_push_affine(m, files, hf_base, stem, quant)
             } elif (zero_centred && hf_unit_norm(stem)) {
-                var inscope w <- hf_read_f32(files, bases, t.name)
-                for (x in w) {
-                    x++
-                }
-                gguf_synth_tensor_f32(m, synth, synth_shard, "{stem}.weight", hf_plain_dims(t.shape), w)
+                hf_push_wide(m, synth, synth_shard, files, bases, t.name, "{stem}.weight", t.shape, 1.0)
+            } elif (for_image && is_half_dtype(t.dtype) && length(t.shape) == 1) {
+                hf_push_wide(m, synth, synth_shard, files, bases, t.name, "{stem}.weight", t.shape)
             } else {
                 hf_push_info(m, files, HfLoc(shard = sh, t = ti), "{stem}.weight", ggml_type_of_dtype(t.dtype, t.name), hf_plain_dims(t.shape))
             }
@@ -1279,7 +1337,7 @@ def private hf_mtp_float_linears(var m : GGUFMeta; var synth : array<uint8>; syn
         let gt = mlx_affine_ggml_type(int(qa.bits), int(qa.group), sdt == "BF16")
         let ha = hf_locate(files, "{head}.weight")
         var inscope shape := files[ha.shard].tensors[ha.t].shape
-        if (gt < 0 || (qa.bits != 4l && qa.bits != 8l) || (sdt != "BF16" && sdt != "F16") || length(shape) != 2 || shape[1] % qa.group != 0l) {
+        if (gt < 0 || (qa.bits != 4l && qa.bits != 8l) || !is_half_dtype(sdt) || length(shape) != 2 || shape[1] % qa.group != 0l) {
             panic("dasLLAMA safetensors: the draft head's '{head}' ({shape}) has no form in the trunk's router member ({qa.bits}-bit, group {qa.group}, {sdt} scales)")
         }
         let rows = shape[0]
@@ -1397,7 +1455,7 @@ def private hf_mtp_expert_stacks(var m : GGUFMeta; var synth : array<uint8>; syn
             var inscope b <- hf_tensor_bytes(files, bases, "{mod}.biases")
             let shaped = length(w.shape) == 2 && length(s.shape) == 2 && length(b.shape) == 2 && w.shape[0] == rows && s.shape[0] == rows && b.shape[0] == rows
             if (!shaped || w.dtype != "U32" || w.shape[1] * 8l != cols || s.shape[1] * 32l != cols || b.shape[1] != s.shape[1]
-                    || s.dtype != b.dtype || (s.dtype != "BF16" && s.dtype != "F16")) {
+                    || s.dtype != b.dtype || !is_half_dtype(s.dtype)) {
                 panic("dasLLAMA safetensors: the draft head's '{mod}' (codes {w.shape} {w.dtype}, scales {s.shape} {s.dtype}, biases {b.shape} {b.dtype}) is not {rows} rows of {cols} 4-bit codes in 32-groups under half scales and biases - the one form its expert stack is read from")
             }
             let got = hf_q51_from_affine4(unsafe(addr(synth[at + e * (per_kind / experts)])), w.p, s.p, b.p, rows * cols / 32l, s.dtype == "BF16")
@@ -1428,7 +1486,6 @@ def private hf_fp4_expert_stacks(var m : GGUFMeta; var synth : array<uint8>; syn
     let experts = cfg_int_or(c, "num_experts", 0l)
     let dim = cfg_int_or(c, "hidden_size", 0l)
     let ffe = cfg_int_or(c, "moe_intermediate_size", 0l)
-    let scale_codes = NV4_SUB_ELEMS / FP4_BYTE_CODES
     for (l in range64(fam.trunk)) {
         let base = "{fam.text_prefix}layers.{l}.mlp.experts"
         let first = hf_locate(files, "{base}.0.gate_proj.weight")
@@ -1447,23 +1504,10 @@ def private hf_fp4_expert_stacks(var m : GGUFMeta; var synth : array<uint8>; syn
             let cols = kind == "down" ? ffe : dim
             for (e in range64(experts)) {
                 let mod = "{base}.{e}.{kind}_proj"
-                let wl = hf_locate(files, "{mod}.weight")
-                let sl = hf_locate(files, "{mod}.weight_scale")
-                if (wl.shard < 0 || sl.shard < 0) {
-                    panic("dasLLAMA safetensors: '{mod}' carries no codes (.weight) with their block scales (.weight_scale)")
+                let at = hf_push_fp4(m, files, hf_locate(files, "{mod}.weight"), mod, "{stem}.{e}")
+                if (m.tensors[at].dims[0] != cols || m.tensors[at].dims[1] != rows) {
+                    panic("dasLLAMA safetensors: '{mod}' ({m.tensors[at].dims}) is not of the config's {rows} x {cols} projection")
                 }
-                let wt & = unsafe(files[wl.shard].tensors[wl.t])
-                let st & = unsafe(files[sl.shard].tensors[sl.t])
-                let shaped = (wt.dtype == "U8" && st.dtype == "F8_E4M3" && length(wt.shape) == 2 && length(st.shape) == 2
-                    && st.shape[0] == wt.shape[0] && st.shape[1] * scale_codes == wt.shape[1]
-                    && wt.shape[0] * wt.shape[1] * FP4_BYTE_CODES % KQ_SB_ELEMS == 0l)
-                if (!shaped || wt.shape[0] != rows || wt.shape[1] * FP4_BYTE_CODES != cols) {
-                    panic("dasLLAMA safetensors: '{mod}' (codes {wt.shape} {wt.dtype}, block scales {st.shape} {st.dtype}) is not whole superblocks of U8 FP4 codes, {FP4_BYTE_CODES} a byte, under an F8_E4M3 scale a {NV4_SUB_ELEMS} weights, of the config's {rows} x {cols} projection")
-                }
-                let at = length(m.tensors)
-                hf_push_info(m, files, wl, "{stem}.{e}.weight", GGML_TYPE_FP4_CODES, [cols, rows])
-                hf_push_info(m, files, sl, "{stem}.{e}.block_scale", GGML_TYPE_F8_E4M3, [cols / NV4_SUB_ELEMS, rows])
-                m.fp4_block_scales |> insert(at, at + 1)
                 runs |> push(at)
                 scale |> push(hf_read_scale(files, bases, "{mod}.weight_scale_2"))
             }
@@ -1609,12 +1653,16 @@ def private put_dflash_kvs(var m : GGUFMeta; var buf : array<uint8>; c : JsonVal
 
 //! every tensor of a block drafter's folder under its GGUF name, the checkpoint's shape reversed; a tensor the drafter's
 //! loader reads under no name panics by that name
-def private hf_push_dflash_tensors(var m : GGUFMeta; files : array<SafetensorsFile>) {
+def private hf_push_dflash_tensors(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>; bases : array<void?>; for_image : bool) {
     for (sh, f in count(), files) {
         for (ti, t in count(), f.tensors) {
             let name = hf_dflash_name(t.name)
             if (empty(name)) {
                 panic("dasLLAMA safetensors: the drafter's '{t.name}' has no name the dflash loader reads")
+            }
+            if (for_image && is_half_dtype(t.dtype) && (length(t.shape) == 1 || name |> ends_with("_conv_base"))) {
+                hf_push_wide(m, synth, synth_shard, files, bases, t.name, name, t.shape)
+                continue
             }
             var dims <- reversed_dims(t.shape)
             hf_push_info(m, files, HfLoc(shard = sh, t = ti), name, ggml_type_of_dtype(t.dtype, t.name), dims)
@@ -1623,11 +1671,11 @@ def private hf_push_dflash_tensors(var m : GGUFMeta; files : array<SafetensorsFi
     }
 }
 
-//! the meta of snapshot `dir` over its weight files mapped at `bases` / `sizes`; `synth` holds the getters' bytes, kept
-//! alive and unmoved by the caller while the meta is read. A folder whose config carries `dflash_config` is a block drafter's:
-//! its meta is the `dflash` GGUF's, read by the drafter's loader alone
+//! the meta of snapshot `dir`, whose weight files are mapped at `bases` / `sizes`; `synth`, the getters' bytes, stays unmoved while the meta is read.
+//! A config with a `dflash_config` is a block drafter's: its meta is the `dflash` GGUF's. `for_image`: what an image is
+//! baked from. NVFP4 and FP8 linears and a draft head's floats keep their formats, half floats a GGUF has in F32 are widened; else the first two refuse
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-snapshot-source")]
-def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; var synth : array<uint8>) : GGUFMeta {
+def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; var synth : array<uint8>; for_image : bool = false) : GGUFMeta {
     var m = GGUFMeta(hf_snapshot = true, alignment = 32l)
     var files : array<SafetensorsFile>
     files |> reserve(length(bases))
@@ -1641,9 +1689,9 @@ def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; v
     if (cfg_has(top, "dflash_config")) {
         gguf_kv_put_str(m, synth, "general.architecture", DFLASH_ARCH)
         put_dflash_kvs(m, synth, top)
-        hf_push_dflash_tensors(m, files)
+        hf_push_dflash_tensors(m, synth, synth_shard, files, bases, for_image)
     } else {
-        hf_text_model_meta(m, synth, synth_shard, files, bases, dir, top)
+        hf_text_model_meta(m, synth, synth_shard, files, bases, dir, top, for_image)
     }
     synth |> push(0u8)
     m.shard_base := bases
@@ -1658,7 +1706,7 @@ def hf_snapshot_meta(dir : string; bases : array<void?>; sizes : array<int64>; v
 
 //! a text model snapshot's keys and tensors into its meta: the family's config, the chat template, every tensor the family reads
 def private hf_text_model_meta(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>;
-                               bases : array<void?>; dir : string; top : JsonValue?) {
+                               bases : array<void?>; dir : string; top : JsonValue?; for_image : bool) {
     let model_type : string = top?["model_type"] ?? ""
     var fam = hf_family(model_type)
     let cfg = empty(fam.text_cfg) ? top : top?[fam.text_cfg]
@@ -1681,13 +1729,15 @@ def private hf_text_model_meta(var m : GGUFMeta; var synth : array<uint8>; synth
         gguf_kv_put_int(m, synth, "{fam.arch}.nextn_hidden_pre_norm", 1l)
     }
     let quant = top?["quantization"]
-    hf_push_tensors(m, synth, synth_shard, files, bases, fam, quant, hf_zero_centred(files, bases, fam))
+    hf_push_tensors(m, synth, synth_shard, files, bases, fam, quant, hf_zero_centred(files, bases, fam), for_image)
     if (fam.arch != "llama") {
         hf_qwen35_deltanet(m, synth, synth_shard, files, bases, fam, cfg)
         hf_fp4_expert_stacks(m, synth, synth_shard, files, bases, fam, cfg)
     }
     if (nextn_head_() && !empty(fam.mtp_prefix)) {   //! a load that takes no head builds none of its planes
-        hf_mtp_float_linears(m, synth, synth_shard, files, bases, fam, quant)
+        if (!for_image) {
+            hf_mtp_float_linears(m, synth, synth_shard, files, bases, fam, quant)
+        }
         hf_mtp_expert_stacks(m, synth, synth_shard, files, bases, fam, cfg)
         hf_mtp_float_stacks(m, files, fam, cfg)
     }

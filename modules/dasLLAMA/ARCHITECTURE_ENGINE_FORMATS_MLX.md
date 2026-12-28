@@ -8,7 +8,7 @@ members (four per-32, one 6-bit) that serve its affine-quantized planes from the
 
 A path is a snapshot when it is a directory holding `config.json` (`hf_snapshot`). A snapshot whose config carries
 `dflash_config` is a block drafter's: its meta is the `dflash` GGUF's - the drafter's keys, its tensors under their GGUF
-names, the target layer ids counted from one as that GGUF counts them - and the drafter's loader alone reads it
+names, the target layer ids counted from one as that GGUF counts them - and only a drafter's loader reads it
 (`ARCHITECTURE_IMAGE_GPU_PLANES.md#dflash-drafter-image`). The rest of this section is a text model's snapshot. Its weight files are
 `model.safetensors.index.json`'s distinct files, sorted, else `model.safetensors`; each maps as a shard,
 and each file's 8-byte header length plus its JSON header gives the data section's start, which need not
@@ -21,6 +21,11 @@ KVs, the chat template and the synthetic tensors (llama3's `rope_freqs.weight`) 
 the meta's last shard: its bytes are the `bytes` every KV getter reads. The family a
 `model_type` loads as is `hf_family` (`llama`; `qwen3_5` as qwen35, `qwen3_5_moe` as qwen35moe, `qwen4_exp` and `qwen4_moe` as
 qwen4exp, their geometry under `text_config`). A family that names a draft-head prefix (`mtp_prefix`) reads that head too.
+
+A family of `modules/dasLLAMA_LLM` reads the folder off the same meta, built `for_image` (`dasllama_weight_file`): ModelOpt's
+NVFP4 codes and FP8 weights keep their types with their factors beside them, the draft head's linears keep theirs, and a
+norm or a drafter's conv base is F32 in the extra buffer, as a GGUF has it. The draft head is always read there; the
+family's own settings say whether it drafts.
 
 An affine triplet's group is its own `quantization` entry's, else the block's default (`hf_quant_of`), and its width follows
 from the shapes under that group. A checkpoint that stores its RMSNorm gains zero-centred - w where the forward multiplies by
@@ -71,7 +76,7 @@ a pack that ships one in a file of its own loads it as `#mlx-head-file` says.
 
 A snapshot folder may carry its draft head in a file of its own, `mtp.safetensors`, that the weight index does not map (the
 35B-A3B and 27B MTPLX packs). `hf_shard_files` maps it after the indexed files on a load that takes a head (`nextn_head_`)
-and not otherwise, so a head-off load reads none of it. The qwen35 and qwen35moe families read its `mtp.*` tensors as block
+and not otherwise, so a head-off load reads none of it; a family's folder (`#mlx-snapshot-source`) takes it always. The qwen35 and qwen35moe families read its `mtp.*` tensors as block
 `num_hidden_layers`: `mtp.layers.0.*` under the trunk layer names, `fc` as `nextn.eh_proj` (the file concatenates the
 embedding then the hidden, as the forward does), `pre_fc_norm_embedding`, `pre_fc_norm_hidden` and `norm` as `nextn.enorm`,
 `nextn.hnorm` and `nextn.shared_head_norm`, and the head's layer count (`mtp_num_hidden_layers`) as a split head's

@@ -45,7 +45,7 @@ def image_line(at : uint64) : uint64 => (at + IMAGE_LINE - 1ul) / IMAGE_LINE * I
 //! that shape it cannot read
 def image_path(source : string; kind : ImageKind) : string {
     let beside = empty(kind.beside) ? "" : "-{trim_suffix(base_name(kind.beside), ".gguf")}"
-    return "{trim_suffix(source, ".gguf")}.{kind.family}-{kind.home}{beside}.dlim"
+    return "{trim_suffix(trim_suffix(source, "/"), ".gguf")}.{kind.family}-{kind.home}{beside}.dlim"
 }
 
 def private image_head(source : string; kind : ImageKind; lay : ImageLayout) : array<uint64> {
@@ -101,8 +101,33 @@ def as_stored(p : FilePlane) : FilePlane {
     return to
 }
 
-//! `n` values from the `at`th of a weight plane the file has in floats, widened into `wide`
+//! a folder's tensors of plane `p`, each with the place its values start at in the plane
+def private made_of(f : WeightFile; p : FilePlane) : array<tuple<tensor : int; at : int64>> =>
+    <- [for (t, at in [p.tensor, p.after], [0l, f.folder[0].tensors[p.tensor].n_elem]); (tensor = t, at = at); where t >= 0]
+
+//! `n` values from the `at`th, whole rows, of a weight plane a folder has in floats
+def private folder_floats(f : WeightFile; p : FilePlane; at, n : int64; @exact_size var wide : array<float>) {
+    if (p.after >= 0) {
+        wide |> clear()         // what the resize adds to nothing is zeros
+    }
+    wide |> reserve_resize(n)
+    var inscope none : array<uint8>
+    for (part in made_of(f, p)) {
+        let t & = unsafe(f.folder[0].tensors[part.tensor])
+        let from = max(at, part.at)
+        let to = min(at + n, part.at + t.n_elem)
+        if (from < to) {
+            gguf_read_tensor_f32(f.folder[0], none, t.name, wide, from - at, to - from, from - part.at)
+        }
+    }
+}
+
+//! `n` values from the `at`th of a weight plane the file has in floats, widened into `wide`; a folder's, whole rows of them
 def plane_floats(f : WeightFile; p : FilePlane; at, n : int64; @exact_size var wide : array<float>) {
+    if (p.tensor >= 0) {
+        folder_floats(f, p, at, n, wide)
+        return
+    }
     wide |> reserve_resize(n)
     unsafe {
         let here = reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off) + ggml_type_bytes(p.floats, at)
@@ -136,6 +161,26 @@ def plane_rows(f : WeightFile; p : FilePlane; at, rows : int64; @exact_size var 
     }
 }
 
+//! a folder has the codes and the scales of plane `p` apart, in MLX's formats or in NVFP4: `plane_codes` reads it, and `plane_blocks` does not
+def is_folder_coded(p : FilePlane) : bool => p.tensor >= 0 && p.floats < 0
+
+//! ... its quants and its scales, in file order
+[mint_only(description = "this puts a folder's codes and scales in the planes of their format")]
+def plane_codes(f : WeightFile; p : FilePlane; @exact_size var quants, scales : array<uint8>) {
+    let units = p.values / kq_unit(p.fmt)
+    if (p.after >= 0) {         // its rows do not fill it, and what the resizes add to nothing is zeros
+        quants |> clear()
+        scales |> clear()
+    }
+    quants |> reserve_resize(units * kq_qsb(p.fmt))
+    scales |> reserve_resize(kq_sbytes(p.fmt, units))
+    var inscope none : array<uint8>
+    for (part in made_of(f, p)) {
+        let t & = unsafe(f.folder[0].tensors[part.tensor])
+        gguf_transcode_kq(f.folder[0], none, t.name, p.fmt, quants, scales, part.at, t.n_elem)
+    }
+}
+
 //! the blocks of weight plane `p` in its format: where the file has them, or, of a plane it has in floats, Q8_0's, made into `room`
 [mint_only(description = "this converts a plane a file has in floats into Q8_0 blocks")]
 def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8 const? {
@@ -148,12 +193,12 @@ def plane_blocks(f : WeightFile; p : FilePlane; var room : array<uint8>) : uint8
     var inscope @exact_size wide : array<float>
     var inscope scales : array<float>
     var inscope quants : array<int8>
-    let most = min(p.values, FLOATS_AT_ONCE)
+    let most = min(p.values, max(FLOATS_AT_ONCE / p.n, 1l) * p.n)       // whole rows
     quants |> resize(most)
     scales |> resize(most / 32l)
-    for (piece in range64((p.values + FLOATS_AT_ONCE - 1l) / FLOATS_AT_ONCE)) {
-        let at = piece * FLOATS_AT_ONCE
-        let n = min(p.values - at, FLOATS_AT_ONCE)
+    for (piece in range64((p.values + most - 1l) / most)) {
+        let at = piece * most
+        let n = min(p.values - at, most)
         plane_floats(f, p, at, n, wide)
         unsafe {
             quantize_q8_0_into(wide, n, quants, scales, 0l, 0l)
@@ -196,9 +241,8 @@ def plane_halves(f : WeightFile; p : FilePlane; @exact_size var room : array<uin
 def write_image(lay : ImageLayout; source : string; kind : ImageKind; planes : block<(var w : ImageWriter) : void>) : string {
     let path = image_path(source, kind)
     let part = "{path}.part"
-    var floats, halves, whole = 0
+    var halves, whole = 0
     for (p in lay.planes) {
-        floats += p.floats >= 0 && !p.wide && !p.exact ? 1 : 0
         halves += p.wide && p.floats >= 0 && p.floats != GGML_TYPE_F16 ? 1 : 0
         whole += p.exact && !p.wide && p.floats != GGML_TYPE_F32 ? 1 : 0
     }
@@ -207,9 +251,6 @@ def write_image(lay : ImageLayout; source : string; kind : ImageKind; planes : b
     }
     if (halves > 0) {
         to_log(LOG_INFO, "{base_name(source)}: {halves} of its weight tensors are floats of another sort, and are served as half floats\n")
-    }
-    if (floats > 0) {
-        to_log(LOG_WARNING, "{base_name(source)}: {floats} of its weight tensors are floats, and are served as Q8_0\n")
     }
     var done = false
     fopen(part, "wb") $(file) {
@@ -231,14 +272,31 @@ def write_image(lay : ImageLayout; source : string; kind : ImageKind; planes : b
     return "cannot write {int64(lay.bytes >> 20ul)} MB to {path}"
 }
 
-//! `f`'s planes where the image of `lay` has them, the GGUF let go
+//! the weight planes the file has in floats and the image in Q8_0
+def private count_floats_as_q8(f : WeightFile) : int {
+    var n = 0
+    for (p in f.planes) {
+        n += p.floats >= 0 && !p.wide && !p.exact ? 1 : 0
+    }
+    return n
+}
+
+//! `f`'s planes where the image of `lay` has them, the file let go
 def map_image(var f : WeightFile; lay : ImageLayout; source : string; kind : ImageKind) : string {
     if (!layout_stands(lay, source, kind)) return "{image_path(source, kind)} was not baked from this file"
     var bytes = 0ul
     var base = unsafe(fmap_open(image_path(source, kind), unsafe(addr(bytes))))
     if (base == null) return "cannot map {image_path(source, kind)}"
+    let floats = count_floats_as_q8(f)
+    if (floats > 0) {
+        to_log(LOG_WARNING, "{base_name(source)}: {floats} of its weight tensors are floats, and are served as Q8_0\n")
+    }
     unmap(f)
     f.shards |> push(MappedShard(base = base, bytes = bytes))
     f.planes := lay.planes
+    for (p in f.planes) {
+        p.tensor = -1
+        p.after = -1
+    }
     return ""
 }

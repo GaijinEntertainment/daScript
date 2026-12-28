@@ -60,7 +60,7 @@ def refuse_planes(f : WeightFile) : string {
     for (p in f.planes) {
         continue if (p.norm || p.wide || (p.book && p.scale == 1.0))
         return "no Metal kernels multiply {format_name(p.fmt)} weights" if (!metal_serves(p.fmt))
-        return "the weights have scales of their own beside them, which this home's planes have no place for" if (p.scale != 1.0)
+        return "no Metal kernel multiplies {format_name(p.fmt)} weights by a scale of their own" if (p.scale != 1.0)
         return "no Metal kernel multiplies {p.values / p.n} rows of {p.n} weights" if (!metal_takes(p.values / p.n, p.n))
     }
     return ""

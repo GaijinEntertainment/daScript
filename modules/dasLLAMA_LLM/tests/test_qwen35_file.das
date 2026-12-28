@@ -3,14 +3,20 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama_gguf
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_mint_only
 require dasllama/dasllama_weight_file
+require dasllama/dasllama_weight_image
 require dasllama_llm/dasllama_llm
 require _made_dflash
+require _made_folder
 require qwen35/qwen35_dflash
 require qwen35/qwen35_file
 require qwen35/qwen35_card
 require ?cuda qwen35/qwen35_cuda
 require ?das_metal qwen35/qwen35_metal
+require ?das_metal dasllama/dasllama_metal_weight_image
+require ?das_metal dasllama/dasllama_metal_mul
 require daslib/fio
 require strings
 require math
@@ -612,5 +618,252 @@ def test_dflash_rows_seen(t : T?) {
         t |> equal([seen.lo, seen.to], [lo, pos], "on from {pos}")
         t |> equal(first_seen(seen, s, pos), first, "a block from {pos}")
         seen.to = pos + rows
+    }
+}
+
+//! what plane `at` holds, however it is stored, its factor over it
+[mint_only(root = true, description = "a test reads what a bake makes of a folder")]
+def private plane_values(f : WeightFile; at : int) : array<float> {
+    let p = f.planes[at]
+    var out : array<float>
+    out |> reserve(p.values)
+    out |> resize(p.values)
+    if (p.norm) {
+        unsafe {
+            memcpy(addr(out[0]), f32_at(f, at), p.values * 4l)
+        }
+    } elif (p.floats >= 0) {
+        plane_rows(f, p, 0l, p.values / p.n, out)
+    } else {
+        var inscope @exact_size quants : array<uint8>
+        var inscope @exact_size scales : array<uint8>
+        plane_codes(f, p, quants, scales)
+        coded_values(p, quants, scales, out)
+    }
+    return <- out
+}
+
+//! ... plane `p` of NVFP4 or MLX's codes, its quants and scales in file order, as values
+def private coded_values(p : FilePlane; quants, scales : array<uint8>; var out : array<float>) {
+    if (p.fmt == KqFmt.nv4) {
+        for (g in range64(p.values / KQ_SB_ELEMS)) {
+            dequant_nv4_plane_superblock(quants, g * kq_qsb(p.fmt), scales, g * kq_ssb(p.fmt), out, g * KQ_SB_ELEMS)
+        }
+        for (v in out) {
+            v *= p.scale
+        }
+        return
+    }
+    for (b in range64(p.values / 32l)) {
+        dequant_b32_plane_block(p.fmt, quants, scales, b, out, b * 32l)
+    }
+}
+
+//! ... of a plane in floats, each row read by itself, as a bake reads the pieces of a large one
+[mint_only(root = true, description = "a test reads what a bake makes of a folder")]
+def private row_by_row(f : WeightFile; at : int) : array<float> {
+    let p = f.planes[at]
+    var out : array<float>
+    out |> reserve(p.values)
+    var inscope @exact_size row : array<float>
+    for (r in range64(p.values / p.n)) {
+        plane_rows(f, p, r, 1l, row)
+        out |> push_from(row)
+    }
+    return <- out
+}
+
+//! plane `at` is the folder's tensors `names` end to end, zeros behind them: row `r` is a tensor's row `rows[r]`, piece `s` of a row its piece `pieces[s]`
+def private from_folder(t : T?; f : WeightFile; kind : FolderKind; at : int; names : array<string>; rows, pieces : array<int64>) {
+    var inscope have <- plane_values(f, at)
+    if (f.planes[at].floats >= 0) {
+        t |> equal(row_by_row(f, at), have, "{kind}, {names[0]}: a row at a time")
+    }
+    var inscope all <- folder_tensors(kind)
+    let n = f.planes[at].n
+    let piece = empty(pieces) ? n : n / long_length(pieces)
+    var wrong, seen = 0l
+    for (name in names) {
+        let x = all[find_index_if(all) $(x) => x.name == name]
+        for (r in range64(x.cols == 0l ? 1l : x.rows)) {
+            let row = r < long_length(rows) ? rows[r] : r
+            for (c in range64(n)) {
+                let col = empty(pieces) ? c : pieces[c / piece] * piece + c % piece
+                wrong += abs(have[seen + c] - folder_value(x, kind, row * n + col)) > 1.0e-6 * abs(have[seen + c]) ? 1l : 0l
+            }
+            seen += n
+        }
+    }
+    t |> equal(wrong, 0l, "{kind}, {names[0]}: weights that are not the folder's, of {seen}")
+    var behind = 0.0
+    for (i in range64(seen, long_length(have))) {
+        behind += abs(have[i])
+    }
+    t |> equal(behind, 0.0, "{kind}, {names[0]}: zeros behind them")
+}
+
+def private in_a_made_folder(t : T?; body : block<(path : string) : void>) {
+    var err = ""
+    let dir_ = create_temp_directory("qwen35_folder", err)
+    t |> equal(err, "")
+    let path = path_join(dir_, "made")
+    mkdir(path)
+    body |> invoke(path)
+    rmdir_rec(dir_)
+}
+
+[test(description = "a safetensors folder reads as a file of the same model does, its value heads put in our order, in halves, in NVFP4 with FP8 and in MLX's 4 bits; its drafting head is its own, whatever file lies beside it, and its two gates are one plane or two")]
+def test_qwen35_file_folder(t : T?) {
+    let heads <- [0l, 2l, 1l, 3l]           // of two groups of two, first the first of each
+    let value_rows <- [for (r in range64(FOLDER_VALUES)); heads[r / 64l] * 64l + r % 64l]
+    let mixed_rows <- [for (r in range64(FOLDER_MIXED)); r < 256l ? r : 256l + value_rows[r - 256l]]
+    let kept : array<int64>
+    in_a_made_folder(t) $(path) {
+        t |> equal(weights_arch(path), "", "no folder of a model yet")
+        fwrite(path_join(dir_name(path), "mtp-made-Q8_0.gguf"), "x")
+        t |> success(!empty(mtp_head_sidecar(path)), "a head's file beside it, which a model in a file would take")
+        for (kind in [FolderKind.halves, FolderKind.nvfp4, FolderKind.affine]) {
+            write_folder(t, path, kind)
+            t |> equal(weights_arch(path), "qwen35")
+            t |> success(!is_dflash(path))
+            let p = kind == FolderKind.affine ? "language_model.model." : "model.language_model."
+            for (split in [false, true]) {
+                var inscope f <- open_to_draft(path, LlmSettings(), false, split) $(_f) => ""
+                t |> equal(f.why, "")
+                return if (!empty(f.why))
+                t |> success(f.shape.drafts && empty(f.beside), "its own drafting head")
+                t |> equal([f.shape.layers, f.shape.dim, f.shape.value_heads, f.shape.key_heads, f.shape.rope], [2l, 64l, 4l, 2l, 16l])
+                let w & = unsafe(f.weights)
+                let y = f.layers[0]
+                let net = "{p}layers.0.linear_attn."
+                from_folder(t, w, kind, y.q, ["{net}in_proj_qkv"], mixed_rows, kept)
+                from_folder(t, w, kind, y.k, ["{net}in_proj_z"], value_rows, kept)
+                from_folder(t, w, kind, y.o, ["{net}out_proj"], kept, heads)
+                from_folder(t, w, kind, y.conv, ["{net}conv1d"], mixed_rows, kept)
+                t |> success(y.decay_first)
+                if (split) {
+                    from_folder(t, w, kind, y.v, ["{net}in_proj_a"], heads, kept)
+                    from_folder(t, w, kind, y.later, ["{net}in_proj_b"], heads, kept)
+                } else {
+                    t |> equal(w.planes[y.v].values, 64l * FOLDER_DIM)
+                    from_folder(t, w, kind, y.v, ["{net}in_proj_a", "{net}in_proj_b"], heads, kept)
+                }
+                t |> equal([for (v in plane_values(w, y.decay_bias)); v], [for (h in heads); folder_decay(h)])
+                for (at, name in [f.embed, f.out_norm, y.attn_norm, y.up, f.layers[1].q, f.layers[1].q_norm, f.layers[1].down],
+                        ["embed_tokens", "norm", "layers.0.input_layernorm", "layers.0.mlp.up_proj", "layers.1.self_attn.q_proj", "layers.1.self_attn.q_norm", "layers.1.mlp.down_proj"]) {
+                    from_folder(t, w, kind, at, ["{p}{name}"], kept, kept)
+                }
+                for (at, name in [f.drafter.join, f.drafter.layer.k, f.drafter.token_norm, f.drafter.out_norm], ["fc", "layers.0.self_attn.k_proj", "pre_fc_norm_embedding", "norm"]) {
+                    from_folder(t, w, kind, at, ["mtp.{name}"], kept, kept)
+                }
+                unmap(f.weights)
+            }
+        }
+    }
+}
+
+[test(description = "a block drafter's folder reads as its file does: it is told from a model's, its small tables come as floats, its weights as the folder has them")]
+def test_qwen35_file_folder_drafter(t : T?) {
+    in_a_made_folder(t) $(path) {
+        write_drafter_folder(t, path)
+        t |> success(is_dflash(path))
+        var inscope f <- open_dflash(path, Qwen35Shape(layers = 2l, dim = DRAFTER_DIM, vocab = 64l))
+        t |> equal(f.why, "")
+        return if (!empty(f.why))
+        t |> equal(f.reads, [0l, 1l])
+        t |> equal([f.shape.rows, f.shape.window, f.shape.rank, f.shape.mask], [8l, 256l, 64l, 3l])
+        for (at, name in [f.layers[0].attn_base, f.layers[0].ffn_mix, f.join, f.after, f.out_norm],
+                ["layers.0.attention_conv.base_kernel", "layers.0.mlp_conv.kernel_projection.weight", "fc.weight", "candidate_selector.successor_codebook", "norm.weight"]) {
+            var wrong = 0
+            for (v, i in plane_values(f.weights, at), count()) {
+                wrong += v != drafter_value(name, int64(i)) ? 1 : 0
+            }
+            t |> equal(wrong, 0, name)
+        }
+        unmap(f.weights)
+    }
+}
+
+[test(description = "a folder's image on Metal holds its weights as the kernels read them, and is all that is mapped once it is served: halves as Q8_0, NVFP4 as such, MLX's own 4 bits as they are")]
+def test_qwen35_file_folder_image(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        in_a_made_folder(t) $(path) {
+            for (kind, fmt in [FolderKind.halves, FolderKind.nvfp4, FolderKind.affine], [KqFmt.q8, KqFmt.nv4, KqFmt.mlx4b]) {
+                write_folder(t, path, kind)
+                var inscope f <- open_qwen35(path, false, true)
+                let own = ImageKind(family = "made", home = "metal", version = 1ul)
+                t |> success(needs_image(f.weights) && !image_stands(f.weights, path, own))
+                let up = f.layers[1].up
+                var inscope want <- plane_values(f.weights, up)
+                t |> equal(bake_image(f.weights, path, own), "")
+                t |> equal(base_name(image_path("{path}/", own)), "made.made-metal.dlim", "beside the folder, not in it")
+                t |> equal(serve_image(f.weights, path, own), "")
+                t |> equal(length(f.weights.shards), 1, "the folder is let go")
+                let p = f.weights.planes[up]
+                t |> equal(p.fmt, fmt)
+                var inscope have <- image_values(f.weights, up)
+                var far = 0.0
+                for (h, w in have, want) {
+                    far = max(far, abs(h - w))
+                }
+                t |> success(far <= (kind == FolderKind.halves ? 0.0025 : 1.0e-6), "{kind}: {far} off at the most")
+                t |> equal(f32_values(f.weights, f.out_norm)[3], folder_value(folder_tensors(kind)[1], kind, 3l))
+                unmap(f.weights)
+            }
+        }
+    } else {
+        t |> success(true, "no Metal here")
+    }
+}
+
+//! ... plane `at` of a served image back as values
+def private image_values(f : WeightFile; at : int) : array<float> {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let p = f.planes[at]
+        let base = unsafe(reinterpret<uint8 const?>(f.shards[0].base))
+        var out : array<float>
+        out |> resize(p.values)
+        unsafe {
+            if (p.fmt == KqFmt.q8) {
+                for (i in range64(p.values)) {
+                    let blk = base + int64(p.off) + i / 32l * 34l
+                    out[i] = float(*reinterpret<int8 const?>(blk + 2l + i % 32l)) * f16_to_f32(uint(*reinterpret<uint16 const?>(blk)))
+                }
+                return <- out
+            }
+            let b = metal_plane_bytes(p.fmt, p.values)
+            var inscope quants, scales : array<uint8>
+            quants |> resize(b.quants)
+            scales |> resize(b.scales)
+            memcpy(addr(quants[0]), base + int64(p.off), b.quants)
+            memcpy(addr(scales[0]), base + int64(p.scales), b.scales)
+            coded_values(p, quants, scales, out)
+        }
+        return <- out
+    } else {
+        return <- [for (_ in range64(f.planes[at].values)); 0.0]
+    }
+}
+
+[test(description = "a folder this family cannot run is refused by the name of what is wrong, as is a drafting head beside one")]
+def test_qwen35_file_folder_refused(t : T?) {
+    in_a_made_folder(t) $(path) {
+        write_folder(t, path, FolderKind.nvfp4, FolderWrong(mixed_fp4 = true))
+        var inscope mixed <- open_qwen35(path, false)
+        t |> success(find(mixed.why, "blk.0.attn_qkv.weight is stored as NVFP4 (codes and block scales apart), and its heads are in an order") >= 0, "'{mixed.why}'")
+        unmap(mixed.weights)
+        write_folder(t, path, FolderKind.halves, FolderWrong(without = "model.language_model.layers.1.mlp.up_proj"))
+        var inscope short <- open_qwen35(path, false)
+        t |> equal(short.why, "the file has no blk.1.ffn_up.weight")
+        unmap(short.weights)
+        var inscope beside <- open_qwen35(path, false, true, "mtp-other.gguf")
+        t |> equal(beside.why, "made is a folder, and takes no drafting head from mtp-other.gguf")
+        fopen(path_join(path, "config.json"), "wb") $(f) {
+            fwrite(f, "\{\"model_type\": \"other\"\}")
+        }
+        var inscope other <- open_qwen35(path, false)
+        t |> success(other.why |> starts_with("made cannot be read: ") && find(other.why, "model_type 'other'") >= 0, "'{other.why}'")
+        unmap(other.weights)
+        t |> equal(weights_arch(path), "", "nor is it one of any we know")
     }
 }

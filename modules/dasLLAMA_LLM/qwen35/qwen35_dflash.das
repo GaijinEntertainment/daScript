@@ -175,7 +175,7 @@ def private read_book(var f : DflashFile; var r : PlaneReader; name : string) : 
 //! the file mapped and read; `why` names what keeps it from drafting for `trunk`
 def open_dflash(path : string; trunk : Qwen35Shape) : DflashFile {
     var f = DflashFile(path = clone_string(path))
-    f.why = read_gguf(f.weights, path) $(var r, head) {
+    f.why = read_weights(f.weights, path, "") $(var r, head) {
         r.why = read_dflash_shape(f, r.meta, head)
         if (empty(r.why)) {
             r.why = refuse_for(f, trunk)

@@ -103,10 +103,10 @@ let private GGML_TYPE_NAMES <- {
     GGML_TYPE_FP4_CODES => "NVFP4 (codes and block scales apart)"
 }
 
-//! The ggml type's upstream spelling for logs ("Q4_K", "IQ3_S"); "type N" for one the loader does not know.
-//! a float disk type (F32, F16, BF16): a tensor of it is no quantized member's own plane
-def ggml_float_type(gt : int) : bool => gt == GGML_TYPE_F32 || gt == GGML_TYPE_F16 || gt == GGML_TYPE_BF16
+//! a float disk type (F32, F16, BF16, a folder's F8_E4M3): a tensor of it is no quantized member's own plane
+def ggml_float_type(gt : int) : bool => gt == GGML_TYPE_F32 || gt == GGML_TYPE_F16 || gt == GGML_TYPE_BF16 || gt == GGML_TYPE_F8_E4M3
 
+//! The ggml type's upstream spelling for logs ("Q4_K", "IQ3_S"); "type N" for one the loader does not know.
 def ggml_type_name(gt : int) : string => GGML_TYPE_NAMES?[gt] ?? "type {gt}"
 
 //! the served type nearest an unread one: Q4_1's (d, m) per-32 plane is Q5_1's shape at one bit less
@@ -183,6 +183,7 @@ struct GGUFMeta {
     ngram_shard_rows : int64                   //! that table's rows a shard
     runs : table<string; array<int>>           //! a tensor stored as other tensors of this meta end to end: its name to their indices
     fp4_block_scales : table<int; int>         //! a `GGML_TYPE_FP4_CODES` tensor's index to its F8_E4M3 block-scale tensor's
+    fp8_scales : table<int; float>             //! an F8_E4M3 weight tensor's index to the one factor over its values
 }
 
 //! a plane whose stored rows the loader reads in another order: logical row `r` reads stored row `rows[r]` where `r` is
@@ -1676,8 +1677,8 @@ def private gguf_permute_of(m : GGUFMeta; name : string; cols, group : int64) : 
     return <- out
 }
 
-//! elements [src_off, +n) of a float tensor's bytes (`bytes` from `base`, type `gtype`) as f32 at dst[dst_off..)
-def private gguf_floats_f32(bytes : array<uint8> | #; base : int64; gtype : int; var dst : array<float>; dst_off, n, src_off : int64) {
+//! elements [src_off, +n) of a float tensor's bytes (`bytes` from `base`, type `gtype`) as f32 at dst[dst_off..); `scale`: of an F8_E4M3 one's values
+def private gguf_floats_f32(bytes : array<uint8> | #; base : int64; gtype : int; var dst : array<float>; dst_off, n, src_off : int64; scale : float) {
     if (gtype == GGML_TYPE_F32) {
         unsafe {   // raw copy, threaded in u64 words (+ one odd-float tail)
             let sp = addr<uint64 const?>(bytes[base + src_off * 4l])
@@ -1710,6 +1711,18 @@ def private gguf_floats_f32(bytes : array<uint8> | #; base : int64; gtype : int;
                 dp[i] = f16_to_f32(uint(sp[i]))
             }
         }
+    } elif (gtype == GGML_TYPE_F8_E4M3) {
+        unsafe {
+            let sp = addr<uint8 const?>(bytes[base + src_off])
+            var dp = addr(dst[dst_off])
+            maybe_parallel_for(0, int((n + 4095l) / 4096l), transcode_jobs(n, 1l)) $(rb, re) {
+                unsafe {
+                    for (i in range64(int64(rb) * 4096l, min(int64(re) * 4096l, n))) {
+                        dp[i] = f8_e4m3_f32(uint(sp[i])) * scale
+                    }
+                }
+            }
+        }
     } else {
         unsafe {
             widen_bf16(addr(dst[dst_off]), addr<uint16 const?>(bytes[base + src_off * 2l]), n)
@@ -1727,13 +1740,14 @@ def private gguf_read_f32_permuted(m : GGUFMeta; srcbytes : array<uint8> | #; ti
     var inscope pm <- gguf_permute_of(m, name, cols, 1l)
     guard_dst(name, "f32 dst", dst_off, expect_n, long_length(dst))
     let nprows = long_length(pm.rows)
+    let scale = m.fp8_scales?[ti] ?? 1.0
     with_tensor_view(m, srcbytes, ti) $(bytes, base) {
         for (r in range64(expect_n / cols)) {
             let lr = src_off / cols + r
             let sr = lr < nprows ? pm.rows[lr] : lr
             for (sg in range64(cols / pm.seg)) {
                 let ss = pm.seg != cols ? pm.segs[sg] : sg
-                gguf_floats_f32(bytes, base, m.tensors[ti].ggml_type, dst, dst_off + r * cols + sg * pm.seg, pm.seg, sr * cols + ss * pm.seg)
+                gguf_floats_f32(bytes, base, m.tensors[ti].ggml_type, dst, dst_off + r * cols + sg * pm.seg, pm.seg, sr * cols + ss * pm.seg, scale)
             }
         }
     }
@@ -1772,7 +1786,7 @@ def gguf_read_tensor_f32(m : GGUFMeta; srcbytes : array<uint8> | #; name : strin
     guard_dst(name, "f32 dst", dst_off, expect_n, long_length(dst))
     with_tensor_view(m, srcbytes, ti) $(bytes, base) {   // nolint:STYLE037 — the upstream-type ladder; the arms share only the borrowed view
     if (ggml_float_type(gtype)) {
-        gguf_floats_f32(bytes, base, gtype, dst, dst_off, expect_n, src_off)
+        gguf_floats_f32(bytes, base, gtype, dst, dst_off, expect_n, src_off, m.fp8_scales?[ti] ?? 1.0)
     } elif (gtype == GGML_TYPE_Q8_0) {
         // block of 32: fp16 scale d (2 bytes) + 32 int8 quants; x[i] = q[i] * d
         let nb = expect_n / 32l

@@ -7,6 +7,7 @@ module dasllama_weight_file shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat public
+require dasllama/dasllama_safetensors
 require daslib/array_boost   // nolint:STYLE030 - temp_array, a generic the rule does not count
 require daslib/fio
 require daslib/math_boost
@@ -19,6 +20,9 @@ require daslib/strings_boost
 //!         let q = plane(weights, r, "blk.0.attn_q.weight", d, n)  // a place in `weights.planes`; r.why is the first refusal
 //!         refuse_leftovers(r) $(name) => false                    // a tensor nobody took, unless this says to leave it
 //!     }
+//!
+//! `read_weights` takes a safetensors folder too, its tensors under the names a GGUF of the model has them by. A folder's weights are only
+//! ever served from an image: the bake puts their rows in order, and joins what the folder keeps apart
 
 //! a tensor's bytes in what is mapped: the file's own, or an image baked from it
 struct FilePlane {
@@ -34,6 +38,8 @@ struct FilePlane {
     book : bool                 //!< a codebook, whose rows are looked up and never multiplied: an image keeps its scales as the file's reader leaves them
     wide : bool                 //!< an image has its rows, and the values of a row, up to a multiple of `WIDE` with zeros
     exact : bool                //!< weights the CPU's image has as whole floats, for `matmul_batch` off `f32_at`: 8 bits lose too much of them
+    tensor : int = -1           //!< of a folder alone: the tensor of `WeightFile.folder` the bake makes these weights from
+    after : int = -1            //!< ... and the one whose rows come behind it; what neither has is zeros
 }
 
 let WIDE = 64l                  //!< what the kernels over a `wide` plane take whole
@@ -56,19 +62,30 @@ def stored_bytes(p : FilePlane) : uint64 =>
 struct MappedShard {
     @do_not_delete base : void?
     bytes : uint64
+    made : bool                 //!< it is `WeightFile.made`, no file's
 }
 
 struct WeightFile {
     shards : array<MappedShard>
     planes : array<FilePlane>
     apart : int64               //!< the planes from this one on can be left out of a load, and an image for a card with memory of its own has them last; 0 = none
+    folder : array<GGUFMeta>    //!< a safetensors folder's tensors, one record of them until its image is mapped in place of it; empty = a GGUF
+    made : array<uint8>         //!< ... and what its reader made of its config and its small tensors
 }
 
 def unmap(var f : WeightFile) {
     for (s in f.shards) {
-        unsafe(fmap_close(s.base, s.bytes))
+        if (!s.made) {
+            gguf_release_disarm(s.base)
+            unsafe(fmap_close(s.base, s.bytes))
+        }
     }
     f.shards |> clear()
+    for (m in f.folder) {
+        m.shard_base |> clear()
+    }
+    delete f.folder
+    delete f.made
 }
 
 def finalize(var f : WeightFile) {
@@ -110,7 +127,9 @@ def private lies_in_shard(f : WeightFile; m : GGUFMeta; t : GGUFTensorInfo) : bo
 //! the factor tensor `name` has beside it, 1 = it has none; the activations' own calibration there is nobody's to read
 def private own_scale(f : WeightFile; var r : PlaneReader; name : string) : float {
     let beside = gguf_scale_name(name)
-    r.taken |> insert("{trim_suffix(name, ".weight")}.input_scale")
+    for (kind in ["input_scale", "scales", "biases", "block_scale"]) {      // the last three: a folder's, beside its codes
+        r.taken |> insert("{trim_suffix(name, ".weight")}.{kind}")
+    }
     let i = gguf_find_tensor(r.meta, beside)
     return 1.0 if (i < 0)
     r.taken |> insert(beside)
@@ -142,23 +161,34 @@ def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; 
     let i = take(r, name)
     return 0 if (i < 0)
     let t & = unsafe(r.meta.tensors[i])
-    var fmt = KqFmt.q8
+    let codes = r.meta.hf_snapshot && t.ggml_type == GGML_TYPE_FP4_CODES
+    var fmt = gguf_kq_fmt_of_type(t.ggml_type)
     let floats = !norm && ggml_float_type(t.ggml_type)
+    let coded = codes || (kq_fmt_of_disk(t.ggml_type, fmt) && (r.meta.hf_snapshot || !kq_mlx_affine(fmt)))
     if (t.n_elem != d * n || t.dims[0] != n) {
         refuse(r, "{name} is not {n} by {d}")
-    } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !floats && !kq_fmt_of_disk(t.ggml_type, fmt)) {
+    } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !floats && !coded) {
         refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and this family reads {norm ? "F32" : "quantized weights"} there")
     } elif (floats && n % 32l != 0l) {
         refuse(r, "{name} is floats in rows of {n}, and Q8_0, which they are served as, takes a multiple of 32")
     } elif (!lies_in_shard(f, r.meta, t)) {
         refuse(r, "the file is cut short: {name} runs past its end")
+    } elif (key_exists(r.meta.permutes, name) && (norm || codes)) {
+        refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and its heads are in an order that cannot be changed in that format")
     }
     f.planes |> push(FilePlane(norm = norm, fmt = fmt, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset),
-        floats = floats ? t.ggml_type : -1, scale = norm ? 1.0 : own_scale(f, r, name)))
+        floats = floats ? t.ggml_type : -1, scale = norm ? 1.0 : own_scale(f, r, name), tensor = r.meta.hf_snapshot && !norm ? i : -1))
     if (!norm && f.planes[length(f.planes) - 1].scale != 1.0 && fmt != KqFmt.nv4) {
         refuse(r, "{name} has a scale of its own, and only NVFP4 weights are multiplied by one")
     }
     return length(f.planes) - 1
+}
+
+//! a folder's planes `first` and `later`, the last taken, as the one plane `first`: their rows, then zeros up to `values`
+def join_rows(var f : WeightFile; first, later : int; values : int64) {
+    f.planes[first].after = f.planes[later].tensor
+    f.planes[first].values = values
+    f.planes |> resize(later)
 }
 
 def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm, exact : bool) : int {
@@ -167,6 +197,8 @@ def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : 
     let t & = unsafe(r.meta.tensors[i])
     if (t.n_elem != d * n || (!norm && (length(t.dims) < 2 || t.dims[length(t.dims) - 1] != d))) {
         refuse(r, "{name} is not {n} by {d}")
+    } elif (r.meta.hf_snapshot) {
+        refuse(r, "{name} is read from a GGUF alone")
     } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !ggml_float_type(t.ggml_type)) {
         refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and this family reads {norm ? "F32" : "floats"} there")
     } elif (!lies_in_shard(f, r.meta, t)) {
@@ -225,6 +257,22 @@ def private starts_as_gguf(base : void?; bytes : uint64) : bool {
     }
 }
 
+//! the files at `paths` mapped as the shards of `f`; "" = they are, else which is not
+def private map_files(var f : WeightFile; paths : array<string>; var bases : array<void?>; var sizes : array<int64>) : string {
+    f.shards |> reserve(length(paths) + 1)
+    bases |> reserve(length(paths))
+    sizes |> reserve(length(paths))
+    for (p in paths) {
+        var bytes = 0ul
+        var base = unsafe(fmap_open(p, unsafe(addr(bytes))))
+        return "cannot map {p}" if (base == null)
+        f.shards |> push(MappedShard(base = base, bytes = bytes))
+        bases |> push(base)
+        sizes |> push(int64(bytes))
+    }
+    return ""
+}
+
 //! The file at `path`, every shard of it, mapped into `f` and handed to `body`; "" = `body` refused nothing. A drafting head or a
 //! table that lies beside it in a file of its own is not a shard of it: `beside` names the one to read as the last of them, and a
 //! tensor both files have is the first's
@@ -237,17 +285,10 @@ def read_gguf(var f : WeightFile; path, beside : string; body : block<(var r : P
     }
     var inscope bases : array<void?>
     var inscope sizes : array<int64>
-    f.shards |> reserve(length(paths))
-    bases |> reserve(length(paths))
-    sizes |> reserve(length(paths))
-    for (p in paths) {
-        var bytes = 0ul
-        var base = unsafe(fmap_open(p, unsafe(addr(bytes))))
-        return "cannot map {p}" if (base == null)
-        f.shards |> push(MappedShard(base = base, bytes = bytes))
-        return "{base_name(p)} is not a GGUF file" if (!starts_as_gguf(base, bytes))
-        bases |> push(base)
-        sizes |> push(int64(bytes))
+    let unmapped = map_files(f, paths, bases, sizes)
+    return unmapped if (!empty(unmapped))
+    for (p, s in paths, f.shards) {
+        return "{base_name(p)} is not a GGUF file" if (!starts_as_gguf(s.base, s.bytes))
     }
     var inscope r = PlaneReader()
     try {
@@ -264,3 +305,47 @@ def read_gguf(var f : WeightFile; path, beside : string; body : block<(var r : P
 
 def read_gguf(var f : WeightFile; path : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string =>
     read_gguf(f, path, "", body)
+
+//! The safetensors folder at `path`, a drafting head it has among its tensors, handed to `body` as `read_gguf` hands a file
+def private read_folder(var f : WeightFile; path : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string {
+    var inscope r = PlaneReader()
+    var inscope bases : array<void?>
+    var inscope sizes : array<int64>
+    with_nextn_head_(true) {
+        try {
+            var inscope files <- hf_shard_files(path)
+            r.why = map_files(f, files, bases, sizes)
+            if (empty(r.why)) {
+                for (s in f.shards) {
+                    gguf_release_arm(s.base)
+                }
+                r.meta <- hf_snapshot_meta(path, bases, sizes, f.made, true)
+                f.shards |> push(MappedShard(base = unsafe(addr<void?>(f.made[0])), bytes = uint64(long_length(f.made)), made = true))
+                invoke(body, r, f.made)
+                f.folder |> emplace(r.meta)
+            }
+        } recover {
+            r.why = "{base_name(path)} cannot be read: {this_context().last_exception |> rtrim}"
+        }
+    }
+    return clone_string(r.why)
+}
+
+//! `read_gguf` of the file at `path`, or of the safetensors folder there: that one's drafting head is its own, with none `beside` it
+def read_weights(var f : WeightFile; path, beside : string; body : block<(var r : PlaneReader; head : array<uint8>) : void>) : string {
+    return read_gguf(f, path, beside, body) if (!hf_snapshot(path))
+    return "{base_name(path)} is a folder, and takes no drafting head from {base_name(beside)}" if (!empty(beside))
+    return read_folder(f, path, body)
+}
+
+//! the architecture the GGUF or the safetensors folder at `path` names, "" = it is neither
+def weights_arch(path : string) : string {
+    return gguf_file_arch(path) if (!hf_snapshot(path))
+    var arch = ""
+    try {
+        arch = hf_snapshot_arch(path)
+    } recover {
+        to_log(LOG_WARNING, "{base_name(path)}: {this_context().last_exception |> rtrim}\n")
+    }
+    return arch
+}

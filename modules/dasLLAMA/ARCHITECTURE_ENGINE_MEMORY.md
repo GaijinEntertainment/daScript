@@ -44,7 +44,7 @@ whose walk declines drops what it placed and answers `cpu`, the model then servi
 ### A mapped gguf's pages go as the next tensor's read begins {#gguf-source-release}
 
 Every gguf tensor read goes through `with_tensor_view`, and on a mapping its owner armed (`gguf_source_begin`: the load's
-own `fmap`; `gguf_release_arm`: each shard of `gguf_map_shards`) a read of a tensor outside those the mapping's last read
+own `fmap`; `gguf_release_arm`: each shard of `gguf_map_shards` and of a family's folder) a read of a tensor outside those the mapping's last read
 held begins by letting their whole pages leave the process's resident set (`gguf_tensor_enter`; `release_map`:
 `madvise(MADV_DONTNEED)` on Linux, `msync(MS_INVALIDATE)` on macOS, where the advice alone leaves the pages, and
 `VirtualUnlock` on Windows, which drops a range that is not locked from the working set) and reading its own tensor ahead.
@@ -160,7 +160,9 @@ run list a stack (`runs`): 61,440 tensor entries, 30,720 pairs and 120 run lists
 experts. The draft head's fused float stack adds a run entry an expert for each of its gate and up stacks, and the n-gram
 table one a row shard. The meta's own buffer holds what it synthesizes: the 1 + w gains, the stacks' `.scale` vectors, the
 deltanet's smalls and the joined head projection in the checkpoint's dtype. All of it lives for the load alone - the meta is
-freed when the load, or the mint, returns.
+freed when the load, or the mint, returns; a family's folder keeps meta and buffer (`WeightFile.folder`, `.made`) until its
+image is mapped in their place. That buffer is its norms, about `8 x layers x dim` bytes: 2.6 MB on Qwen3.8-27B, 0.2 MB on
+Qwen3.5-0.8B.
 
 ### A discrete home's device-home session holds a key a layer for its recurrent state {#device-home-session-host-bytes}
 

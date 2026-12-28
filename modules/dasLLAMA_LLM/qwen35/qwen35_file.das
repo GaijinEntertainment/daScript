@@ -7,6 +7,7 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_chat_template
 require dasllama/dasllama_gguf
 require dasllama/dasllama_rope
+require dasllama/dasllama_safetensors   // hf_snapshot
 require dasllama/dasllama_tokenizer
 require dasllama/dasllama_weight_file public
 require dasllama_llm/dasllama_llm
@@ -95,12 +96,14 @@ struct Qwen35File {
     words : ModelText = ModelText()
 }
 
-//! the weights of a deltanet's decay and write gates as one plane of `gate_rows`: every converter writes the two side by side
+//! the weights of a deltanet's decay and write gates as one plane of `gate_rows`: every converter writes the two side by side, and
+//! a folder's are put so by the bake
 def private read_gates(var f : Qwen35File; var r : PlaneReader; layer : string; var y : Qwen35Layer) {
     let s = f.shape
     let decay = gguf_find_tensor(r.meta, "{layer}ssm_alpha.weight")
     let write = gguf_find_tensor(r.meta, "{layer}ssm_beta.weight")
-    let norm = decay >= 0 && r.meta.tensors[decay].ggml_type == GGML_TYPE_F32
+    let folder = r.meta.hf_snapshot
+    let norm = decay >= 0 && r.meta.tensors[decay].ggml_type == GGML_TYPE_F32 && !folder
     let at = plane(f.weights, r, "{layer}ssm_alpha.weight", s.value_heads, s.dim, norm)
     let to = plane(f.weights, r, "{layer}ssm_beta.weight", s.value_heads, s.dim, norm)
     return if (!empty(r.why))
@@ -110,6 +113,12 @@ def private read_gates(var f : Qwen35File; var r : PlaneReader; layer : string; 
     y.v = at
     y.decay_first = a.off < b.off
     y.later_scale = y.decay_first ? b.scale : a.scale
+    if (folder && r.meta.tensors[decay].ggml_type == r.meta.tensors[write].ggml_type) {
+        y.decay_first = true
+        y.later_scale = b.scale
+        join_rows(f.weights, at, to, gate_rows(s) * s.dim)
+        return
+    }
     if (a.shard != b.shard || r.meta.tensors[decay].ggml_type != r.meta.tensors[write].ggml_type || a.off + one != b.off && b.off + one != a.off) {
         r.why = "{layer}ssm_alpha.weight and {layer}ssm_beta.weight do not lie side by side in one format"
         return
@@ -133,6 +142,11 @@ def split_gates(var f : Qwen35File) {
         first.values = first.norm ? 2l * values : values
         continue if (first.norm)
         var later = first
+        if (first.tensor >= 0) {        // a folder's
+            later.tensor = first.after
+            later.after = -1
+            first.after = -1
+        }
         later.off += disk_bytes(first, values)
         later.scale = y.later_scale
         y.later = length(f.weights.planes)
@@ -264,7 +278,7 @@ def private read_planes(var f : Qwen35File; var r : PlaneReader; head, split : b
 //! the file `beside` where that names one; `split` = its deltanets' two gates apart
 def open_qwen35(path : string; words : bool = true; drafter : bool = false; beside : string = ""; split : bool = false) : Qwen35File {
     var f = Qwen35File(beside = clone_string(beside))
-    f.why = read_gguf(f.weights, path, beside) $(var r, head) {
+    f.why = read_weights(f.weights, path, beside) $(var r, head) {
         f.shape = read_shape(r.meta, head, r.why)
         if (!empty(beside) && r.meta.nextn_sidecar != 1l) {
             refuse(r, gguf_int_or(r.meta, head, "qwen35.nextn_predict_layers", 0l) > 0l ? "the file has a drafting head of its own" : "{base_name(beside)} has no drafting head")
@@ -286,7 +300,7 @@ def open_qwen35(path : string; words : bool = true; drafter : bool = false; besi
 def open_split(path : string; words : bool) : Qwen35File => open_qwen35(path, words, false, "", true)
 
 //! a small model that drafts a block of tokens at once, in a file of its own: no drafting head
-def is_dflash(path : string) : bool => !empty(path) && gguf_file_arch(path) == "dflash"
+def is_dflash(path : string) : bool => !empty(path) && weights_arch(path) == "dflash"
 
 //! The file with its drafting head, its own or one beside it, for a driver that drafts; `why` = what `refuse` says of it, "" = nothing.
 //! A head the driver cannot run keeps the file from being served only where it is asked for
@@ -306,6 +320,7 @@ def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse 
 //! has none. With no drafts wanted too: one image of the model stands for both
 def private head_beside(path : string; how : LlmSettings) : string {
     return how.drafter if (!empty(how.drafter) && !is_dflash(how.drafter))
+    return "" if (hf_snapshot(path))
     return gguf_file_int(path, "qwen35.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
 }
 
@@ -333,6 +348,9 @@ def state_place(p : MemPlan; slot, save : int64) : int64 {
     return p.streams * (1l + p.checkpoints) + save if (slot < 0l)
     return save < 0l ? slot : p.streams + slot * p.checkpoints + save
 }
+
+//! the place of a block drafter's rows: a slot's own, or, slot -1, those kept beside state `save` of the extra cache
+def ring_place(p : MemPlan; slot, save : int64) : int64 => slot < 0l ? p.streams + save : slot
 
 //! row `row` of a slot where every slot's rows stand one after another, `ctx` each, and the extra cache's, slot -1, past them
 def slot_row(p : MemPlan; slot, row : int64) : int64 => (slot < 0l ? p.streams : slot) * p.ctx + row
