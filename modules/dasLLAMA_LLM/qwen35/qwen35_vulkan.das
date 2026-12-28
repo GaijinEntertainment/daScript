@@ -327,7 +327,7 @@ class Qwen35Vulkan : LlmModel {
     def const extra_bytes : int64 => extra_ring_at() + (block_drafter == null ? 0l : int64(dflash_ring_bytes(block_drafter.shape)))
 
     //! the places of the slots' own states and checkpoints; the extra cache's are past them
-    def const own_places : int64 => plan.streams * (1l + plan.checkpoints)
+    def const own_places : int64 => own_places(plan)
 
     def const state_at(place : int64) : RailBuf {
         let bytes = int64(state_bytes(shape, file))

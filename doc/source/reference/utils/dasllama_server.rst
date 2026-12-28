@@ -341,7 +341,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--extra-host``
      -
      - ---
-     - Keep the extra cache in main memory and not on the card (config key ``extra_host``): the card's memory goes to the streams, and a conversation that comes back is copied over the bus. It needs ``--extra-cache``. ``qwen35`` serves it on Vulkan; on Metal, on the CPU and on CUDA the start fails with the reason
+     - Keep the extra cache in main memory and not on the card (config key ``extra_host``): the card's memory goes to the streams, and a conversation that comes back is copied over the bus. It needs ``--extra-cache``. ``qwen35`` serves it on CUDA and Vulkan; on Metal and on the CPU the start fails with the reason
    * - ``--checkpoints``
      -
      - *auto*
