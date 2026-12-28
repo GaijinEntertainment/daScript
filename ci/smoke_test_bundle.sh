@@ -79,6 +79,7 @@ COMPILE_TESTS=(
     "dasllama-scheduler-bench|utils/dasllama-server/scheduler_bench.das"
     "model-bench|utils/serverbench/model_bench.das"
     "model-bench-run|utils/serverbench/model_bench_run.das"
+    "model-bench-compare|utils/serverbench/model_bench_compare.das"
     "served-bench|utils/serverbench/served_bench.das"
     "load-bench|utils/serverbench/load_bench.das"
     "daspkg|utils/daspkg/main.das"

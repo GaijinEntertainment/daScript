@@ -58,6 +58,7 @@ require _model_bench  // the config's shape and the run file the bench writes
 require ../common/container_memory.das   // the container's memory limit and its counters
 require ../common/disk_room.das   // gb_text: the limit as its log line states it
 require _model_bench_report  // the model's page over both sides' run files
+require _model_bench_files public   // a run's files under its folder: their names, and one side of a page off them
 
 [CommandLineArgs]
 struct RunnerArgs {
@@ -506,84 +507,6 @@ def arm_flags(var config : BenchConfig; arm, drafter : string; reference : bool)
     return <- array<string>() if (arm == "off" || !key_exists(config.arm_flags, arm))
     let plan & = unsafe(config.arm_flags[arm])
     return <- [for (f in reference ? plan.llama : plan.das); replace(f, "\{drafter\}", drafter)]
-}
-
-//! the rows, the refusals and the command line of the bench run file at `path` joined to `into`; false when the file does not read
-def take_run(path : string; var into : RunOut) : bool {
-    var res : RunOut
-    return false if (!sscan_json(fread(path), res))
-    for (name, row in keys(res.tests), values(res.tests)) {
-        into.tests |> insert(name, row)
-    }
-    into.refused |> push_from(res.refused)
-    into.eyeball |> push_from(res.eyeball)
-    let cmd = empty(into.bench.cmd) ? res.bench.cmd : "{into.bench.cmd} ; {res.bench.cmd}"
-    if (empty(into.bench.cmd)) {
-        into.bench = res.bench   // the first file's run stands for the side: its reps and its cell time
-    }
-    into.bench.cmd = cmd
-    delete res
-    return true
-}
-
-//! the parts of a model's file names past its side: the plain run, its long-reply rows, the wide, load, ultralong and behind
-//! passes, an arm each, and every card's cells - each with its long-reply rows and an arm each, a cell several cards
-//! hold once
-def run_file_suffixes(config : BenchConfig; s : Settings) : array<string> {
-    var parts <- ["", ".long", ".wide", ".load", ".ultralong", ".behind"]
-    for (arm in s.arms) {
-        if (arm != "off") {
-            parts |> push(".{arm}")
-        }
-    }
-    var cells = 0
-    for (plan in values(config.cards)) {
-        cells += length(plan.cells)
-    }
-    parts |> reserve(length(parts) + cells * (1 + length(s.arms)))
-    var seen : table<string>
-    for (plan in values(config.cards)) {
-        for (cell in plan.cells) {
-            continue if (key_exists(seen, card_stem(cell, "off")))
-            seen |> insert(card_stem(cell, "off"))
-            parts |> push(".{card_stem(cell, "off")}")
-            parts |> push(".{card_stem(cell, "off")}.long")
-            for (arm in s.arms) {
-                if (arm != "off") {
-                    parts |> push(".{card_stem(cell, arm)}")
-                }
-            }
-        }
-    }
-    delete seen
-    return <- parts
-}
-
-//! one side of `entry`'s page from the files under `dir`: `side` is "" for ours and ".ref" for the reference's. The card
-//! says who ran; the rows are every run file's of the side, joined.
-def report_side(dir, entry, side : string; config : BenchConfig; s : Settings) : ReportSide {
-    var page : ReportSide
-    var models : array<BenchModel>
-    if (read_bench_records(path_join(dir, "{entry}{side}.card.json"), models) && !empty(models) && !empty(models[0].runs)) {
-        let run & = unsafe(models[0].runs[0])
-        page.engine = run.engine
-        page.backend = run.backend
-        page.box = run.box
-        page.date = run.date
-        page.commit = run.sha
-        page.cpu = run.hardware.cpu
-        page.gpu = run.hardware.gpu
-    }
-    delete models
-    var parts <- run_file_suffixes(config, s)
-    for (part in parts) {
-        let path = path_join(dir, "{entry}{side}{part}.bench.json")
-        if (fexist(path)) {
-            take_run(path, page.run)
-        }
-    }
-    delete parts
-    return <- page
 }
 
 //! `entry`'s page written under `dir` from both sides' files; false when neither side holds a row or the page does not write
