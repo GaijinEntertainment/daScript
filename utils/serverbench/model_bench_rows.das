@@ -110,7 +110,7 @@ struct BenchArgs {
     @clarg_doc = "The wide pass: the config's wide widths (8, 16, 32) alone, at its width lengths, for a server started with that many streams"
     wide : bool
 
-    @clarg_doc = "The ultralong pass: the context in tokens of a server started with one stream. Its rows are the prompts of 65536, 131072 and that context less 512 tokens, each that fits it, the corpus repeated to their length; a cell may take an hour"
+    @clarg_doc = "The ultralong pass: the context in tokens of a server started with one stream. Its rows are the prompts of 65536, 131072 and that context less a 64th (512 tokens at least), each that fits it, the corpus repeated to their length; a cell may take an hour"
     ultralong : int
 
     @clarg_doc = "The behind pass: the context in tokens of a server started with one stream and a slot directory (--slot-save-path). At each base of 32768, 65536 and 131072 tokens that fits it, and the deepest one that does: the base turn is restored off its slot file where the server holds one, else prefilled cold (row pp<base>) and saved; then timed turns replay it and add 4096 tokens - rows pp4096+<base> and tg<reply>+4096+<base>. --lengths names other bases"
@@ -954,7 +954,7 @@ def private lengths_under(top : int; rungs : array<int>) : array<int> {
 
 //! the deepest base leaves room after it for the timed turn and its reply
 def behind_lengths(ctx : int) : array<int>
-    => <- lengths_under(ctx - BEHIND_EXTRA - ULTRALONG_TAIL, [32768, 65536, 131072])
+    => <- lengths_under(ctx - BEHIND_EXTRA - deepest_tail(ctx), [32768, 65536, 131072])
 
 [arch(at = "ARCHITECTURE.md#model-bench")]
 def behind_base(base : string; chars : int) : string
@@ -1415,11 +1415,12 @@ def private run_shared_base(args : BenchArgs; s : Settings; row_label, run : str
 }
 
 let ULTRALONG_CELL_SECONDS = 3600   //! what a cell of the ultralong pass may take
-let ULTRALONG_TAIL = 512            //! the room the pass's longest prompt leaves in the context: the reply and the template
+//! The room the deepest prompt leaves in a context: the reply and the template, and a part in 64 for what its one sizing turn misses by
+def deepest_tail(ctx : int) : int => max(512, ctx / 64)
 
 [arch(at = "ARCHITECTURE.md#model-bench")]
 def ultralong_lengths(ctx : int) : array<int>
-    => <- lengths_under(ctx - ULTRALONG_TAIL, [65536, 131072])
+    => <- lengths_under(ctx - deepest_tail(ctx), [65536, 131072])
 
 [arch(at = "ARCHITECTURE.md#model-bench")]
 def repeated_corpus(base : string; chars : int) : string {

@@ -132,7 +132,7 @@ struct RunnerArgs {
     @clarg_doc = "Add the wide pass: a server start under the entry's wide_server, and the bench's wide widths"
     wide : bool
 
-    @clarg_doc = "Add the ultralong pass: a server start under the entry's ultralong_server - the model's whole context, one stream - and the bench's rows at 65536, 131072 and that context less 512 tokens. --only ultralong runs that pass alone"
+    @clarg_doc = "Add the ultralong pass: a server start under the entry's ultralong_server - the model's whole context, one stream - and the bench's rows at 65536, 131072 and that context less a 64th (512 tokens at least). --only ultralong runs that pass alone"
     ultralong : bool
 
     @clarg_doc = "Add the load pass: a server start under the entry's load_server, and the load bench's standing agents against it. --only load runs it alone"

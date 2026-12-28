@@ -224,6 +224,37 @@ def test_plain_starts(t : T?) {
     delete theirs
 }
 
+[test(description = "The ultralong pass's lengths under a context, the deepest leaving a 64th of it and 512 tokens at least, the behind pass's bases, which leave a timed turn's room besides, and a corpus repeated to a prompt's length")]
+def test_longest_prompts(t : T?) {
+    var at_128k <- ultralong_lengths(131072)
+    var at_256k <- ultralong_lengths(262144)
+    var at_32k <- ultralong_lengths(32768)
+    var at_none <- ultralong_lengths(400)
+    t |> success(length(at_128k) == 2 && at_128k[0] == 65536 && at_128k[1] == 129024, "a context of 131072: 65536 and the context less a 64th")
+    t |> success(length(at_256k) == 3 && at_256k[1] == 131072 && at_256k[2] == 258048, "a context of 262144 holds the 131072 row too, and its deepest has 4096 to miss by")
+    t |> success(length(at_32k) == 1 && at_32k[0] == 32256, "a context under 65536: the context less 512, the least it leaves, alone")
+    t |> success(empty(at_none), "a context under the tail holds no row")
+    let twice = repeated_corpus("alpha", 9)
+    t |> success(length(twice) >= 9 && starts_with(twice, "alpha") && find(twice, "copy 2") > 0 && find(twice, "copy 3") < 0, "the corpus, then one marked copy: {twice}")
+    t |> equal(repeated_corpus("alpha", 3), "alpha", "a corpus long enough is itself")
+    delete at_128k
+    delete at_256k
+    delete at_32k
+    delete at_none
+    var at_140k <- behind_lengths(140000)
+    var at_70k <- behind_lengths(70737)
+    var at_short <- behind_lengths(36000)
+    t |> success(length(at_140k) == 4 && at_140k[0] == 32768 && at_140k[2] == 131072 && at_140k[3] == 133717, "a context of 140000 holds every base and the deepest that fits: {at_140k}")
+    t |> success(length(at_70k) == 2 && at_70k[1] == 65536, "a base needs the timed turn's 4096 and the tail's 1105 after it: 70737 just holds 65536, once")
+    t |> success(length(at_short) == 1 && at_short[0] == 31342, "a context of 36000 holds its deepest base alone: {at_short}")
+    var no_base <- behind_lengths(4000)
+    t |> success(empty(no_base), "a context under the timed turn holds no base")
+    delete no_base
+    delete at_140k
+    delete at_70k
+    delete at_short
+}
+
 [test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]
 def test_runner_family_lines(t : T?) {
     let dir = runner_test_dir("runner_family_lines")
