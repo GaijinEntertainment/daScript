@@ -57,6 +57,7 @@ struct SlotState {
 
 struct StateMove {
     save : int64                        //! as in `SlotState`
+    at : int64
     place : int64                       //! of the cache
 }
 
@@ -209,7 +210,7 @@ def put_away(var c : ExtraCache; toks : array<int64>; states : array<SlotState>;
         continue if (i >= long_length(path))
         let place = take_place(c, CacheState(page = path[i], at = s.at, opening = s.opening, used = now))
         if (place >= 0l) {
-            away.states |> push(StateMove(save = s.save, place = place))
+            away.states |> push(StateMove(save = s.save, at = s.at, place = place))
         }
     }
     if (leads_nowhere(c, end, now + 1l)) {

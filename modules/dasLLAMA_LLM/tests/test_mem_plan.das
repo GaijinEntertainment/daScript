@@ -18,7 +18,7 @@ def refuses(t : T?; p : MemPlan; word : string) {
     t |> success(find(p.why, word) >= 0, "refused with '{word}', got '{p.why}'")
 }
 
-[test(description = "A typed plan is served as typed: every stream has its full context, and an extra cache on the host takes nothing on the card; where the two share one memory, what the host holds is not there for the GPU")]
+[test(description = "A typed plan is served as typed: every stream has its full context, and an extra cache on the host takes nothing on the card; where the two share one memory, what the host holds is not there for the GPU; what a drafter keeps beside a state is counted for the extra cache's states alone")]
 def test_mem_plan_typed(t : T?) {
     let p = plan_memory(LLAMA, MemAsk(ctx = 100000l, streams = 4l), mac(32))
     t |> equal(p.why, "")
@@ -29,6 +29,10 @@ def test_mem_plan_typed(t : T?) {
     t |> equal(e.extra_bytes, 900000ul * 65536ul + 20ul * 160ul * MB)
     t |> equal(e.host_bytes, e.extra_bytes, "a host cache takes nothing on the card")
     t |> equal(e.gpu_bytes, 16ul * GB + e.streams_bytes)
+    var drafted = RECR
+    drafted.beside = 50ul * MB
+    let d = plan_memory(drafted, MemAsk(ctx = 32768l, streams = 2l, checkpoints = 3l, extra_tokens = 900000l, extra_checkpoints = 20l, extra_place = ExtraPlace.host), card(24, 128))
+    t |> equal([d.streams_bytes, d.extra_bytes], [e.streams_bytes, e.extra_bytes + 20ul * 50ul * MB], "a drafter's part goes with the extra cache's states alone")
     // where the two share one memory, what the host holds is not there for the GPU
     var held = LLAMA
     held.host_fixed = 2ul * GB

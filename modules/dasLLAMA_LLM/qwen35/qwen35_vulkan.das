@@ -255,6 +255,9 @@ class Qwen35Vulkan : LlmModel {
         }
         for (m in o.away.states) {
             copy_state(state_place(plan, o.slot, m.save), state_place(plan, -1l, m.place))
+            if (block_drafter != null) {
+                copy_ring(o.slot, ring_place(plan, -1l, m.place), m.at)
+            }
         }
         cmd_full_barrier(s.raw)
         if (o.from.rows == 0l) {
@@ -276,7 +279,7 @@ class Qwen35Vulkan : LlmModel {
                 copy_rows(o.from.slot, 0l, o.slot, 0l, o.from.rows)
             }
             if (block_drafter != null) {
-                open_ring(o)
+                copy_ring(ring_place(plan, o.from.slot, o.from.save), o.slot, o.from.rows)
             }
             if (o.save >= 0l) {
                 copy_state(stands, state_place(plan, o.slot, o.save))
@@ -297,13 +300,12 @@ class Qwen35Vulkan : LlmModel {
         }
     }
 
-    //! the block drafter's rows of an opening; the extra cache has none of them: the drafter goes on from there
-    def open_ring(o : Start) {
-        if (o.from.slot < 0l) {
-            block_drafter.seen[o.slot] = DflashSeen(lo = o.from.rows, to = o.from.rows)
-        } elif (o.slot != o.from.slot) {
-            block_drafter.copy_ring(s, o.from.slot, o.slot)
-            block_drafter.seen[o.slot] = block_drafter.seen[o.from.slot]
+    //! the block drafter's rows for whoever goes on from row `at`; `from` and `to` are places (`ring_place`)
+    def copy_ring(from, to, at : int64) {
+        let has = seen_from(block_drafter.seen[from], at, block_drafter.shape.window)
+        block_drafter.seen[to] = has
+        if (from != to && has.lo < has.to) {
+            block_drafter.copy_ring(s, from, to)
         }
     }
 
@@ -1766,7 +1768,7 @@ def private take_streams(var m : Qwen35Vulkan) : string {
         m.round_states = make_device_buf(rounds * state, [soft = true])
     }
     if (m.block_drafter != null) {
-        let why = m.block_drafter.take_rings(p.streams)
+        let why = m.block_drafter.take_rings(p.streams, p.extra_checkpoints)
         if (!empty(why)) return why
     }
     let drafting = (!m.head || m.lasts != 0ul) && (rounds == 0l || m.round_states != 0ul)

@@ -27,6 +27,7 @@ struct MemCosts {
     token : uint64                  //! K/V bytes of one token, all layers
     stream : uint64                 //! fixed bytes of one stream: its live recurrent state, a drafter's rows
     checkpoint : uint64             //! one saved recurrent state; 0 = dense, it restarts from any token
+    beside : uint64                 //! what a drafter keeps beside each state of the extra cache
     gpu_fixed : uint64              //! weights and scratch on the GPU
     host_fixed : uint64             //! weights the host keeps (a hybrid)
     host_token : uint64             //! host bytes a token of context takes once, however many the streams: a rope's row
@@ -90,7 +91,7 @@ def private bad_ask(c : MemCosts; a : MemAsk; box : MemBox) : string {
     if (past(a.streams, c.token, box.gpu)) return "{a.streams} streams are more than {mb(box.gpu)} of memory holds"
     if (past(a.checkpoints, c.checkpoint, box.gpu)) return "{a.checkpoints} checkpoints a stream are more than {mb(box.gpu)} of memory holds"
     if (past(a.extra_tokens, c.token, extra_room)) return "an extra cache of {a.extra_tokens} tokens is more than {mb(extra_room)} of {place}memory holds"
-    if (past(a.extra_checkpoints, c.checkpoint, extra_room)) return "{a.extra_checkpoints} extra cache checkpoints are more than {mb(extra_room)} of {place}memory holds"
+    if (past(a.extra_checkpoints, plus(c.checkpoint, c.beside), extra_room)) return "{a.extra_checkpoints} extra cache checkpoints are more than {mb(extra_room)} of {place}memory holds"
     return ""
 }
 
@@ -101,7 +102,7 @@ def private fill(c : MemCosts; a : MemAsk; ctx, streams, checkpoints : int64) : 
             : max(1l, (a.extra_tokens + EXTRA_TOKENS_A_CHECKPOINT - 1l) / EXTRA_TOKENS_A_CHECKPOINT))
     }
     p.streams_bytes = times(uint64(streams), plus(plus(times(uint64(ctx), c.token), c.stream), times(uint64(checkpoints), c.checkpoint)))
-    p.extra_bytes = plus(times(uint64(p.extra_tokens), c.token), times(uint64(p.extra_checkpoints), c.checkpoint))
+    p.extra_bytes = plus(times(uint64(p.extra_tokens), c.token), times(uint64(p.extra_checkpoints), plus(c.checkpoint, c.beside)))
     let on_host = a.extra_place == ExtraPlace.host
     p.gpu_bytes = plus(plus(c.gpu_fixed, p.streams_bytes), on_host ? 0ul : p.extra_bytes)
     p.host_bytes = plus(plus(c.host_fixed, times(uint64(ctx), c.host_token)), on_host ? p.extra_bytes : 0ul)

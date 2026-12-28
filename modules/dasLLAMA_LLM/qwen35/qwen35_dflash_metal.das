@@ -137,7 +137,7 @@ class Qwen35DflashMetal {
     before : MetalPlane
     after : MetalPlane
     likely : int64                      //! the lowest token ids a draft is picked from
-    seen : array<DflashSeen>            //! a stream's each
+    seen : array<DflashSeen>            //! a stream's each, then one for each state of the extra cache
     @scratch cos_rows : array<float>    //! `rope_into`'s
     @scratch sin_rows : array<float>
     b : BlockSpans

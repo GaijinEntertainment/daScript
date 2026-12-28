@@ -1080,18 +1080,18 @@ def private apart(a, b : array<float>) : float {
     return float(sqrt(off / whole))
 }
 
-//! whether two streams' rings of a made drafter's one layer have the same first `rows` rows
-def private same_ring(var m : LlmModel?; one, other, rows : int64) : bool {
+//! the first `rows` rows of stream `id`'s ring, a made drafter's one layer: keys, then values
+def private ring_rows(var m : LlmModel?; id, rows : int64) : array<uint> {
+    var all : array<uint>
     static_if (typeinfo builtin_module_exists(das_metal)) {
         if (m->info().home == "metal") {
             var own = unsafe(reinterpret<Qwen35Metal?>(m))
             land(own.gpu.sent)
-            let a = own.ring_of(held(own.book, one))
-            let b = own.ring_of(held(own.book, other))
-            let values = own.block_drafter.ring_half()
-            let bytes = rows * kv_dim(own.block_drafter.shape) * 2l
-            unsafe {
-                return memcmp(host_at(a), host_at(b), bytes) == 0 && memcmp(host_at(a + values), host_at(b + values), bytes) == 0
+            let ring = own.ring_of(held(own.book, id))
+            let words = rows * kv_dim(own.block_drafter.shape) / 2l
+            for (at in [0ul, own.block_drafter.ring_half()]) {
+                let from = unsafe(reinterpret<uint const?>(host_at(ring + at)))
+                all |> push_from([for (i in range64(words)); unsafe(from[i])])
             }
         }
     }
@@ -1099,32 +1099,24 @@ def private same_ring(var m : LlmModel?; one, other, rows : int64) : bool {
         if (m->info().home == "cuda") {
             let own = unsafe(reinterpret<Qwen35Cuda?>(m))
             let d = own.block_drafter
-            let values = rows * kv_dim(d.shape)
             for (at in [0ul, d->layer_bytes()]) {
-                var inscope a <- cuda_values(d->keys_at(held(own.book, one), 0l) + at, values, type<uint16>)
-                var inscope b <- cuda_values(d->keys_at(held(own.book, other), 0l) + at, values, type<uint16>)
-                return false if (!sequence_equal(a, b))
+                all |> push_from(cuda_values(d->keys_at(held(own.book, id), 0l) + at, rows * kv_dim(d.shape) / 2l, type<uint>))
             }
-            return true
         }
     }
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (m->info().home == "vulkan") {
             let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
             let d = own.block_drafter
-            let row = kv_dim(d.shape) * 2l
             for (ring in [d.keys, d.values]) {
-                var inscope a <- card_words(RailBuf(dev = ring, bytes = rows * row, off = held(own.book, one) * d->ring_numbers() * 2l))
-                var inscope b <- card_words(RailBuf(dev = ring, bytes = rows * row, off = held(own.book, other) * d->ring_numbers() * 2l))
-                return false if (!sequence_equal(a, b))
+                all |> push_from(card_words(RailBuf(dev = ring, bytes = rows * kv_dim(d.shape) * 2l, off = held(own.book, id) * d->ring_numbers() * 2l)))
             }
-            return true
         }
     }
-    return false
+    return <- all
 }
 
-[test(description = "a conversation a block drafter drafted for is taken up by its next turn and by a stream that shares its opening with the drafts standing as before, and from the extra cache, which has none of the drafter's rows, with the same words", timeout = 60)]
+[test(description = "a conversation a block drafter drafted for is taken up by its next turn and by a stream that shares its opening with the drafts standing as before, and from the extra cache, which keeps the drafter's rows too, with the same words", timeout = 60)]
 def test_qwen35_blocks_and_the_cache(t : T?) {
     with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l, extra_tokens = 1400l)) $(var m; words) {
         var inscope opening <- encode(words, OVER_AND_OVER)
@@ -1134,7 +1126,7 @@ def test_qwen35_blocks_and_the_cache(t : T?) {
         opens(m, 1l, opening, SamplingParams(), common - 2l)
         var inscope said <- says(m, 1l, -1l, 40l, 16l)
         t |> equal(opens(m, 2l, opening), common - 2l, "the shared rows")
-        t |> success(same_ring(m, 1l, 2l, common - 2l), "the drafter's rows of them")
+        t |> equal(ring_rows(m, 1l, common - 2l), ring_rows(m, 2l, common - 2l), "the drafter's rows of them")
         var inscope other <- says(m, 2l, -1l, 40l, 16l)
         t |> success(other.accepted >= 30l, "over a copied opening: {other.accepted} of {other.drafted} accepted")
         var inscope rest <- says(m, 1l, said.toks |> back(), 40l, 16l)
@@ -1148,6 +1140,8 @@ def test_qwen35_blocks_and_the_cache(t : T?) {
         t |> equal(opens(m, 3l, turn), fed)
         var inscope on <- says(m, 3l, -1l, 40l, 16l)
         t |> success(on.accepted >= 30l, "the next turn: {on.accepted} of {on.drafted} accepted")
+        turn |> push_from(on.toks)
+        var inscope ring <- ring_rows(m, 3l, long_length(turn) - 1l)
         m->end(3l, StreamEnd(keep = true, head = "turn"))
         for (id in [4l, 5l]) {      // longer than the conversation: a row left over from one of these would lie at a position the conversation has too
             opens(m, id, [for (i in range64(long_length(turn) + 60l)); 1000l + id * 100l + i % 50l])
@@ -1155,11 +1149,11 @@ def test_qwen35_blocks_and_the_cache(t : T?) {
         for (id in [4l, 5l]) {
             m->end(id, StreamEnd())
         }
-        turn |> push_from(on.toks)
         let far = m->cached_len(turn)
         t |> equal(far, long_length(turn) - 1l, "out there with all that was fed")
         t |> equal(opens(m, 6l, turn), far)
-        t |> equal(rows_seen(m, 6l), 1l, "the drafter has the row read since")
+        t |> equal(rows_seen(m, 6l), far + 1l, "the drafter has every row there was, and the one read since")
+        t |> equal(ring_rows(m, 6l, far), ring, "... as they were")
         var inscope back_again <- says(m, 6l, -1l, 40l, 16l)
         m->end(6l, StreamEnd())
         var inscope want_back <- alone(m, turn, 40l, 1l)
