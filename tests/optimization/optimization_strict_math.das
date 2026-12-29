@@ -105,3 +105,89 @@ def test_strict_keeps_the_fast_math_folds_off(t : T?) {
         }
     }
 }
+
+let private FLOAT_MODES = fixed_array("plain", "strict", "fast")
+
+def private float_mode_options(mode : string) : string =>
+    mode == "plain" ? "" : "options {mode}_math\n"
+
+def private float_mode_library(mode : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\n{float_mode_options(mode)}module {mode}_library public\n")
+        w |> write("[inline]\ndef {mode}_must(x : float) : float => x * 3.0 + 1.0\n")
+        w |> write("[try_inline]\ndef {mode}_tried(x : float) : float => x * 5.0 + 1.0\n")
+        w |> write("def {mode}_generic(x : auto(TT)) : TT => x * TT(7.0) + TT(1.0)\n")
+    }
+}
+
+//! the body of `target` in a program of the mode `caller` that calls
+//! into a library of each of `modes`
+def private float_mode_target(t : T?; caller : string; modes : array<string>;
+                              strict_policy : bool = false) : string {
+    let libraries <- {for (mode in modes); "{mode}_library" => float_mode_library(mode)}
+    let main_source = build_string() $(w) {
+        w |> write("options gen2\n{float_mode_options(caller)}")
+        for (mode in modes) {
+            w |> write("require {mode}_library\n")
+        }
+        w |> write("[export]\ndef target(var r : array<float>; x : float) \{\n")
+        for (mode in modes) {
+            w |> write("    r |> push({mode}_must(x))\n    r |> push({mode}_tried(x))\n")
+            w |> write("    r |> push({mode}_generic(x))\n")
+        }
+        w |> write("\}\n")
+    }
+    var body = ""
+    with_compiled(t, main_source, libraries, $(var cop : CodeOfPolicies) {
+        cop.strict_math = strict_policy
+    }) $(program, _log) {
+        body = described(program, "target")
+    }
+    t |> success(!empty(body), "the body of target is found")
+    return body
+}
+
+[test(description = "an [inline] and a [try_inline] function splice into a caller of another module unless their module has options strict_math and the caller does not, or theirs has fast_math and the caller strict_math; the instance of a generic takes the caller's mode and always splices")]
+def test_no_splice_across_float_modes(t : T?) {
+    for (caller in FLOAT_MODES) {
+        let body = float_mode_target(t, caller, [for (mode in FLOAT_MODES); mode])
+        for (callee in FLOAT_MODES) {
+            let stays = (caller == "strict" ? callee == "fast"
+                : callee == "strict")
+            for (kind in ["must", "tried"]) {
+                t |> equal(contains(body, "{callee}_{kind}"), stays,
+                    "{callee}_{kind} in a {caller} caller: {body}")
+            }
+            t |> success(!contains(body, "{callee}_generic"),
+                "{callee}_generic in a {caller} caller: {body}")
+        }
+    }
+}
+
+[test(description = "under the policy strict_math a module without an option is strict, so the functions of a strict_math module splice into it")]
+def test_strict_policy_makes_one_float_mode(t : T?) {
+    let body = float_mode_target(t, "plain", ["plain", "strict"], true)
+    for (callee in ["plain", "strict"]) {
+        for (kind in ["must", "tried", "generic"]) {
+            t |> success(!contains(body, "{callee}_{kind}"), "{callee}_{kind} is spliced: {body}")
+        }
+    }
+}
+
+[test(description = "the optimizer's log says why an [inline] call across float modes stays a call: it names the callee, its module and the option")]
+def test_declined_splice_names_the_option(t : T?) {
+    for (option, caller_option, reason in
+            ["strict_math", "fast_math"], ["", "options strict_math\n"],
+            ["has options strict_math and the caller does not",
+                "has options fast_math and the caller has options strict_math"]) {
+        let library = ("options gen2\noptions {option}\nmodule lib public\n" +
+            "[inline]\ndef tripled(x : float) : float => x * 3.0 + 1.0\n")
+        let caller = ("options gen2\n{caller_option}require lib\n" +
+            "[export]\ndef target(x : float) : float => tripled(x)\n")
+        with_compiled(t, caller, {"lib" => library}, $(var cop : CodeOfPolicies) {
+            cop.strict_math = false
+        }) $(_program, log) {
+            t |> success(contains(log, "INLINE  declined tripled - module lib {reason}"), log)
+        }
+    }
+}

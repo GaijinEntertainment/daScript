@@ -12,10 +12,11 @@ a round changes nothing and reports nothing, every `[inline]` call still in a bo
 pass skipped without a reason. `reportUnsplicedCalls` turns each into a compile error, which is
 the contract of the annotation: a call splices, or the compile says why not.
 
-Four things are left alone, because their calls stay calls by rule: a caller or a callee in an
+Five things are left alone, because their calls stay calls by rule: a caller or a callee in an
 `options never_inline` module, a build with `options disable_inline`, an initializer of a
-global variable or a structure field, which the lint pass reports on its own, and a call of a
-forwarding function a pass instrumented (`ARCHITECTURE_INLINE.md#inline-forwarding-body`).
+global variable or a structure field, which the lint pass reports on its own, a call of a
+forwarding function a pass instrumented (`ARCHITECTURE_INLINE.md#inline-forwarding-body`), and a
+call across a float mode (`ARCHITECTURE_STRICT_MATH.md#float-mode-boundary`).
 
 ## A function over the heuristic budget {#over-budget-log}
 

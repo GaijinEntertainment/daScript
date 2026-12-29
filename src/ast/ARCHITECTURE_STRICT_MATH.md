@@ -34,3 +34,23 @@ compile left in the caller's `ModuleGroup`, or a promoted shared module a progra
 `make_program` requires through `get_module`. Such a module keeps the mode of the compile that
 made it, so a module compiled under the policy that requires a das module which is not strict is
 a compile error naming that module (`refusePlainModulesUnderStrictPolicy`).
+
+## A splice does not cross a float mode {#float-mode-boundary}
+
+A body spliced into a caller is compiled as the caller's code, so a splice moves it to the
+caller's mode. The inliner keeps the call where that would change what the callee's author asked
+for (`floatModeKeepsCall`, `ast_inline.cpp`):
+
+| Callee's module | Strict caller | Fast caller | Caller with neither |
+|---|---|---|---|
+| strict | splices | stays a call | stays a call |
+| fast | stays a call | splices | splices |
+| neither | splices, and computes strict | splices | splices |
+
+A call that stays for this reason is no error, for `[inline]` too, as with a callee in an
+`options never_inline` module. Under `log_optimization` the pass writes
+`INLINE  declined <name> - module <module> has options strict_math and the caller does not`, or
+`... has options fast_math and the caller has options strict_math`, for an `[inline]` and a
+`[try_inline]` callee. `[flatten]` splices by its own request and is not gated: the twin it builds
+takes the mode of the module it is built in, and keeps the value-changing folds of `[flatten]`
+unless that module sets `options _flatten_no_fast_math`.
