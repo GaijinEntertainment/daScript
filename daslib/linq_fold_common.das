@@ -336,6 +336,7 @@ def check_pattern_table_reachable(name : string; patterns : array<SplicePattern>
 
 def call_norm_name(call : ExprCall?) : string {
     var topFunc = call.func
+    if (topFunc == null) return string(call.name)
     while (topFunc.fromGeneric != null) {
         topFunc = topFunc.fromGeneric
     }
@@ -2180,8 +2181,28 @@ def emit_early_exit_lane(
     ), adapter, at)
 }
 
+[macro_function]
+def private split_terminator_lambda(var c : Captures) : bool {
+    let name = c.single_name?["term"] ?? ""
+    let isCount = name == "count" || name == "long_count"
+    if (!isCount && name != "sum" && name != "min" && name != "max"
+            && name != "average") return true
+    var term = c.single["term"]
+    if (length(term.arguments) == 1) return true
+    if (c.single |> key_exists("post_take_where")) return false
+    if (isCount) {
+        c.single["post_take_where"] = term
+    } else {
+        var selector = term.arguments[1]
+        var selectCall = qmacro(select($e(term.arguments[0]), $e(selector))) as ExprCall
+        selectCall._type = clone_type(selector._type)
+        c.many["head"] |> push(selectCall)
+    }
+    return true
+}
+
 [macro_function, arch(at="ARCHITECTURE_LINQ_FOLD.md#linq-fold-to-table")]
-def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) : Expression? {    // nolint:STYLE037 — at the cap already; the +2 is the intermediate-bind flush guards, no natural seam
+def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) : Expression? {
     // nolint:STYLE014 — the loop_or_count planner. Walks the head chain (where_ / select runs) into a whereCond,
     // a running projection, intermediate select-binds + preCond binds; then reads skip / take / skip_while /
     // take_while + an optional post-take where + terminator. Routes to one lane (the peeled where/select/range
@@ -2193,6 +2214,7 @@ def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) 
     //   count / long_count                        → emit_counter_lane,    loopBody = `acc ++` (gated)
     //   no terminator (to_array)                  → emit_fold_array_lane, perElementPush = `buf |> push_clone(projection ?? it)`
     // PR C Decs-arm: route to existing emit_decs_* lane fns. State hoists above for_each_archetype (different invoke shape from array side); unifying lane fns is out of scope per D1. Sources with their own lane delegate entirely — a null hook result bails to tier-2 (must NOT fall through to the array lane, which assumes an array `top`).
+    if (!split_terminator_lambda(c)) return null
     if (ctx.src->has_own_loop_or_count_lane()) return ctx.src->emit_loop_or_count(c, ctx, at)
     var top = ctx.top
     let srcName = ctx.src->loop_source_name()
@@ -2207,18 +2229,21 @@ def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) 
     let lane = hasTerminator ? classify_terminator(lastName) : LinqLane.ARRAY
     if (lane == LinqLane.UNKNOWN) return null
     let counting = lane == LinqLane.COUNTER || (lane == LinqLane.ACCUMULATOR && lastName == "long_count")
-    if (((counting || lane == LinqLane.ACCUMULATOR) && !is_min_max_family(lastName)
-            && length(c.single["term"].arguments) != 1)
-            || top._type == null || top._type.firstType == null) return null
+    if (top._type == null || top._type.firstType == null) return null
     var whereCond, postTakeWhereCond, projection : Expression?
     var intermediateBinds, preCondStmts : array<Expression?>
     var seenSelect = false
     var allProjectionsPure = true
     var elementType = clone_type(top._type.firstType)
     var lastBindName = itName
-    for (call in c.many["head"]) {
+    var lambdaCalls := c.many["head"]
+    var postTakeWhere = c.single?["post_take_where"] ?? null
+    if (postTakeWhere != null) {
+        lambdaCalls |> push(postTakeWhere)
+    }
+    for (call in lambdaCalls) {
         let opName = call_norm_name(call)
-        if (opName == "where_") {
+        if (call == postTakeWhere || opName == "where_") {
             var predicate : Expression?
             if (seenSelect) {
                 if (has_sideeffects(projection)) return null
@@ -2241,7 +2266,9 @@ def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) 
             } else {
                 predicate = peel_lambda_rename_var(call.arguments[1], itName)
             }
-            if (whereCond == null) {
+            if (call == postTakeWhere) {
+                postTakeWhereCond = predicate
+            } elif (whereCond == null) {
                 whereCond = predicate
             } else {
                 whereCond = qmacro($e(whereCond) && $e(predicate))
@@ -2251,7 +2278,8 @@ def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) 
                 if (has_sideeffects(projection)) {
                     allProjectionsPure = false
                 }
-                let bindName = "`v`{at.line}`{at.column}`{length(intermediateBinds)}"
+                let bindIndex = length(preCondStmts) + length(intermediateBinds)
+                let bindName = "`v`{at.line}`{at.column}`{bindIndex}"
                 intermediateBinds |> push <| qmacro_expr() {
                     var $i(bindName) := $e(projection)
                 }
@@ -2292,33 +2320,9 @@ def emit_loop_or_count_lane(var c : Captures; var ctx : EmitCtx; at : LineInfo) 
         if (takeArg == null || takeArg._type == null || takeArg._type.baseType != Type.tInt) return null
         takeExpr = clone_expression(takeArg)
     }
-    if (c.single |> key_exists("post_take_where")) {
-        var ptwArg = c.single["post_take_where"].arguments[1]
-        if (ptwArg == null) return null
-        if (seenSelect) {
-            if (has_sideeffects(projection)) return null
-            if (!empty(intermediateBinds)) {
-                preCondStmts |> push_from(intermediateBinds)
-                intermediateBinds |> clear()
-            }
-            if (!counting) {
-                let wbName = "`vw`{at.line}`{at.column}`{length(preCondStmts)}"
-                var projType = clone_type(elementType)
-                preCondStmts |> push <| qmacro_expr() {
-                    var $i(wbName) : $t(projType) := $e(projection)
-                }
-                var pvar = new ExprVar(at = at, name := wbName)
-                pvar._type = clone_type(elementType)
-                pvar._type.flags.ref = true
-                projection = pvar
-            }
-            postTakeWhereCond = peel_lambda_replace_var(ptwArg, projection)
-        } else {
-            postTakeWhereCond = peel_lambda_rename_var(ptwArg, itName)
-        }
-    }
     let noLimits = skipExpr == null && takeExpr == null && skipWhileCond == null && takeWhileCond == null
-    if (counting && whereCond == null && allProjectionsPure && noLimits) {
+    if (counting && whereCond == null && postTakeWhereCond == null
+            && allProjectionsPure && noLimits) {
         var sc = ctx.src->count_shortcut(lastName, at)
         if (sc != null) return sc
     }
