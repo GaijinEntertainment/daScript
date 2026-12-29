@@ -165,6 +165,7 @@ class Qwen35Vulkan : LlmModel {
     desk_out : HostBuf
     cossin : array<float>               //! the rope's rows, a position each: its cosines, then its sines
     segs : array<Segment>
+    marks : array<Mark>                 //! the checkpoints left on the way through their rows
     steps : table<int64; VkCommandBuffer>
     idle : array<VkCommandBuffer>
     spent : array<VkCommandBuffer>      //! sent, and not known to be done
@@ -177,7 +178,7 @@ class Qwen35Vulkan : LlmModel {
 
     def override const info : LlmInfo =>
         LlmInfo(family = "qwen35", home = "vulkan", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, cuts_media = true, picks_top = top_ok, keeps_unclosed = true, shares_filed = true,
-            dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, speculates = drafts > 0l)
+            dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, speculates = drafts > 0l, keep_inside = KEEP_INSIDE)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
         kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
@@ -603,6 +604,7 @@ class Qwen35Vulkan : LlmModel {
 
     def override prefill(asks : array<PrefillAsk>) : void {
         segs |> clear()
+        marks |> clear()
         var used = 0l
         for (a in asks) {
             let slot = held(book, a.id)
@@ -613,13 +615,15 @@ class Qwen35Vulkan : LlmModel {
                 // a card that shares the host's memory has a watchdog: one launch over many keys takes fewer rows
                 let most = vk_pf_window_rows(WINDOW, start, kv_dim(shape))
                 let n = min(left, min(WINDOW - used, most))
-                let save = feed_prompt(st, n, a.keep_at)
-                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, ends = start + n == long_length(st.ask.prompt), save = save))
+                let mark0 = length(marks)
+                let save = feed_prompt(st, n, a.keep_at, marks)
+                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(marks))))
                 left -= n
                 used += n
                 if (used == WINDOW || n == most || long_length(segs) == SEGMENTS) {
                     window(used)
                     segs |> clear()
+                    marks |> clear()
                     used = 0l
                 }
             }
@@ -792,6 +796,9 @@ class Qwen35Vulkan : LlmModel {
         for (g in segs) {
             continue if (rehearsing)
             image[g.slot] ^= 1l
+            for (i in g.marks) {
+                image[mark_place(plan, g, marks, i)] = 0l
+            }
             if (g.save >= 0l) {
                 copy_state(g.slot, state_place(plan, g.slot, g.save))
             }
@@ -834,6 +841,9 @@ class Qwen35Vulkan : LlmModel {
         }
         for (g in segs) {
             carry(rows_at(w.normed.floats, g.row0 + g.rows - 1l, 1l, bytes), last_at(g.slot), bytes)
+            for (i in g.marks) {
+                carry(rows_at(w.normed.floats, g.row0 + marks[i].row - 1l, 1l, bytes), last_at(mark_place(plan, g, marks, i)), bytes)
+            }
         }
     }
 
@@ -924,13 +934,36 @@ class Qwen35Vulkan : LlmModel {
             convolve(l, g, 0l)
         }
         for (g in segs) {
-            launch_scan(scan, fixed_array(w.conv, states_of(y.nth), all_floats(), w.att_delta.floats, all_floats(), states_of(y.nth)), scan_args(l, g.slot, g.row0, g.rows, 0l))
+            var from = 0l
+            for (i in g.marks) {
+                window_scan(l, g.slot, g.row0 + from, marks[i].row - from)
+                keep_state(y.nth, g.slot, mark_place(plan, g, marks, i))
+                from = marks[i].row
+            }
+            window_scan(l, g.slot, g.row0 + from, g.rows - from)
         }
         output_gate(l, w.att_delta.floats, run.rows)
         for (g in segs) {
+            for (i in g.marks) {
+                keep_rows(l, g.slot, g.row0, marks[i].row, history_float(shape, file, mark_place(plan, g, marks, i), y.nth, 0l))
+            }
             keep_ahead(l, g.slot, g.row0, g.rows)
         }
         convert_rows(s, w.att_delta, mul_forms(y.out, run), value_dim(shape), run)
+    }
+
+    //! `rows` rows of a window from its row `row0` on through deltanet `l`, the state of `slot` taken on past them
+    def window_scan(l, slot, row0, rows : int64) {
+        let of = states_of(layers[l].nth)
+        launch_scan(scan, fixed_array(w.conv, of, all_floats(), w.att_delta.floats, all_floats(), of), scan_args(l, slot, row0, rows, 0l))
+    }
+
+    //! the state of deltanet `nth` of place `from` as it stands between two scans, to place `to`
+    def keep_state(nth, from, to : int64) {
+        let bytes = int64(layer_state_bytes(shape))
+        cmd_full_barrier(s.raw)
+        copy_part(rows_at(state_at(from), nth, 1l, bytes), rows_at(state_at(to), nth, 1l, bytes))
+        cmd_full_barrier(s.raw)
     }
 
     //! the rows of segment `g` past the convolution of deltanet `l`, from and to the window's scratch, where the pass's rows start at row `base`
@@ -961,13 +994,14 @@ class Qwen35Vulkan : LlmModel {
 
     //! the last of `rows` rows from row `row0` of the window's scratch on into the image of `slot`'s history that does not stand: what the next convolution reaches back to
     def keep_ahead(l, slot, row0, rows : int64) {
-        let nth = layers[l].nth
-        let cd = conv_dim(shape)
-        let taps = shape.taps - 1l
+        keep_rows(l, slot, row0, rows, history_float(shape, file, slot, layers[l].nth, 1l - image[slot]))
+    }
+
+    //! ... into the image that starts at float `to`
+    def keep_rows(l, slot, row0, rows : int64; to : uint) {
         var at = seat_dn_tail_cls(fixed_array(w.rows_in, all_floats()))
-        var pc = DnTailArgs(cd = uint(cd), taps = uint(taps), row0 = uint(row0 + max(rows - taps, 0l)), hist_off = history_float(shape, file, slot, nth, 1l - image[slot]),
-            old_rows = uint(max(taps - rows, 0l)), old_off = history_float(shape, file, slot, nth, image[slot]))
-        enc_dn_tail_cls(s.raw, s.h, at, pc, (cd * taps + 255l) / 256l)
+        var pc = tail_args(shape, rows, row0, history_float(shape, file, slot, layers[l].nth, image[slot]), to)
+        enc_dn_tail_cls(s.raw, s.h, at, pc, (conv_dim(shape) * (shape.taps - 1l) + 255l) / 256l)
     }
 
     def launch_scan(kind : Scan; at : RailBuf const[6]; args : DnScanArgs) {
@@ -1959,6 +1993,7 @@ def private rehearse_window(var m : Qwen35Vulkan; rows : int64) {
 def private rehearse(var m : Qwen35Vulkan) : string {
     m.rehearsing = true
     m.segs |> reserve(SEGMENTS)
+    m.marks |> reserve(SEGMENTS * KEEP_INSIDE)
     m.owed |> reserve(STEP_ROWS)
     rehearse_window(m, 1l)
     rehearse_window(m, m->few_rows())

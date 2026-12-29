@@ -40,7 +40,8 @@ below know no family; they stand beside the families, not in the platform, while
   alone: in NVFP4 or MLX's formats where the home has kernels for them, and what it has in floats or FP8 as Q8_0.
 - **`qwen35/qwen35_metal.das`** - Qwen3.5 on Metal, driven as Llama is. A slot is its K and V planes, two states and its
   checkpoints: a step reads one state and writes the other, so a step sent ahead and dropped leaves the state it started from.
-  A state stands after one row alone, so a prompt starts from a slot's last row or a checkpoint, never between them.
+  A state stands after one row alone, so a prompt starts from a slot's last row or a checkpoint, never between them. A window
+  leaves up to four of a stream's checkpoints on its way: a deltanet scans up to each, and from there on.
   Up to four streams that decode take rounds together where there is a drafting head: the head drafts up to three tokens or
   as many as the settings say, each off the one before it, and one pass of the model scores every stream's. The streams share
   that pass's eight rows, or sixteen where a block drafter drafts for three or four of them. A round drafts on
@@ -90,8 +91,9 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35_cuda.das`** - Qwen3.5 on an NVIDIA card. Every weight is on the card, landed from the image; a file is not
   served without one. A slot has one state, stepped where it lies, and two images of the rows its convolutions reach back to.
   A decode step is one captured graph, waited for before the next is sent; one stream's step over many keys walks them with the
-  prompt's attention kernel. The last layer of a window runs on the rows that end a prompt alone, or on all of them where
-  the drafting head or the block drafter reads it.
+  prompt's attention kernel. A window leaves up to four of a stream's checkpoints on its way: a deltanet scans up to each,
+  and its state is copied before it goes on. The last layer of a window runs on the rows that end a prompt alone, or on all
+  of them where the drafting head or the block drafter reads it.
   Up to four streams that decode take rounds together, eight rows a pass, their drafts shared out as on Vulkan. Behind a
   block drafter three or four take sixteen, since each drafts a block of its own, which two rows a stream do not pay for;
   where a format has no kernel for sixteen rows at once, they take plain steps. A round leaves the streams' states as they
@@ -105,11 +107,11 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a
   stream keeps and where a deltanet's numbers lie, the plan, which of a prompt's rows a block drafter keeps, how many of its
   drafts a round scores, and what a file must be. No device and no launch.
-- **`qwen35/qwen35_vulkan.das`** - Qwen3.5 on a Vulkan card, laid out as on CUDA. A window is recorded as it comes and sent
-  in a few commands, so the card starts on the first layers while the host records the rest; on a card that shares the host's
-  memory a full window's command is one layer, short enough for its watchdog. A decode step is recorded once for each shape
-  of step and sent again. A layer's keys, and its values, are a buffer of their own, so a buffer the card's kernels cannot
-  reach whole refuses the plan.
+- **`qwen35/qwen35_vulkan.das`** - Qwen3.5 on a Vulkan card, laid out as on CUDA, and a window leaves checkpoints as
+  there. It is recorded as it comes and sent in a few commands, so the card starts on the first layers while the host records
+  the rest; on a card that shares the host's memory a full window's command is one layer, short enough for its watchdog. A
+  decode step is recorded once for each shape of step and sent again. A layer's keys, and its values, are a buffer of
+  their own, so a buffer the card's kernels cannot reach whole refuses the plan.
   Up to four streams that decode take rounds together, as on Metal, eight rows a pass, or sixteen where a block drafter drafts
   for three or four of them: their drafts are shared out one at a time until the pass is full. The head's drafts are one
   command; the pass that scores every stream's, with the head's own rows for them behind it, is the next; a block drafter's

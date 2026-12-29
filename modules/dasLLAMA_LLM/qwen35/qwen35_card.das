@@ -26,7 +26,8 @@ require math
 
 let WINDOW = 1024l              //!< the rows of one prefill pass
 let SEGMENTS = 8l               //!< the streams of one
-let STEP_ROWS = 16l             //!< ... and of one decode pass
+let KEEP_INSIDE = 4l            //!< the checkpoints each of them leaves inside it
+let STEP_ROWS = 16l             //!< the rows of one decode step; a round on CUDA has up to `PASS_ROWS` there
 let HEAD = 256l                 //!< the one width of an attention head this family has
 let STATE = 128l                //!< ... and of a deltanet's
 let private DRAFTS = 3l         //!< the tokens a round drafts, where the settings do not say
@@ -42,6 +43,7 @@ struct Segment {
     start : int64                       //!< the position of its first row
     ends : bool                         //!< its last row ends the prompt: that row's logits are the answer
     save : int64 = -1l                  //!< the checkpoint to leave after its last row
+    marks : range                       //!< the checkpoints to leave between its rows: these of the driver's `marks`
 }
 
 //! the pieces a head's keys are walked in by a step, each by a workgroup of its own
@@ -180,6 +182,14 @@ def history_start(s : Qwen35Shape; f : Qwen35File) : int64 => round_up(NUMBERS_A
 def history_float(s : Qwen35Shape; f : Qwen35File; place, nth, which : int64) : uint =>
     uint(history_start(s, f) + ((place * layers_of(f, true) + nth) * 2l + which) * history_floats(s))
 
+//! where checkpoint `i` of `marks`, one of segment `g`, goes
+def mark_place(p : MemPlan; g : Segment; marks : array<Mark>; i : int) : int64 => state_place(p, g.slot, marks[i].save)
+
+//! `rows` rows of a window from row `row0` on kept for a next convolution, in the image that starts at float `to`: the last of them and, where they are few, the end of the
+//! image at float `was`
+def tail_args(s : Qwen35Shape; rows, row0 : int64; was, to : uint) : DnTailArgs =>
+    DnTailArgs(cd = uint(conv_dim(s)), taps = uint(s.taps - 1l), row0 = uint(row0 + max(rows - s.taps + 1l, 0l)), hist_off = to, old_rows = uint(max(s.taps - 1l - rows, 0l)), old_off = was)
+
 //! how an attention's Q and K rows are normed and roped, `qrow` and `kvrow` floats from a row to the next
 def rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow, qrow : int64) : GkQknRopeArgs =>
     GkQknRopeArgs(qd = uint(2l * q_dim(s)), kvd = uint(kv_dim(s)), hs = uint(HEAD), half = uint(s.rope / 2l), neox = 1u, nh = uint(s.heads), qwoff = q_norm, kwoff = k_norm,
@@ -295,10 +305,9 @@ def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : 
         MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s), stream = place + ring, checkpoint = place, beside = ring, gpu_fixed = fixed + uint64(round_states) * stands),
         mem_ask(how),
         MemBox(gpu = free, host = host_free == 0ul ? 0xFFFFFFFFFFFFFFFFul : host_free / 4ul * 3ul, spared = true))
-    // a step's kernel counts the streams' states, and the rows ahead of them, in 32 bits; a round's are past the slots' checkpoints
-    let streams = uint64(plan.streams)
-    let places = round_states > 0l ? uint64(own_places(plan) + round_states) : streams
-    if (empty(plan.why) && max(streams * state_bytes(s, f) / 2ul, uint64(history_start(s, f)) + places * history_bytes(s, f) / 4ul) >> 32ul != 0ul) {
+    // a step's kernel counts the streams' states in 32 bits, and one that keeps rows for the next convolution all places' rows
+    let places = uint64(own_places(plan) + round_states)
+    if (empty(plan.why) && max(uint64(plan.streams) * state_bytes(s, f) / 2ul, uint64(history_start(s, f)) + places * history_bytes(s, f) / 4ul) >> 32ul != 0ul) {
         plan.why = "{places} states are more than a step's kernel reaches"
     }
     return plan

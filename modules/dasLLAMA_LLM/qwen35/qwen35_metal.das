@@ -60,6 +60,7 @@ struct private Segment {
     route : int64                       //! its first row's route, where its keys are under `TILE_KEYS`
     ends : bool                         //! its last row ends the prompt: that row's logits are the answer
     save : int64 = -1l                  //! the checkpoint to leave after its last row
+    marks : range                       //! the checkpoints to leave between its rows: these of the driver's `marks`
 }
 
 struct private LayerSpans {
@@ -256,6 +257,8 @@ def private head_plans(s : Qwen35Shape; join : KqFmt; f : LayerFormats; rows : i
         kv <- [pick_mul(mul_ask(f.k, kv_dim(s), s.dim, rows, decode), box), pick_mul(mul_ask(f.v, kv_dim(s), s.dim, rows, decode), box)])
 }
 
+let private KEEP_INSIDE = 4l            //! the checkpoints a call leaves on the way through a stream's rows
+let private GROUPS = SEGMENTS * (2l + 2l * KEEP_INSIDE)     //! a window's: its segments, the rows ahead of each checkpoint, and the pieces those cut the segments in
 let private GROUP_BYTES = 48ul          //! a group's words as the deltanet kernels read them
 let private OWES_BYTES = 16ul           //! ... and those of what it is still owed
 
@@ -265,7 +268,7 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
     w.cosines = take_floats(b, WINDOW, s.rope / 2l)
     w.sines = take_floats(b, WINDOW, s.rope / 2l)
     w.route = take(b, uint64(SEGMENTS * TILE_KEYS) * ROUTE_ROW_BYTES)
-    w.groups = take(b, uint64(SEGMENTS) * GROUP_BYTES)
+    w.groups = take(b, uint64(GROUPS) * GROUP_BYTES)
     w.x = take_floats(b, WINDOW, s.dim)
     if (headed && tower != null) {      // a picture's rows are the head's to read past the layers
         w.tokens = take_floats(b, WINDOW, s.dim)
@@ -467,6 +470,8 @@ class Qwen35Metal : LlmModel {
     cosines : array<float>                      //! the rope's rows, a position each
     sines : array<float>
     segs : array<Segment>
+    marks : array<Mark>                 //! the checkpoints left on the way through their rows
+    turns : array<int64>                //! a scan's launches over a window: the pieces of each, one a segment
     all_queries : bool                          //! this GPU runs the attention that reads a round's keys once for all its queries
     pass_rows : int64 = ROWS_A_PASS             //! the most rows of a step or a round
     round_streams : int64                            //! the rows being encoded are a round's of so many streams, a stream's one behind another; 0 = a step's
@@ -475,7 +480,7 @@ class Qwen35Metal : LlmModel {
 
     def override const info : LlmInfo =>
         LlmInfo(family = "qwen35", home = "metal", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, cuts_media = true, picks_top = true, keeps_unclosed = true, shares_filed = true,
-            speculates = drafts > 0l, dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW)
+            speculates = drafts > 0l, dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, keep_inside = KEEP_INSIDE)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true, steps_ahead = steps_ahead,
         kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
@@ -767,6 +772,7 @@ class Qwen35Metal : LlmModel {
         settle_owed()
         seat = desks[0]
         segs |> clear()
+        marks |> clear()
         var used = 0l
         for (a in asks) {
             let slot = held(book, a.id)
@@ -775,13 +781,15 @@ class Qwen35Metal : LlmModel {
             while (left > 0l) {
                 let n = min(left, WINDOW - used)
                 let start = long_length(st.rows)
-                let save = feed_prompt(st, n, a.keep_at)
-                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, route = long_length(segs) * TILE_KEYS, ends = start + n == long_length(st.ask.prompt), save = save))
+                let mark0 = length(marks)
+                let save = feed_prompt(st, n, a.keep_at, marks)
+                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, route = long_length(segs) * TILE_KEYS, ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(marks))))
                 left -= n
                 used += n
                 if (used == WINDOW || long_length(segs) == SEGMENTS) {
                     window(used)
                     segs |> clear()
+                    marks |> clear()
                     used = 0l
                 }
             }
@@ -796,8 +804,8 @@ class Qwen35Metal : LlmModel {
         lay_pictures()
         var inscope texts <- window_texts(rows, mp)
         var toks = unsafe(reinterpret<uint?>(host_at(w.tok)))
-        for (g, i in segs, count()) {
-            group_into(w.groups, int64(i), g.row0, g.rows, g.slot, live[g.slot], live[g.slot])
+        lay_groups()
+        for (g in segs) {
             let prompt & = unsafe(book.slots[g.slot].ask.prompt)
             for (j in range64(g.rows)) {
                 unsafe(toks[g.row0 + j]) = uint(prompt[g.start + j])
@@ -865,6 +873,33 @@ class Qwen35Metal : LlmModel {
             if (g.ends) {
                 keep_logits(book.slots[g.slot], seat.logits, row++)
             }
+        }
+    }
+
+    //! A window's groups: its segments, the rows ahead of each checkpoint left on the way, then turn by turn the pieces those cut the segments
+    //! in, each from the state the one before it left
+    def lay_groups {
+        var nth = 0l
+        for (g in segs) {
+            group_into(w.groups, nth++, g.row0, g.rows, g.slot, live[g.slot], live[g.slot])
+        }
+        for (g in segs) {
+            for (i in g.marks) {
+                group_into(w.groups, nth++, g.row0, marks[i].row, g.slot, live[g.slot], 2l + marks[i].save)
+            }
+        }
+        turns |> clear()
+        for (turn in range(int(KEEP_INSIDE) + 1)) {
+            let first = nth
+            for (g in segs) {
+                let i = g.marks.x + turn
+                continue if (i > g.marks.y)
+                let from = turn == 0 ? 0l : marks[i - 1].row
+                let to = i == g.marks.y ? g.rows : marks[i].row
+                group_into(w.groups, nth++, g.row0 + from, to - from, g.slot, turn == 0 ? live[g.slot] : 2l + marks[i - 1].save, i == g.marks.y ? live[g.slot] : 2l + marks[i].save)
+            }
+            break if (nth == first)
+            turns |> push(nth - first)
         }
     }
 
@@ -1059,16 +1094,25 @@ class Qwen35Metal : LlmModel {
         bind(enc, 0, (w.gates + y.write_at, w.gates + y.decay_at, y.decay, y.decay_bias, ka))
         go(enc, 64l, rows * shape.value_heads, 64l)
         fence(enc)
+        let to_next = deltanet_args(l, rows, true)
+        if (!empty(marks)) {
+            deltanet_history(l, to_next, w.qkv, w.groups + uint64(groups) * GROUP_BYTES, long_length(marks))
+            fence(enc)      // the next launch writes over the rows this one reads
+        }
         deltanet_history(l, ka, w.qkv, w.groups, groups)
         use_kernel(enc, k, "MetalDnL2NormHX_metal_dn_l2norm")
         bind(enc, 0, (w.conv.f32, ka, w.conv.half))
         go(enc, 256l, 2l * shape.key_heads, 8l, rows)
         fence(enc)
-        use_kernel(enc, k, "MetalDnScanHSt16_metal_dn_scan")
-        bind(enc, 0, (w.conv.half, whole, w.gates + y.write_at, w.gates + y.decay_at, y.decay, y.decay_bias, w.att.f32, whole, w.groups, ka,
-            whole))
-        go(enc, 64l, shape.state, 16l, shape.value_heads, groups)
-        fence(enc)
+        var first = groups + long_length(marks)
+        for (pieces in turns) {
+            use_kernel(enc, k, "MetalDnScanHSt16_metal_dn_scan")
+            bind(enc, 0, (w.conv.half, whole, w.gates + y.write_at, w.gates + y.decay_at, y.decay, y.decay_bias, w.att.f32, whole,
+                w.groups + uint64(first) * GROUP_BYTES, to_next, whole))
+            go(enc, 64l, shape.state, 16l, shape.value_heads, pieces)
+            fence(enc)
+            first += pieces
+        }
         use_kernel(enc, k, "MetalDnGateHX_metal_dn_gate")
         bind(enc, 0, (w.z, w.att.f32, y.out_norm, w.att.half, GkDnGateArgs(nvh = ka.nvh, di = ka.di, ds = ka.ds, eps = shape.eps)))
         go(enc, 256l, shape.value_heads, 8l, rows)
@@ -1218,6 +1262,9 @@ class Qwen35Metal : LlmModel {
         fence(enc)
         for (g in segs) {
             copy_row(enc, k, row_of(w.normed.f32, g.row0 + g.rows - 1l), carry_at(g.slot, live[g.slot]), shape.dim)
+            for (i in g.marks) {
+                copy_row(enc, k, row_of(w.normed.f32, g.row0 + marks[i].row - 1l), carry_at(g.slot, 2l + marks[i].save), shape.dim)
+            }
         }
         var inscope plans <- head_plans(shape, join.fmt, kinds[y.kind], rows, false, box)
         pair_up(plans.join, w.tokens, w.befores, w.pairs, w.x, mp)
@@ -2531,6 +2578,9 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     m.book <- make_slots(m.plan, m.shape.vocab, false, OPENER)
     m.live |> resize(m.plan.streams)
     m.depths <- [for (_ in range64(m.plan.streams)); DraftDepth(worth = m.worth, next = m.drafts)]
+    m.segs |> reserve(SEGMENTS)
+    m.marks |> reserve(SEGMENTS * KEEP_INSIDE)
+    m.turns |> reserve(KEEP_INSIDE + 1l)
     if (m.block_drafter != null) {
         m.block_drafter.seen |> resize(m.plan.streams + m.plan.extra_checkpoints)
     }
