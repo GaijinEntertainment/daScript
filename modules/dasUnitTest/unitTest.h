@@ -613,6 +613,8 @@ DAS_MOD_API das::float4 abi_rotor_value ( AbiRotor r );
 DAS_MOD_API AbiRotor abi_rotor_mul ( AbiRotor a, AbiRotor b );
 DAS_MOD_API AbiRotor abi_rotor_conjugate ( AbiRotor a );
 DAS_MOD_API bool abi_rotor_equ ( AbiRotor a, AbiRotor b );
+DAS_MOD_API bool abi_rotor_less ( AbiRotor a, AbiRotor b );
+DAS_MOD_API bool abi_rotor_gequ ( AbiRotor a, AbiRotor b );
 DAS_MOD_API void abi_rotor_andand ( AbiRotor & a, AbiRotor b );
 DAS_MOD_API bool abi_bool_and_rotor ( bool a, AbiRotor b );
 DAS_MOD_API bool abi_bool_or_rotor ( bool a, AbiRotor b );
