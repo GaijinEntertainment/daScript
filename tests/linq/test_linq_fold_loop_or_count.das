@@ -178,6 +178,12 @@ def test_lambda_of_several_statements(t : T?) {
     })), 100)
     t |> equal(_fold(arr |> select($(x : int) {
         let y = x * 10
+        return y
+    }) |> select($(x : int) => x + 1)
+        |> where_($(x : int) => x > 11)
+        |> sum($(x : int) => x * 2)), 104)
+    t |> equal(_fold(arr |> select($(x : int) {
+        let y = x * 10
         return y + 1
     }) |> sum()), 63)
 }
