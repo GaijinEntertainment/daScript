@@ -116,6 +116,38 @@ namespace das {
         return expr;
     }
 
+    bool rootsInVar ( Expression * expr ) {
+        auto root = peelCasts(expr);
+        return root && root->rtti_isVar();
+    }
+
+    bool isPlace ( Expression * expr ) {
+        return rootsInVar(expr) || (expr->type && expr->type->ref);
+    }
+
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-effects
+    bool literalHasEffects ( Expression * literal, const Expression * before ) {
+        bool reached = false;
+        auto movesPlace = [&]( Expression * value, bool moved ) {
+            reached = reached || (value && value==before);
+            return !reached && value && moved && isPlace(value);
+        };
+        auto movesField = [&]( auto & field ) { return movesPlace(field->value, field->moveSemantics); };
+        if ( literal->rtti_isMakeStruct() ) {
+            auto mks = static_cast<ExprMakeStruct *>(literal);
+            if ( mks->constructor && mks->constructor->hasObservableEffects() ) return true;
+            return (mks->block && !before) || any_of(mks->structs.begin(), mks->structs.end(), [&]( auto & fields ) {
+                return any_of(fields->begin(), fields->end(), movesField);
+            });
+        }
+        if ( literal->rtti_isMakeVariant() ) {
+            auto & variants = static_cast<ExprMakeVariant *>(literal)->variants;
+            return any_of(variants.begin(), variants.end(), movesField);
+        }
+        auto & values = static_cast<ExprMakeArray *>(literal)->values;
+        return any_of(values.begin(), values.end(), [&]( auto & value ) { return movesPlace(value, !value->type->canCopy()); });
+    }
+
     bool isMovableTemporary ( Expression * init ) {
         if ( !init->type || !init->type->canMove() ) return false;
         if ( init->rtti_isMakeLocal() || init->rtti_isMakeBlock() || init->rtti_isAscend() ) return true;

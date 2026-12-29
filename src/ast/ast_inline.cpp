@@ -1713,14 +1713,6 @@ namespace das {
             return gc_local<TypeDecl>(c);
         }
 
-        // an ExprVar on a refType parameter leaves type->ref unset (implicit ref via
-        // isRefType), and casts copy that flag - so a cast/reinterpret chain rooted in
-        // a parameter reads flag-false yet names caller storage
-        bool rootsInVar ( Expression * e ) {
-            auto root = peelCasts(e);
-            return root && root->rtti_isVar();
-        }
-
         // a by-value temp is a local, and a type that cannot be one (31020/30199) would make
         // an illegal local - refusing keeps the call a call, instead of erroring on a generated name
         bool tempTypeIsLocal ( Expression * init, bool ref, bool callerIsGenerator ) {

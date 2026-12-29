@@ -295,7 +295,7 @@ namespace das {
         }
     // make tuple
         virtual ExpressionPtr visit ( ExprMakeTuple * expr ) override {
-            expr->noSideEffects = true;
+            expr->noSideEffects = !literalHasEffects(expr);
             expr->noNativeSideEffects = true;
             for ( auto & val : expr->values ) {
                 expr->noSideEffects &= val->noSideEffects;
@@ -305,7 +305,7 @@ namespace das {
         }
     // make array
         virtual ExpressionPtr visit ( ExprMakeArray * expr ) override {
-            expr->noSideEffects = true;
+            expr->noSideEffects = !literalHasEffects(expr);
             expr->noNativeSideEffects = true;
             for ( auto & val : expr->values ) {
                 expr->noSideEffects &= val->noSideEffects;
@@ -315,12 +315,13 @@ namespace das {
         }
     // make structure
         virtual ExpressionPtr visit ( ExprMakeStruct * expr ) override {
+            markCallRaise(expr->constructor);
             if ( expr->block ) {
                 // TODO: determine real side effects of the block
                 expr->noSideEffects = false;
                 expr->noNativeSideEffects = false;
             } else {
-                expr->noSideEffects = true;
+                expr->noSideEffects = !literalHasEffects(expr);
                 expr->noNativeSideEffects = true;
                 for ( const auto & mksp : expr->structs ) {
                     for ( const auto & fld : *mksp ) {
@@ -333,7 +334,7 @@ namespace das {
         }
     // make variant
         virtual ExpressionPtr visit ( ExprMakeVariant * expr ) override {
-            expr->noSideEffects = true;
+            expr->noSideEffects = !literalHasEffects(expr);
             expr->noNativeSideEffects = true;
             for ( const auto & fld : expr->variants ) {
                 if ( !fld->value ) continue;
