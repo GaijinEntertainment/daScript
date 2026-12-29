@@ -3,7 +3,7 @@ options _dasllama_internal = true
 module _fake_llm shared public
 
 require dasllama_llm/dasllama_llm public
-require dasllama/dasllama   // ModelText: the words the prompt renderers read
+require dasllama/dasllama_chat_template   // ModelText: the words the prompt renderers read
 require dasllama/dasllama_tokenizer
 require daslib/fio
 require math

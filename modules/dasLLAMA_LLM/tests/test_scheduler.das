@@ -5,7 +5,8 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama_llm/dasllama_scheduler
-require dasllama/dasllama   // ThinkBudgetMarks, media_position_id
+require dasllama/dasllama_chat_text   // ThinkBudgetMarks, media_position_id
+require dasllama/dasllama_vision   // VisionImage
 require strings
 require daslib/strings_boost   // split: a reasoning span fed a word at a time
 require daslib/fio   // sleep
