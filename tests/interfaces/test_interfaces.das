@@ -3,7 +3,10 @@ options no_unused_block_arguments = false
 options no_unused_function_arguments = false
 
 require dastest/testing_boost public
+require daslib/archive
+require daslib/json_boost
 require daslib/interfaces
+require _implements_helper
 
 // ═══════════════════════════════════════
 // Interfaces for testing
@@ -368,24 +371,154 @@ struct Named {
     }
 }
 
-[test(description = "a copy of a struct answers through an interface of its own")]
-def test_copy_has_its_own_proxy(t : T?) {
+[test(description = "a clone of a struct answers through an interface of its own")]
+def test_clone_has_its_own_proxy(t : T?) {
+    static_assert(!typeinfo can_copy(type<Named>), "a plain copy would share the proxy")
     var first = new Named(x = 1)
     t |> equal((first as INamed)->number(), 1)
     var second = new Named()
-    *second = *first
+    *second := *first
     second.x = 2
+    t |> success(second._interface_INamed.proxy == null, "a clone starts without a proxy")
     t |> equal((second as INamed)->number(), 2)
-    var third = new Named()
-    *third := *first
-    third.x = 3
+    t |> equal((first as INamed)->number(), 1)
     unsafe {
         delete first
     }
-    t |> equal((third as INamed)->number(), 3)
+    t |> equal((second as INamed)->number(), 2)
     unsafe {
         delete second
-        delete third
+    }
+}
+
+[test(description = "a struct finalized and cloned back into its storage gets a new proxy")]
+def test_clone_back_after_finalize(t : T?) {
+    var first = Named(x = 1)
+    var first_ptr = unsafe(addr(first))
+    t |> equal((first_ptr as INamed)->number(), 1)
+    var second := first
+    unsafe {
+        delete first
+    }
+    var other = new Named(x = 9)
+    t |> equal((other as INamed)->number(), 9)
+    first := second
+    t |> equal((first_ptr as INamed)->number(), 1)
+    t |> equal((other as INamed)->number(), 9)
+    unsafe {
+        delete first
+    }
+    t |> equal((other as INamed)->number(), 9)
+    unsafe {
+        delete second
+        delete other
+    }
+}
+
+[test(description = "a clone into a struct that has a proxy keeps that proxy")]
+def test_clone_over_a_used_struct(t : T?) {
+    var first = new Named(x = 1)
+    var second = new Named(x = 2)
+    var second_named = second as INamed
+    t |> equal((first as INamed)->number(), 1)
+    *second := *first
+    t |> success((second as INamed) == second_named, "the proxy made before the clone stays")
+    unsafe {
+        delete first
+    }
+    t |> equal(second_named->number(), 1)
+    unsafe {
+        delete second
+    }
+}
+
+[test(description = "a move takes the proxy along and the proxy answers for the new place")]
+def test_move_takes_the_proxy(t : T?) {
+    var first = new Named(x = 1)
+    let named = first as INamed
+    var second = new Named()
+    *second <- *first
+    t |> success(first._interface_INamed.proxy == null)
+    *first <- Named(x = 5)
+    t |> success((second as INamed) == named)
+    t |> equal((second as INamed)->number(), 1)
+    t |> equal((first as INamed)->number(), 5)
+    unsafe {
+        delete first
+        delete second
+    }
+}
+
+[test(description = "a clone from a const struct and from a const array has interfaces of its own")]
+def test_clone_from_const(t : T?) {
+    let first = Named(x = 1)
+    var second := first
+    t |> equal((unsafe(addr(second)) as INamed)->number(), 1)
+    let list <- [Named(x = 2)]
+    var list_copy := list
+    t |> equal((unsafe(addr(list_copy[0])) as INamed)->number(), 2)
+    unsafe {
+        delete second
+        delete list_copy
+    }
+}
+
+struct NamedList {
+    items : array<Named>
+}
+
+[test(description = "structs in a growing array and in a cloned struct keep interfaces of their own")]
+def test_interfaces_in_containers(t : T?) {
+    var list : NamedList
+    for (i in range(20)) {
+        list.items |> emplace(Named(x = i))
+        t |> equal((unsafe(addr(list.items[i])) as INamed)->number(), i)
+    }
+    var copy := list
+    for (item in copy.items) {
+        item.x += 100
+    }
+    for (item, other, i in list.items, copy.items, count()) {
+        t |> equal((unsafe(addr(item)) as INamed)->number(), i)
+        t |> equal((unsafe(addr(other)) as INamed)->number(), i + 100)
+    }
+    unsafe {
+        delete list
+    }
+    for (other, i in copy.items, count()) {
+        t |> equal((unsafe(addr(other)) as INamed)->number(), i + 100)
+    }
+    unsafe {
+        delete copy
+    }
+}
+
+[test(description = "a clone of a struct of another module deletes only its own proxy")]
+def test_clone_of_a_struct_of_another_module(t : T?) {
+    var first = new Sized(x = 5)
+    t |> equal((first as ISized)->size(), 5)
+    var second = new Sized()
+    *second := *first
+    unsafe {
+        delete second
+    }
+    t |> equal((first as ISized)->size(), 5)
+    unsafe {
+        delete first
+    }
+}
+
+[test(description = "a struct with an interface goes to an archive and to JSON and keeps the interface")]
+def test_interface_after_archive_load(t : T?) {
+    var value = new Sized(x = 5)
+    t |> equal((value as ISized)->size(), 5)
+    var data <- mem_archive_save(*value)
+    value.x = 1
+    t |> success(mem_archive_load(data, *value, true))
+    t |> success(JV(*value) != null)
+    t |> equal((value as ISized)->size(), 5)
+    unsafe {
+        delete value
     }
 }
 

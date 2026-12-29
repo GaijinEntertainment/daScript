@@ -283,6 +283,9 @@ s is IDrawable              // true (resolved at compile time)
 s->get`IDrawable()->draw()  // the explicit getter the macro generates
 ```
 
+The object owns its proxies, so a struct with `[implements]` can't be copied with `=`: clone it
+with `:=` (the clone makes its own proxies) or move it with `<-`.
+
 ## Class templates
 
 A `class template` / `struct template` carrying `[template_structure(Params...)]` from

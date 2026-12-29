@@ -282,6 +282,27 @@ This is particularly useful for read-only interfaces where callers
 should not need a mutable reference to query an object's state.
 
 
+Copying a struct with an interface
+==================================
+
+An object owns the proxies made for it, so a struct that implements an
+interface can't be copied with ``=``.  Clone it with ``:=`` or move it
+with ``<-``:
+
+.. code-block:: das
+
+    [implements(IReadable)]
+    struct Note {
+        text : string
+        def IReadable`read() : string { return text }
+    }
+
+    var first = Note(text = "one")
+    var second := first     // the clone makes a proxy of its own
+    var third <- first      // the move takes the proxy along
+    // second = third       // error: a Note can't be copied
+
+
 Quick reference
 ===============
 
