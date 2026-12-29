@@ -92,17 +92,28 @@ def public count_named(mod : Module?; nm : string) : int {
 def public count_in_module(mod, nm : string) : int =>
     count_named(find_module(this_program(), mod), nm)
 
-def public compiled_frame_of(t : T?; name, src, fn : string) : int {
-    var frame = -1
+def public with_compiled_function(t : T?; name, src, fn : string;
+                                  blk : block<(func : FunctionPtr) : void>) {
+    //! invokes `blk` with the first function of `src` named `fn`
+    var found = false
     using() $(var cop : CodeOfPolicies) {
         compile(name, src, cop) $(ok; program; issues) {
             t |> success(ok, "{name} compiles: {issues}")
             for_each_function(get_this_module(program), fn) $(func) {
-                frame = int(func.totalStackSize)
+                return if (found)
+                found = true
+                invoke(blk, func)
             }
         }
     }
-    t |> success(frame >= 0, "function {fn} of {name} found")
+    t |> success(found, "function {fn} of {name} found")
+}
+
+def public compiled_frame_of(t : T?; name, src, fn : string) : int {
+    var frame = -1
+    with_compiled_function(t, name, src, fn) $(func) {
+        frame = int(func.totalStackSize)
+    }
     return frame
 }
 
@@ -124,17 +135,9 @@ def public optimizer_log_lines(t : T?; name, src, prefix : string) : int {
 
 def public compiled_body_of(t : T?; name, src, fn : string) : string {
     var body = ""
-    using() $(var cop : CodeOfPolicies) {
-        compile(name, src, cop) $(ok; program; issues) {
-            t |> success(ok, "{name} compiles: {issues}")
-            for_each_function(get_this_module(program), fn) $(func) {
-                if (empty(body)) {
-                    body = "{describe(func.body)}"
-                }
-            }
-        }
+    with_compiled_function(t, name, src, fn) $(func) {
+        body = "{describe(func.body)}"
     }
-    t |> success(!empty(body), "function {fn} of {name} found")
     return body
 }
 
