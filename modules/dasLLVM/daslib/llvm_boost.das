@@ -489,7 +489,7 @@ def public is_wide_llvm_vector(t : LLVMOpaqueType?) : bool {
 def public is_f16_small_type(t : Type) => int(t) >= int(Type.tFloat16) && int(t) <= int(Type.tHalf8)
 
 def isExprOp2_Func(expr : ExprOp2?) {
-    if (!expr.func.flags.builtIn) {
+    if (!expr.func.flags.builtIn || is_host_logical_operator(expr.func)) {
         return true     // user-defined operator (incl. on lattice types) — always the function path
     }
     if (is_lattice_small_type(expr.left._type.baseType)
