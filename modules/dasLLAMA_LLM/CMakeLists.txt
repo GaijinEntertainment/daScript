@@ -19,7 +19,17 @@ IF(NOT DAS_LLAMA_LLM_INCLUDED)
 ENDIF()
 
 if(NOT DAS_TOOLS_DISABLED)
-    das_lane_dastest_target(run_tests_dasllama_llm COMMENT "Testing the LLM scheduler, the slot book and its extra cache, the model files, a picture tower, a baked image and dasllama-server over the fake model"
+    foreach(_home CPU CUDA Vulkan Metal)
+        string(TOUPPER ${_home} _flag)
+        string(TOLOWER ${_home} _dir)
+        if(_home STREQUAL "CPU" OR (NOT DAS_${_flag}_DISABLED AND CMAKE_SIZEOF_VOID_P EQUAL 8
+                AND (APPLE OR NOT _home STREQUAL "Metal")
+                AND (NOT DEFINED DAS_MODULES_INCLUDE OR "das${_home}" IN_LIST DAS_MODULES_INCLUDE)))
+            file(GLOB _home_tests RELATIVE ${PROJECT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/modules/dasLLAMA_LLM/tests/${_dir}/test_*.das)
+            list(APPEND DAS_LLAMA_LLM_HOME_TESTS ${_home_tests})
+        endif()
+    endforeach()
+    das_lane_dastest_target(run_tests_dasllama_llm COMMENT "Testing the LLM scheduler, the slot book and its extra cache, the model files, a baked image and dasllama-server over the fake model"
         JIT_FILES
             modules/dasLLAMA/tests/test_weight_image.das
             modules/dasLLAMA_LLM/tests/test_extra_cache.das
@@ -30,4 +40,7 @@ if(NOT DAS_TOOLS_DISABLED)
             modules/dasLLAMA_LLM/tests/test_scheduler.das
             modules/dasLLAMA_LLM/tests/test_slots.das
             utils/dasllama-server/test_fake_server.das)
+    # the tests that open no model file; a home's batch runs them all (CLAUDE.md)
+    das_lane_dastest_target(run_tests_dasllama_llm_homes COMMENT "Testing each home of the LLM families over files made up there"
+        JIT_FILES ${DAS_LLAMA_LLM_HOME_TESTS} ARGS --test-names test_made_)
 endif()

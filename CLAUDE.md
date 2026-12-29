@@ -193,6 +193,7 @@ Task-specific instructions are split into skill files under `skills/`. You MUST 
 | `skills/internal/aot_hash_desync_debugging.md` | `error[50101]: AOT link failed` - semantic-hash desync diagnostics |
 | `modules/dasLLVM/CLAUDE.md` | Any work under `modules/dasLLVM/` - building IR in the emitter goes through `daslib/ir_dsl.das`, never multi-line raw LLVM C API calls |
 | `modules/dasLLAMA/CLAUDE.md` | Any work under `modules/dasLLAMA/`, and RUNNING its tests - the run guide (which run after an edit, the skip of unchanged files, the knobs that cut a box's compile, the fleet), the module's HOW_TO series (`HOW_TO_ADD_A_FORMAT.md` for a new weight format) and its architecture/review set |
+| `modules/dasLLAMA_LLM/CLAUDE.md` | Any work under `modules/dasLLAMA_LLM/`, and RUNNING its tests - which home's batch a change runs |
 
 Multiple skill files may apply to one task: creating a new daslib module needs `skills/das_formatting.md`, `skills/daslib_modules.md`, and possibly `skills/internal/documentation_rst.md`.
 

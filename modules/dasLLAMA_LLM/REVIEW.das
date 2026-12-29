@@ -15,6 +15,12 @@ let WIDE_FILES = ["dasllama_context_file.das", "dasllama_extra_cache.das", "dasl
 //! declarations that hold no size, count or position
 let NARROW_ALLOWED = ["seed : int = 0"]
 
+let HOMES = ["cpu", "cuda", "vulkan", "metal"]
+//! what loads the engine of modules/dasLLAMA whole, every home's drivers with it
+let WHOLE_ENGINE = ["dasllama/dasllama", "dasllama/dasllama_core", "dasllama/dasllama_transformer"]
+//! the one test that runs a family beside the shared engine
+let WHOLE_ENGINE_ALLOWED = "modules/dasLLAMA_LLM/tests/test_qwen35_family.das"
+
 def private check_wide(path : string) {
     let text = fread(path)
     if (empty(text)) {
@@ -41,6 +47,43 @@ def private check_names_no_format(dir : string) {
     }
 }
 
+def private each_require(dir : string; blk : block<(path : string; n : int; name : string) : void>) {
+    dir(dir) $(f) {
+        return if (!(f |> ends_with(".das")))
+        let path = "{dir}/{f}"
+        let text = fread(path)
+        for (name in das_requires(path)) {
+            invoke(blk, path, find_line(text, name), name)
+        }
+    }
+}
+
+//! requiring the whole engine costs half a minute of compiling, and hides which of its modules a family uses
+def private check_no_whole_engine(dir : string) {
+    each_require(dir) $(path, n, name) {
+        if (WHOLE_ENGINE |> has_value(name) && path != WHOLE_ENGINE_ALLOWED) {
+            gate_finding(path, n, "requires `{name}`, the engine of modules/dasLLAMA whole - require the modules it uses (REVIEW.md)")
+        }
+    }
+}
+
+//! a home's tests compile no other home's driver, and what the homes share compiles none: a change to one home's runs that home's alone
+def private check_drivers(dir, own : string) {
+    each_require(dir) $(path, n, name) {
+        return if (path == WHOLE_ENGINE_ALLOWED)
+        for (home in HOMES) {
+            if (home != own && name |> ends_with("_{home}")) {
+                gate_finding(path, n, "requires `{name}`: only a test in tests/{home} requires a driver of the {home} home (REVIEW.md)")
+            }
+        }
+        for (family in FAMILIES) {
+            if (name == "{family}/{family}") {
+                gate_finding(path, n, "requires `{name}`, every home's driver: a test in tests/<home> requires `{family}/{family}_<home>` (REVIEW.md)")
+            }
+        }
+    }
+}
+
 [export]
 def main : int {
     gate_reset()
@@ -52,5 +95,13 @@ def main : int {
     for (d in FAMILIES) {
         check_names_no_format("modules/dasLLAMA_LLM/{d}")
     }
+    for (d in ["dasllama_llm", "llama", "qwen35", "tests"]) {
+        check_no_whole_engine("modules/dasLLAMA_LLM/{d}")
+    }
+    for (home in HOMES) {
+        check_no_whole_engine("modules/dasLLAMA_LLM/tests/{home}")
+        check_drivers("modules/dasLLAMA_LLM/tests/{home}", home)
+    }
+    check_drivers("modules/dasLLAMA_LLM/tests", "")
     return gate_verdict("dasLLAMA_LLM")
 }

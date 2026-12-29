@@ -4,16 +4,14 @@ options _dasllama_internal = true
 module _made_tower shared public
 
 require dastest/testing_boost public
-require dasllama/dasllama   // ModelText
 require dasllama/dasllama_chat_text   // render_parts
 require dasllama/dasllama_gguf
-require dasllama/dasllama_chat_template   // ChatPart
+require dasllama/dasllama_chat_template   // ModelText, ChatPart
 require dasllama/dasllama_vision public
 require dasllama/dasllama_weight_file
 require dasllama/dasllama_weight_image
 require dasllama_llm/dasllama_llm
 require qwen35/qwen35_tower public
-require ?cuda dasllama/dasllama_cuda_common
 require daslib/f16_cvt
 require daslib/fio
 require strings
@@ -132,26 +130,6 @@ def made_picture(width, height : int; salt : int = 0) : VisionImage {
     var p = VisionImage(width = width, height = height)
     p.rgb <- [for (i in range(width * height * 3)); uint8((i % (width * 3) * 7 / 3 + i / (width * 3) * 5 + i % 3 * 60 + salt * 31) ^ (i / 97 & 15) & 255)]
     return <- p
-}
-
-//! whether this box has one of the test's homes and the tower's file; if not the test is skipped with the reason
-def can_see(t : T?; tower : string; homes : array<string>) : bool {
-    let there = !empty(homes) && stat(tower).is_valid
-    if (!there) {
-        t |> skip(empty(homes) ? "no home here runs this test" : "needs {tower}")
-    }
-    return there
-}
-
-//! whether `home` keeps a cache as `kv` on this box, and a line where it does not: a CUDA card short of FP4's convert is refused nvfp4
-def keeps_rows(home : string; kv : KVDtype) : bool {
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        if (home == "cuda" && kv == KVDtype.nvfp4 && g_cud.sm < FP4_RUNG_SM) {
-            to_log(LOG_WARNING, "left out: a cache of nvfp4 on a card of compute capability {g_cud.sm / 10}.{g_cud.sm % 10}\n")
-            return false
-        }
-    }
-    return true
 }
 
 //! `parts` as a chat's template has them, one in angle brackets the marker of that name: `encode` makes none of text
@@ -350,4 +328,58 @@ def reference_rows(f : TowerFile; picture : VisionImage) : array<float> {
     }
     let joined <- gelu(times(f.weights, f.join, f.join_bias, normed(f.weights, f.norm, f.shift, x, s.eps)))
     return <- times(f.weights, f.emit, f.emit_bias, joined)
+}
+
+def with_a_made_tower(t : T?; body : block<(path : string) : void>) {
+    var err = ""
+    let dir_ = create_temp_directory("qwen35_tower", err)
+    t |> equal(err, "")
+    body |> invoke(path_join(dir_, "made_mmproj.gguf"))
+    rmdir_rec(dir_)
+}
+
+//! `blk` with the file of each shape every home is asked, and of `more`; `large` = the shape to ask the larger pictures of
+def each_made_tower(t : T?; more : array<TowerShape>; blk : block<(path : string; s : TowerShape; large : bool) : void>) {
+    var inscope shapes <- [made_tower_shape(128l, 2l, 200l, 192l), made_tower_shape(320l, 4l, 320l, 128l), made_tower_shape(128l, 2l, 64l, 192l)]
+    shapes |> push_from(more)
+    for (s, i in shapes, count()) {
+        with_a_made_tower(t) $(path) {
+            write_tower(t, path, s)
+            invoke(blk, path, s, i == 1)
+        }
+    }
+}
+
+def each_made_tower(t : T?; blk : block<(path : string; s : TowerShape; large : bool) : void>) {
+    each_made_tower(t, array<TowerShape>(), blk)
+}
+
+//! how far `got` is from `want` over all, in parts of the size of `want`
+def off_by(got : float const?; want : array<float>) : float {
+    var miss, size = 0.0lf
+    for (w, i in want, count()) {
+        let d = double(unsafe(got[i]) - w)
+        miss += d * d
+        size += double(w) * double(w)
+    }
+    return float(sqrt(miss / size))
+}
+
+//! pictures of a few sizes as a card makes them into rows, against the same math in floats over `own`, the file's. That math is nearly all the
+//! time this takes, and it grows as the square of a picture's: the largest is for one tower alone, the control for the smallest picture
+def check_pictures(t : T?; own : TowerFile; cap : int64; large : bool; rows_on_card : block<(picture : VisionImage; grid : int2) : float const?>) {
+    for (px in [int2(128, 96), int2(96, 160), int2(384, 320), int2(544, 512), int2(100, 70)]) {
+        continue if (px.x == 544 && !large)
+        let picture <- made_picture(px.x, px.y)
+        let grid = picture_grid(int64(px.x), int64(px.y), cap)
+        t |> success(px.x == 100 || grid == px / 32, "a picture of whole blocks is taken as it is, {px} on {grid}")
+        let got = invoke(rows_on_card, picture, grid)
+        var inscope whole <- vision_letterbox(picture, grid * 32)
+        var inscope want <- reference_rows(own, whole)
+        let off = off_by(got, want)
+        t |> success(off < 0.02, "heads of {head_of(own.shape)}, {grid}: off by {off}")
+        continue if (px.x != 128)
+        var inscope other <- reference_rows(own, made_picture(px.x, px.y, 1))
+        t |> success(off_by(got, other) > 0.1, "the control: another picture's rows, {off_by(got, other)}")
+    }
 }

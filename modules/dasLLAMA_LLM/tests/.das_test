@@ -1,0 +1,13 @@
+options gen2
+
+require daslib/rtti
+
+// dastest's folder filter: a home's tests require that home's driver, which a build without the module does not have.
+[export, pinvoke]
+def can_visit_folder(folder_name : string; var result : bool?) {
+    if (folder_name == "cuda" || folder_name == "vulkan") {
+        *result = has_module(folder_name)
+    } elif (folder_name == "metal") {
+        *result = has_module("das_metal")
+    }
+}

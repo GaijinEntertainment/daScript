@@ -1,0 +1,439 @@
+options gen2
+options stack = 1048576
+options persistent_heap   // a model's memory goes before the next one loads
+options _dasllama_internal = true
+
+require dastest/testing_boost public
+require ../_made_folder.das
+require ../_made_qwen35.das
+require ../_made_tower.das
+require ../_qwen35_chats.das
+require ../_qwen35_drafts.das
+require dasllama/dasllama_gguf
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_math   // with_dasllama_jobque_
+require dasllama/dasllama_metal_memory
+require dasllama/dasllama_metal_mul
+require dasllama/dasllama_metal_weight_image
+require dasllama/dasllama_weight_file
+require dasllama/dasllama_weight_image
+require qwen35/qwen35_dflash_metal
+require qwen35/qwen35_file
+require qwen35/qwen35_metal
+require qwen35/qwen35_tower
+require qwen35/qwen35_tower_metal
+require daslib/f16_cvt   // f16_to_f32
+require math
+
+// Qwen3.5 on Metal: the checks every home answers to, and what this driver alone has. No other driver is compiled here.
+
+class private OnMetal : Qwen35Home {
+    def override const name : string => "metal"
+    def override const away : string => ""
+    def override const refuses(path : string; how : LlmSettings) : string => refuses_qwen35_metal(path, how)
+    def override const image_name(path : string; how : LlmSettings) : string => qwen35_metal_image(path, how)
+    def override const image_ready(path : string; how : LlmSettings) : bool => qwen35_metal_image_ready(path, how)
+    def override const bake(path : string; how : LlmSettings) : string => bake_qwen35_metal(path, how)
+    def override const load(path : string; how : LlmSettings; var why : string&) : LlmModel? => load_qwen35_metal(path, how, why)
+    def override const slot_of(m : LlmModel?; id : int64) : Slot? {
+        var own = unsafe(reinterpret<Qwen35Metal?>(m))
+        return unsafe(addr<Slot?>(own.book.slots[held(own.book, id)]))
+    }
+    def override const cut_of(m : LlmModel?) : ContextCut => unsafe(reinterpret<Qwen35Metal?>(m))->context_cut()
+    def override const drafter_rows(m : LlmModel?; id : int64) : range64 {
+        let own = unsafe(reinterpret<Qwen35Metal?>(m))
+        let span = own.block_drafter.seen[held(own.book, id)]
+        return range64(span.lo, span.to)
+    }
+    def override const weight_bytes(m : LlmModel?) : uint64 => unsafe(reinterpret<Qwen35Metal?>(m)).weights.bytes
+    def override const goes_on_from(m : LlmModel?; id, save : int64) : array<array<float>> {
+        var all : array<array<float>>
+        var own = unsafe(reinterpret<Qwen35Metal?>(m))
+        land(own.gpu.sent)
+        let base = own->state_of(held(own.book, id), save)
+        let state = state_floats(own.shape)
+        let ahead = history_floats(own.shape)
+        all |> reserve(5)
+        unsafe {
+            let halves = reinterpret<uint16 const?>(host_at(MetalSpan(buf = own.arena, off = base)))
+            let floats = reinterpret<float const?>(host_at(MetalSpan(buf = own.arena, off = base + own.sizes.matrices)))
+            let last = reinterpret<float const?>(host_at(MetalSpan(buf = own.arena, off = base + own.sizes.carry)))
+            for (nth in [0l, layers_of(own.file, true) - 1l]) {
+                all |> emplace([for (i in range64(nth * state, (nth + 1l) * state)); f16_to_f32(uint(halves[i]))])
+                all |> emplace([for (i in range64(nth * ahead, (nth + 1l) * ahead)); floats[i]])
+            }
+            all |> emplace([for (i in range64(own.shape.dim)); last[i]])
+        }
+        return <- all
+    }
+    def override const ring_rows(m : LlmModel?; id, rows : int64) : array<uint> {
+        var all : array<uint>
+        var own = unsafe(reinterpret<Qwen35Metal?>(m))
+        land(own.gpu.sent)
+        let ring = own.ring_of(held(own.book, id))
+        let words = rows * kv_dim(own.block_drafter.shape) / 2l
+        for (at in [0ul, own.block_drafter.ring_half()]) {
+            let from = unsafe(reinterpret<uint const?>(host_at(ring + at)))
+            all |> push_from([for (i in range64(words)); unsafe(from[i])])
+        }
+        return <- all
+    }
+}
+
+[init]
+def private this_home {
+    g_home = new OnMetal()
+}
+
+def private one_block_a_pass(t : T?; var m : LlmModel?; _words : ModelText) {
+    let own = unsafe(reinterpret<Qwen35Metal?>(m))
+    t |> equal([own.pass_rows, own.block_drafter.blocks], [8l, 1l], "rows of a round, blocks at once")
+}
+
+//! what a Metal card drafts in one round, a block for each of `team`: its slot, the token fed, that one's position and how many are to follow it
+def private team_drafts(var m : LlmModel?; team : array<int4>) : array<array<int64>> {
+    var own = unsafe(reinterpret<Qwen35Metal?>(m))
+    var inscope asks <- [for (b, i in team, count());
+        BlockAsk(slot = int64(b.x), ring = own.ring_of(int64(b.x)), feed = int64(b.y), pos = int64(b.z), n = int64(b.w), to = own.h.tok + uint64(i * 4) * 4ul)]
+    own.enc = open_pass(own.gpu, own.k)
+    own.block_drafter.draft(own.enc, asks, own.table_in, own.table_out)
+    await_pass(own.gpu)
+    let toks = unsafe(reinterpret<uint const?>(host_at(own.h.tok)))
+    return <- [for (b, i in team, count()); [for (r in range(1, b.w + 1)); int64(unsafe(toks[i * 4 + r]))]]
+}
+
+def private drafts_of(var m : LlmModel?; one : int4) : array<int64> {
+    var inscope said <- team_drafts(m, [one])
+    return clone_to_move(said[0])
+}
+
+//! the rows a Metal card's last pass over blocks left of its block `nth`, past every layer
+def private block_rows(m : LlmModel?; nth : int64) : array<float> {
+    let d = unsafe(reinterpret<Qwen35Metal?>(m)).block_drafter
+    let at = host_at(d->block_of(d.b.x, nth, d.shape.dim))
+    return <- [for (i in range64(d.shape.rows * d.shape.dim)); unsafe(at[i])]
+}
+
+//! a Metal card's drafter keeps `wide` for a slot, the last `fed` rows of it out of a step and those before out of a window, the first at position `start`
+def private read_metal(var m : LlmModel?; slot : int64; wide : array<float>; start, fed : int64) {
+    var own = unsafe(reinterpret<Qwen35Metal?>(m))
+    var d = own.block_drafter
+    let row = wide_dim(d.file)
+    let rows = long_length(wide) / row - fed
+    d.seen[slot] = DflashSeen(lo = start, to = start)
+    unsafe {
+        var halves = reinterpret<float16?>(host_at(d.window.wide.half))
+        for (i in range64(rows * row)) {
+            halves[i] = float16(wide[i])
+        }
+        memcpy(host_at(d.step.wide.f32), addr(wide[rows * row]), fed * row * 4l)
+    }
+    d.rope_into(0l, start, rows, false)
+    own.enc = open_pass(own.gpu, own.k)
+    var inscope read <- [DflashRun(ring = own.ring_of(slot), rows = rows, pos = start)]
+    d.keep_window(own.enc, read)
+    d.next_turn()
+    for (r in range64(fed)) {
+        d.rope_into(r, start + rows + r, 1l, true)
+    }
+    var inscope stepped <- [DflashRun(ring = own.ring_of(slot), rows = fed, pos = start + rows)]
+    d.keep_step(own.enc, stepped, fed)
+    d.next_turn()
+    await_pass(own.gpu)
+}
+
+//! ... and slot 1 the same rows back to front, `PAST` positions further on: two to four blocks of the two slots draft in one round what each does alone
+def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64; want : DflashSays) : array<int64> {
+    let own = unsafe(reinterpret<Qwen35Metal?>(m))
+    let d = own.block_drafter
+    let row = wide_dim(d.file)
+    let all = long_length(wide) / row
+    t |> equal(d.blocks, f.shape.rank == 256l ? 4l : 1l, "the blocks that go through the layers at once: one where a plane is in Q4_0")
+    read_metal(m, 0l, wide, start, fed)
+    var inscope back <- [for (i in range64(all * row)); wide[(all - 1l - i / row) * row + i % row]]
+    read_metal(m, 1l, back, start + PAST, fed)
+    let asks = [for (i in range(2)); int4(i, int(feed) + i, int(start + all + int64(i) * PAST), 3 - i)]
+    var inscope rows_alone : array<array<float>>
+    rows_alone |> reserve(length(asks))
+    var inscope lone_drafts : array<array<int64>>
+    lone_drafts |> reserve(length(asks))
+    for (one in asks) {
+        lone_drafts |> emplace(drafts_of(m, one))
+        rows_alone |> emplace(block_rows(m, 0l))
+    }
+    var inscope picks <- drafts_of(m, int4(0, int(feed), int(start + all), int(n)))
+    unsafe {
+        by_its_own(t, f, picks, want, FLOATS_OUT, reinterpret<uint const?>(host_at(d.b.ids)), reinterpret<float const?>(host_at(d.b.vals)), reinterpret<float const?>(host_at(d.b.narrowed)), feed)
+    }
+    for (blocks in range(2, int(own.pass_rows / 4l) + 1)) {
+        var inscope said <- team_drafts(m, [for (i in range(blocks)); asks[i % 2]])
+        for (block_said, i in said, count()) {
+            t |> equal(block_said, lone_drafts[i % 2], "block {i} of {blocks} in a round, against itself alone")
+            continue if (d.blocks == 1l)
+            var inscope rows <- block_rows(m, int64(i))
+            var apart = 0.0
+            for (own_row, alone_row in rows, rows_alone[i % 2]) {
+                apart = max(apart, abs(own_row - alone_row))
+            }
+            t |> equal(apart, 0.0, "block {i} of {blocks} in a round, its rows against its own alone")
+        }
+    }
+    return <- picks
+}
+
+[test(description = "eight streams of 4096 tokens say what each says alone, in any windows, far into a context, after a step nobody takes and from whatever is kept of others", timeout = 240)]
+def test_eight_streams(t : T?) {
+    eight_streams(t)
+}
+
+[test(description = "a file in Q4_K_M says what each of eight streams says alone, whatever the windows", timeout = 120)]
+def test_another_format(t : T?) {
+    eight_of_q4_k(t)
+}
+
+[test(description = "twenty streams, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
+def test_twenty_streams(t : T?) {
+    twenty_streams(t)
+}
+
+[test(description = "with its cache as q8_0, tq4 or nvfp4 the model says what it should, near and far into a context, the bytes are as planned, and a conversation kept in one format is refused by another", timeout = 240)]
+def test_cache_formats(t : T?) {
+    cache_formats(t)
+}
+
+[test(description = "with one slot and an extra cache, in each format of the cache, a conversation that lost the slot comes back and says what it says fresh", timeout = 240)]
+def test_extra_cache(t : T?) {
+    extra_cache(t)
+}
+
+[test(description = "a model with its tower says what is in a picture, however windows cut it, and asks for a picture only where its rows are gone", timeout = 240)]
+def test_pictures(t : T?) {
+    pictures(t)
+}
+
+[test(description = "a tower's file with no image is what is still to bake; the driver bakes it, and refuses the model for a tower that sees for another", timeout = 60)]
+def test_tower_image(t : T?) {
+    tower_image(t, "metal")
+}
+
+[test(description = "a file, a tower and a drafter that are not there are refused by name", timeout = 60)]
+def test_refusals(t : T?) {
+    refusals(t, [drafts = true])
+}
+
+[test(description = "of more checkpoints than one buffer of a card holds each is the state of its own row, in the slots and in the extra cache", timeout = 120)]
+def test_many_checkpoints(t : T?) {
+    many_checkpoints(t)
+}
+
+[test(description = "a conversation of more rows than a card's desk takes at once comes back whole from its file, and one with more checkpoints than the next model has places for", timeout = 120)]
+def test_saved(t : T?) {
+    saved_long_and_into_fewer(t)
+}
+
+[test(description = "two streams that draft say what steps say, near ties aside, beside a neighbour, up to a stop token and from the checkpoints one window leaves", timeout = 240)]
+def test_two_draft(t : T?) {
+    two_draft(t)
+}
+
+[test(description = "up to four streams draft together, each saying what it says alone, with drafts of the lowest ids and of every id", timeout = 240)]
+def test_four_draft(t : T?) {
+    four_draft(t)
+}
+
+[test(description = "four streams draft together, short ones beside long ones, five and eight take steps, and each says what it says in steps", timeout = 240)]
+def test_eight_draft(t : T?) {
+    eight_draft(t)
+}
+
+[test(description = "of nine and of nineteen streams the ones past a step draft together, and each says what it says in steps", timeout = 120)]
+def test_nineteen_draft(t : T?) {
+    nineteen_draft(t)
+}
+
+[test(description = "a conversation that went on in rounds is taken up in place, from a copy, from the extra cache and from its file as if read afresh", timeout = 120)]
+def test_drafts_and_the_cache(t : T?) {
+    drafts_and_the_cache(t)
+}
+
+[test(description = "with one slot a conversation in rounds comes back from the extra cache, a constraint is fed each token once, and a file has nothing of the one before", timeout = 120)]
+def test_one_slot_drafts(t : T?) {
+    one_slot_drafts(t)
+}
+
+[test(description = "rounds past eight thousand tokens say what steps say, in each format of the cache", timeout = 240)]
+def test_far_rounds(t : T?) {
+    far_rounds(t)
+}
+
+[test(description = "behind a picture the head's rounds say what steps say, and their drafts stand", timeout = 120)]
+def test_drafts_behind_a_picture(t : T?) {
+    drafts_behind_a_picture(t)
+}
+
+[test(description = "a round drafts as many as the settings say and seven at most, and a file with no head is refused where drafts are asked for", timeout = 120)]
+def test_drafts_asked_for(t : T?) {
+    drafts_asked_for(t)
+}
+
+[test(description = "a drafting head in a file beside the model's drafts as one in the file does, one that lacks a part is refused, and with no drafts its weights stay off the card", timeout = 120)]
+def test_head_beside(t : T?) {
+    head_beside(t)
+}
+
+[test(description = "what a block drafter drafts for says what it says with none, and is taken up in place, from the extra cache and from its file with the drafter's rows", timeout = 240)]
+def test_two_with_blocks(t : T?) {
+    two_with_blocks(t)
+}
+
+[test(description = "up to four streams have blocks drafted one after another and together, and each says what it says alone", timeout = 240)]
+def test_four_with_blocks(t : T?) {
+    four_with_blocks(t)
+}
+
+[test(description = "four streams have blocks drafted, short ones beside long ones, and five and eight take steps", timeout = 240)]
+def test_eight_with_blocks(t : T?) {
+    eight_with_blocks(t)
+}
+
+[test(description = "with one slot a conversation that ends on a refused draft comes back from its file with the drafter's rows, and a prompt cut short leaves none of another's", timeout = 120)]
+def test_one_with_blocks(t : T?) {
+    one_with_blocks(t)
+}
+
+[test(description = "a block drafter's drafts stand beside a cache in blocks, and with weights of a format that takes eight rows at a time", timeout = 120)]
+def test_blocks_and_formats(t : T?) {
+    blocks_and_formats(t, [("rounds have eight rows, and a block goes through at a time", @@one_block_a_pass)])
+}
+
+[test(description = "a block drafter drafts as many as the settings say, is not loaded where they say none, and is refused where the home has no kernels for it", timeout = 120)]
+def test_blocks_asked_for(t : T?) {
+    blocks_asked_for(t, [most_of_16 = 0l, unserved_head = 64l, unserved_window = 100l, unserved_rows = 16l])
+}
+
+[test(description = "what a start bakes is named: the model's image, its block drafter's, or the one of the two that is missing", timeout = 120)]
+def test_blocks_images(t : T?) {
+    blocks_images(t, [mapped = true])
+}
+
+[test(description = "a block drafter of hashed weights drafts by the numbers the same math in plain floats has, alone and beside other streams' blocks", timeout = 120)]
+def test_blocks_by_the_book(t : T?) {
+    blocks_by_the_book(t, @@drafts_behind)
+}
+
+[test(description = "an extra cache in main memory is refused with the reason: there is one memory for it all", timeout = 60)]
+def test_extra_host_refused(t : T?) {
+    extra_host_refused(t)
+}
+
+[test(description = "a file the reader takes and Metal's kernels do not is refused for what the kernels lack: a head, a state, taps, key heads, the last layer, a growing state, two files, a gate's own scale, a format")]
+def test_made_files_refused(t : T?) {
+    refused_by(t, true, @(f : Qwen35File) => refuse_qwen35_metal(f))
+}
+
+//! what plane `at` of a served Metal image holds, as values
+def private image_values(f : WeightFile; at : int) : array<float> {
+    let p = f.planes[at]
+    let base = unsafe(reinterpret<uint8 const?>(f.shards[0].base))
+    var out : array<float>
+    out |> resize(p.values)
+    unsafe {
+        if (p.fmt == KqFmt.q8) {
+            for (i in range64(p.values)) {
+                let blk = base + int64(p.off) + i / 32l * 34l
+                out[i] = float(*reinterpret<int8 const?>(blk + 2l + i % 32l)) * f16_to_f32(uint(*reinterpret<uint16 const?>(blk)))
+            }
+            return <- out
+        }
+        let b = metal_plane_bytes(p.fmt, p.values)
+        var inscope quants, scales : array<uint8>
+        quants |> resize(b.quants)
+        scales |> resize(b.scales)
+        memcpy(addr(quants[0]), base + int64(p.off), b.quants)
+        memcpy(addr(scales[0]), base + int64(p.scales), b.scales)
+        coded_values(p, quants, scales, out)
+    }
+    return <- out
+}
+
+//! the made tower on the card against the same math in floats
+def private run_metal_tower(t : T?; path : string; s : TowerShape; large : bool) {
+    let how = LlmSettings(home = "metal", tower = path, picture_cap = 512l)
+    var inscope f <- open_tower_metal(how, Qwen35Shape(dim = s.out, rope = 64l))
+    t |> equal(f.why, "")
+    var inscope own <- open_tower(path, Qwen35Shape(dim = s.out, rope = 64l))        // the file's own floats: once served `f` is the image's
+    t |> equal(qwen35_tower_metal::bake_tower(f), "", "baked")
+    t |> equal(qwen35_tower_metal::serve_tower(f), "", "served")
+    var k <- make_kit()
+    add_tower_kernels(k, f)
+    if (!empty(k.err)) {
+        t |> not_run("no Metal device whose kernels these are: {k.err}")
+        return
+    }
+    var w : MetalWeights
+    t |> equal(map_weights(w, k.dev, f.weights), "")
+    var tower = new Qwen35TowerMetal(shape = f.shape, cap = cap_of(how), k = unsafe(addr(k)), box = box_picks())
+    tower.file <- f
+    tower.lay_weights(w, 0)
+    var most = 0ul
+    tower.each_plans() $(plans) {
+        most = max(most, muls_scratch(plans))
+        if (!muls_served(plans)) {
+            t |> failure("a multiply with no kernel")
+        }
+    }
+    var size = MetalBump()
+    tower.lay_scratch(size)
+    var b = MetalBump(buf = metal_new_buffer(k.dev, size.top + most + 512ul + uint64(tower.cap * s.out) * 4ul))
+    tower.lay_scratch(b)
+    b.at = b.top
+    tower.muls = take(b, most)
+    tower.rows = take_floats(b, tower.cap, s.out)
+    var gpu : MetalPass
+    gpu.wired = wire_buffers(k.dev, w, b.buf, b.buf)
+    check_pictures(t, own, tower.cap, large) $(picture : VisionImage; grid : int2) : float const? {
+        tower->encode(gpu, picture, grid)
+        return unsafe(reinterpret<float const?>(host_at(tower.rows)))
+    }
+    unmap(own.weights)
+    unsafe {
+        delete tower
+    }
+}
+
+[test(description = "on Metal a picture's rows are those plain floats make of the same file, for a head the attention's kernel takes as it is and for one it takes with zeros behind it, a feed-forward narrower than a row, small pictures, larger ones, and one that is no whole blocks", timeout = 120)]
+def test_made_tower_rows(t : T?) {
+    with_dasllama_jobque_() {
+        each_made_tower(t) $(path; s; large) {
+            run_metal_tower(t, path, s, large)
+        }
+    }
+}
+
+[test(description = "a folder's image on Metal holds its weights as the kernels read them, and is all that is mapped once it is served: halves as Q8_0, NVFP4 as such, MLX's own 4 bits as they are")]
+def test_made_folder_image(t : T?) {
+    in_a_made_folder(t) $(path) {
+        for (kind, fmt in [FolderKind.halves, FolderKind.nvfp4, FolderKind.affine], [KqFmt.q8, KqFmt.nv4, KqFmt.mlx4b]) {
+            write_folder(t, path, kind)
+            var inscope f <- open_qwen35(path, false, true)
+            let own = ImageKind(family = "made", home = "metal", version = 1ul)
+            t |> success(needs_image(f.weights) && !image_stands(f.weights, path, own))
+            let up = f.layers[1].up
+            var inscope want <- plane_values(f.weights, up)
+            t |> equal(bake_image(f.weights, path, own), "")
+            t |> equal(base_name(image_path("{path}/", own)), "made.made-metal.dlim", "beside the folder, not in it")
+            t |> equal(serve_image(f.weights, path, own), "")
+            t |> equal(length(f.weights.shards), 1, "the folder is let go")
+            let p = f.weights.planes[up]
+            t |> equal(p.fmt, fmt)
+            var inscope have <- image_values(f.weights, up)
+            var far = 0.0
+            for (h, w in have, want) {
+                far = max(far, abs(h - w))
+            }
+            t |> success(far <= (kind == FolderKind.halves ? 0.0025 : 1.0e-6), "{kind}: {far} off at the most")
+            t |> equal(f32_values(f.weights, f.out_norm)[3], folder_value(folder_tensors(kind)[1], kind, 3l))
+            unmap(f.weights)
+        }
+    }
+}
