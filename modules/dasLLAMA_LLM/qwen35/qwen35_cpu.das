@@ -388,8 +388,8 @@ class Qwen35Cpu : LlmModel {
                 cosines = addr<float const?>(s.cosines[0]), sines = addr<float const?>(s.sines[0]), q_norm = y.q_norm, k_norm = y.k_norm)
             head_rows(shape, at, rows)
             for (g in segs) {
-                put_kv(attn, keys_of(g.slot, y.nth), values_of(g.slot, y.nth), g.start, g.rows, addr<float const?>(s.k[g.row0 * kv_dim(shape)]),
-                    addr<float const?>(s.v[g.row0 * kv_dim(shape)]))
+                put_kv(attn, keys_of(g.slot, y.nth), values_of(g.slot, y.nth), g.start, g.rows, addr(s.k[g.row0 * kv_dim(shape)]),
+                    addr(s.v[g.row0 * kv_dim(shape)]), s.attn)
             }
         }
     }
@@ -404,7 +404,7 @@ class Qwen35Cpu : LlmModel {
         }
         unsafe {
             for (g in segs) {
-                attend_window(attn, keys_of(g.slot, nth), values_of(g.slot, nth), g.start, g.rows, addr<float const?>(s.q[g.row0 * qd]), s.attn, addr(s.att[g.row0 * qd]))
+                attend_window(attn, keys_of(g.slot, nth), values_of(g.slot, nth), g.start, g.rows, addr(s.q[g.row0 * qd]), s.attn, addr(s.att[g.row0 * qd]))
             }
         }
     }
@@ -420,7 +420,7 @@ class Qwen35Cpu : LlmModel {
             }
         }
         unsafe {
-            attend_step(attn, addr<CpuAttnRow const?>(s.streams[0]), n, addr<float const?>(s.q[0]), s.attn, addr(s.att[0]))
+            attend_step(attn, addr<CpuAttnRow const?>(s.streams[0]), n, addr(s.q[0]), s.attn, addr(s.att[0]))
         }
     }
 

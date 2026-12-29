@@ -325,9 +325,11 @@ def private kept(a : CpuAttn) : Kept {
     return <- s
 }
 
-def private put(a : CpuAttn; var s : Kept; from, rows : int64; keys, values : array<float>) {
+def private put(a : CpuAttn; var s : Kept; from, rows : int64; keys, values : array<float>; room : CpuAttnRoom) {
     let wide = a.kv_heads * a.width
-    put_kv(a, unsafe(addr(s.k[0])), unsafe(addr(s.v[0])), from, rows, at(keys, from * wide), at(values, from * wide))
+    var inscope k := keys           // tq4 turns what it is given
+    var inscope v := values
+    put_kv(a, unsafe(addr(s.k[0])), unsafe(addr(s.v[0])), from, rows, to(k, from * wide), to(v, from * wide), room)
 }
 
 def private rows_at(a : array<float>; wide : int64; rows : array<int64>) : array<float> => <- [for (i in range64(wide * long_length(rows))); a[rows[i / wide] * wide + i % wide]]
@@ -335,6 +337,7 @@ def private rows_at(a : array<float>; wide : int64; rows : array<int64>) : array
 def private attention_of(t : T?; a : CpuAttn; bar : float; threads : bool) {
     let wide = a.heads * a.width
     let what = "{a.keys} keys, {a.values} values, on threads: {threads}"
+    let apart = bar > 0.1 ? 6.0 : 10.0      // rows of 4 bits are an eighth out by themselves
     var inscope q <- noise(ROWS * wide, 21u)
     var inscope keys <- noise(ROWS * a.kv_heads * a.width, 22u)
     var inscope values <- noise(ROWS * a.kv_heads * a.width, 23u)
@@ -344,27 +347,28 @@ def private attention_of(t : T?; a : CpuAttn; bar : float; threads : bool) {
     var second <- kept(a)
     var inscope got : array<float>
     got |> resize(ROWS * wide)
+    var inscope asked := q
     with_threads(threads) {
-        put(a, first, 0l, CUT, keys, values)
-        attend_window(a, at_bytes(first.k), at_bytes(first.v), 0l, CUT, at(q), room, to(got))
-        put(a, first, CUT, ROWS - CUT, keys, values)
-        attend_window(a, at_bytes(first.k), at_bytes(first.v), CUT, ROWS - CUT, at(q, CUT * wide), room, to(got, CUT * wide))
-        put(a, second, 0l, 71l, keys, values)       // the second stream has the first rows alone
+        put(a, first, 0l, CUT, keys, values, room)
+        attend_window(a, at_bytes(first.k), at_bytes(first.v), 0l, CUT, to(asked), room, to(got))
+        put(a, first, CUT, ROWS - CUT, keys, values, room)
+        attend_window(a, at_bytes(first.k), at_bytes(first.v), CUT, ROWS - CUT, to(asked, CUT * wide), room, to(got, CUT * wide))
+        put(a, second, 0l, 71l, keys, values, room)       // the second stream has the first rows alone
     }
-    near(t, got, want, wide, bar, "{what}: two windows")
+    near(t, got, want, wide, bar, "{what}: two windows", apart)
     unsafe {
         let streams = fixed_array(CpuAttnRow(k = addr(first.k[0]), v = addr(first.v[0]), at = ROWS - 1l), CpuAttnRow(k = addr(second.k[0]), v = addr(second.v[0]), at = 70l))
         var inscope two <- rows_at(q, wide, [ROWS - 1l, 70l])
         var inscope both <- rows_at(want, wide, [ROWS - 1l, 70l])
         var inscope y : array<float>
         y |> resize(2l * wide)
-        attend_step(a, addr(streams[0]), 2l, at(two), room, to(y))
-        near(t, y, both, wide, bar, "{what}: a step")
+        attend_step(a, addr(streams[0]), 2l, to(two), room, to(y))
+        near(t, y, both, wide, bar, "{what}: a step", apart)
         panics(t, "three rows into room for two") {
-            attend_step(a, addr(streams[0]), 3l, at(two), room, to(y))
+            attend_step(a, addr(streams[0]), 3l, to(two), room, to(y))
         }
         panics(t, "a window past the context") {
-            attend_window(a, at_bytes(first.k), at_bytes(first.v), CUT, CTX, at(q), room, to(got))
+            attend_window(a, at_bytes(first.k), at_bytes(first.v), CUT, CTX, to(asked), room, to(got))
         }
     }
 }
@@ -374,7 +378,8 @@ def private at_bytes(a : array<uint8>) : uint8 const? => unsafe(addr<uint8 const
 [test(description = "a prompt's rows and a step's attend to the keys up to their own place as a plain loop does, whatever the keys and the values are kept in, on the job threads and off them, more heads than key heads")]
 def test_cpu_attention(t : T?) {
     with_dasllama_jobque() {
-        for (kdt, vdt, bar in [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.q8_0], [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.f16], [1.0e-4, 1.0e-3, 3.0e-2, 3.0e-2]) {
+        for (kdt, vdt, bar in [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.q8_0, KVDtype.tq4, KVDtype.tq4, KVDtype.f16, KVDtype.nvfp4],
+            [KVDtype.f32, KVDtype.f16, KVDtype.q8_0, KVDtype.f16, KVDtype.tq4, KVDtype.f16, KVDtype.tq4, KVDtype.nvfp4], [1.0e-4, 1.0e-3, 3.0e-2, 3.0e-2, 0.16, 0.06, 0.16, 0.16]) {
             let a = CpuAttn(heads = 4l, kv_heads = 2l, width = 64l, scale = 0.125, keys = kdt, values = vdt)
             t |> success(cpu_attn_serves(a), "{kdt}, {vdt}")
             attention_of(t, a, bar, true)
@@ -416,7 +421,7 @@ def test_cpu_attention_over_all(t : T?) {
     }
 }
 
-[test(description = "keys and values no kernel keeps are not served, nor heads that 8 bits do not fit by whole blocks, and room made before the job threads are up is refused once they are")]
+[test(description = "keys and values in no format yet are not served, nor heads that a format's whole blocks do not fit, and room made before the job threads are up is refused once they are")]
 def test_cpu_attention_refuses(t : T?) {
     var a = CpuAttn(heads = 4l, kv_heads = 2l, width = 48l, scale = 0.125, keys = KVDtype.f16, values = KVDtype.f16)
     t |> success(cpu_attn_serves(a), "half floats, whatever the width")
@@ -427,7 +432,7 @@ def test_cpu_attention_refuses(t : T?) {
             var inscope q <- noise(a.heads * a.width, 1u)
             var inscope y := q
             panics(t, "room for one lane") {
-                attend_window(a, at_bytes(s.k), at_bytes(s.v), 0l, 1l, at(q), early, to(y))
+                attend_window(a, at_bytes(s.k), at_bytes(s.v), 0l, 1l, to(q), early, to(y))
             }
         }
     }
@@ -435,8 +440,13 @@ def test_cpu_attention_refuses(t : T?) {
     t |> success(!cpu_attn_serves(a), "8 bits go by blocks of 32")
     a.width = 64l
     t |> success(cpu_attn_serves(a))
+    a.width = 96l
     a.keys = KVDtype.tq4
-    t |> success(!cpu_attn_serves(a))
+    t |> success(!cpu_attn_serves(a), "tq4 turns heads of a power of two")
+    a.keys = KVDtype.nvfp4
+    t |> success(!cpu_attn_serves(a), "nvfp4 goes by groups of 64")
+    a.keys = KVDtype.automatic
+    t |> success(!cpu_attn_serves(a), "an ask is no format")
     panics(t, "room for such keys") {
         var room <- cpu_attn_room(a, 1l, CTX)
         delete room

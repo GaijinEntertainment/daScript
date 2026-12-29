@@ -40,15 +40,17 @@ def with_cpu_box(blk : block<(box : CpuBox) : void>) {
 
 //! `blk` with every loop of the CPU drivers' platform on the job threads, or on the caller's alone
 def with_threads(on : bool; blk : block<void>) {
-    let was = (g_attn_par_threshold, g_requant_par_threshold, g_kv_store_par_threshold)
+    let was = (g_attn_par_threshold, g_requant_par_threshold, g_kv_store_par_threshold, g_norm_par_threshold)
     let bar = on ? 1l : 1l << 60l
     set_attn_par_threshold(bar)
     set_requant_par_threshold(bar)
     set_kv_store_par_threshold(bar)
+    set_norm_par_threshold(bar)
     invoke(blk)
     set_attn_par_threshold(was._0)
     set_requant_par_threshold(was._1)
     set_kv_store_par_threshold(was._2)
+    set_norm_par_threshold(was._3)
 }
 
 //! bit for bit; the control: against the value beside, many are not
@@ -75,12 +77,12 @@ def private worst_row(got, want : array<float>; n : int64; on : int64 = 0l) : fl
     return far
 }
 
-//! every row of `n` values within `bar`; the control: against the row beside, one is ten times as far
-def near(t : T?; got, want : array<float>; n : int64; bar : float; what : string) {
+//! every row of `n` values within `bar`; the control: against the row beside, one is `apart` times as far
+def near(t : T?; got, want : array<float>; n : int64; bar : float; what : string; apart : float = 10.0) {
     let far = worst_row(got, want, n)
     t |> success(long_length(got) == long_length(want) && far < bar, "{what}: a row is {far} out")
     let beside = worst_row(got, want, n, 1l)
-    t |> success(beside > 10.0 * bar && beside < INFINITE_DIFF, "{what}, the control: a row is {beside} from the one beside")
+    t |> success(beside > apart * bar && beside < INFINITE_DIFF, "{what}, the control: a row is {beside} from the one beside")
 }
 
 //! `arm` panics

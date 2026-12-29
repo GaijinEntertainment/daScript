@@ -3513,10 +3513,10 @@ def kv_codec_geometry_why(c : Config; dt : KVDtype) : string {
         if (kvd % 32l != 0l || hs % 32l != 0l) {
             return "block-codec KV cache needs layer kv_dim and head_size to be multiples of 32 - layer {l} has kv_dim={kvd}, head_size={hs}"
         }
-        if (dt == KVDtype.nvfp4 && (kvd % 64l != 0l || hs % 64l != 0l)) {
+        if (kvd % kv_group_values(dt) != 0l || hs % kv_group_values(dt) != 0l) {
             return "nvfp4 KV cache needs layer kv_dim and head_size to be multiples of 64, its group - layer {l} has kv_dim={kvd}, head_size={hs}"
         }
-        if (dt == KVDtype.tq4 && (hs & (hs - 1l)) != 0l) {
+        if (!kv_head_fits(dt, hs)) {
             return "tq4 KV cache needs a power-of-two head_size for the FWHT - layer {l} has head_size={hs}"
         }
     }

@@ -16,7 +16,7 @@ require strings
 //! dtypes. f16 = half the KV bytes, near-lossless; f32 = bit-exact reference;
 //! q8_0 = block codec (34B/32 elements, needs kv_dim/head_size % 32); tq4 = rotated 4-bit (18B/32, needs head_size a power of two);
 //! automatic = an ask, never a stored codec: f16, or q8_0 where the CPU converts halves in software (`default_kv_dtype_`);
-//! nvfp4 = FP4 e2m1 quants under an E4M3 scale a 16 elements (36B/64, needs kv_dim/head_size % 64), served where a home installs it (`rdec_nvfp4_kv`).
+//! nvfp4 = FP4 e2m1 quants under an E4M3 scale a 16 elements (36B/64, needs kv_dim/head_size % 64): the engine serves it where a home installs it (`rdec_nvfp4_kv`), a model family where its driver takes it.
 enum KVDtype {
     f32
     f16
@@ -39,6 +39,13 @@ def kv_elem_bytes(dt : KVDtype) : int64 => dt == KVDtype.f16 ? 2l : 4l
 
 //! A block codec stores whole 32-element blocks and addresses in bytes; the scalar codecs address in elements.
 def kv_block_codec(dt : KVDtype) : bool => dt == KVDtype.q8_0 || dt == KVDtype.tq4 || dt == KVDtype.nvfp4
+
+//! the values of one head a codec keeps together: an nvfp4 group's four scales, a block of the others
+def kv_group_values(dt : KVDtype) : int64 => dt == KVDtype.nvfp4 ? 64l : 32l
+
+//! whether heads `width` values wide go into codec `dt`: a block codec takes whole groups, and tq4 turns a head, a power of two wide
+def kv_head_fits(dt : KVDtype; width : int64) : bool =>
+    !kv_block_codec(dt) || (width % kv_group_values(dt) == 0l && (dt != KVDtype.tq4 || (width & (width - 1l)) == 0l))
 
 //! Head-slot offset in the side's own units (elements for scalar codecs, bytes for block codecs) — THE layout seam: q8_0
 //! 32-blocks of {f16 d; int8 qs[32]} = 34 B, tq4's of {f16 d; uint8 qs[16]} = 18 B, nvfp4's 64-groups of {uint8 qs[32]; uint8
