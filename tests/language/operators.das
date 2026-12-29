@@ -1236,3 +1236,36 @@ def test_compound_assignment_evaluates_once(t : T?) {
     t |> equal(grid.cells[2], 13)
     t |> equal(grid.cells[3], 4)
 }
+
+struct Gate {
+    closed : bool
+}
+
+var g_gate_calls = 0
+var g_yes = true
+var g_no = false
+
+[never_inline]
+def operator &&(a : bool; gate : Gate) : bool {
+    g_gate_calls++
+    return a != gate.closed
+}
+
+[never_inline]
+def operator ||(a : bool; gate : Gate) : bool {
+    g_gate_calls++
+    return a == gate.closed
+}
+
+[test(description = "a program's own && and || inside a longer && or || chain are called, on the left and on the right of the language's own")]
+def test_own_logical_operator_in_a_chain(t : T?) {
+    g_gate_calls = 0
+    t |> equal(g_no && Gate(closed = true) && g_yes, true)
+    t |> equal(g_gate_calls, 1)
+    t |> equal(g_yes && (g_no && Gate(closed = true)), true)
+    t |> equal(g_gate_calls, 2)
+    t |> equal(g_yes || Gate(closed = false) || g_no, false)
+    t |> equal(g_gate_calls, 3)
+    t |> equal(g_no || (g_yes || Gate(closed = false)), false)
+    t |> equal(g_gate_calls, 4)
+}
