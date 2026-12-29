@@ -724,6 +724,75 @@ def test_cross_tier_table_hash(t : T?) {
                "every int2 and Point3 key the interpreter wrote is found from AOT")
 }
 
+enum private KeyLevel : uint8 {
+    low
+    high = 100
+}
+
+enum private KeyMode : int16 {
+    off = 200
+    on = 300
+}
+
+bitfield private KeyFlags8 : uint8 {
+    a
+    b
+}
+
+bitfield private KeyFlags16 : uint16 {
+    a
+    b
+}
+
+bitfield private KeyFlags64 : uint64 {
+    a
+    b
+}
+
+struct private IntegerKeyed {
+    levels : table<KeyLevel; int>
+    modes : table<KeyMode; int>
+    flags8 : table<KeyFlags8; int>
+    flags16 : table<KeyFlags16; int>
+    flags64 : table<KeyFlags64; int>
+}
+
+[no_aot, no_jit]
+def private fill_interpreted(var tables : IntegerKeyed) {
+    tables.levels |> insert(KeyLevel.high, 1)
+    tables.modes |> insert(KeyMode.on, 2)
+    tables.flags8 |> insert(KeyFlags8.b, 3)
+    tables.flags16 |> insert(KeyFlags16.b, 4)
+    tables.flags64 |> insert(KeyFlags64.b, 5)
+}
+
+def private read_integer_keyed(tables : IntegerKeyed) : int[5] {
+    return fixed_array(
+        tables.levels?[KeyLevel.high] ?? 0,
+        tables.modes?[KeyMode.on] ?? 0,
+        tables.flags8?[KeyFlags8.b] ?? 0,
+        tables.flags16?[KeyFlags16.b] ?? 0,
+        tables.flags64?[KeyFlags64.b] ?? 0
+    )
+}
+
+[test(description = "an enumeration or bitfield key written by an interpreted function is found by the other tiers, and after a reserve")]
+def test_enumeration_and_bitfield_keys(t : T?) {
+    var tables : IntegerKeyed
+    fill_interpreted(tables)
+    for (value, expected in read_integer_keyed(tables), range(1, 6)) {
+        t |> equal(value, expected)
+    }
+    tables.levels |> reserve(64)
+    tables.modes |> reserve(64)
+    tables.flags8 |> reserve(64)
+    tables.flags16 |> reserve(64)
+    tables.flags64 |> reserve(64)
+    for (value, expected in read_integer_keyed(tables), range(1, 6)) {
+        t |> equal(value, expected)
+    }
+}
+
 // tables and sets are unordered; contents are compared sorted
 def sorted_keys(tab : table<int>) : array<int> {
     var got <- [for (k in keys(tab)); k]
