@@ -142,7 +142,7 @@ variant private NumberOrText {
 
 [test(description = "a variant index outside the variant gives the default value")]
 def test_variant_index_out_of_range(t : T?) {
-    for (index in [2, 7, -1]) {
+    for (index in [2l, 7l, -1l, 4294967297l]) {
         var err : string
         let js = read_json("\{\"$variant\":{index},\"text\":\"x\"\}", err)
         let value = from_JV(js, type<NumberOrText>)

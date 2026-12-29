@@ -519,9 +519,9 @@ def from_JV(v : JsonValue const explicit?; anything : auto(TT)) {
         if (v == null || !(v.value is _object)) return <- ret
         let vv : JsonValue? = (v.value as _object)?["$variant"] ?? default<JsonValue?>
         if (vv == null || !((vv.value is _number) || (vv.value is _longint))) return <- ret
-        let index = (vv.value is _number) ? int(vv.value as _number) : int(vv.value as _longint)
-        return <- ret if (uint(index) >= typeinfo rtti_typeinfo(type<TT>).argCount)
-        unsafe(set_variant_index(ret, index))
+        let index = (vv.value is _number) ? int64(vv.value as _number) : int64(vv.value as _longint)
+        return <- ret if (uint64(index) >= uint64(typeinfo rtti_typeinfo(type<TT>).argCount))
+        unsafe(set_variant_index(ret, int(index)))
         apply(ret) $(name : string; var field) {
             (v as _object) |> get(name) $(val) {
                 move_to_ref(field, _::from_JV(val, decltype_noref(field)))
