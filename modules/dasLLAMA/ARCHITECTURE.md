@@ -29,8 +29,8 @@ any sibling companion that sends a reader to it.
 - `ARCHITECTURE_ENGINE.md` - the engine core, `dasllama_cpu_*` and arch-registration charters, the gates that hold the
   test folder's documents to its files (`ARCHITECTURE_ENGINE.md#test-folder-gates`), and the Metal kernel
   cells' stamp pickers (`ARCHITECTURE_ENGINE.md#metal-cell-stamp-pickers`).
-- `ARCHITECTURE_ENGINE_SUPPORT.md` - the instrumentation and support charters: the parity caches, the bench rows, the
-  facade lint, the model-set table, the box tag and the sidecar exchange (`ARCHITECTURE_ENGINE_SUPPORT.md#instrumentation-and-support`).
+- `ARCHITECTURE_ENGINE_SUPPORT.md` - the instrumentation and support charters: the parity caches, the box's runtime file
+  (`dasllama_box_runtime`), the bench rows, the facade lint, the model-set table, the box tag and the sidecar exchange (`ARCHITECTURE_ENGINE_SUPPORT.md#instrumentation-and-support`).
 - `ARCHITECTURE_ENGINE_MECHANISMS.md` - the RoPE scaling the loader folds into the `Model` once
   (`ARCHITECTURE_ENGINE_MECHANISMS.md#rope-scaling-bake`), and the decode pick tape a parity cell
   pins one arm's routing on another with (`ARCHITECTURE_ENGINE_MECHANISMS.md#moe-pick-tape`).

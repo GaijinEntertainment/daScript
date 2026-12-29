@@ -645,7 +645,7 @@ def test_fat_sidecar_lives_per_user(t : T?) {
         t |> success(registered == @@dasllama_place_fat_sidecar, "dasllama_fat_start's [init] installs the placement hook")
         let none_box : function<() : string>
         let box_hook = set_box_runtime_hook(none_box)   //! disarmed for this apply: an unmanifested test process must not race into the user's box file
-        t |> success(box_hook == @@dasllama_box_runtime_file, "dasllama_fat_start's [init] installs the box-runtime hook")
+        t |> success(box_hook == @@dasllama_box_runtime_file, "dasllama_box_runtime's [init] installs the box-runtime hook")
         let before = tune_manifest_path()
         apply_box_profile_runtime()
         t |> equal(tune_manifest_path(), before)

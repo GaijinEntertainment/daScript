@@ -6,6 +6,7 @@ module llama_metal shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_chat_template
+require dasllama/dasllama_box_runtime   // nolint:STYLE030,LINT019 - [init]-only: the box's file of raced tensor kernels, which the profile reads
 require dasllama/dasllama_common   // the box profile
 require dasllama/dasllama_gpu_kernels_common   // GkClsSelArgs
 require dasllama/dasllama_gpu_tier   // the layout of a landing
