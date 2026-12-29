@@ -27,6 +27,21 @@ namespace das {
         return isPlainIdentifier(funcName);
     }
 
+    void InferTypes::foreachMacroModule(const callable<bool (Module * module)> & visitModule) const {
+        string scope;
+        Module * home = getSearchModule(scope);
+        bool more = true;
+        auto visitScope = [&](Module * from, Module * seen) {
+            auto visitVisible = [&](Module * mod) -> bool {
+                if (mod == thisModule || !from->isVisibleDirectly(mod) || (seen && seen->isVisibleDirectly(mod))) return true;
+                return more = visitModule(mod);
+            };
+            Module::foreach (visitVisible);
+            if (more) program->library.foreach (visitVisible, "*");
+        };
+        visitScope(home, nullptr);
+        if (more && home != thisModule) visitScope(thisModule, home);
+    }
     Module *InferTypes::getSearchModule(string &moduleName) const {
         if (moduleName == "_") {
             moduleName = "*";

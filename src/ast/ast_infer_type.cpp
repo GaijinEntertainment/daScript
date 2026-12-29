@@ -5952,19 +5952,14 @@ namespace das {
         }
         // implement for loop macro
         ExpressionPtr substitute = nullptr;
-        auto modMacro = [&](Module *mod) -> bool {
-            if (thisModule->isVisibleDirectly(mod) && mod != thisModule) {
-                for (const auto &pm : mod->forLoopMacros) {
-                    if ((substitute = pm->visit(program, thisModule, expr))) {
-                        return false;
-                    }
+        foreachMacroModule([&](Module *mod) -> bool {
+            for (const auto &pm : mod->forLoopMacros) {
+                if ((substitute = pm->visit(program, thisModule, expr))) {
+                    return false;
                 }
             }
             return true;
-        };
-        Module::foreach (modMacro);
-        if (!substitute)
-            program->library.foreach (modMacro, "*");
+        });
         if (substitute) {
             reportAstChanged();
             return substitute;

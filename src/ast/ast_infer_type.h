@@ -499,19 +499,14 @@ namespace das {
         template <typename FN>
         ExpressionPtr runVariantMacros ( FN && visitFn ) {
             ExpressionPtr substitute = nullptr;
-            auto modMacro = [&](Module *mod) -> bool {
-                if (thisModule->isVisibleDirectly(mod) && mod != thisModule) {
-                    for (const auto &pm : mod->variantMacros) {
-                        if ((substitute = visitFn(pm))) {
-                            return false;
-                        }
+            foreachMacroModule([&](Module *mod) -> bool {
+                for (const auto &pm : mod->variantMacros) {
+                    if ((substitute = visitFn(pm))) {
+                        return false;
                     }
                 }
                 return true;
-            };
-            Module::foreach (modMacro);
-            if (!substitute)
-                program->library.foreach (modMacro, "*");
+            });
             return substitute;
         }
 
@@ -531,6 +526,7 @@ namespace das {
         // "_" is "*" with thisModule
         // "__" is thisModule->name with this module
         Module *getSearchModule(string &moduleName) const;
+        void foreachMacroModule(const callable<bool (Module * module)> & visitModule) const;
 
         Module *getFunctionVisModule(Function *fn) const;
 
