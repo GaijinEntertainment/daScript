@@ -134,6 +134,7 @@ class Qwen35Cuda : LlmModel {
     desk_out : CudMapped
     cossin : array<float>               //! the rope's rows, a position each: its cosines, then its sines
     segs : array<Segment>
+    marks : array<Mark>                 //! the checkpoints left on the way through their rows
     steps : table<int64; void?>         //! the graphs captured of them
     rounds : table<int64; void?>
     sides : int                         //! the card's queues beside `s` that a round's streams go on; 0 on Windows, where they cost more than they save
@@ -142,7 +143,7 @@ class Qwen35Cuda : LlmModel {
 
     def override const info : LlmInfo =>
         LlmInfo(family = "qwen35", home = "cuda", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, cuts_media = true, picks_top = true, keeps_unclosed = true, shares_filed = true,
-            dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, speculates = drafts > 0l)
+            dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, speculates = drafts > 0l, keep_inside = KEEP_INSIDE)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
         kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
@@ -455,6 +456,7 @@ class Qwen35Cuda : LlmModel {
     def override prefill(asks : array<PrefillAsk>) : void {
         cud_bind()
         segs |> clear()
+        marks |> clear()
         var used = 0l
         for (a in asks) {
             let slot = held(book, a.id)
@@ -463,13 +465,15 @@ class Qwen35Cuda : LlmModel {
             while (left > 0l) {
                 let n = min(left, WINDOW - used)
                 let start = long_length(st.rows)
-                let save = feed_prompt(st, n, a.keep_at)
-                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, ends = start + n == long_length(st.ask.prompt), save = save))
+                let mark0 = length(marks)
+                let save = feed_prompt(st, n, a.keep_at, marks)
+                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(marks))))
                 left -= n
                 used += n
                 if (used == WINDOW || long_length(segs) == SEGMENTS) {
                     window(used)
                     segs |> clear()
+                    marks |> clear()
                     used = 0l
                 }
             }
@@ -526,6 +530,9 @@ class Qwen35Cuda : LlmModel {
         }
         for (g in segs) {
             image[g.slot] ^= 1l
+            for (i in g.marks) {
+                image[mark_place(plan, g, marks, i)] = 0l
+            }
             if (g.save >= 0l) {
                 copy_state(g.slot, state_place(plan, g.slot, g.save))
             }
@@ -632,6 +639,9 @@ class Qwen35Cuda : LlmModel {
         }
         for (g in segs) {
             sent(cuda_memcpy_dtod(w.x + uint64(g.row0) * bytes, last_at(g.slot), bytes, s))
+            for (i in g.marks) {
+                sent(cuda_memcpy_dtod(last_at(mark_place(plan, g, marks, i)), w.normed.floats + uint64(g.row0 + marks[i].row - 1l) * bytes, bytes, s))
+            }
             sent(cuda_memcpy_dtod(last_at(g.slot), w.normed.floats + uint64(g.row0 + g.rows - 1l) * bytes, bytes, s))
         }
     }
@@ -724,15 +734,29 @@ class Qwen35Cuda : LlmModel {
         gates(l, w, run)
         for (g in segs) {
             convolve(s, l, g.slot, image[g.slot], g.rows, g.row0)
+            for (i in g.marks) {
+                keep_rows(s, l, g.slot, image[g.slot], marks[i].row, g.row0, history_float(shape, file, mark_place(plan, g, marks, i), y.nth, 0l))
+            }
             keep_ahead(s, l, g.slot, image[g.slot], g.rows, g.row0)
         }
         for (g in segs) {
-            let pc = scan_args(l, g.rows, g.row0)
-            let planes = fixed_array(w.conv, state_at(g.slot, y.nth), floats, w.att.floats, w.conv, w.conv, w.chunks)
-            enc_dn_chunk_intra_cls(s, planes, pc, (g.rows + int64(DN_CHUNK_C) - 1l) / int64(DN_CHUNK_C) * shape.value_heads)
-            enc_dn_scan_chunk_pre_st16_cls(s, planes, pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
+            var from = 0l
+            for (i in g.marks) {
+                window_scan(l, g.slot, g.row0 + from, marks[i].row - from)
+                sent(cuda_memcpy_dtod(state_at(mark_place(plan, g, marks, i), y.nth), state_at(g.slot, y.nth), layer_state_bytes(shape), s))
+                from = marks[i].row
+            }
+            window_scan(l, g.slot, g.row0 + from, g.rows - from)
         }
         output_gate(l, w, z, run)
+    }
+
+    //! `rows` rows of a window from its row `row0` on through deltanet `l`, the state of `slot` taken on past them
+    def window_scan(l, slot, row0, rows : int64) {
+        let pc = scan_args(l, rows, row0)
+        let planes = fixed_array(w.conv, state_at(slot, layers[l].nth), floats, w.att.floats, w.conv, w.conv, w.chunks)
+        enc_dn_chunk_intra_cls(s, planes, pc, (rows + int64(DN_CHUNK_C) - 1l) / int64(DN_CHUNK_C) * shape.value_heads)
+        enc_dn_scan_chunk_pre_st16_cls(s, planes, pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
     }
 
     //! deltanet `l`'s convolution of `rows` rows of the window's scratch from row `row0` on, image `was` of `slot` the rows ahead of them
@@ -746,12 +770,13 @@ class Qwen35Cuda : LlmModel {
 
     //! ... and the other image, for the next convolution: the last of the rows and, where they are few, the end of image `was`
     def keep_ahead(var q : void?; l, slot, was, rows, row0 : int64) {
-        let nth = layers[l].nth
-        let cd = conv_dim(shape)
-        let taps = shape.taps - 1l
+        keep_rows(q, l, slot, was, rows, row0, history_float(shape, file, slot, layers[l].nth, 1l - was))
+    }
+
+    //! ... to the image that starts at float `to`
+    def keep_rows(var q : void?; l, slot, was, rows, row0 : int64; to : uint) {
         enc_dn_tail_cls(q, fixed_array(w.rows_in, floats),
-            DnTailArgs(cd = uint(cd), taps = uint(taps), row0 = uint(row0 + max(rows - taps, 0l)), hist_off = history_float(shape, file, slot, nth, 1l - was),
-            old_rows = uint(max(taps - rows, 0l)), old_off = history_float(shape, file, slot, nth, was)), (cd * taps + 255l) / 256l)
+            tail_args(shape, rows, row0, history_float(shape, file, slot, layers[l].nth, was), to), (conv_dim(shape) * (shape.taps - 1l) + 255l) / 256l)
     }
 
     //! deltanet `l`'s scan of `rows` rows from row `row0` on, their gates `past` floats into the two planes
@@ -1721,6 +1746,8 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (!empty(m.plan.why)) return m.plan.why
     let places = m->own_places()
     m.image |> resize(state_places(m.plan))
+    m.segs |> reserve(SEGMENTS)
+    m.marks |> reserve(SEGMENTS * KEEP_INSIDE)
     m.scratch = cuda_mem_alloc(counted.bytes)
     m.rows_at = cuda_mem_alloc(uint64(m.plan.streams * m.plan.ctx) * 2ul * uint64(m.attentions) * row_bytes(s))
     m.states = cuda_mem_alloc(uint64(places + lent) * state_bytes(s, m.file))

@@ -74,7 +74,7 @@ struct KeepAt {
 struct PrefillAsk {
     id : int64
     rows : int64    //! the stream's next prompt tokens; a media span is inside them whole, or not at all, but where the model `cuts_media`
-    keep_at : array<KeepAt>  //! the checkpoints to leave within these rows, their end included; a family that can resume anywhere ignores them
+    keep_at : array<KeepAt>  //! the checkpoints to leave within these rows, their end included, the first of them first; a family that can resume anywhere ignores them
 }
 
 struct DecodeAsk {

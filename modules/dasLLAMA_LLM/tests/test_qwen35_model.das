@@ -404,14 +404,20 @@ def private reply(var m : LlmModel?; id, rows : int64; n : int) : array<int64> {
     return <- go_on(m, id, -1l, n)
 }
 
-//! prefills `prompt` from row `from` on in stream `id`, a checkpoint after each of `marks`: the server ends a call at each
+//! prefills `prompt` from row `from` on in stream `id`, a checkpoint after each of `marks`, as the server does: in one call where a home
+//! keeps so many inside it
 def private feed(var m : LlmModel?; id, from : int64; prompt, marks : array<int64>) {
-    var at = from
-    if (long_length(marks) <= m->info().keep_inside) {
-        var inscope whole <- [PrefillAsk(id = id, rows = long_length(prompt) - from, keep_at <- [for (x in marks); KeepAt(at = x, opening = x == marks[0]); where x > from])]
-        m->prefill(whole)
+    if (long_length(marks) > m->info().keep_inside) {
+        feed_cut(m, id, from, prompt, marks)
         return
     }
+    var inscope whole <- [PrefillAsk(id = id, rows = long_length(prompt) - from, keep_at <- [for (x in marks); KeepAt(at = x, opening = x == marks[0]); where x > from])]
+    m->prefill(whole)
+}
+
+//! ... in calls that end at each of them
+def private feed_cut(var m : LlmModel?; id, from : int64; prompt, marks : array<int64>) {
+    var at = from
     for (to in [for (x in marks); x; where x > from]) {
         var inscope asks <- [PrefillAsk(id = id, rows = to - at, keep_at <- [KeepAt(at = to, opening = to == marks[0])])]
         m->prefill(asks)
@@ -635,11 +641,20 @@ def test_qwen35_saved_into_fewer(t : T?) {
     rmdir_rec(dir, err)
 }
 
-//! what `prompt` is answered with nothing kept to start from, its windows cut at `marks`: rounding is as in a run that starts at one
-def private cut_fresh(var m : LlmModel?; prompt, marks : array<int64>; n : int) : array<int64> {
+//! what `prompt` is answered with nothing kept to start from, cut where a run that starts at the last of `marks` is, so both round alike;
+//! `at_each` = that run left more of them than a home keeps inside a call, and its calls ended at each
+def private cut_fresh(var m : LlmModel?; prompt, marks : array<int64>; n : int; at_each : bool = false) : array<int64> {
+    let at = marks[long_length(marks) - 1l]
     m->cache_clear()
     opens(m, 90l, prompt)
-    feed(m, 90l, 0l, prompt, marks)
+    if (at_each) {
+        feed_cut(m, 90l, 0l, prompt, marks)
+    } else {
+        var inscope ahead <- [for (x, i in prompt, count()); x; where int64(i) < at]
+        feed(m, 90l, 0l, ahead, marks)
+        var inscope rest <- [PrefillAsk(id = 90l, rows = long_length(prompt) - at)]
+        m->prefill(rest)
+    }
     var inscope said <- go_on(m, 90l, -1l, n)
     m->end(90l, StreamEnd())
     m->cache_clear()
@@ -650,8 +665,8 @@ def private cut_fresh(var m : LlmModel?; prompt, marks : array<int64>; n : int) 
 def test_qwen35_copied_opening(t : T?) {
     with_qwen35(t, EIGHT) $(var m) {
         let words & = unsafe(*(m->text()->words()))
-        var inscope opening <- encode(words, TALE)
-        let common = long_length(opening)
+        let common = 140l           // a call of so many rows is padded as one with an ending behind them: both round alike
+        var inscope opening <- told(encode(words, TALE), 0l, common)
         var inscope marks <- [common]
         var inscope prompts, want : array<array<int64>>
         for (e in ENDINGS) {
@@ -660,11 +675,15 @@ def test_qwen35_copied_opening(t : T?) {
             want |> emplace(cut_fresh(m, p, marks, 40))
             prompts |> emplace(p)
         }
+        opens(m, 0l, prompts[0])
+        feed(m, 0l, 0l, prompts[0], marks)
+        var inscope whole_says <- go_on(m, 0l, -1l, 40)
+        m->drop_all()
         opens(m, 1l, prompts[0])
         feed(m, 1l, 0l, prompts[0], marks)
         t |> equal(opens(m, 2l, prompts[1]).cached, common)
         t |> equal(reply(m, 2l, long_length(prompts[1]) - common, 40), want[1], "off a running stream's checkpoint")
-        t |> equal(go_on(m, 1l, -1l, 40), want[0], "the stream it was copied off")
+        t |> equal(go_on(m, 1l, -1l, 40), whole_says, "the stream it was copied off")
         m->end(1l, StreamEnd())
         t |> equal(opens(m, 3l, prompts[2]).cached, common)
         t |> equal(reply(m, 3l, long_length(prompts[2]) - common, 40), want[2], "off the copy's own checkpoint")
@@ -696,7 +715,7 @@ def test_qwen35_many_checkpoints(t : T?) {
             var inscope cut <- [for (x, i in prompt, count()); x; where int64(i) < marks[k]]
             cut |> push_from(encode(words, ENDINGS[0], false))
             var inscope ahead <- [for (x in marks); x; where x <= marks[k]]
-            var inscope want <- cut_fresh(m, cut, ahead, 24)
+            var inscope want <- cut_fresh(m, cut, ahead, 24, true)
             opens(m, 1l, prompt)
             feed(m, 1l, 0l, prompt, marks)
             t |> equal(opens(m, 2l, cut).cached, marks[k], "checkpoint {k}")
@@ -718,7 +737,7 @@ def test_qwen35_many_extra_checkpoints(t : T?) {
             var inscope cut <- [for (x, i in prompt, count()); x; where int64(i) < marks[k]]
             cut |> push_from(encode(words, ENDINGS[0], false))
             var inscope ahead <- [for (x in marks); x; where x <= marks[k]]
-            var inscope want <- cut_fresh(m, cut, ahead, 24)
+            var inscope want <- cut_fresh(m, cut, ahead, 24, true)
             opens(m, 1l, prompt)
             feed(m, 1l, 0l, prompt, marks)
             go_on(m, 1l, -1l, 1)

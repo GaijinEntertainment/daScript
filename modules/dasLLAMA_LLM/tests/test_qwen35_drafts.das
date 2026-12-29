@@ -548,7 +548,7 @@ def private steps_leave(t : T?; var m : LlmModel?; prompt, said, ends : array<in
         m->decode(asks, answers)
         if (int64(i) == ends[nth]) {
             var inscope want <- goes_on_from(m, 0l)
-            for (had, stands, what in left[nth], want, ["the first state", "the rows ahead of it", "the last state", "the rows ahead of the last", "the last row"]) {
+            for (had, stands, what in left[nth], want, GOES_ON) {
                 let off = apart(had, stands)
                 t |> success(off < 0.1, "round {nth}, {what}: {off} apart")
             }
@@ -761,6 +761,57 @@ def test_qwen35_rounds_together(t : T?) {
             var inscope turned <- [for (i in range(4)); hows[(first + i) % 4]]
             var inscope said <- together_as_steps(t, m, sure, [28l, 28l, 28l, 28l], [16l, 16l, 16l, 16l], "way {first} first", turned)
             t |> success(!any(said) $(own) => own.accepted == 0l, "all draft: {[for (own in said); own.accepted]} accepted")
+        }
+    }
+}
+
+//! streams 0, 1, .. on `prompts`, read in calls that end at each of a stream's `marks`, or whole in one call, with a checkpoint at each: what
+//! each checkpoint is gone on from
+def private leaves_at(var m : LlmModel?; prompts, marks : array<array<int64>>; at_each : bool) : array<array<array<float>>> {
+    var left : array<array<array<float>>>
+    m->cache_clear()
+    for (prompt, id in prompts, range64(long_length(prompts))) {
+        var ask = StreamAsk(id = id, no_cache = true)
+        ask.prompt := prompt
+        m->begin(ask)
+    }
+    if (at_each) {
+        for (own, id in marks, range64(long_length(marks))) {
+            var from = 0l
+            for (at in own) {
+                var inscope part <- [PrefillAsk(id = id, rows = at - from, keep_at <- [KeepAt(at = at)])]
+                m->prefill(part)
+                from = at
+            }
+        }
+    } else {
+        var inscope whole <- [for (prompt, own, id in prompts, marks, range64(long_length(marks))); PrefillAsk(id = id, rows = long_length(prompt), keep_at <- [for (at in own); KeepAt(at = at)])]
+        m->prefill(whole)
+    }
+    for (own, id in marks, range64(long_length(marks))) {
+        left |> reserve(length(left) + length(own))
+        for (at in own) {
+            left |> emplace(goes_on_from(m, id, at))
+        }
+    }
+    ends_all(m, prompts)
+    return <- left
+}
+
+[test(description = "the checkpoints two streams leave on the way through one window, some closer together than a convolution reaches back, have on every card what calls that end at each leave, to a tenth: the states, the rows ahead of the next convolutions and the model's last row", timeout = 60)]
+def test_qwen35_checkpoints_in_one_window(t : T?) {
+    with_drafting(t, LlmSettings(ctx = 256l, streams = 2l, checkpoints = 4l)) $(var m; words) {
+        var inscope prompts <- [encode(words, STORY), encode(words, "{CODE}{DAYS}")]
+        let marks <- [[11l, 13l, 40l], [20l]]
+        var inscope want <- leaves_at(m, prompts, marks, true)
+        var inscope others <- [clone_to_move(prompts[1]), clone_to_move(prompts[0])]
+        leaves_at(m, others, [[5l, 9l, 12l, 15l], [6l, 10l, 14l, 18l]], true)        // over every place the first ones took
+        var inscope left <- leaves_at(m, prompts, marks, false)
+        for (had, stands, mark in left, want, count()) {
+            for (x, y, other, what in had, stands, want[(mark + 1) % length(want)], GOES_ON) {
+                let off = apart(x, y)
+                t |> success(off < 0.1 && off < apart(x, other) * 0.5, "checkpoint {mark}, {what}: {off} apart, {apart(x, other)} from the next one's")
+            }
         }
     }
 }
@@ -1237,40 +1288,69 @@ def private cuda_values(from : uint64; n : int64; elem : auto(TT)) : array<TT -c
 //! the half floats two of which are in each of `words`
 def private halves_in(words : array<uint>) : array<float> => <- [for (i in range64(2l * long_length(words))); f16_to_f32((words[i / 2l] >> uint(i % 2l * 16l)) & 0xffffu)]
 
-//! what a stream of an NVIDIA or a Vulkan card's goes on from: the states of its first deltanet and its last, the rows ahead of their next
-//! convolutions, and the model's last row
-def private goes_on_from(m : LlmModel?; id : int64) : array<array<float>> {
+let private GOES_ON = ["the first state", "the rows ahead of it", "the last state", "the rows ahead of the last", "the last row"]
+
+//! what a stream on a card, or its checkpoint after `at` tokens, goes on from: the states of its first deltanet and its last, the rows ahead of
+//! their next convolutions, and the model's last row
+def private goes_on_from(m : LlmModel?; id : int64; at : int64 = -1l) : array<array<float>> {
     var all : array<array<float>>
+    var save = -1l
+    for (c, i in slot_of(m, id).saves, range64(long_length(slot_of(m, id).saves))) {
+        save = c.at == at ? i : save
+    }
+    verify(at < 0l || save >= 0l, "no checkpoint there")
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        if (m->info().home == "metal") {
+            var own = unsafe(reinterpret<Qwen35Metal?>(m))
+            land(own.gpu.sent)
+            let base = own->state_of(held(own.book, id), save)
+            let state = state_floats(own.shape)
+            let ahead = history_floats(own.shape)
+            all |> reserve(5)
+            unsafe {
+                let halves = reinterpret<uint16 const?>(host_at(MetalSpan(buf = own.arena, off = base)))
+                let floats = reinterpret<float const?>(host_at(MetalSpan(buf = own.arena, off = base + own.sizes.matrices)))
+                let last = reinterpret<float const?>(host_at(MetalSpan(buf = own.arena, off = base + own.sizes.carry)))
+                for (nth in [0l, layers_of(own.file, true) - 1l]) {
+                    all |> emplace([for (i in range64(nth * state, (nth + 1l) * state)); f16_to_f32(uint(halves[i]))])
+                    all |> emplace([for (i in range64(nth * ahead, (nth + 1l) * ahead)); floats[i]])
+                }
+                all |> emplace([for (i in range64(own.shape.dim)); last[i]])
+            }
+            return <- all
+        }
+    }
     static_if (typeinfo builtin_module_exists(vulkan)) {
         if (m->info().home == "vulkan") {
             let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
             let slot = held(own.book, id)
+            let place = state_place(own.plan, slot, save)
             let bytes = int64(layer_state_bytes(own.shape))
             let ahead = history_floats(own.shape) * 4l
             all |> reserve(5)
             for (nth in [0l, layers_of(own.file, true) - 1l]) {
-                let at = own->state_at(slot)
-                all |> emplace(halves_in(card_words(RailBuf(dev = at.dev, bytes = bytes, off = at.off + nth * bytes))))
-                let rows = RailBuf(dev = own.floats, bytes = ahead, off = int64(history_float(own.shape, own.file, slot, nth, own.image[slot])) * 4l)
+                let states = own->state_at(place)
+                all |> emplace(halves_in(card_words(RailBuf(dev = states.dev, bytes = bytes, off = states.off + nth * bytes))))
+                let rows = RailBuf(dev = own.floats, bytes = ahead, off = int64(history_float(own.shape, own.file, place, nth, own.image[place])) * 4l)
                 all |> emplace([for (w in card_words(rows)); uint_bits_to_float(w)])
             }
-            let r = find_index(own.owed, slot)      // a step leaves its rows in the scratch until they are read
-            all |> emplace([for (w in card_words(r >= 0 ? own->row_last(int64(r)) : own->last_at(slot))); uint_bits_to_float(w)])
+            let r = save < 0l ? find_index(own.owed, slot) : -1     // a step leaves its rows in the scratch until they are read
+            all |> emplace([for (w in card_words(r >= 0 ? own->row_last(int64(r)) : own->last_at(place))); uint_bits_to_float(w)])
             return <- all
         }
     }
     static_if (typeinfo builtin_module_exists(cuda)) {
         let own = unsafe(reinterpret<Qwen35Cuda?>(m))
         all |> reserve(5)
-        let slot = held(own.book, id)
+        let place = state_place(own.plan, held(own.book, id), save)
         let ahead = history_floats(own.shape)
         for (nth in [0l, layers_of(own.file, true) - 1l]) {
-            var inscope halves <- cuda_values(own->state_at(slot, nth), int64(layer_state_bytes(own.shape) / 2ul), type<uint16>)
+            var inscope halves <- cuda_values(own->state_at(place, nth), int64(layer_state_bytes(own.shape) / 2ul), type<uint16>)
             all |> emplace([for (h in halves); f16_to_f32(uint(h))])
-            let at = history_float(own.shape, own.file, slot, nth, own.image[slot])
-            all |> emplace(cuda_values(own.floats + uint64(at) * 4ul, ahead, type<float>))
+            let rows = history_float(own.shape, own.file, place, nth, own.image[place])
+            all |> emplace(cuda_values(own.floats + uint64(rows) * 4ul, ahead, type<float>))
         }
-        all |> emplace(cuda_values(own->last_at(slot), own.shape.dim, type<float>))
+        all |> emplace(cuda_values(own->last_at(place), own.shape.dim, type<float>))
     }
     return <- all
 }
