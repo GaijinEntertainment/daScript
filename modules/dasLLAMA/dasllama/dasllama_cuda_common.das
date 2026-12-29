@@ -187,7 +187,7 @@ def private cud_init_first() : bool {
     g_cud.nvrtc = cuda_nvrtc_version()
     set_cud_live_nvrtc(int64(g_cud.nvrtc))
     if (!cud_picks_hold()) {
-        to_log(LOG_WARNING, "dasLLAMA cuda tier: the box's CUDA picks (cud_split_k_tgs, cud_attn_wave, cud_attn_wave_blk, cud_fa_masked_fp4, cud_mmq_split_tgs) were raced under NVRTC {cud_raced_nvrtc()} and this process compiles with {g_cud.nvrtc} - they read as unraced until the knees are minted again\n")
+        to_log(LOG_WARNING, "dasLLAMA cuda tier: the box's CUDA picks (cud_split_k_tgs, cud_attn_wave, cud_attn_wave_blk, cud_fa_masked_fp4, cud_mmq_split_tgs) were raced under NVRTC {cud_raced_nvrtc()} and this process compiles with {g_cud.nvrtc} - they read as unraced until they are raced again\n")
     }
     to_log(LOG_INFO, "dasLLAMA cuda tier: device ready ({g_cud.name}, {g_cud.sm_count} SMs, sm_{g_cud.sm}, driver {g_cud.driver}, nvrtc {g_cud.nvrtc}, programmatic dependent launch {cuda_launch_pdl() ? "on" : "off"}, the TTS seats' shots in plain stream order by default)\n")
     return true

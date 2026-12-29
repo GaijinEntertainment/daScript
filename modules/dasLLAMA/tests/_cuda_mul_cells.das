@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require _compares   // nan_wide_diff
 require _mul_planes
 require dasllama/dasllama_cuda_mul
+require dasllama/dasllama_gpu_knee   // the card's picks
 require dasllama/dasllama_kqformat
 require strings
 require math
@@ -36,6 +37,29 @@ def private block_of(t : T?; bytes : uint64) : Block {
 
 def private put(at : uint64; a : array<auto(TT)>) {
     cuda_memcpy_htod(at, unsafe(addr<void?>(a[0])), uint64(long_length(a)) * uint64(typeinfo sizeof(type<TT>)), g_cud.stream)
+}
+
+//! the picks this process had before a kit raced its own, set again at the end of a cell
+struct private PicksBefore {
+    split_k, wave, wave_blk, masked, mmq, raced : int64
+}
+
+def private picks_now() : PicksBefore {
+    let raced = cud_raced_nvrtc()
+    set_cud_raced_nvrtc(0l)             // so that each reads as it is stored
+    let picks = PicksBefore(split_k = cud_split_k_tgs(), wave = cud_attn_wave(), wave_blk = cud_attn_wave_blk(), masked = cud_fa_masked_fp4(),
+        mmq = cud_mmq_split_tgs(), raced = raced)
+    set_cud_raced_nvrtc(raced)
+    return picks
+}
+
+def finalize(var p : PicksBefore) {
+    set_cud_split_k_tgs(p.split_k)
+    set_cud_attn_wave(p.wave)
+    set_cud_attn_wave_blk(p.wave_blk)
+    set_cud_fa_masked_fp4(p.masked)
+    set_cud_mmq_split_tgs(p.mmq)
+    set_cud_raced_nvrtc(p.raced)
 }
 
 //! planes of format `f` made of random blocks, on the card
@@ -146,6 +170,7 @@ def private format_cells(t : T?; f : KqFmt; split : bool; var seen : table<CudFo
 }
 
 def run_cud_formats(t : T?) {
+    var inscope before <- picks_now()
     var inscope seen : table<CudForm>
     for (f in dev_formats()) {
         unsafe {
@@ -163,6 +188,7 @@ def run_cud_formats(t : T?) {
 
 //! rows that end inside 256 values, of the formats whose blocks let them: the sum's last piece is a short one
 def run_cud_loose_rows(t : T?) {
+    var inscope before <- picks_now()
     var inscope seen : table<CudForm>
     for (f in dev_formats()) {
         continue if (kq_group_elems(f) > CUD_ROW_UNIT)
@@ -267,6 +293,7 @@ def private block_cell(t : T?; f, g : KqFmt; run : MulRun; norm_forms : CudForms
 }
 
 def run_cud_blocks(t : T?) {
+    var inscope before <- picks_now()
     for (f in [KqFmt.q8, KqFmt.k4, KqFmt.k6, KqFmt.nv4]) {
         for (g in [KqFmt.q8, KqFmt.k4, KqFmt.k6]) {
             for (run in [step_rows(1l), step_rows(3l), step_rows(8l), step_rows(STEP), window_rows(40l)]) {
@@ -279,6 +306,7 @@ def run_cud_blocks(t : T?) {
 }
 
 def run_cud_refusals(t : T?) {
+    var inscope before <- picks_now()
     var inscope k <- make_cud_kit(WINDOW)
     var inscope w <- weights_of(t, k, KqFmt.q8, [(d = 128l, n = 512l)])
     var inscope m <- cud_mul(k, w.planes)
@@ -288,4 +316,24 @@ def run_cud_refusals(t : T?) {
     t |> success(refuse_mul(k, m, 1l) |> find("1 rows of 288") >= 0, "a row of 288 is no whole superblocks")
     m.planes[0].fmt = KqFmt.mx4
     t |> success(refuse_mul(k, m, 1l) |> find("mx4") >= 0)
+}
+
+//! a kit races the card's picks where none that holds is on record, and leaves those that hold as they are
+def run_cud_raced_picks(t : T?) {
+    var inscope before <- picks_now()
+    set_cud_attn_wave(0l)
+    set_cud_attn_wave_blk(0l)
+    set_cud_mmq_split_tgs(0l)
+    t |> success(!cud_race_picks(1l << 46l) && cud_picks_unraced(), "a card with no room for the race: no pick is set")
+    for (stale in [0l, cud_live_nvrtc() + 1l]) {
+        set_cud_raced_nvrtc(stale)
+        var inscope k <- make_cud_kit(WINDOW)
+        t |> success(k.err == "" && cud_raced_nvrtc() == cud_live_nvrtc() && cud_attn_wave() > 0l && cud_attn_wave_blk() > 0l, "raced, with {stale} on record")
+    }
+    for (record in [cud_live_nvrtc(), 0l]) {
+        set_cud_raced_nvrtc(record)
+        set_cud_mmq_split_tgs(777l)
+        var inscope k <- make_cud_kit(WINDOW)
+        t |> equal([cud_mmq_split_tgs(), cud_raced_nvrtc()], [777l, record], "picks that hold stand")
+    }
 }

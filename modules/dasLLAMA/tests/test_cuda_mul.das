@@ -214,3 +214,14 @@ def test_cud_refusals(t : T?) {
     }
     t->skip("no CUDA card")
 }
+
+[test(description = "A model's load races the card's picks where none is on record or another compiler's are, and leaves those of this compiler and of none named", timeout = 60)]
+def test_cud_raced_picks(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            run_cud_raced_picks(t)
+            return
+        }
+    }
+    t->skip("no CUDA card")
+}
