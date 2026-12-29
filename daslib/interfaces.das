@@ -21,6 +21,11 @@ module interfaces shared private
 //! **Completeness checking**: at compile time the macro verifies that the implementing struct
 //! provides all abstract interface methods.  Missing methods produce a compile error.
 //!
+//! **Copying**: an object owns the proxies made for it, so a struct
+//! that implements an interface can't be copied with ``=``.  A clone
+//! (``:=``) starts without proxies and makes its own on first use; a
+//! move (``<-``) takes them along.
+//!
 //! See :ref:`Interfaces tutorial <tutorial_interfaces>` for a complete walkthrough.
 
 require daslib/ast_boost
@@ -165,25 +170,32 @@ def private emit_proxy_methods(var st : StructurePtr; var cls : StructurePtr; va
     return true
 }
 
-def private make_proxy_cache(var st, cls : StructurePtr; name : string) : StructurePtr {
-    var cache = new Structure(name := name, at = st.at, _module = st._module)
-    cache.flags.privateStructure = true
-    cache.flags.generated = true
-    cache |> add_structure_field("proxy", qmacro_type(type<$t(cls)?>), default<ExpressionPtr>)
-    cache |> add_structure_field("owner", qmacro_type(type<uint64>), default<ExpressionPtr>)
-    add_structure(st._module, cache)
-    var release = qmacro_function("finalize") $(var self : $t(cache)) {
+struct template private InterfaceProxyCache {    // nolint:LINT022 - a qmacro instances it
+    //! The proxy an object made for one interface. ``single_owner``
+    //! stays empty: an array field makes a plain copy of the object a
+    //! compile error.
+    proxy : $t(parent) const?
+    single_owner : array<int>
+
+    def finalize {
         unsafe {
-            if (self.owner == intptr(addr(self))) {
-                delete self.proxy
-            }
+            var made = reinterpret<$t(parent)?>(proxy)
+            delete made
         }
-        self.proxy = null
-        self.owner = 0ul
+        proxy = null
     }
-    release.flags.privateFunction = true
-    add_function(st._module, release)
-    return cache
+}
+
+def private make_proxy_cache_type(var st, parent : StructurePtr) : TypeDeclPtr {
+    var cache_type = qmacro_template_class("_cache_{st.name}_{parent.name}",
+        type<InterfaceProxyCache>)
+    var from_type = clone_type(cache_type)
+    from_type.flags.constant = true
+    var fn_clone = qmacro_function("clone") $(var _to : $t(cache_type); _from : $t(from_type)) {
+        pass
+    }
+    add_function(st._module, fn_clone)
+    return cache_type
 }
 
 [structure_macro(name="implements")]
@@ -208,6 +220,7 @@ class ImplementsMacro : AstStructureAnnotation {
         let iface_class_name = "_implementation_{st.name}_{iface_name}"
         let iface_get_name = "get`{iface_name}"
         let iface_get_name_func = "{st.name}`{iface_get_name}"
+        let iface_ctor_name = "{iface_class_name}`{iface_class_name}"
         for (fld in st.fields) {
             return true if (fld.name == iface_get_name)
         }
@@ -218,17 +231,20 @@ class ImplementsMacro : AstStructureAnnotation {
             return false
         }
         var iface_ptr = qmacro_type(type<$t(parent)?>)
-        var cache <- make_proxy_cache(st, cls, "_cache_{st.name}_{iface_name}")
-        st |> add_structure_field(iface_var_name, qmacro_type(type<$t(cache)>),
+        st |> add_structure_field(iface_var_name, make_proxy_cache_type(st, parent),
             default<ExpressionPtr>)
         var fn_get_i = qmacro_method(iface_get_name_func, st) $(var self : $t(st) ==const) : $t(iface_ptr) {
             assume cached = self.$f(iface_var_name)
-            let owner = intptr(unsafe(addr(cached)))
-            if (cached.owner != owner) {
-                cached.proxy = new <$t(cls)>(unsafe(addr(self)))
-                cached.owner = owner
+            unsafe {
+                var made = reinterpret<$t(cls)?>(cached.proxy)
+                if (made == null) {
+                    made = new <$t(cls)>(addr(self))
+                    cached.proxy = made
+                } else {
+                    $c(iface_ctor_name)(*made, addr(self))
+                }
+                return made
             }
-            return cached.proxy
         }
         add_function(st._module, fn_get_i)
         if (is_const_interface(parent)) {
@@ -242,7 +258,7 @@ class ImplementsMacro : AstStructureAnnotation {
         let fi = cls |> add_structure_field("_self", clone_type(st_ptr), default<ExpressionPtr>)
         cls.fields[fi].annotation |> add_annotation_argument("do_not_delete", true)
         cls.fields[fi].flags |= FieldDeclarationFlags.doNotDelete | FieldDeclarationFlags.privateField
-        var ctor = qmacro_function("{iface_class_name}`{iface_class_name}") $(s : $t(st_ptr)) {
+        var ctor = qmacro_function(iface_ctor_name) $(s : $t(st_ptr)) {
             _self = s
         }
         var ctor_fun = make_class_constructor(cls, ctor)
