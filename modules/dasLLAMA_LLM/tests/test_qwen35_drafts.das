@@ -465,6 +465,17 @@ def test_qwen35_drafts_of_low_ids(t : T?) {
     }
 }
 
+//! as many chats as a home's rounds take, of 20, 600 and 2740 tokens: all draft, and each says what it says in steps
+def private short_beside_long(t : T?; var m : LlmModel?; words : ModelText) {
+    var inscope tale <- encode(words, STORY)
+    let streams = m->info().home == "cuda" ? 8 : 4
+    var inscope many <- [for (s in range(streams)); [for (i in range64([20l, 600l, 2740l][s % 3])); tale[i % long_length(tale)]]]
+    let lens <- [for (_ in many); 24l]
+    let a_call <- [for (_ in many); 16l]
+    var inscope said <- together_as_steps(t, m, many, lens, a_call, "short ones beside long ones")
+    t |> success(!any(said) $(own) => own.drafted == 0l, "all draft: {[for (own in said); own.drafted]}")
+}
+
 [test(description = "a stream that goes on in rounds past eight thousand tokens, where another attention reads them, says what it says in steps, and the last token its context has room for is its last; so do a short and a long one together", timeout = 60)]
 def test_qwen35_rounds_far(t : T?) {
     with_drafting(t, LlmSettings(ctx = 8600l, streams = 2l)) $(var m; words) {
@@ -482,6 +493,9 @@ def test_qwen35_rounds_far(t : T?) {
         var inscope both <- [for (n in [600l, 2740l]); [for (i in range64(n)); tale[i % long_length(tale)]]]
         var inscope said <- together_as_steps(t, m, both, [40l, 40l], [16l, 16l], "a short one beside a long one")
         t |> success(said[0].drafted > 0l && said[1].drafted > 0l, "both draft: {said[0].drafted}, {said[1].drafted}")
+    }
+    with_drafting(t, LlmSettings(ctx = 4096l, streams = 8l)) $(var m; words) {
+        short_beside_long(t, m, words)
     }
 }
 
@@ -848,6 +862,13 @@ def test_qwen35_rounds_wide(t : T?) {
 def test_qwen35_blocks_wide(t : T?) {
     with_block_drafter(t, LlmSettings(ctx = 256l, streams = 8l)) $(var m; words) {
         who_drafts(t, m, words, [4, 5, 8], m->info().home == "cuda" ? 8 : 4)
+    }
+}
+
+[test(description = "a block drafter drafts for short chats beside chats of thousands of tokens, eight on CUDA and four elsewhere, and each says what it says in steps, near ties on CUDA and Vulkan aside", timeout = 60)]
+def test_qwen35_blocks_far(t : T?) {
+    with_block_drafter(t, LlmSettings(ctx = 4096l, streams = 8l)) $(var m; words) {
+        short_beside_long(t, m, words)
     }
 }
 

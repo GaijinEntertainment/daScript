@@ -49,7 +49,7 @@ struct Segment {
 //! the pieces a head's keys are walked in by a step, each by a workgroup of its own
 struct KeyPieces {
     count : int64
-    tile : bool                         //!< by the prompt's kernel: one row over many keys, or a round's rows together
+    tile : bool                         //!< by the prompt's kernel: one row over many keys, or a round's rows of a stream together
 }
 
 let TEAM = 4l                   //!< the most streams that draft together, but for CUDA's `WIDE_TEAM`: more take a plain step
@@ -106,6 +106,15 @@ def share(var team : array<Drafting>; rows, drafts : int64) {
 }
 
 def rows_of(team : array<Drafting>) : int64 => team[length(team) - 1].row0 + team[length(team) - 1].n + 1l
+
+//! the rows of the stream that has the most in a round
+def most_rows(team : array<Drafting>) : int64 {
+    var most = 0l
+    for (g in team) {
+        most = max(most, g.n + 1l)
+    }
+    return most
+}
 
 //! A head's drafts, one for every stream at a time: `blk` gets which, the first of the head's rows it takes and how many they are. A
 //! stream that drafts nothing takes the first with the others: its row of the head's is what a later draft reads
@@ -190,6 +199,11 @@ def mark_place(p : MemPlan; g : Segment; marks : array<Mark>; i : int) : int64 =
 //! image at float `was`
 def tail_args(s : Qwen35Shape; rows, row0 : int64; was, to : uint) : DnTailArgs =>
     DnTailArgs(cd = uint(conv_dim(s)), taps = uint(s.taps - 1l), row0 = uint(row0 + max(rows - s.taps + 1l, 0l)), hist_off = to, old_rows = uint(max(s.taps - 1l - rows, 0l)), old_off = was)
+
+//! how the prompt's attention kernel takes `rows` rows of a step, `row` floats from one to the next, over the keys in `count` pieces
+def tile_args(s : Qwen35Shape; rows, row, count : int64) : FaArgs =>
+    FaArgs(rows = uint(rows), qd = uint(q_dim(s)), kvd = uint(kv_dim(s)), kv_mul = uint(s.heads / s.kv_heads), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(row),
+        qhs = uint(2l * HEAD), nsplit = uint(count))
 
 //! how an attention's Q and K rows are normed and roped, `qrow` and `kvrow` floats from a row to the next
 def rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow, qrow : int64) : GkQknRopeArgs =>
