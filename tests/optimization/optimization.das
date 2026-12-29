@@ -701,3 +701,105 @@ def test_block_exit_locals_grow_the_frame(t : T?) {
     t |> success(compiled_frame_of(t, "exit_frame_24", sequential_locals_source(24, false), "main")
         > compiled_frame_of(t, "exit_frame_4", sequential_locals_source(4, false), "main"))
 }
+
+struct PartSeat {
+    dev : uint64
+    bytes : int64
+    bit : uint
+    off : int64
+}
+
+struct PartPair {
+    seat : PartSeat
+    n : int
+}
+
+var g_word = 3l
+var g_fill : function<(var cells : int[256]) : void>
+var g_pair_bit : function<(pair : PartPair) : uint>
+var g_tuple_bit : function<(pair : tuple<PartSeat; int>) : uint>
+var g_array_bit : function<(seats : PartSeat[2]) : uint>
+var g_nested_bit : function<(nested : tuple<PartPair; int>) : uint>
+
+[inline]
+def part_seat(word : int64) : PartSeat => PartSeat(dev = 7ul, bytes = 96l, off = word * 4l)
+
+[inline]
+def part_seat_at(word : int64?) : PartSeat =>
+    PartSeat(dev = 7ul, bytes = 96l, off = unsafe(word[0]))
+
+[inline]
+def part_pair(word : int64) : PartPair => PartPair(seat = part_seat(word), n = 1)
+
+[inline]
+def part_tuple(word : int64) : tuple<PartSeat; int> => (part_seat(word), 1)
+
+[never_inline]
+def fill_stack_with_ones : int {
+    var cells : int[256]
+    invoke(g_fill, cells)
+    return cells[100]
+}
+
+[never_inline]
+def spliced_in_struct(word : int64) : uint =>
+    invoke(g_pair_bit, PartPair(seat = part_seat(word), n = 1))
+
+[never_inline]
+def spliced_in_tuple(word : int64) : uint => invoke(g_tuple_bit, (part_seat(word), 1))
+
+[never_inline]
+def spliced_in_array(word : int64) : uint =>
+    invoke(g_array_bit, fixed_array(part_seat(word), part_seat(word + 1l)))
+
+[never_inline]
+def spliced_twice(word : int64) : uint => invoke(g_nested_bit, (part_pair(word), 1))
+
+[never_inline]
+def spliced_tuple(word : int64) : uint => invoke(g_tuple_bit, part_tuple(word))
+
+[never_inline]
+def spliced_from_unsafe(word : int64) : uint =>
+    invoke(g_pair_bit, PartPair(seat = part_seat_at(unsafe(addr(g_word))), n = int(word)))
+
+[never_inline]
+def folded_in_struct(word : int64) : uint {
+    return invoke(g_pair_bit,
+        PartPair(seat = true ? PartSeat(dev = 7ul, off = word) : PartSeat(dev = 8ul), n = 1))
+}
+
+[never_inline]
+def folded_in_tuple(word : int64) : uint =>
+    invoke(g_tuple_bit, (true ? PartSeat(dev = 7ul, off = word) : PartSeat(dev = 8ul), 1))
+
+[never_inline]
+def folded_in_array(word : int64) : uint {
+    return invoke(g_array_bit, fixed_array(
+        true ? PartSeat(dev = 7ul, off = word) : PartSeat(dev = 8ul),
+        true ? PartSeat(dev = 9ul, off = word) : PartSeat(dev = 8ul)))
+}
+
+[test(description = "a struct literal that skips a field reads zero there when the inliner or a constant ternary puts it inside a struct, tuple or array literal, with the stack filled with ones before")]
+def test_partial_literal_inside_a_literal_is_zeroed(t : T?) {
+    g_fill = @@(var cells : int[256]) {
+        for (cell in cells) {
+            cell = -1
+        }
+    }
+    g_pair_bit = @@(pair : PartPair) : uint => pair.seat.bit
+    g_tuple_bit = @@(pair : tuple<PartSeat; int>) : uint => pair._0.bit
+    g_array_bit = @@(seats : PartSeat[2]) : uint => seats[0].bit | seats[1].bit
+    g_nested_bit = @@(nested : tuple<PartPair; int>) : uint => nested._0.seat.bit
+    let names = ["call in a struct", "call in a tuple", "call in an array", "call in a call",
+        "call of a tuple", "call of an unsafe body", "ternary in a struct",
+        "ternary in a tuple", "ternary in an array"]
+    let readers = fixed_array(@@spliced_in_struct, @@spliced_in_tuple, @@spliced_in_array,
+        @@spliced_twice, @@spliced_tuple, @@spliced_from_unsafe, @@folded_in_struct,
+        @@folded_in_tuple, @@folded_in_array)
+    for (name, reader in names, readers) {
+        let filled = fill_stack_with_ones()
+        let bit = invoke(reader, g_word)
+        t |> equal(filled, -1)
+        t |> equal(bit, 0u, name)
+    }
+}

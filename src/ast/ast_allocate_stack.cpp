@@ -32,10 +32,11 @@ namespace das {
             }
         }
 
-        void recurse ( Expression * val, uint32_t childOff ) {
+        void recurse ( ExprMakeLocal * owner, Expression * val, uint32_t childOff ) {
             if ( val->rtti_isMakeLocal() ) {
                 SetRefSpVisitor sub(ref, cmres, sp, childOff);
                 val->dispatch(sub);
+                owner->initAllFields &= static_cast<ExprMakeLocal*>(val)->initAllFields;
             } else {
                 markCmresSkip(val);
             }
@@ -46,7 +47,7 @@ namespace das {
             int total = int(expr->values.size());
             auto offsets = expr->makeType->getTupleFieldOffsets();
             for ( int index=0; index != total; ++index ) {
-                recurse(expr->values[index], expr->extraOffset + offsets[index]);
+                recurse(expr, expr->values[index], expr->extraOffset + offsets[index]);
             }
         }
 
@@ -55,7 +56,7 @@ namespace das {
             int total = int(expr->values.size());
             uint32_t stride = expr->recordType->getSizeOf();
             for ( int index=0; index != total; ++index ) {
-                recurse(expr->values[index], expr->extraOffset + index*stride);
+                recurse(expr, expr->values[index], expr->extraOffset + index*stride);
             }
         }
 
@@ -71,7 +72,7 @@ namespace das {
                 for ( const auto & decl : *fields ) {
                     auto field = mkBaseT->structType->findField(decl->name);
                     DAS_ASSERT(field && "should have failed in type infer otherwise");
-                    recurse(decl->value, expr->extraOffset + index*stride + field->offset);
+                    recurse(expr, decl->value, expr->extraOffset + index*stride + field->offset);
                 }
             }
         }
