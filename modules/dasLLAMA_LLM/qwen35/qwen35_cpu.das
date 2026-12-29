@@ -725,8 +725,8 @@ def private tower_mb(m : Qwen35Cpu) : string =>
 def private settle(var m : Qwen35Cpu; how : LlmSettings) : string {
     if (!is_job_que_available() && !get_single_thread_()) return "the job threads are not up, and what a pass works in is sized by their number: load the model inside with_dasllama_jobque"
     let c = m.shape
-    let kv = default_kv_dtype_()
-    m.attn = CpuAttn(heads = c.heads, kv_heads = c.kv_heads, width = c.head, scale = 1.0 / sqrt(float(c.head)), keys = kv, values = kv)
+    let kv = kept_as(how, default_kv_dtype_())
+    m.attn = attention_of(c, kv)
     m.dn = DnShape(key_heads = c.key_heads, heads = c.value_heads, ds = c.state, back = c.taps - 1l, eps = c.eps)
     lay_layers(m)
     lay_scratch(m)
@@ -791,20 +791,28 @@ def private slow_paths(m : Qwen35Cpu) : array<string> {
             gaps |> push("this box's fast kernels do not take weights in {names}: the plain ones multiply them")
         }
     }
+    if (m.attn.keys == KVDtype.nvfp4) {
+        gaps |> push("a CPU has plain loops alone for keys and values in nvfp4: tq4 has fast kernels at the same size")
+    }
     if (m.shape.drafts) {
         gaps |> push("the file's drafting head is left out: a stream gets one token a step")
     }
     return <- gaps
 }
 
+def private attention_of(c : Qwen35Shape; kv : KVDtype) : CpuAttn =>
+    CpuAttn(heads = c.heads, kv_heads = c.kv_heads, width = c.head, scale = 1.0 / sqrt(float(c.head)), keys = kv, values = kv)
+
 //! what keeps this driver from serving a file it can read
-def private refuse_file(f : Qwen35File) : string {
+def private refuse_file(f : Qwen35File; how : LlmSettings) : string {
     if (!empty(f.why)) return f.why
     let s & = unsafe(f.shape)
     if (s.heads % s.kv_heads != 0l) return "{s.heads} heads over {s.kv_heads}"
     if (s.head % 32l != 0l) return "a head of {s.head} values: only multiples of 32 are served"
     if (s.state % 32l != 0l) return "deltanet states {s.state} wide: only multiples of 32 are served"
     if (s.taps < 2l || s.value_heads % s.key_heads != 0l) return "deltanets of {s.taps} taps and {s.value_heads} heads over {s.key_heads}"
+    let kv = kept_as(how, default_kv_dtype_())
+    if (!cpu_attn_serves(attention_of(s, kv))) return "heads of {s.head} values do not go into {kv} whole"
     return refuse_cpu_planes(f.weights)
 }
 
@@ -812,7 +820,7 @@ def private image_kind : ImageKind => cpu_image_kind("qwen35", IMAGE_VERSION)
 
 def refuses_qwen35_cpu(path : string; how : LlmSettings) : string {
     var inscope file <- open_split(path, false)
-    let why = refuse_file(file)
+    let why = refuse_file(file, how)
     return why if (!empty(why))
     var inscope tower <- open_tower_cpu(how, file.shape)
     return tower.why
@@ -845,7 +853,7 @@ def qwen35_cpu_image_ready(path : string; how : LlmSettings) : bool {
 
 def bake_qwen35_cpu(path : string; how : LlmSettings) : string {
     var inscope file <- open_split(path, false)
-    let why = refuse_file(file)
+    let why = refuse_file(file, how)
     return why if (!empty(why))
     var inscope tower <- open_tower_cpu(how, file.shape)
     return tower.why if (!empty(tower.why))
@@ -860,7 +868,7 @@ def bake_qwen35_cpu(path : string; how : LlmSettings) : string {
 //! the file at `path` served from this box's CPU; null = `why` says what keeps it from it
 def load_qwen35_cpu(path : string; how : LlmSettings; var why : string&) : Qwen35Cpu? {
     var file <- open_split(path, true)
-    why = refuse_file(file)
+    why = refuse_file(file, how)
     apply_box_profile_runtime()
     let box = cpu_box()
     if (empty(why)) {

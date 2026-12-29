@@ -44,7 +44,7 @@ anchor.
   `KV_Q8_BLOCK_BYTES` / `KV_TQ4_BLOCK_BYTES` / `KV_NVFP4_BLOCK_BYTES`, sit beside the tag in `dasllama_kv_dtype.das`, which this
   module requires), so a layout change can never span the codec and its dispatch. These are
   per-token and per-tokenxposition `[tuned]` hot kernels, not load-time converters. The tq4 FWHT
-  rotation and sign vector live with their family; nvfp4's are plain reference bodies, the device kernels' oracle and a pass's host reader. Codec DISPATCH (`KVDtype`) stays at common's
+  rotation and sign vector live with their family; nvfp4's are plain reference bodies: the device kernels' oracle, a pass's host reader, and what a CPU driver that is asked for nvfp4 serves on. Codec DISPATCH (`KVDtype`) stays at common's
   `kv_store_row`/`kv_load_row`/`kv_dot`/`kv_axpy` seam; the f16 row converts are the generic pair
   in `dasllama_convert` because they are dual-use beyond the cache.
 - **`dasllama_kv_dtype.das`** - the codec tag (`KVDtype`), the block codecs' byte counts the kernel

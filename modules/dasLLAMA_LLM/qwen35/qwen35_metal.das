@@ -10,6 +10,7 @@ require dasllama/dasllama_common   // the box profile
 require dasllama/dasllama_gpu_kernels_common   // GkClsSelArgs
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_kv_codec   // tq4_fill_signs
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_metal_common   // the route rows
 require dasllama/dasllama_metal_kernels   // the deltanet groups
@@ -262,7 +263,7 @@ let private GROUPS = SEGMENTS * (2l + 2l * KEEP_INSIDE)     //! a window's: its 
 let private GROUP_BYTES = 48ul          //! a group's words as the deltanet kernels read them
 let private OWES_BYTES = 16ul           //! ... and those of what it is still owed
 
-def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed : bool; var tower : Qwen35TowerMetal?) : WindowSpans {
+def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed : bool; var tower : Qwen35TowerMetal?; kv : KVDtype) : WindowSpans {
     var w : WindowSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(WINDOW) * 4ul)
     w.cosines = take_floats(b, WINDOW, s.rope / 2l)
@@ -297,7 +298,7 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
     w.q_gate = take_floats(b, WINDOW, q_dim(s))
     w.k = take_floats(b, WINDOW, kv_dim(s))
     w.v = take_floats(b, WINDOW, kv_dim(s))
-    w.part_bytes = max(attn_flash_split_bytes_max(AttnSplitBackEnd.matrix_unit, KVDtype.f16, s.head, s.heads, WINDOW, ctx),
+    w.part_bytes = max(attn_flash_split_bytes_max(AttnSplitBackEnd.matrix_unit, kv, s.head, s.heads, WINDOW, ctx),
         uint64(attn_d_part_floats(TILE_KEYS, s.heads, s.head, 1l)) * 4ul) + 255ul & ~255ul
     w.parts = take(b, w.part_bytes * uint64(SEGMENTS))
     b.at = sorts
@@ -404,6 +405,7 @@ def private lay_desk(var b : MetalBump; s : Qwen35Shape; n : int64; headed : boo
 //! head, the trunk's last row, normed. A block drafter's rows lie last
 struct private SlotSizes {
     layers : int64                      //! the layers of a K plane: the attentions, then the drafting head's
+    row : uint64                        //! one row of K, or of V, of one layer
     plane : uint64
     matrices : uint64
     carry : uint64                      //! bytes to a state's last row
@@ -412,15 +414,16 @@ struct private SlotSizes {
     slot : uint64
 }
 
-def private slot_sizes(f : Qwen35File; ctx, checkpoints : int64; headed : bool; ring : uint64) : SlotSizes {
+def private slot_sizes(f : Qwen35File; kv : KVDtype; ctx, checkpoints : int64; headed : bool; ring : uint64) : SlotSizes {
     let s = f.shape
     let deltanets = uint64(layers_of(f, true))
     let layers = layers_of(f, false) + (headed ? 1l : 0l)
-    let plane = uint64(layers) * uint64(ctx) * uint64(kv_dim(s)) * 2ul
+    let row = row_bytes(s, kv)
+    let plane = uint64(layers) * uint64(ctx) * row
     let matrices = (deltanets * uint64(state_floats(s)) * 2ul + 255ul) & ~255ul
     let carry = (matrices + deltanets * uint64(history_floats(s)) * 4ul + 255ul) & ~255ul
     let state = carry + (headed ? uint64(s.dim) * 4ul + 255ul & ~255ul : 0ul)
-    return SlotSizes(layers = layers, plane = plane, matrices = matrices, carry = carry, state = state, ring = ring, slot = 2ul * plane + uint64(2l + checkpoints) * state + ring)
+    return SlotSizes(layers = layers, row = row, plane = plane, matrices = matrices, carry = carry, state = state, ring = ring, slot = 2ul * plane + uint64(2l + checkpoints) * state + ring)
 }
 
 let private ARGMAX_SLICES = 64l
@@ -431,6 +434,10 @@ class Qwen35Metal : LlmModel {
     k : MetalKit
     plan : MemPlan
     sizes : SlotSizes
+    kept_as : KVDtype = KVDtype.f16             //! what the K/V rows are, the extra cache's too
+    turned : bool                               //! they are tq4's, turned by its rotation: Q is turned with them, and an attention's rows back
+    signs : MetalSpan                           //! ... whose signs these are
+    kernels : RowKernels
     said : Qwen35Text?
     book : SlotBook = SlotBook()
     live : array<int64>                         //! which of a slot's two states stands after its last row: a step reads one and writes the other
@@ -483,7 +490,7 @@ class Qwen35Metal : LlmModel {
             speculates = drafts > 0l, dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, keep_inside = KEEP_INSIDE)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true, steps_ahead = steps_ahead,
-        kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
+        kept = "{kept_as} rows and f16 states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
@@ -571,13 +578,13 @@ class Qwen35Metal : LlmModel {
     def copy_rows(from, from_row, to, to_row, rows : int64) {
         let whole = MetalSpan(buf = arena)
         for (nth in range64(2l * sizes.layers)) {
-            copy_row(enc, k, whole + row_at(from, nth, from_row), whole + row_at(to, nth, to_row), rows * kv_dim(shape) / 2l)
+            copy_row(enc, k, whole + row_at(from, nth, from_row), whole + row_at(to, nth, to_row), rows * int64(sizes.row / 4ul))
         }
     }
 
     //! row `row` of a slot's plane `nth`: the layers' keys, then their values
     def const row_at(slot, nth, row : int64) : uint64 =>
-        (slot < 0l ? plan.streams_bytes : k_at(slot, 0l)) + uint64(nth * (slot < 0l ? plan.extra_tokens : plan.ctx) + row) * uint64(kv_dim(shape)) * 2ul
+        (slot < 0l ? plan.streams_bytes : k_at(slot, 0l)) + uint64(nth * (slot < 0l ? plan.extra_tokens : plan.ctx) + row) * sizes.row
 
     def override end(id : int64; how : StreamEnd) : void {
         end_stream(book, id, how)
@@ -592,14 +599,14 @@ class Qwen35Metal : LlmModel {
 
     def context_cut : ContextCut => ContextCut(mark = context_weights_mark(host_at(out_norm), shape.dim) ^ int64(hash("qwen35 metal")),
         drafter = block_drafter != null ? context_weights_mark(host_at(block_drafter.join_norm), shape.dim) : head >= 0l ? context_weights_mark(host_at(row_norm), shape.dim) : 0l,
-        planes = 2l * sizes.layers, row_bytes = kv_dim(shape) * 2l, state_bytes = int64(sizes.state),
+        kept_as = kept_as, planes = 2l * sizes.layers, row_bytes = int64(sizes.row), state_bytes = int64(sizes.state),
         ring_row_bytes = block_drafter == null ? 0l : block_drafter->ring_row_bytes(), ring_rows = block_drafter == null ? 0l : block_drafter.shape.window)
 
     //! where a conversation of slot `slot` lies, in the order a file has it; the GPU is done with it
     def each_part(slot : int64; kept : KeptContext; blk : block<(at : MetalSpan; bytes : int64) : void>) {
         let whole = MetalSpan(buf = arena)
         for (nth in range64(2l * sizes.layers)) {
-            invoke(blk, whole + row_at(slot, nth, 0l), long_length(kept.rows) * kv_dim(shape) * 2l)
+            invoke(blk, whole + row_at(slot, nth, 0l), long_length(kept.rows) * int64(sizes.row))
         }
         if (kept.ring_lo < kept.ring_to) {
             block_drafter->each_kept(ring_of(slot), kept.ring_lo, kept.ring_to, blk)
@@ -614,7 +621,7 @@ class Qwen35Metal : LlmModel {
     def clear_last_head_rows(slot, rows : int64) {
         return if (head < 0l)
         for (nth in [sizes.layers - 1l, 2l * sizes.layers - 1l]) {
-            unsafe(memset8(host_at(MetalSpan(buf = arena) + row_at(slot, nth, rows - 1l)), 0u8, int(kv_dim(shape) * 2l)))
+            unsafe(memset8(host_at(MetalSpan(buf = arena) + row_at(slot, nth, rows - 1l)), 0u8, int(sizes.row)))
         }
     }
 
@@ -692,7 +699,7 @@ class Qwen35Metal : LlmModel {
     }
 
     //! slot `slot`'s K plane of attention layer `nth`; its V plane is `sizes.plane` past it
-    def const k_at(slot, nth : int64) : uint64 => uint64(slot) * sizes.slot + uint64(nth) * uint64(plan.ctx) * uint64(kv_dim(shape)) * 2ul
+    def const k_at(slot, nth : int64) : uint64 => uint64(slot) * sizes.slot + uint64(nth) * uint64(plan.ctx) * sizes.row
 
     //! state `i` of slot `slot`: the two a step goes between, then the checkpoints. Slot -1 is the extra cache: its places alone
     def const state_at(slot, i : int64) : uint64 =>
@@ -758,7 +765,7 @@ class Qwen35Metal : LlmModel {
 
     //! a pass's plans, one set a kind of layer
     def pass_plans(rows : int64; decode, att_free : bool) : array<LayerPlans> =>
-        <- [for (f in kinds); layer_plans(shape, f, rows, decode, att_free, box)]
+        <- [for (f in kinds); layer_plans(shape, f, rows, decode, att_free && !turned, box)]
 
     def multiply(plans : array<MulPlan>; sites : array<MulSite>; n : int64; x : MulX) {
         encode_muls(enc, k, plans, sites, n, x, muls)
@@ -1013,15 +1020,37 @@ class Qwen35Metal : LlmModel {
             qrow = uint(qd), cosrow = uint(shape.rope / 2l), nreal = uint(rows), hscale = 1.0 / sqrt(float(HEAD)))))
         go(enc, HEAD / 2l, shape.heads, 1l, mp)
         fence(enc)
+        if (turned) {
+            use_kernel(enc, k, "metal_fwht_sign")
+            bind(enc, 0, (w.q, w.q, signs, uint(HEAD), uint(qd)))
+            go(enc, HEAD, shape.heads, 1l, mp)
+            fence(enc)
+            encode_halves(enc, k, w.q, w.q_half, mp * qd, 1.0 / sqrt(float(HEAD)))
+            fence(enc)
+        }
+    }
+
+    //! `rows` attention rows at `at`, sums of turned V rows, turned back; under their gates where `gates` has them past each query, `stride` floats a row
+    def turn_back(at, gates : MetalSpan; stride, rows : int64) {
+        use_kernel(enc, k, "metal_fwht_unsign")
+        bind(enc, 0, (at, signs, uint(HEAD), uint(q_dim(shape)), gates, uint(stride)))
+        go(enc, HEAD, shape.heads, 1l, rows)
+        fence(enc)
     }
 
     //! rows `row0 ..` of a window's K and V, K normed and roped, into slot `slot`'s planes from position `pos` on
     def store_window_kv(y : LayerSpans; slot, row0, pos, rows : int64; cos_at, sin_at : MetalSpan) {
         let at = MetalSpan(buf = arena, off = k_at(slot, y.nth))
-        use_kernel(enc, k, "MetalPfKvStoreF16_metal_pf_kv_store")
+        use_kernel(enc, k, kernels.window_store)
         bind(enc, 0, (w.k, w.v, cos_at, sin_at, y.head_norms + uint64(y.k_norm) * 4ul,
             PfKvStoreArgs(hs = uint(HEAD), kvd = uint(kv_dim(shape)), half = uint(shape.rope / 2l), neox = 1u, norm = 1u, eps = shape.eps, row0 = uint(row0), pos0 = uint(pos)),
             at, at + sizes.plane))
+        if (kernels.stores_bind_twice) {
+            bind(enc, 8, (at, at + sizes.plane))
+        }
+        if (turned) {
+            bind(enc, 10, signs)
+        }
         go(enc, HEAD, 2l * shape.kv_heads, 1l, rows)
     }
 
@@ -1158,6 +1187,10 @@ class Qwen35Metal : LlmModel {
             }
         }
         fence(enc)
+        if (turned) {
+            let last = at[long_length(at) - 1l]
+            turn_back(w.att.f32 + uint64(at[0].row0 * q_dim(shape)) * 4ul, w.q, 0l, last.row0 + last.rows - at[0].row0)
+        }
     }
 
     def bind_merge(part, out, route : MetalSpan; pieces : int64) {
@@ -1166,21 +1199,27 @@ class Qwen35Metal : LlmModel {
         bind(enc, 20, w.cosines)
     }
 
+    //! attention `nth`'s place in a stream's plane as the kernels that go by routes take it, for each row of the context: values, or bytes of blocks
+    def const lay_of(nth : int64) : uint => uint(nth * kv_side_off(kept_as, kv_dim(shape)))
+
     //! `rows` roped Q rows, each over the keys its route names, into partial sums of `slices` a head; `packed` = each head's gate
-    //! lies past its query, and is applied
+    //! lies past its query, and is applied, or where the rows are turned left to `turn_back`
     def routed_attention(l : int64; q : MetalSpan; stride : int64; part, route : MetalSpan; rows, slices : int64; packed : bool) {
         let whole = MetalSpan(buf = arena)
-        let kvd = uint(kv_dim(shape))
-        use_kernel(enc, k, "MetalSqAttnDWF16_metal_sq_attn_d")
-        bind(enc, 0, (whole, whole, q, part, route,
-            SqAttnDArgs(lay = uint(layers[l].nth) * kvd, kstride = kvd, nheads = uint(shape.heads), kv_mul = uint(shape.heads / shape.kv_heads),
+        let args = SqAttnDArgs(lay = lay_of(layers[l].nth), kstride = uint(kv_row_units(kept_as, kv_dim(shape))), nheads = uint(shape.heads), kv_mul = uint(shape.heads / shape.kv_heads),
             hs = uint(HEAD), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(stride), nsgs = uint(slices), qhs = packed ? uint(2l * HEAD) : 0u,
-            gated = packed ? 1u : 0u)))
+            gated = packed && !turned ? 1u : 0u)
+        use_kernel(enc, k, kernels.walk)
+        if (kv_block_codec(kept_as)) {          // each plane as halves and as bytes
+            bind(enc, 0, (whole, whole, whole, whole, q, part, route, args))
+        } else {
+            bind(enc, 0, (whole, whole, q, part, route, args))
+        }
         go(enc, 64l, shape.heads, 1l, slices, rows)
     }
 
     def split_of(g : Segment) : AttnFlashSplitPlan =>
-        attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, KVDtype.f16, shape.head, shape.heads, g.rows, g.start + g.rows, 0l)
+        attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, kept_as, shape.head, shape.heads, g.rows, g.start + g.rows, 0l)
 
     //! ... on the matrix unit: into the rows where one piece takes the keys, else into partial sums
     def tiled_attention(l : int64; g : Segment; part : MetalSpan) {
@@ -1190,11 +1229,15 @@ class Qwen35Metal : LlmModel {
         let ka = AttnArgs(qd = uint(qd), kv_dim = uint(kv_dim(shape)), head_size = uint(shape.head), kv_mul = uint(shape.heads / shape.kv_heads),
             npos = nk, np32 = (nk + 31u) / 32u * 32u, scale = 1.0 / sqrt(float(shape.head)), qoff = uint(g.start), qrows = uint(g.rows))
         let at = MetalSpan(buf = arena, off = k_at(g.slot, layers[l].nth))
-        use_kernel(enc, k, "metal_attn_flash_split256")
+        use_kernel(enc, k, kernels.tiles)
         bind(enc, 0, (w.q_half + uint64(g.row0 * qd) * 2ul, at, at + sizes.plane,
             sp.nsplit == 1l ? w.att.f32 + uint64(g.row0 * qd) * 4ul : part,
             attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))))
-        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(128u, 1u, 1u))
+        let blocks = kv_block_codec(kept_as)
+        if (blocks) {
+            bind(enc, 6, (at, at + sizes.plane))
+        }
+        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(blocks ? 256u : 128u, 1u, 1u))
     }
 
     def add_norm_half(x, add, norm : MetalSpan; to : MulX; rows : int64; threads : int64 = 256l) {
@@ -1647,18 +1690,20 @@ class Qwen35Metal : LlmModel {
     //! its keys, else eight a reading
     def far_attention(l, stride, rows, keys, pieces : int64; all : bool) {
         let whole = MetalSpan(buf = arena)
-        let kvd = uint(kv_dim(shape))
         let kv_mul = shape.heads / shape.kv_heads
-        let ka = SqAttnTileArgs(lay = uint(layers[l].nth) * kvd, kstride = kvd, nheads = uint(shape.heads), kv_mul = uint(kv_mul), hs = uint(HEAD),
-            scale = 1.0 / sqrt(float(HEAD)), qstride = uint(stride), keys = uint(keys), rows = uint(rows), qhs = uint(2l * HEAD), gated = 1u, np = uint(pieces))
+        let ka = SqAttnTileArgs(lay = lay_of(layers[l].nth), kstride = uint(kv_row_units(kept_as, kv_dim(shape))), nheads = uint(shape.heads), kv_mul = uint(kv_mul), hs = uint(HEAD),
+            scale = 1.0 / sqrt(float(HEAD)), qstride = uint(stride), keys = uint(keys), rows = uint(rows), qhs = uint(2l * HEAD), gated = turned ? 0u : 1u, np = uint(pieces))
         if (all) {
             let groups = attn_all_rgroups(rows, kv_mul)
             use_kernel(enc, k, "metal_sq_attn_all_q")
             bind(enc, 0, (d.qkv, d.queries, ka))
             go(enc, HEAD, shape.heads, 1l, groups * attn_all_rows_tg(kv_mul))
             fence(enc)
-            use_kernel(enc, k, "metal_sq_attn_all")
+            use_kernel(enc, k, kernels.shared_walk)
             bind(enc, 0, (whole, whole, d.qkv, d.parts, seat.route, ka, d.queries))
+            if (kv_block_codec(kept_as)) {
+                bind(enc, 8, (whole, whole))
+            }
             go(enc, HEAD, pieces, 1l, shape.kv_heads, groups)
         } else {
             use_kernel(enc, k, "metal_sq_attn_tile_pk")
@@ -1669,17 +1714,57 @@ class Qwen35Metal : LlmModel {
 
     //! `rows` rows of `d.qkv` normed and roped, `heads` heads' Q and their gates ahead of K and V in each: K and V into their streams' planes
     def rope_rows_in(y : LayerSpans; heads, rows : int64; cos_at, sin_at, route : MetalSpan) {
+        if (kv_block_codec(kept_as)) {
+            rope_blocks_in(y, heads, rows, cos_at, sin_at, route)
+            return
+        }
         let qd = uint(2l * heads * HEAD)
         let kvd = uint(kv_dim(shape))
         let row = qd + 2u * kvd
         let whole = MetalSpan(buf = arena)
-        use_kernel(enc, k, "metal_qkn_rope_b16")
+        use_kernel(enc, k, kernels.step_store)
         bind(enc, 0, (d.qkv, d.qkv, whole, whole, cos_at, y.head_norms, sin_at, cos_at, route))
         bind(enc, 10, (d.qkv,
             GkQknRopeArgs(qd = qd, kvd = kvd, hs = uint(HEAD), half = uint(shape.rope / 2l), neox = 1u, nh = uint(heads),
-            layerbase = uint(y.nth) * kvd, qwoff = y.q_norm, kwoff = y.k_norm, eps = shape.eps, qstride = uint(2l * HEAD), kvrow = row,
+            layerbase = lay_of(y.nth), qwoff = y.q_norm, kwoff = y.k_norm, eps = shape.eps, qstride = uint(2l * HEAD), kvrow = row,
             qrow = row, cosrow = uint(shape.rope / 2l))))
         go(enc, HEAD / 2l, heads + 2l * shape.kv_heads, 1l, rows)
+        fence(enc)
+    }
+
+    //! ... where the planes are blocks: the norm goes first, by a launch of its own
+    def rope_blocks_in(y : LayerSpans; heads, rows : int64; cos_at, sin_at, route : MetalSpan) {
+        let qd = heads * HEAD
+        let row = uint(2l * (qd + kv_dim(shape)))
+        let whole = MetalSpan(buf = arena)
+        use_kernel(enc, k, "metal_qk_norm")
+        bind(enc, 0, (d.qkv, d.qkv, y.head_norms,
+            GkQkRmsArgs(hs = uint(HEAD), nh = uint(heads), nkvh = uint(shape.kv_heads), qstride = row, kstride = row, kbase = uint(2l * qd), qwoff = y.q_norm, kwoff = y.k_norm,
+            eps = shape.eps, qhs = uint(2l * HEAD))))
+        go(enc, HEAD, heads + shape.kv_heads, 1l, rows)
+        fence(enc)
+        let keys = d.qkv + uint64(qd) * 4ul         // the stores look for K past the queries alone, and the gates lie there too
+        let lay = lay_of(y.nth)
+        use_kernel(enc, k, kernels.step_store)
+        if (turned) {
+            // it tells the K rows from the Q rows by how many Q heads there are: where the caller has none, it turns as many of nobody's
+            let bare = heads == 0l
+            let first = bare ? shape.kv_heads : heads
+            bind(enc, 0, (keys, whole, whole, whole, whole, cos_at, sin_at, signs, route))
+            bind(enc, 9, (cos_at, RopeStoreBTq4Args(lay = lay, qd = uint(qd), head_size = uint(HEAD), nheads = uint(first), kv_mul = uint(first / shape.kv_heads), qstride = row, neox = 1u,
+                rot = uint(shape.rope), qhs = bare ? 0u : uint(2l * HEAD), qrow = bare ? uint(kv_dim(shape)) : row), bare ? d.z : d.qkv))
+            go(enc, HEAD, first + 2l * shape.kv_heads, 1l, rows)
+        } else {
+            let args = RopeStoreBQ8Args(lay = lay, nblk = uint(kv_row_units(kept_as, kv_dim(shape))), qd = uint(qd), head_size = uint(HEAD), npairs_q = uint(qd / 2l), qstride = row, neox = 1u,
+                rot = uint(shape.rope), qhs = uint(2l * HEAD), qrow = row)
+            if (kernels.stores_bind_twice) {
+                bind(enc, 0, (keys, whole, whole, whole, whole, cos_at, sin_at, route, cos_at))
+                bind(enc, 9, (args, d.qkv))
+            } else {
+                bind(enc, 0, (keys, whole, whole, cos_at, sin_at, route, cos_at, args, d.qkv))
+            }
+            go(enc, 64l, q8_store_threads(qd, kv_dim(shape)), 64l, rows)
+        }
         fence(enc)
     }
 
@@ -1688,7 +1773,8 @@ class Qwen35Metal : LlmModel {
         let y & = unsafe(layers[l])
         rope_rows_in(y, shape.heads, rows, seat.cosines, seat.sines, seat.route)
         let all = all_queries && round_streams == 1l && rows >= ALL_QUERIES_ROWS && keys >= ATTN_TILE_FAR
-        let tiled = all ? all_queries_pieces(shape, rows, keys) : attn_tile_far_pieces(rows, round_streams == 0l ? rows : round_streams, shape.heads, shape.kv_heads, HEAD, keys, true)
+        let by_eights = !all && kept_as == KVDtype.f16      // the kernel that takes eight queries at a time reads halves
+        let tiled = all ? all_queries_pieces(shape, rows, keys) : by_eights ? attn_tile_far_pieces(rows, round_streams == 0l ? rows : round_streams, shape.heads, shape.kv_heads, HEAD, keys, true) : 0l
         let pieces = tiled > 0l ? tiled : attn_d_groups(keys)
         if (tiled > 0l) {
             far_attention(l, 2l * (q_dim(shape) + kv_dim(shape)), rows, keys, pieces, all)
@@ -1696,7 +1782,7 @@ class Qwen35Metal : LlmModel {
             routed_attention(l, d.qkv, 2l * (q_dim(shape) + kv_dim(shape)), d.parts, seat.route, rows, pieces, true)
         }
         fence(enc)
-        let grouped = rows > 2l
+        let grouped = rows > 2l && !turned
         use_kernel(enc, k, grouped ? "metal_sq_attn_comb_d_xt" : "metal_sq_attn_comb_d")
         bind_merge(d.parts, d.att.f32, seat.route, pieces)
         if (grouped) {
@@ -1704,6 +1790,9 @@ class Qwen35Metal : LlmModel {
         }
         go(enc, 128l, shape.heads * HALVES, 1l, rows)
         fence(enc)
+        if (turned) {
+            turn_back(d.att.f32, d.qkv, 2l * (q_dim(shape) + kv_dim(shape)), rows)
+        }
     }
 
     def add_into_x(rows : int64) {
@@ -2046,7 +2135,7 @@ class Qwen35Metal : LlmModel {
             step_rest_one(head)
             norm_rows(d.x, head_norm, d.normed.f32, 1l)
         } else {
-            var inscope own <- layer_plans(shape, kinds[layers[head].kind], streams, true, true, box)
+            var inscope own <- layer_plans(shape, kinds[layers[head].kind], streams, true, !turned, box)
             step_norm(layers[head].attn_norm, streams)
             step_attention(head, streams, keys, own)
             step_rest(head, streams, own)
@@ -2190,6 +2279,72 @@ class Qwen35Metal : LlmModel {
     }
 }
 
+//! the kernels that put rows into a cache and read them there
+struct private RowKernels {
+    window_store : string
+    step_store : string
+    tiles : string              //! a window's rows over many keys
+    walk : string               //! each row over the keys its route names
+    shared_walk : string        //! a round's rows over one reading of their stream's keys
+    stores_bind_twice : bool    //! the stores take each plane as halves and as bytes
+}
+
+def private row_kernels(kv : KVDtype) : RowKernels {
+    if (kv == KVDtype.q8_0) return RowKernels(window_store = "MetalPfKvStoreQ8_metal_pf_kv_store", step_store = "metal_rope_store_b_q8", tiles = "metal_attn_flash_q8256",
+        walk = "MetalSqAttnDWQ8_metal_sq_attn_d", shared_walk = "metal_sq_attn_all_q8", stores_bind_twice = true)
+    if (kv == KVDtype.tq4) return RowKernels(window_store = "MetalPfKvStoreTq4_metal_pf_kv_store", step_store = "metal_rope_store_b_tq4", tiles = "metal_attn_flash_tq4256",
+        walk = "MetalSqAttnDWTq4_metal_sq_attn_d", shared_walk = "metal_sq_attn_all_tq4", stores_bind_twice = true)
+    if (kv == KVDtype.nvfp4) return RowKernels(window_store = "MetalPfKvStoreNv4_metal_pf_kv_store", step_store = "metal_rope_store_b_nv4", tiles = "metal_attn_flash_nv4256",
+        walk = "MetalSqAttnDWNv4_metal_sq_attn_d", shared_walk = "metal_sq_attn_all_nv4")
+    return RowKernels(window_store = "MetalPfKvStoreF16_metal_pf_kv_store", step_store = "metal_qkn_rope_b16", tiles = "metal_attn_flash_split256",
+        walk = "MetalSqAttnDWF16_metal_sq_attn_d", shared_walk = "metal_sq_attn_all")
+}
+
+def private add_row_kernels(var k : MetalKit; kv : KVDtype) {
+    if (kv == KVDtype.q8_0) {
+        race_stems(kit_add, k, MetalPfKvStoreQ8_metal_pf_kv_store_msl)
+        race_stems(kit_add, k, metal_rope_store_b_q8_msl)
+        race_stems(kit_add, k, metal_attn_flash_q8256_msl)
+        race_stems(kit_add, k, MetalSqAttnDWQ8_metal_sq_attn_d_msl)
+    } elif (kv == KVDtype.tq4) {
+        race_stems(kit_add, k, MetalPfKvStoreTq4_metal_pf_kv_store_msl)
+        race_stems(kit_add, k, metal_rope_store_b_tq4_msl)
+        race_stems(kit_add, k, metal_attn_flash_tq4256_msl)
+        race_stems(kit_add, k, MetalSqAttnDWTq4_metal_sq_attn_d_msl)
+        race_stems(kit_add, k, metal_fwht_sign_msl)
+        race_stems(kit_add, k, metal_fwht_unsign_msl)
+    } elif (kv == KVDtype.nvfp4) {
+        race_stems(kit_add, k, MetalPfKvStoreNv4_metal_pf_kv_store_msl)
+        race_stems(kit_add, k, metal_rope_store_b_nv4_msl)
+        race_stems(kit_add, k, metal_attn_flash_nv4256_msl)
+        race_stems(kit_add, k, MetalSqAttnDWNv4_metal_sq_attn_d_msl)
+    } else {
+        race_stems(kit_add, k, MetalPfKvStoreF16_metal_pf_kv_store_msl)
+        race_stems(kit_add, k, metal_qkn_rope_b16_msl)
+        race_stems(kit_add, k, metal_attn_flash_split256_msl)
+        race_stems(kit_add, k, MetalSqAttnDWF16_metal_sq_attn_d_msl)
+        race_stems(kit_add, k, metal_sq_attn_tile_pk_msl)
+    }
+    if (kv_block_codec(kv)) {
+        race_stems(kit_add, k, metal_qk_norm_msl)
+    }
+}
+
+//! the walk of a round's rows over one reading of the keys; false = this GPU does not run it, or not over such rows
+def private add_shared_walk(var k : MetalKit; kv : KVDtype) : bool {
+    return false if (!kit_add_all_queries(k))
+    if (kv == KVDtype.q8_0) {
+        race_stems(kit_add, k, metal_sq_attn_all_q8_msl)
+    } elif (kv == KVDtype.tq4) {
+        race_stems(kit_add, k, metal_sq_attn_all_tq4_msl)
+    } elif (kv == KVDtype.nvfp4) {
+        race_stems(kit_add, k, metal_sq_attn_all_nv4_msl)
+    }
+    let built = empty(k.err)
+    k.err = ""
+    return built
+}
+
 def private add_kernels(var k : MetalKit; f : Qwen35File; rounds : bool) {
     for (x in formats_of(f.weights)) {
         kit_add_format(k, x)
@@ -2198,7 +2353,6 @@ def private add_kernels(var k : MetalKit; f : Qwen35File; rounds : bool) {
     race_stems(kit_add, k, MetalRmsNormHXT_metal_rmsnorm_msl)
     race_stems(kit_add, k, MetalRmsNorm_metal_rmsnorm_msl)
     race_stems(kit_add, k, metal_pf_qkn_rope_hx_msl)
-    race_stems(kit_add, k, MetalPfKvStoreF16_metal_pf_kv_store_msl)
     race_stems(kit_add, k, metal_attn_flash_comb_msl)
     race_stems(kit_add, k, metal_add_rms_msl)
     race_stems(kit_add, k, metal_add_rms_hx_msl)
@@ -2213,10 +2367,6 @@ def private add_kernels(var k : MetalKit; f : Qwen35File; rounds : bool) {
     race_stems(kit_add, k, metal_argmax_merge_msl)
     race_stems(kit_add, k, metal_cls_select_msl)
     race_stems(kit_add, k, metal_sel_draw_msl)
-    race_stems(kit_add, k, metal_attn_flash_split256_msl)
-    race_stems(kit_add, k, metal_qkn_rope_b16_msl)
-    race_stems(kit_add, k, MetalSqAttnDWF16_metal_sq_attn_d_msl)
-    race_stems(kit_add, k, metal_sq_attn_tile_pk_msl)
     race_stems(kit_add, k, metal_dn_deint_msl)
     race_stems(kit_add, k, MetalSigmul_metal_ew2_msl)
     race_stems(kit_add, k, MetalSigmulHX_metal_ew2_msl)
@@ -2344,7 +2494,10 @@ def private kind_of(var m : Qwen35Metal; y : LayerSpans; f32_gates : bool) : int
 //! the scratch's bytes, or the spans themselves once `b` has a buffer
 def private lay_scratch(var m : Qwen35Metal; var b : MetalBump; ctx : int64; muls : uint64) {
     let headed = m.head >= 0l
-    m.w = lay_window(b, m.shape, ctx, headed, m.tower)
+    if (m.turned) {
+        m.signs = take_floats(b, 1l, HEAD)
+    }
+    m.w = lay_window(b, m.shape, ctx, headed, m.tower, m.kept_as)
     m.d = lay_step(b, m.shape, m.pass_rows, m.drafts > 0l)
     if (m.drafts > 0l) {
         m.h = lay_head(b, m.shape, m.pass_rows, layers_of(m.file, true), headed)
@@ -2376,7 +2529,7 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
     var count = MetalBump()
     lay_scratch(m, count, m.shape.max_ctx, muls)
     let room = metal_device_recommended_max_working_set_size(m.k.dev)
-    let one = slot_sizes(m.file, 1l, 0l, headed, ring)
+    let one = slot_sizes(m.file, m.kept_as, 1l, 0l, headed, ring)
     let fixed = m.weights.bytes + count.top
     m.plan = plan_memory(
         MemCosts(max_ctx = m.shape.max_ctx, token = 2ul * one.plane, stream = 2ul * one.state + ring, checkpoint = one.state, beside = ring, gpu_fixed = fixed,
@@ -2384,12 +2537,19 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
         mem_ask(how),
         MemBox(gpu = min(room, metal_max_buffer_length(m.k.dev) + fixed), host = room, one_memory = true))
     if (!empty(m.plan.why)) return m.plan.why
-    m.sizes = slot_sizes(m.file, m.plan.ctx, m.plan.checkpoints, headed, ring)
+    m.sizes = slot_sizes(m.file, m.kept_as, m.plan.ctx, m.plan.checkpoints, headed, ring)
     m.arena = metal_new_buffer(m.k.dev, m.plan.streams_bytes + m.plan.extra_bytes)
     m.scratch = metal_new_buffer(m.k.dev, count.top)
     if (m.arena == null || m.scratch == null) return "the GPU refused {m.plan.streams_bytes + m.plan.extra_bytes + count.top} bytes for the streams and the extra cache"
     var b = MetalBump(buf = m.scratch)
     lay_scratch(m, b, m.plan.ctx, muls)
+    if (m.turned) {
+        var inscope signs : array<float>
+        tq4_fill_signs(signs, HEAD)
+        unsafe {
+            memcpy(host_at(m.signs), addr(signs[0]), HEAD * 4l)
+        }
+    }
     return ""
 }
 
@@ -2407,7 +2567,7 @@ def private each_plans(m : Qwen35Metal; step_rows : int64; blk : block<(plans : 
 def private each_layer_plan(m : Qwen35Metal; rows : int64; decode : bool; blk : block<(plans : array<MulPlan>; what : string) : void>) {
     let s & = unsafe(m.shape)
     for (f in m.kinds) {
-        var inscope p <- layer_plans(s, f, rows, decode, decode, m.box)
+        var inscope p <- layer_plans(s, f, rows, decode, decode && !m.turned, m.box)
         for (group in [unsafe(addr(p.qkv)), unsafe(addr(p.out)), unsafe(addr(p.gate_up)), unsafe(addr(p.down))]) {
             invoke(blk, *group, "a layer's rows")
         }
@@ -2483,6 +2643,9 @@ def private slow_paths(m : Qwen35Metal) : array<string> {
     if (m.drafts > 0l && !m.all_queries) {
         out |> push("the attention that reads a round's keys once is not for this GPU: from {ATTN_TILE_FAR} keys on, a round reads them again for every eight queries")
     }
+    if (m.kept_as != KVDtype.f16 && m.plan.ctx > ATTN_TILE_FAR) {
+        out |> push("no kernel reads {m.kept_as} rows eight queries at a time: from {ATTN_TILE_FAR} keys on, a step's rows walk them one by one")
+    }
     if (m.block_drafter != null) {
         out |> push_from(m.block_drafter.slow_paths(m.table_out.fmt, m.pass_rows))
     }
@@ -2526,7 +2689,7 @@ def private open_tower(var m : Qwen35Metal; how : LlmSettings) : string {
 def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwen35Metal? {
     var file <- open_file(path, how, true)
     why = refuse_file(file, how)
-    var m = new Qwen35Metal(shape = file.shape, box = box_picks())
+    var m = new Qwen35Metal(shape = file.shape, box = box_picks(), kept_as = kept_as(how), turned = kept_as(how) == KVDtype.tq4, kernels = row_kernels(kept_as(how)))
     m.drafts = file.shape.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, ROWS_A_PASS - 1l) : 0l
     m.worth = WORTH
     m.likely = draft_ids(m.shape)
@@ -2546,14 +2709,16 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     if (empty(why)) {
         m.k <- make_kit()
         add_kernels(m.k, m.file, m.drafts > 0l)
+        add_row_kernels(m.k, m.kept_as)
         if (m.block_drafter != null) {
+            add_row_kernels(m.k, KVDtype.f16)           // what a drafter keeps of its own is in halves, whatever the model's cache is
             add_dflash_kernels(m.k, m.block_drafter.file)
         }
         if (m.tower != null) {
             add_tower_kernels(m.k, m.tower.file)
         }
         m.all_queries = (m.drafts > 0l && attn_all_layer_ok(HEAD, m.shape.heads / m.shape.kv_heads, 0u, 0u)
-            && kit_add_all_queries(m.k))
+            && add_shared_walk(m.k, m.kept_as))
         why = m.k.err
     }
     if (empty(why)) {

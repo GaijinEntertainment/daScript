@@ -1039,13 +1039,13 @@ def test_family_setting_refusal(t : T?) {
     let env = RopeScalingOverride()
     t |> equal(family_setting_refusal(m, ServerArgs(), env), "", "nothing set")
     t |> equal(family_setting_refusal(ModelEntry(path = "m.gguf", quant = "q8", kv_dtype = "auto", mtp = 0), ServerArgs(), env), "", "the defaults spelled out")
-    t |> equal(family_setting_refusal(ModelEntry(path = "m.gguf", kv_dtype = "auto"), ServerArgs(kv_dtype = "q8_0"), env), "", "the entry's own wins over the flat key")
-    for (ent, word in [ModelEntry(quant = "fp32"), ModelEntry(kv_dtype = "q8_0"), ModelEntry(rope_scaling = "yarn"),
+    t |> equal(family_setting_refusal(ModelEntry(path = "m.gguf", quant = "q8"), ServerArgs(quant = "fp32"), env), "", "the entry's own wins over the flat key")
+    for (ent, word in [ModelEntry(quant = "fp32"), ModelEntry(rope_scaling = "yarn"),
                        ModelEntry(rope_scale = 2.0), ModelEntry(yarn_orig_ctx = 8192)],
-                      ["quant = fp32", "kv_dtype = q8_0", "rope_scaling", "rope_scale", "yarn_orig_ctx"]) {
+                      ["quant = fp32", "rope_scaling", "rope_scale", "yarn_orig_ctx"]) {
         t |> success(find(family_setting_refusal(ent, ServerArgs(), env), word) >= 0, "an entry's {word}")
     }
-    for (cfg, word in [ServerArgs(quant = "fp32"), ServerArgs(kv_dtype = "f16"), ServerArgs(rope_scaling = "linear")], ["quant = fp32", "kv_dtype = f16", "rope_scaling"]) {
+    for (cfg, word in [ServerArgs(quant = "fp32"), ServerArgs(rope_scaling = "linear")], ["quant = fp32", "rope_scaling"]) {
         t |> success(find(family_setting_refusal(m, cfg, env), word) >= 0, "the flat {word}")
     }
     for (ent, word in [ModelEntry(page_rows = 64), ModelEntry(prefix = 0)], ["page_rows", "prefix"]) {
@@ -1085,6 +1085,9 @@ def test_family_settings(t : T?) {
     let capped = ServerArgs(image_tokens = 1024)
     t |> equal([for (n in [-1, 0, 256]); family_settings(ModelEntry(path = "m.gguf", image_tokens = n), capped, "metal", 0l, 1l, "", "eye.gguf").picture_cap], [1024l, 0l, 256l], "the most tokens a picture takes")
     t |> equal(family_settings(own, capped, "metal", 0l, 1l, "", "eye.gguf").tower, "eye.gguf")
+    t |> equal([for (kv in ["", "auto", "tq4"]); family_settings(ModelEntry(path = "m.gguf", kv_dtype = kv), ServerArgs(kv_dtype = "q8_0"), "cuda", 0l, 1l, "").kv],
+        [KVDtype.q8_0, KVDtype.automatic, KVDtype.tq4], "what the cache is kept as")
+    t |> equal(a.kv, KVDtype.automatic, "... the family's pick where nobody said")
     let deep = ServerArgs(mtp_depth = 2)
     t |> equal([for (mtp in [-1, 0, 1]); family_settings(ModelEntry(path = "m.gguf", mtp = mtp), deep, "metal", 0l, 1l, "").drafts], [2l, 0l, 2l], "drafts: the depth asked for, none with mtp off")
     t |> equal([for (mtp in [-1, 0, 1]); family_settings(ModelEntry(path = "m.gguf", mtp = mtp), deep, "metal", 0l, 1l, "").must_draft], [false, false, true], "a depth alone asks for no more than there is")

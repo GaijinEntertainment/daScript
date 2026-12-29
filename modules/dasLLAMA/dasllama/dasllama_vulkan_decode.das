@@ -94,7 +94,10 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
     }
     g_rd_has_host_layers = false
     if (kvq) {
-        vkd_set_kv_codec(fa_codec_of(dt))
+        if (!vkd_take_kv_codec(VKD_RESIDENT, fa_codec_of(dt))) {
+            to_log(LOG_WARNING, "dasLLAMA vulkan resident: a {dt} K/V mirror beside another model's cache of another block codec - resident driver declines, the load fails\n")
+            return false
+        }
         if (!kv_codec_cls_ensure(dt)) {
             to_log(LOG_WARNING, "dasLLAMA vulkan resident: a {dt} K/V mirror kernel class declined on this device - resident driver declines, the load fails\n")
             return false

@@ -9,6 +9,7 @@ require dasllama/dasllama_gpu_kernels_discrete   // TOK_META_BYTES
 require dasllama/dasllama_gpu_math   // DN_MAX_DCONV
 require dasllama/dasllama_gpu_planes
 require dasllama/dasllama_gpu_tier   // the layout of a landing
+require dasllama/dasllama_kv_dtype
 require dasllama_llm/dasllama_llm
 require dasllama_llm/dasllama_mem_plan
 require dasllama_llm/dasllama_slots   // Draws
@@ -154,8 +155,8 @@ def desk_out_bytes(s : Qwen35Shape; rows : int64 = STEP_ROWS) : int64 => top_byt
 //! the floats of an attention's partial sums: a step's rows in up to `DA_NSPLIT_MAX` pieces each, or `tile_pieces` in all off the prompt's kernel
 def part_floats(s : Qwen35Shape; tile_pieces : int64; rows : int64 = STEP_ROWS) : int64 => s.heads * max(DA_NSPLIT_MAX * rows, tile_pieces) * (HEAD + 2l)
 
-//! a row of keys, or of values, in halves
-def row_bytes(s : Qwen35Shape) : uint64 => uint64(kv_dim(s)) * 2ul
+//! the bytes of a token's K and V rows in one attention as halves, which a cache of blocks unpacks one stream's of at a time; 0 = the cache is halves
+def shadow_token_bytes(s : Qwen35Shape; kv : KVDtype) : uint64 => kv_block_codec(kv) ? 2ul * row_bytes(s, KVDtype.f16) : 0ul
 
 //! a deltanet's state in halves
 def layer_state_bytes(s : Qwen35Shape) : uint64 => uint64(state_floats(s)) * 2ul
@@ -217,6 +218,14 @@ def key_rope_args(s : Qwen35Shape; q_norm, k_norm : uint; kvrow : int64) : GkQkn
     pc.rowwg = uint(s.kv_heads)
     return pc
 }
+
+//! a tq4 store's numbers: the K and V rows, and `nqh` heads a row of the Q rows, `qrow` floats from one to the next, each head's gate past it
+def turn_args(s : Qwen35Shape; nqh : uint; qrow : int64; pos0 : int64 = 0l) : KvTqStoreArgs =>
+    KvTqStoreArgs(kvd = uint(kv_dim(s)), hs = uint(HEAD), pos0 = uint(pos0), nqh = nqh, nkh = uint(s.kv_heads), qrow = uint(qrow), qstride = uint(2l * HEAD), inv_sqrt_hs = 1.0 / sqrt(float(HEAD)))
+
+//! ... and those that turn its attention's rows back
+def unturn_args(s : Qwen35Shape; qrow : int64) : KvTqUnrotArgs =>
+    KvTqUnrotArgs(hs = uint(HEAD), nh = uint(s.heads), orow = uint(q_dim(s)), qrow = uint(qrow), qstride = uint(2l * HEAD), inv_sqrt_hs = 1.0 / sqrt(float(HEAD)))
 
 //! the layers that keep K/V rows, the drafting head's among them where it drafts
 def attentions_of(f : Qwen35File; headed : bool) : int64 => layers_of(f, false) + (headed ? 1l : 0l)
@@ -310,14 +319,15 @@ def drafts_to_score(sure : float[int(STEP_ROWS)]; n : int64) : int64 {
 
 //! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. A file `headed`,
 //! drafting by its own head, has rows for it as for an attention, and a place the model's last row; a block drafter has a `ring` of so
-//! many bytes a stream, and beside each state of the extra cache. `round_states` more states are what a round reads
-def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : bool = false; ring : uint64 = 0ul; round_states : int64 = 0l) : MemPlan {
+//! many bytes a stream, and beside each state of the extra cache. `round_states` more states are what a round reads; a card that `unpacks`
+//! has one stream's rows of an attention as halves beside a cache of blocks
+def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : bool = false; ring : uint64 = 0ul; round_states : int64 = 0l; unpacks : bool = false) : MemPlan {
     let s & = unsafe(f.shape)
     let stands = state_bytes(s, f) + history_bytes(s, f)
     let place = stands + (headed ? uint64(s.dim) * 4ul : 0ul)
     let host_free = available_memory()      // 0 = the system does not say; a quarter stays the system's and the other programs'
     var plan = plan_memory(
-        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s), stream = place + ring, checkpoint = place, beside = ring, gpu_fixed = fixed + uint64(round_states) * stands),
+        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s, kept_as(how)), gpu_token = unpacks ? shadow_token_bytes(s, kept_as(how)) : 0ul, stream = place + ring, checkpoint = place, beside = ring, gpu_fixed = fixed + uint64(round_states) * stands),
         mem_ask(how),
         MemBox(gpu = free, host = host_free == 0ul ? 0xFFFFFFFFFFFFFFFFul : host_free / 4ul * 3ul, spared = true))
     // a step's kernel counts the streams' states in 32 bits, and one that keeps rows for the next convolution all places' rows

@@ -389,7 +389,7 @@ def test_llama_extra_cache(t : T?) {
     }
 }
 
-[test(description = "the family refuses, with a reason, a home, a mode, a drafter and a file it does not serve")]
+[test(description = "the family refuses, with a reason, a home, a mode, a drafter, a cache's format and a file it does not serve")]
 def test_llama_refusals(t : T?) {
     var family = find_llm_family("llama")
     if (family == null) {
@@ -403,5 +403,8 @@ def test_llama_refusals(t : T?) {
     }
     t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", tower = "eye.gguf")), "no pictures") >= 0, "a tower")
     t |> equal(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", drafts = 2l)), "drafts nothing"), -1, "two at the most is no more than there is")
+    for (kv in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = "metal", kv = kv)), "not as {kv}") >= 0, "a cache of {kv}")
+    }
     t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = "metal")), "no_such.gguf") >= 0, "a file")
 }

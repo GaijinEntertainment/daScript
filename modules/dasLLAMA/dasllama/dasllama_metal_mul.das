@@ -472,10 +472,10 @@ def private encode_eights(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan;
     go(enc, 256l, s.d * tiles, 16l)
 }
 
-//! `n` floats of `x` into half floats at `to`
-def encode_halves(enc : MetalComputeEncoder?; k : MetalKit; x, to : MetalSpan; n : int64) {
+//! `n` floats of `x` under `scale` into half floats at `to`
+def encode_halves(enc : MetalComputeEncoder?; k : MetalKit; x, to : MetalSpan; n : int64; scale : float = 1.0) {
     use_kernel(enc, k, "metal_half_rows")
-    bind(enc, 0, (x, to, gk_f16_rows_args(uint(n))))
+    bind(enc, 0, (x, to, gk_f16_rows_args(uint(n), scale)))
     go(enc, 64l, n / 4l, 64l)
 }
 

@@ -1193,6 +1193,7 @@ def private refuse_settings(how : LlmSettings) : string {
     return "the llama family is served on metal, not on {how.home}" if (how.home != "metal")
     return "the llama family has no mode '{how.mode}'" if (!empty(how.mode))
     return "the llama family takes no pictures" if (!empty(how.tower))
+    return "the llama family keeps its cache as f16, not as {how.kv}" if (how.kv != KVDtype.automatic && how.kv != KVDtype.f16)
     return empty(how.drafter) && !how.must_draft ? "" : "the llama family drafts nothing"
 }
 

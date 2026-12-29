@@ -56,6 +56,15 @@ def test_mem_plan_host_token(t : T?) {
     t |> success(longest.ctx < c.max_ctx && next > 4ul * GB / 10ul * 9ul, "auto takes every step that fits: {longest.ctx} tokens")
 }
 
+[test(description = "What a token of context costs the GPU once is counted on the GPU for the context served, whatever the streams")]
+def test_mem_plan_gpu_token(t : T?) {
+    var c = LLAMA
+    let without = plan_memory(c, MemAsk(ctx = 4096l, streams = 3l), card(24, 64))
+    c.gpu_token = 4096ul
+    let p = plan_memory(c, MemAsk(ctx = 4096l, streams = 3l), card(24, 64))
+    t |> equal([p.gpu_bytes, p.host_bytes, p.streams_bytes], [without.gpu_bytes + 16ul * MB, without.host_bytes, without.streams_bytes])
+}
+
 [test(description = "Each refusal names its reason: a value out of range, a cache that could not be used, memory short on the card or the host, a count whose bytes would wrap")]
 def test_mem_plan_refusals(t : T?) {
     refuses(t, plan_memory(LLAMA, MemAsk(ctx = 131073l), mac(64)), "past the model's")
