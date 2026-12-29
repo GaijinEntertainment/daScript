@@ -32,7 +32,9 @@ turns the run prints.
 
 ### The family check {#family-check}
 
-A model family runs on its own code where our server is started with `--family`; without it the shared engine serves the same file.
+A model family runs on its own code where our server is started with `--family`. A server started without it may pick a family by
+the file, so the runner then gives ours `--family none`, and the shared engine serves the same file; a `--server-tree` whose
+server picks none, and does not know the word, is given nothing.
 `--family` gives our server the entry's `family`, and the card's engine is then `das <family>`, apart from the shared engine's `das`.
 `--as-reference` writes any run's files in the reference's place (`.ref`), so the page reads two of our own runs, or a third server
 of `--server-arg` and ours, as it reads ours and llama-server's.

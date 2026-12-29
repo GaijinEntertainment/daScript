@@ -4,6 +4,7 @@ module qwen35 shared public
 
 require dasllama/dasllama_lint public
 require dasllama_llm/dasllama_llm
+require qwen35/qwen35_file
 require qwen35/qwen35_cpu
 require ?das_metal qwen35/qwen35_metal
 require ?cuda qwen35/qwen35_cuda
@@ -13,6 +14,7 @@ require ?vulkan qwen35/qwen35_vulkan
 
 class Qwen35Family : LlmFamily {
     def override name : string => "qwen35"
+    def override takes_by_default(path : string) : bool => is_qwen35(path)
 
     def override refuses(path : string; how : LlmSettings) : string {
         let why = refuse_settings(how)

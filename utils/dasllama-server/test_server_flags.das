@@ -8,6 +8,7 @@ require main                                            // the program root: cli
 require openai_server                                   // mtp_auto_arms, clamp_ctx_to_device_room, and serving_knobs' Metal-mode pair through it
 require serving_knobs                                   // gpu_auto_pick, detected_gpu: the auto pick's table and its probe
 require model_catalog                                   // gpu_env_master_off: the probe's opt-out
+require dasllama/dasllama_gguf                          // gguf_header: a file that is a header alone
 require dasllama/dasllama                               // MetalMode through the facade
 require dasllama/dasllama_gpu_tier                      // the K/V room seam a cell doubles
 require daslib/clargs                                   // get_user_args / flag_present: the match cli_has_flag rests on
@@ -16,6 +17,7 @@ require daslib/fio                                      // the roster cell write
 require daslib/json_boost                               // the translate cell reads the config surface
 require math
 require _server_rig
+require ../../modules/dasLLAMA_LLM/tests/_made_qwen35.das
 require dasllama/dasllama_gpu_resident
 require dasllama_llm/dasllama_mem_plan                  // AUTO
 require dasllama/dasllama_llm_adapter
@@ -106,6 +108,13 @@ def test_takes_cpu_home(t : T?) {
         let picked = effective_gpu(GpuKnobs())
         t |> equal(takes_cpu_home(picked), picked == "off", "the automatic pick on this box ({picked})")
     }
+}
+
+[test(description = "a family serves on the home the start picked: a discrete card, Metal where its mode is on, else the CPU, a legacy --metal=off with no gpu key included")]
+def test_family_home(t : T?) {
+    t |> equal([for (gpu, mode in ["cuda", "vulkan", "metal", "metal-required", "", "off", ""],
+                                  [MetalMode.off, MetalMode.off, MetalMode.required, MetalMode.required, MetalMode.required, MetalMode.off, MetalMode.off]); family_home(gpu, mode)],
+        ["cuda", "vulkan", "metal", "metal", "metal", "cpu", "cpu"])
 }
 
 [test(description = "a roster entry that asks backend = gpu is refused, naming it and why, on a start that serves on the CPU home, and passes on one with a GPU home")]
@@ -448,6 +457,7 @@ def test_drafter_flag_and_key(t : T?) {
         t |> success(fwrite(path_join(pack, "config.json"), "\{\}") && fwrite(path_join(own, "config.json"), "\{\}"), "wrote a model folder holding a drafter folder")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), true, ""), own, "the folder's own drafter")
         t |> equal(family_drafter(ModelEntry(path = pack), true, ""), "", "a family is handed none")
+        t |> equal([for (flag in ["", "none", "cli.gguf"]); empty(engine_setting(ModelEntry(path = pack), true, "metal", ServerArgs(drafter = flag)))], [false, true, true], "so with none named the folder stays on the engine")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), false, "cli.gguf"), own, "... on a model the flag does not reach too")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), true, "cli.gguf"), "cli.gguf", "a named drafter wins")
         t |> equal(boot_slot_drafter(ModelEntry(path = pack), true, "none"), "", "`none` on the flag takes none")
@@ -1107,7 +1117,7 @@ def test_slot_chunks(t : T?) {
     t |> success(flat.chunk != 24l && flat.idle != 48l, "the control: the server's own are others")
 }
 
-[test(description = "`family` is a config key and a [[models]] key: both read off the TOML and show on the GET /config surface, and a name this build has no family for is refused by name")]
+[test(description = "`family` is a config key and a [[models]] key: both read off the TOML and show on the GET /config surface, `none` is a name too, and one this build has no family for is refused by name")]
 def test_family_config_key(t : T?) {
     let path = path_join(test_temp_dir(), "family_key.toml")
     t |> success(fwrite(path, "family = \"llama\"\nimage_tokens = 512\n[[models]]\npath = \"a.gguf\"\nfamily = \"nobody\"\nimage_tokens = 256\n"), "wrote the config")
@@ -1126,6 +1136,7 @@ def test_family_config_key(t : T?) {
     t |> equal(server_unknown_argument(["-m", "x.gguf", "--family", "llama"]), "", "the flag is the server's own")
     t |> equal(family_refusal(""), "", "no family passes the boot's check")
     t |> success(find(family_refusal("nobody"), "nobody") >= 0, "an unknown one is refused by name")
+    t |> equal(family_refusal("none"), "", "the engine of dasLLAMA, by name")
     t |> success(fwrite(path, "[[models]]\npath = \"a.gguf\"\n"), "wrote the control roster")
     var bare = ServerArgs(config = path)
     t |> success(apply_config(bare), "the control reads")
@@ -1133,6 +1144,74 @@ def test_family_config_key(t : T?) {
     set_cli_source("family", false)   // the sources are a process's own: the next config is another life's
     set_cli_source("image_tokens", false)
     remove(path)
+}
+
+[test(description = "A dense Qwen file the start serves alone is the qwen35 family's with nobody naming one; `none`, another model or a name of its own decide otherwise. A name or a key only a family reads asks for the family, and a setting the engine of dasLLAMA alone goes by keeps the file there")]
+def test_family_by_the_file(t : T?) {
+    with_a_made_path(t) $(path) {
+        var inscope tensors <- made_tensors()
+        write_made(t, path, tensors)
+        let bare = ModelEntry(path = path)
+        let kept = ModelEntry(path = path, family = "none")
+        t |> equal(boot_slot_family(bare, true, true, ""), "qwen35", "by its file")
+        t |> equal(boot_slot_family(bare, true, false, ""), "", "beside another model")
+        t |> equal(boot_slot_family(bare, true, true, "none"), "", "the flag's none")
+        t |> equal(boot_slot_family(kept, true, true, "qwen35"), "", "the entry's none over the flag")
+        t |> equal(boot_slot_family(ModelEntry(path = path, family = "llama"), true, false, ""), "llama", "a name is taken as it stands")
+        t |> equal(boot_slot_family(ModelEntry(path = "{path}.none"), true, true, ""), "", "a file that says nothing")
+        var inscope head : array<uint8>
+        gguf_header(head, 0ul, 1ul)
+        gguf_kv_str(head, "general.architecture", "qwen35moe")
+        fopen("{path}.moe", "wb") $(f) {
+            t |> equal(long_fwrite(f, head), long_length(head), "wrote the other file")
+        }
+        t |> equal(boot_slot_family(ModelEntry(path = "{path}.moe"), true, true, ""), "", "a file of another architecture")
+        t |> equal([for (e in [bare, kept, ModelEntry(path = path, extra_cache = 4096)]); family_must_serve(e, true, ServerArgs())], [false, true, true], "asked for: a name, or a key only a family reads")
+        t |> success(family_must_serve(bare, true, ServerArgs(family = "qwen35")) && !family_must_serve(bare, false, ServerArgs(family = "qwen35")), "the flag asks for the default model's alone")
+        t |> equal([for (c in [ServerArgs(), ServerArgs(mtp_accept = "Exact", recurrent_state = "auto", token_table = "card")]); engine_setting(bare, true, "metal", c)], ["", ""], "what a family does anyway keeps nobody off it")
+        for (c, key in [ServerArgs(draft_confidence = 0.5), ServerArgs(gpu_vram_mb = 8000), ServerArgs(mtp_accept = "typical"), ServerArgs(recurrent_state = "f16"), ServerArgs(token_table = "host")],
+                ["draft_confidence", "gpu_vram_mb", "mtp_accept", "recurrent_state", "token_table"]) {
+            t |> success(starts_with(engine_setting(bare, true, "metal", c), key), "the engine's own {key}")
+        }
+        set_cli_source("kv_fixed", true)
+        t |> success(starts_with(engine_setting(bare, true, "metal", ServerArgs(kv_fixed = false)), "kv_fixed") && empty(engine_setting(bare, true, "metal", ServerArgs(kv_fixed = true))), "a cache that grows")
+        set_cli_source("kv_fixed", false)
+        t |> equal([for (home in ["cpu", "metal", "cuda"]); empty(engine_setting(bare, true, home, ServerArgs(slot_save_path = "d")))], [false, true, true], "the CPU home saves no conversation to a file")
+        t |> equal(engine_setting(bare, true, "metal", ServerArgs(family = "qwen35", gpu_vram_mb = 8000)), "", "a named family serves whatever is set")
+        let drafting = ModelEntry(path = path, drafter = "block.gguf")
+        t |> equal([for (mtp in [-1, 0, 1]); starts_with(engine_setting(ModelEntry(path = path, drafter = "block.gguf", mtp = mtp), true, "metal", ServerArgs()), "drafter")], [false, true, false], "a drafter there attaches with mtp off too")
+        set_cli_source("mtp", true)
+        t |> equal([for (e in [drafting, bare, ModelEntry(path = path, drafter = "none")]); empty(engine_setting(e, true, "metal", ServerArgs()))], [false, true, true], "and with the flat key off")
+        t |> success(starts_with(engine_setting(bare, true, "metal", ServerArgs(drafter = "block.gguf")), "drafter"), "the flat drafter too")
+        t |> equal(engine_setting(drafting, true, "metal", ServerArgs(family = "qwen35")), "", "a family named leaves the drafter unused")
+        set_cli_source("mtp", false)
+        let cached = ServerArgs(extra_cache = 4096)
+        set_cli_source("extra_cache", true)
+        t |> success(family_must_serve(bare, true, cached), "a flat key asks too")
+        t |> equal(family_key_refusal([bare], [false], 0, cached), "", "and the file's own family reads it")
+        t |> success(find(family_key_refusal([bare, bare], [false, false], 0, cached), "extra_cache is set") >= 0, "of two models neither does")
+        t |> success(find(family_key_refusal([bare], [false], 0, ServerArgs(extra_cache = 4096, translate = path)), "extra_cache is set") >= 0, "nor beside a translation model")
+        set_cli_source("extra_cache", false)
+    }
+}
+
+[test(description = "Where a setting asks for the engine of dasLLAMA a start hands it the dense Qwen it serves alone, with the reason as a warning, and ends with the family's reason where the family is named", timeout = 1200)]
+def test_family_start(t : T?) {
+    if (!jit_enabled()) {
+        t |> skip("interpreted (the spawned server runs under the JIT)")
+        return
+    }
+    with_a_made_path(t) $(path) {
+        var inscope tensors <- made_tensors()
+        write_made(t, path, tensors)
+        let asked = ["--port", "18241", "--gpu", "off", "--gpu-vram-mb", "8000", "--kv-dtype", "f32", "--model", path]
+        var out = ""
+        spawned_boot_exit(asked, "streams = 1\n", out)
+        t |> success(find(out, "served on the engine of dasLLAMA") >= 0 && find(out, "gpu_vram_mb = 8000") >= 0, "the warning and its reason: {tail_of(out)}")
+        out = ""
+        t |> success(spawned_boot_exit([for (flag in asked); flag], "streams = 1\nfamily = \"qwen35\"\n", out) != 0, "a named family ends the start")
+        t |> success(find(out, "the qwen35 family does not take it") >= 0 && find(out, "f32") >= 0, "with its own reason: {tail_of(out)}")
+    }
 }
 
 [test(description = "A family's setting nothing would read is refused naming the model or the key: an entry the engine or an embedder serves, a flat key with no family anywhere, a cap on pictures with no tower")]
