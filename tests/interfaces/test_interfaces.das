@@ -422,3 +422,22 @@ def test_interface_of_a_parent_class(t : T?) {
         delete child
     }
 }
+
+[implements(ICounted)]
+class CountedAgain : CountedBase {
+    def CountedAgain() {
+        super()
+    }
+    def override ICounted`count() : int {
+        return x * 2
+    }
+}
+
+[test(description = "a class may implement an interface its parent has")]
+def test_interface_implemented_again(t : T?) {
+    var child = new CountedAgain()
+    t |> equal((child as ICounted)->count(), 6)
+    unsafe {
+        delete child
+    }
+}

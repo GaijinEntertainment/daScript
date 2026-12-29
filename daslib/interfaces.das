@@ -208,6 +208,9 @@ class ImplementsMacro : AstStructureAnnotation {
         let iface_class_name = "_implementation_{st.name}_{iface_name}"
         let iface_get_name = "get`{iface_name}"
         let iface_get_name_func = "{st.name}`{iface_get_name}"
+        for (fld in st.fields) {
+            return true if (fld.name == iface_get_name)
+        }
         var cls <- make_class(iface_class_name, parent, st._module)
         cls.flags.privateStructure = true
         if (!strip_interface_annotation(cls)) {
@@ -311,56 +314,41 @@ def private is_interface_struct(st : Structure?) : bool {
     return false
 }
 
+def private is_interface_cast(prog : ProgramPtr; expr : auto) : bool {
+    assume vtype = expr.value._type
+    if (!(vtype.isPointer && vtype.firstType != null && vtype.firstType.isStructure)) return false
+    return is_interface_struct(prog |> find_unique_structure(string(expr.name)))
+}
+
+def private find_getter(expr : auto) : string {
+    let getter_field = "get`{expr.name}"
+    for (fld in expr.value._type.firstType.structType.fields) {
+        if (fld.name == getter_field) {
+            return "{fld._type.argTypes[0].structType.name}`{getter_field}"
+        }
+    }
+    return ""
+}
+
 [variant_macro(name="InterfaceAsIs")]
 class InterfaceAsIs : AstVariantMacro {
     //! Variant macro that enables ``is``, ``as``, and ``?as`` operators for interface types declared with ``[interface]`` / ``[implements]``.
 
     def override visitExprIsVariant(prog : ProgramPtr; mod : Module?; expr : ExprIsVariant?) : ExpressionPtr {
-        assume vtype = expr.value._type
-        if (!(vtype.isPointer && vtype.firstType != null && vtype.firstType.isStructure)) return null
-        let iname = string(expr.name)
-        var tgt = prog |> find_unique_structure(iname)
-        if (tgt == null || !is_interface_struct(tgt)) return null
-        let getter_field = "get`{iname}"
-        let st = vtype.firstType.structType
-        for (fld in st.fields) {
-            if (fld.name == getter_field) return <- quote(true)
-        }
-        return <- quote(false)
+        if (!is_interface_cast(prog, expr)) return null
+        return <- empty(find_getter(expr)) ? quote(false) : quote(true)
     }
 
     def override visitExprAsVariant(prog : ProgramPtr; mod : Module?; expr : ExprAsVariant?) : ExpressionPtr {
-        assume vtype = expr.value._type
-        if (!(vtype.isPointer && vtype.firstType != null && vtype.firstType.isStructure)) return null
-        let iname = string(expr.name)
-        var tgt = prog |> find_unique_structure(iname)
-        if (tgt == null || !is_interface_struct(tgt)) return null
-        let getter_field = "get`{iname}"
-        let st = vtype.firstType.structType
-        for (fld in st.fields) {
-            if (fld.name == getter_field) {
-                let func_name = "{fld._type.argTypes[0].structType.name}`get`{iname}"
-                return <- qmacro($c(func_name)(*$e(expr.value)))
-            }
-        }
-        return null
+        let getter = is_interface_cast(prog, expr) ? find_getter(expr) : ""
+        if (empty(getter)) return null
+        return <- qmacro($c(getter)(*$e(expr.value)))
     }
 
     def override visitExprSafeAsVariant(prog : ProgramPtr; mod : Module?; expr : ExprSafeAsVariant?) : ExpressionPtr {
-        assume vtype = expr.value._type
-        if (!(vtype.isPointer && vtype.firstType != null && vtype.firstType.isStructure)) return null
-        let iname = string(expr.name)
-        var tgt = prog |> find_unique_structure(iname)
-        if (tgt == null || !is_interface_struct(tgt)) return null
-        let getter_field = "get`{iname}"
-        let st = vtype.firstType.structType
-        for (fld in st.fields) {
-            if (fld.name == getter_field) {
-                let func_name = "{fld._type.argTypes[0].structType.name}`get`{iname}"
-                return <- qmacro($e(expr.value) != null ? $c(func_name)(*$e(expr.value)) : null)
-            }
-        }
-        return null
+        let getter = is_interface_cast(prog, expr) ? find_getter(expr) : ""
+        if (empty(getter)) return null
+        return <- qmacro($e(expr.value) != null ? $c(getter)(*$e(expr.value)) : null)
     }
 }
 
