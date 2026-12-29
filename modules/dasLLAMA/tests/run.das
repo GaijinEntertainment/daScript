@@ -29,11 +29,6 @@ require ../../../utils/common/text_lines.das   // split_trimmed: the comma lists
 require ../../../utils/common/disk_room.das   // free_under, gb_text: the room a child starts with
 require ../../../utils/common/container_memory.das   // the container's memory limit and its counters, read around every child
 
-let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
-//! the children's per-test AST records (dastest's --module-cache-dir), one folder per daslang binary: a record is
-//! keyed by the binary, so a rebuild opens a new folder and the run removes the folders of the binaries before it
-let CHILD_CACHE_ROOT = ".cache/daslang/module_cache/dastest_tests"
-
 [CommandLineArgs]
 struct RunArgs {
     @clarg_short = "a"
@@ -1255,17 +1250,6 @@ def area_plan(areas : array<string>) : tuple<files : array<string>; image_arms :
     return <- (files <- files, image_arms = join(arms, ","))
 }
 
-//! the "N tests, P passed, F failed, E errors, S skipped" summary's skipped count, 0 when absent
-def skipped_cells(summary : string) : int {
-    for (part in split(summary, ",")) {
-        let s = strip(part)
-        if (s |> ends_with(" skipped")) {
-            return to_int(slice(s, 0, length(s) - length(" skipped")))
-        }
-    }
-    return 0
-}
-
 //! the files a child reported from their passes on record and did not run: its log's `CACHED <file>` lines, a color
 //! code ahead of the word or none
 def cached_files(log_text : string) : int {
@@ -1627,10 +1611,8 @@ struct RunTally {
     waited : double   //! the seconds the children waited on the model copy (`--await-models`)
 }
 
-//! what a child's pass on record rests on and its compile record does not see: the box's `cpu`, the environment the
-//! child runs under (`env`: a pass on one GPU home is none on another), and the size and time of every model file under
-//! `dir` the child opens (`opened`, by path under `dir`; an absent one counts as such).
-//! Non-private: test_run_suites.das pins it
+//! `pass_stamp_of` over the model files under `dir` the child opens (`opened`, by path under `dir`; an absent one counts as
+//! such). Non-private: test_run_suites.das pins it
 def pass_stamp(dir : string; opened : array<string>; cpu, env : string) : string {
     var disk : RunCensus
     return pass_stamp(disk, dir, opened, cpu, env)
@@ -1643,17 +1625,9 @@ def pass_stamp(var disk : RunCensus; dir : string; opened : array<string>; cpu, 
     for (model in opened) {
         let path = path_join(dir, model)
         census_stat(disk, path)
-        stamps |> push("\n{model} {disk.stamps?[path] ?? ""}")
+        stamps |> push("{model} {disk.stamps?[path] ?? ""}")
     }
-    let text = build_string() $(var w) {
-        w |> write(cpu)
-        w |> write("\n")
-        w |> write(env)
-        for (line in stamps) {
-            w |> write(line)
-        }
-    }
-    return "{hash(text)}"
+    return pass_stamp_of(stamps, cpu, env)
 }
 
 //! whether a run reports a file from its pass on record, and records the passes it makes: every run but a `--rerun`,
@@ -1667,32 +1641,6 @@ def private skip_flags(var disk : RunCensus; cfg : RunArgs; models, envs : strin
     var inscope opened <- opened_models(disk, chunk, models, cfg.category, cfg.family, parity_full_mode())
     let env = "{envs}\n{env_set_knobs()}"
     return " --skip-fully-cached --pass-stamp {pass_stamp(disk, models, opened, child_cpu(), env)}"
-}
-
-//! the per-test cache folder of the run's binary, and the folders of earlier binaries removed when the run is
-//! on its own binary (a --das dry run keeps them); "" when the binary cannot be stat'd, and the children get
-//! no cache. A record serves a child's unchanged module prefix: the engine's compile (~90 s a file) becomes a
-//! read of a few seconds, so a re-run pays the test, not the parse. Non-private: test_run_suites.das gates it
-def child_cache_dir(das_exe : string; own_binary : bool) : string {
-    return "" if (!fexist(das_exe))
-    let id = file_stamp(das_exe, "-")
-    let dir = "{CHILD_CACHE_ROOT}/{id}"
-    mkdir_rec(dir)
-    if (own_binary) {
-        var dead : array<string>
-        fio::dir(CHILD_CACHE_ROOT) $(name) {
-            if (name != id && name != "." && name != "..") {
-                dead |> push(name)
-            }
-        }
-        for (name in dead) {
-            var why : string
-            rmdir_rec("{CHILD_CACHE_ROOT}/{name}", why)
-            let note = empty(why) ? "" : " - {why}"
-            to_log(LOG_INFO, "CACHE removed {CHILD_CACHE_ROOT}/{name} (an earlier binary's records){note}\n")
-        }
-    }
-    return dir
 }
 
 //! the prefix of a file name a test hands on as no model at all - absent on purpose, or a string a function reads as a

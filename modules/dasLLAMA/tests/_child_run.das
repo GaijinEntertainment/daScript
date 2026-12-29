@@ -314,3 +314,61 @@ def line_after(out, key : string) : string {
     let eol = find(out, "\n", from)
     return strip(slice(out, from, eol < 0 ? length(out) : eol))
 }
+
+let MODULE_CACHE = ".cache/daslang/module_cache/dastest.dascache"
+//! the children's per-test AST records (dastest's --module-cache-dir), one folder per daslang binary: a record is
+//! keyed by the binary, so a rebuild opens a new folder and the run removes the folders of the binaries before it
+let CHILD_CACHE_ROOT = ".cache/daslang/module_cache/dastest_tests"
+
+//! the "N tests, P passed, F failed, E errors, S skipped" summary's skipped count, 0 when absent
+def skipped_cells(summary : string) : int {
+    for (part in split(summary, ",")) {
+        let s = strip(part)
+        if (s |> ends_with(" skipped")) {
+            return to_int(slice(s, 0, length(s) - length(" skipped")))
+        }
+    }
+    return 0
+}
+
+//! What a child's pass on record rests on and its compile record does not see: the box's `cpu`, the environment the child runs
+//! under (`env`: a pass on one GPU home is none on another), and the model files it opens, each a line of `models` that names
+//! its size and time
+def pass_stamp_of(models : array<string>; cpu, env : string) : string {
+    let text = build_string() $(var w) {
+        w |> write(cpu)
+        w |> write("\n")
+        w |> write(env)
+        for (line in models) {
+            w |> write("\n")
+            w |> write(line)
+        }
+    }
+    return "{hash(text)}"
+}
+
+//! the per-test cache folder of the run's binary, and the folders of earlier binaries removed when the run is
+//! on its own binary (a --das dry run keeps them); "" when the binary cannot be stat'd, and the children get
+//! no cache. A record serves a child's unchanged module prefix: the engine's compile (~90 s a file) becomes a
+//! read of a few seconds, so a re-run pays the test, not the parse. Non-private: test_run_suites.das gates it
+def child_cache_dir(das_exe : string; own_binary : bool) : string {
+    return "" if (!fexist(das_exe))
+    let id = file_stamp(das_exe, "-")
+    let dir = "{CHILD_CACHE_ROOT}/{id}"
+    mkdir_rec(dir)
+    if (own_binary) {
+        var dead : array<string>
+        fio::dir(CHILD_CACHE_ROOT) $(name) {
+            if (name != id && name != "." && name != "..") {
+                dead |> push(name)
+            }
+        }
+        for (name in dead) {
+            var why : string
+            rmdir_rec("{CHILD_CACHE_ROOT}/{name}", why)
+            let note = empty(why) ? "" : " - {why}"
+            to_log(LOG_INFO, "CACHE removed {CHILD_CACHE_ROOT}/{name} (an earlier binary's records){note}\n")
+        }
+    }
+    return dir
+}
