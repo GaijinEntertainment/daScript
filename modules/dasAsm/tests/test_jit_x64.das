@@ -1,4 +1,5 @@
 options gen2
+options remove_unused_symbols = false // the tests look functions up by name
 options indenting = 4
 options rtti
 
