@@ -50,11 +50,12 @@ struct CudUp {
 }
 
 let CUD_SIDE_STREAMS = 2   //! a rail fork's branches beside the main stream
+let CUD_SIDE_MOST = 7      //! the most of any fork (`cud_ensure_sides`)
 
-//! the side streams a rail fork's branches launch on, the fork's event they wait on and the event each records for the join
+//! the side streams a fork's branches launch on, the fork's event they wait on and the event each records for the join
 struct CudSide {
-    streams : void? [CUD_SIDE_STREAMS]
-    joins : void? [CUD_SIDE_STREAMS]
+    streams : void? [CUD_SIDE_MOST]
+    joins : void? [CUD_SIDE_MOST]
     fork : void?
 }
 
@@ -79,19 +80,28 @@ def cud_init() : bool {
 }
 
 //! a fork recorded on stream `s`: a side stream branched off it (`cud_fork_branch`) waits on what `s` held up to here and on nothing `s` is given after
-def cud_fork_mark(var s : void?) {
-    cuda_event_record(g_cud.side.fork, s)
-}
+def cud_fork_mark(var s : void?) : bool => cuda_event_record(g_cud.side.fork, s)
 
 //! side stream `i` branched off the fork last recorded: the launches encoded on it from here run beside the forked stream's
-def cud_fork_branch(i : int) {
-    cuda_stream_wait_event(g_cud.side.streams[i], g_cud.side.fork)
-}
+def cud_fork_branch(i : int) : bool => cuda_stream_wait_event(g_cud.side.streams[i], g_cud.side.fork)
 
 //! side stream `i` joined: `s` goes on once that stream's launches are done
-def cud_fork_join(var s : void?; i : int) {
-    cuda_event_record(g_cud.side.joins[i], g_cud.side.streams[i])
-    cuda_stream_wait_event(s, g_cud.side.joins[i])
+def cud_fork_join(var s : void?; i : int) : bool =>
+    cuda_event_record(g_cud.side.joins[i], g_cud.side.streams[i]) && cuda_stream_wait_event(s, g_cud.side.joins[i])
+
+//! side streams 0 .. `n` - 1 and their events, made where they are missing; `n` is `CUD_SIDE_MOST` at most; false = the driver makes no more
+def cud_ensure_sides(n : int) : bool {
+    var side & = unsafe(g_cud.side)
+    for (i in range(n)) {
+        if (side.streams[i] == null) {
+            side.streams[i] = cuda_stream_create()
+        }
+        if (side.joins[i] == null) {
+            side.joins[i] = cuda_event_create_untimed()
+        }
+        return false if (side.streams[i] == null || side.joins[i] == null)
+    }
+    return true
 }
 
 //! one [cuda_dispatch] kernel's text, seeded at program start
@@ -175,10 +185,7 @@ def private cud_init_first() : bool {
     g_cud.stream = cuda_stream_create()
     g_cud.copy.stream = cuda_stream_create()
     g_cud.commit = cuda_stream_create()
-    for (i in range(CUD_SIDE_STREAMS)) {
-        g_cud.side.streams[i] = cuda_stream_create()
-        g_cud.side.joins[i] = cuda_event_create_untimed()
-    }
+    cud_ensure_sides(CUD_SIDE_STREAMS)
     g_cud.side.fork = cuda_event_create_untimed()
     g_cud.ready = true
     g_cud.owner_ctx = intptr(unsafe(addr(this_context())))
@@ -235,7 +242,7 @@ def cud_shutdown() {
     g_cud.copy.stream = null
     cuda_stream_destroy(g_cud.commit)
     g_cud.commit = null
-    for (i in range(CUD_SIDE_STREAMS)) {
+    for (i in range(CUD_SIDE_MOST)) {
         cuda_stream_destroy(g_cud.side.streams[i])
         cuda_event_destroy(g_cud.side.joins[i])
     }
