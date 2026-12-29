@@ -71,7 +71,7 @@ let private TILES_AT = 8l               //!< a tile record for every 32 rows a w
 def private tile_record(rows : int64) : int64 => TILES_AT + (rows / 32l - 1l) * 4l
 
 def card_picks : CudPicks =>
-    CudPicks(cores = int64(g_cud.sm_count), fp4 = g_cud.sm >= FP4_RUNG_SM, split_tiles = cud_split_k_tgs(), split_bytes = cud_mmq_split_tgs(),
+    CudPicks(cores = int64(g_cud.sm_count), fp4 = g_cud.sm >= FP4_RUNG_SM, split_bytes = cud_mmq_split_tgs(),
         use_bytes = g_env_vulkan.cuda_mmq, cores_narrow = cud_alt(CUD_ALT_ROWS_MMA_NARROW), cores32 = cud_alt(CUD_ALT_ROWS_MMA32))
 
 //! every kernel compiled and loaded: a captured graph loads none. Where no pick holds the card's are raced first, and set for the process

@@ -145,10 +145,7 @@ def private format_cells(t : T?; f : KqFmt; split : bool; var seen : table<CudFo
     t |> equal(k.err, "")
     return if (!empty(k.err))
     k.box.split_bytes = split ? 64l : 0l
-    if (!split) {
-        k.box.cores = 0l
-        k.box.split_tiles = 0l
-    }
+    k.box.cores = split ? k.box.cores : 0l
     var inscope near <- weights_of(t, k, f, [(d = 256l, n = 512l), (d = 128l, n = 512l), (d = 128l, n = 512l)])
     var inscope wide <- weights_of(t, k, f, [(d = 256l, n = 2048l), (d = 128l, n = 2048l)])
     let m0 <- cud_mul(k, near.planes)
@@ -195,7 +192,6 @@ def run_cud_loose_rows(t : T?) {
         for (split in [true, false]) {
             var inscope k <- make_cud_kit(WINDOW)
             k.box.cores = split ? k.box.cores : 0l
-            k.box.split_tiles = split ? 16l : 0l
             var inscope w <- weights_of(t, k, f, [(d = 256l, n = 1152l), (d = 128l, n = 1152l)])
             var inscope thin <- weights_of(t, k, f, [(d = 256l, n = 320l)])
             let m <- cud_mul(k, w.planes)
