@@ -68,6 +68,8 @@ below know no family; they stand beside the families, not in the platform, while
 - **`qwen35/qwen35_dflash_cuda.das`** - the block drafter on CUDA: rings, wait and cut as on Vulkan, with all streams' rings in
   one buffer. The copies of the rows it reads are part of the model's captured graphs, where there is one; its own launches
   are not, as where they read and write moves with every round.
+  Where a round may have thirty-two rows, the blocks of several streams go through its layers together, up to sixty-four rows
+  a pass; else they go one after another.
 - **`qwen35/qwen35_tower.das`** - a picture tower's file (qwen3vl_merger) mapped and read, what of it this family does not run,
   the rows a picture of a size takes, and where they stand in the trunk's rope: a picture's rows turn by its place, by how far
   down and by how far across, and the text behind goes on from its longer side. No device.
@@ -94,14 +96,14 @@ below know no family; they stand beside the families, not in the platform, while
   prompt's attention kernel. A window leaves up to four of a stream's checkpoints on its way: a deltanet scans up to each,
   and its state is copied before it goes on. The last layer of a window runs on the rows that end a prompt alone, or on all
   of them where the drafting head or the block drafter reads it.
-  Up to four streams that decode take rounds together, eight rows a pass, their drafts shared out as on Vulkan. Behind a
-  block drafter three or four take sixteen, since each drafts a block of its own, which two rows a stream do not pay for;
-  where a format has no kernel for sixteen rows at once, they take plain steps. A round leaves the streams' states as they
-  were: a deltanet scans each stream's rows together, as it does a prompt's, and they wait in the window's scratch until the
-  ones kept are scanned into the state. The round of a stream alone is one captured graph, which reads a copy of its state,
-  since a graph's addresses stand; the launches of several streams' go out one by one, each off its own stream's state. The
-  kernels of a one-row step, of one of several rows and of a round each round otherwise, so a reply with drafts can part from
-  the one without where two tokens all but tie.
+  Up to eight streams that decode take rounds together, eight rows for each and thirty-two a pass at the most, their drafts
+  shared out as on Vulkan. Where a format has no kernel for so many rows at once, a pass has eight in all and up to four
+  streams share them, or two behind a block drafter; more take plain steps.
+  A round leaves the streams' states as they were: a deltanet scans each stream's rows together, as it does a prompt's, and
+  they wait in the window's scratch until the ones kept are scanned into the state. The round of a stream alone is one
+  captured graph, which reads a copy of its state, since a graph's addresses stand; the launches of several streams' go out
+  one by one, each off its own stream's state. The kernels of a one-row step, of one of several rows and of a round each
+  round otherwise, so a reply with drafts can part from the one without where two tokens all but tie.
   Off Windows the deltanets of a round's streams are sent on a queue for each stream, so the card scans them side by side.
   The extra cache is one block that no kernel reads, on the card or in main memory, a state there with all that goes with it.
 - **`qwen35/qwen35_card.das`** - what the drivers for a card with memory of its own hold alike: the sizes of a pass, what a

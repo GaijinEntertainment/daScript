@@ -487,12 +487,12 @@ def test_qwen35_card_rows(t : T?) {
         t |> equal(refuse_qwen35_card(f, "Vulkan"), "")
         static_if (typeinfo builtin_module_exists(cuda)) {
             t |> equal(refuse_qwen35_cuda(f), "no CUDA kernel multiplies rows of 32 values by q8 weights: they go by whole 64s")
-            while (layers_of(f, true) < 128l) {
+            while (layers_of(f, true) < 64l) {
                 f.layers |> push_clone(f.layers[0])
             }
             t |> equal(find(refuse_qwen35_cuda(f, 7l), "deltanets"), -1)
             f.layers |> push_clone(f.layers[0])
-            t |> equal(refuse_qwen35_cuda(f, 7l), "129 deltanets: with 7 drafts a round up to 128 are served")
+            t |> equal(refuse_qwen35_cuda(f, 7l), "65 deltanets: up to 64 are served where tokens are drafted")
             t |> equal(find(refuse_qwen35_cuda(f), "deltanets"), -1, "without drafts there is no round")
         }
         unmap(f.weights)
