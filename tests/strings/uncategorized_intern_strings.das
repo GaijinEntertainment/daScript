@@ -75,3 +75,20 @@ def test_modify_data_of_an_interned_string(t : T?) {
     t |> equal(same, modified)
     t |> equal(string_heap_bytes_allocated(), before, "the modified text is interned")
 }
+
+[test(description = "with intern_strings on, the results of to_lower and to_upper are interned")]
+def test_changed_case_is_interned(t : T?) {
+    let source = "Mixed {payload}"
+    let lower = to_lower(source)
+    let upper = to_upper(source)
+    let before = string_heap_bytes_allocated()
+    let same_lower = build_string() $(var writer) {
+        writer |> write("mixed long str")
+    }
+    let same_upper = build_string() $(var writer) {
+        writer |> write("MIXED LONG STR")
+    }
+    t |> equal(lower, same_lower)
+    t |> equal(upper, same_upper)
+    t |> equal(string_heap_bytes_allocated(), before, "both texts are interned once")
+}

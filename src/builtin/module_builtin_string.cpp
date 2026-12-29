@@ -384,7 +384,7 @@ namespace das
         char * ret = context->allocateMaybeTempString(nullptr, strLen, at);
         for (char *d = ret, *end = ret + strLen; d != end; ++str, ++d)
           *d = (char)to_lower(*str);
-        context->stringHeap->intern(ret, strLen);
+        context->stringHeap->recognize(ret);
         return ret;
     }
 
@@ -410,7 +410,7 @@ namespace das
         char * ret = context->allocateMaybeTempString(nullptr, strLen, at);
         for (char *d = ret, *end = ret + strLen; d != end; ++str, ++d)
           *d = (char)to_upper(*str);
-        context->stringHeap->intern(ret, strLen);
+        context->stringHeap->recognize(ret);
         return ret;
     }
 
