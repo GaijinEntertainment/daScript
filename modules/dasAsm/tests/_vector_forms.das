@@ -229,6 +229,30 @@ def forms_program(forms : array<VectorForm>; answers : bool) : string {
     }
 }
 
+//! the squares of `v` and of `q` add to another float in every order
+//! but strict math's
+def strict_sums_program() : string {
+    let start = "[export, never_inline, sideeffects]\ndef"
+    return build_string() $(var w) {
+        w |> write("options gen2\noptions no_aot\noptions strict_math\n")
+        w |> write("options disable_auto_inline = true\nrequire math\n")
+        w |> write("{start} s_dot(a, b : float3) => dot(a, b)\n")
+        w |> write("{start} s_fast(a : float3) => fast_normalize(a)\n")
+        w |> write("{start} s_norm3(a : float3) => normalize(a)\n")
+        w |> write("{start} s_norm4(a : float4) => normalize(a)\n")
+        w |> write("{start} s_hadd(a : float4) => hadd(a)\n")
+        w |> write("[export]\ndef sums(var out : float4?) \{\n")
+        w |> write("    let v = float3(5167.0, 7178.0, -4013.0)\n")
+        w |> write("    let q = float4(6778.0, 5661.0, 286.0, -2237.0)\n")
+        w |> write("    unsafe \{\n")
+        w |> write("        out[0] = float4(s_dot(v, v), s_hadd(q * q), 0.0, 0.0)\n")
+        w |> write("        out[1] = float4(s_fast(v), 0.0)\n")
+        w |> write("        out[2] = float4(s_norm3(v), 0.0)\n")
+        w |> write("        out[3] = s_norm4(q)\n")
+        w |> write("    \}\n\}\n")
+    }
+}
+
 //! compiles the text `source` as a program of this folder and hands
 //! it to `body`
 def with_program(t : T?; source : string; body : block<(program : smart_ptr<Program>) : void>) {

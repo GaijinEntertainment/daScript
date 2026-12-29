@@ -79,18 +79,21 @@ math needs: `v_sincos_unfused`, `v_sin_unfused`, `v_cos_unfused`, `v_tan_unfused
 `v_tanh_unfused` are `v_sincos`, `v_tan` and `v_tanh` of `include/vecmath/dag_vecMath_trig.h` (repo
 root) as a build without FMA compiles them, written out by hand with every `v_madd` and `v_nmsub`
 step as `v_madd_unfused` and `v_nmsub_unfused`. The header is this tree's own and edits no file of
-vecmath.
+vecmath. It also holds the two lane sums of strict math
+(`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`, repo root).
 
 - The sine and the cosine take `q * pi/2` off the angle in three steps (`_SINCOS_DP1`,
   `_SINCOS_DP2`, `_SINCOS_KC2`), where the fused `v_sincos` takes two.
 - They cut the quadrant as the JITs of the target do: as an int on x86, as a float elsewhere.
   `v_sincos` cuts it as an int only in an SSE build without AVX. The two agree below 2^31.
 - `v_madd_unfused` and `v_nmsub_unfused` are the `add`, `sub` and `mul` of `vecmath_ieee`, which
-  fast math does not reorder. Every product whose sum follows goes through them, also where
-  vecmath writes `v_add(v_mul(a, b), c)`. gcc holds a product and its sum apart with an empty asm
-  statement, MSVC with `float_control(precise)`. clang joins them where contraction is `fast`, as
-  a bare `-ffast-math` sets it: that mode disregards the pragma `vecmath_ieee` relies on, so a
-  clang host keeps `-ffp-contract=off` (`#no-contraction`).
+  fast math does not reorder. Every product of the five bodies whose sum follows goes through
+  them, also where vecmath writes `v_add(v_mul(a, b), c)`. gcc holds a product and its sum apart
+  with an empty asm statement, MSVC with `float_control(precise)`. clang joins them where
+  contraction is `fast`, as a bare `-ffast-math` sets it: that mode disregards the pragma
+  `vecmath_ieee` relies on, so a clang host keeps `-ffp-contract=off` (`#no-contraction`).
+- The two lane sums are `v_mul` and a sum of vecmath, not the operations of `vecmath_ieee`:
+  `#no-contraction` alone keeps their products and sums apart.
 
 `test_vecmath_unfused` (`tests-cpp/big/vecmath_backend`, repo root) compiles vecmath with
 `VECMATH_NO_FMA` beside the header, both with contraction off, since gcc in a fast-math build would

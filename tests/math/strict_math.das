@@ -76,3 +76,49 @@ def test_strict_reaches_spliced_and_generated_code(t : T?) {
         delete wave
     }
 }
+
+//! the squares of the lanes add to another float in every order but
+//! strict math's
+var g_lanes3 = float3(5167.0, 7178.0, -4013.0)
+var g_lanes4 = float4(6778.0, 5661.0, 286.0, -2237.0)
+//! (x + y) + (z + w) is 1, (x + z) + (y + w) is 2
+var g_cancels = float4(16777216.0, 1.0, -16777216.0, 1.0)
+
+[test(description = "under strict_math a sum of three lanes adds x and y and then z, and a sum of four adds x + y and z + w, whatever order the runtime of the box has: dot, length, length_sq, inv_length, distance, distance_sq, inv_distance, inv_distance_sq, fast_normalize and normalize of float3, hadd and normalize of float4, and a call folded at compile time")]
+def test_strict_lane_sums_have_one_order(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    let v = g_lanes3
+    let xx = v.x * v.x
+    let yy = v.y * v.y
+    let zz = v.z * v.z
+    let sum = (xx + yy) + zz
+    t |> success(sum != (xx + zz) + yy && sum != (yy + zz) + xx,
+        "the three lanes do not tell the orders apart")
+    let root = sqrt(sum)
+    t |> equal(dot(v, v), sum)
+    t |> equal(length_sq(v), sum)
+    t |> equal(length(v), root)
+    t |> equal(inv_length(v), 1.0 / root)
+    t |> equal(distance_sq(v + v, v), sum)
+    t |> equal(distance(v + v, v), root)
+    t |> equal(inv_distance(v + v, v), 1.0 / root)
+    t |> equal(inv_distance_sq(v + v, v), 1.0 / sum)
+    t |> equal(fast_normalize(v), float3(v.x / root, v.y / root, v.z / root))
+    t |> equal(normalize(v), float3(v.x / root, v.y / root, v.z / root))
+    t |> equal(dot(float3(4096.0, 1.0, 4096.0), float3(4096.0, 1.0, -4096.0)), 0.0)
+
+    let q = g_lanes4
+    let sq = q * q
+    let sum4 = (sq.x + sq.y) + (sq.z + sq.w)
+    let apart = (sum4 != (sq.x + sq.z) + (sq.y + sq.w) && sum4 != (sq.x + sq.w) + (sq.y + sq.z)
+        && sum4 != ((sq.x + sq.y) + sq.z) + sq.w)
+    t |> success(apart, "the four lanes do not tell the orders apart")
+    let root4 = sqrt(sum4)
+    t |> equal(normalize(q), float4(q.x / root4, q.y / root4, q.z / root4, q.w / root4))
+    t |> equal(hadd(sq), sum4)
+    t |> equal(hadd(g_cancels), 1.0)
+    t |> equal(hadd(float4(16777216.0, 1.0, -16777216.0, 1.0)), 1.0)
+}

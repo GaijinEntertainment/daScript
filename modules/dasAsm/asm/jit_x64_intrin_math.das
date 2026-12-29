@@ -734,11 +734,14 @@ def rcp_est(var f : JitFrame; expr : ExprCall const?) : bool {
 
 //! the sum of the lanes of xmm0, left in lane 0 of xmm1. Float
 //! addition keeps the order, and the runtime has its own for each
-//! sum: of three lanes it adds x and y first, or with `z_first` x and
-//! z; of four it adds x + y and z + w and then the two, or with
-//! `crossed` x + z and y + w
-def private sum_lanes(var f : JitFrame; lanes : int; z_first, crossed : bool) {
+//! sum: of three lanes it adds x and y first, and an SSE4 build x and
+//! z where the lanes are `products`; of four it adds x + y and z + w
+//! and then the two, and an SSE2 build x + z and y + w where they are
+//! not products. Strict math adds x and y first in every build
+def private sum_lanes(var f : JitFrame; lanes : int; products : bool) {
     assume a = f.prog.a
+    let z_first = !f.strict_math && products && f.prog.vecmath_sse >= 4
+    let crossed = !f.strict_math && !products && f.prog.vecmath_sse < 4
     a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
     if (lanes == 4) {
         a |> shufps(Reg.xmm1, Reg.xmm1, crossed ? 78 : 245)
@@ -765,9 +768,8 @@ def private float_lanes(t : TypeDeclPtr) : int =>
 //! `length(a)`, `inv_length(a)`, and `distance`, `distance_sq`,
 //! `inv_distance` and `inv_distance_sq` of two points, which are the
 //! same of their difference. The lanes are multiplied and summed as
-//! the host's build of the runtime sums a dot product - of three
-//! lanes an SSE4 build adds x and z first - then the root is taken,
-//! and one is divided by the answer, as the name says. The runtime's
+//! `sum_lanes` sums products, then the root is taken, and one is
+//! divided by the answer, as the name says. The runtime's
 //! inv_distance_sq of two lanes sums three, the third the zero a
 //! float2's z is when it reaches the runtime, which leaves the sum be
 def vector_dot(var f : JitFrame; expr : ExprCall const?) : bool {
@@ -790,7 +792,7 @@ def vector_dot(var f : JitFrame; expr : ExprCall const?) : bool {
     if (name != "dot") {
         f.prog.a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm0)
     }
-    sum_lanes(f, lanes, f.prog.vecmath_sse >= 4, false)
+    sum_lanes(f, lanes, true)
     if (name == "length" || name == "inv_length" || name == "distance"
         || name == "inv_distance") {
         f.prog.a |> sse(Sse.sqrtss, Reg.xmm1, Reg.xmm1)
@@ -810,8 +812,7 @@ def vector_dot(var f : JitFrame; expr : ExprCall const?) : bool {
 
 //! `hadd`, `hmin` and `hmax`: the lanes of a float vector added, or
 //! the least or the greatest of them, in the order the runtime takes
-//! them. Its sum of four lanes pairs x with y in an SSE4 build and x
-//! with z in an SSE2 one; its least of three is min(x, min(y, z)), of
+//! them. Its least of three is min(x, min(y, z)), of
 //! four min(min(x, y), min(z, w)), and min(a, b) is a where a < b and
 //! b otherwise, a NaN among them too
 def vector_reduce(var f : JitFrame; expr : ExprCall const?) : bool {
@@ -825,7 +826,7 @@ def vector_reduce(var f : JitFrame; expr : ExprCall const?) : bool {
     f->load(Reg.xmm0, l)
     f->release(l)
     if (expr.func.name == "hadd") {
-        sum_lanes(f, lanes, false, f.prog.vecmath_sse < 4)
+        sum_lanes(f, lanes, false)
         a |> sse(Sse.movaps, d, Reg.xmm1)
         f->finish(expr, d, 32)
         return true
@@ -908,7 +909,7 @@ def normalized(var f : JitFrame; expr : ExprCall const?) : bool {
     a |> sse(Sse.movaps, Reg.xmm0, d)
     a |> sse(Sse.mulps, Reg.xmm0, d)
     if (expr.func.name == "fast_normalize") {
-        sum_lanes(f, lanes, f.prog.vecmath_sse >= 4, false)
+        sum_lanes(f, lanes, true)
         a |> sse(Sse.sqrtss, Reg.xmm1, Reg.xmm1)
         a |> shufps(Reg.xmm1, Reg.xmm1, 0)
         a |> sse(Sse.divps, d, Reg.xmm1)
@@ -932,9 +933,16 @@ def normalized(var f : JitFrame; expr : ExprCall const?) : bool {
 //! each lane's own square first: of three lanes x + z, y + x and z +
 //! y, then the third; of four, pairs of neighbours and then the two
 //! pairs. An SSE4 build has lane 0 of that in every lane, which for
-//! four lanes is the sum SSE2 gives lane 1
+//! four lanes is the sum SSE2 gives lane 1. Strict math has the sum
+//! of `sum_lanes` in every lane
 def private sums_to_lanes(var f : JitFrame; lanes : int) {
     assume a = f.prog.a
+    if (f.strict_math) {
+        sum_lanes(f, lanes, true)
+        a |> sse(Sse.movaps, Reg.xmm0, Reg.xmm1)
+        a |> shufps(Reg.xmm0, Reg.xmm0, 0)
+        return
+    }
     if (lanes == 2) {
         a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
         a |> shufps(Reg.xmm1, Reg.xmm1, 85)
