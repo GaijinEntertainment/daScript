@@ -448,7 +448,7 @@ fi
 printf '  %-30s ' "no internal rule/record docs"
 REVIEW_LEAKS=$(find "$BUNDLE" \( -name "REVIEW*.md" -o -name "REVIEW*.das" \
     -o -name "ARCHITECTURE*.md" -o -name "MASTERPLAN*.md" \
-    -o -name "refuted_ideas.md" -o -name "PROFILE.md" -o -name "THINKING.md" \
+    -o -name "refuted_ideas.md" -o -name "missing_kernels.md" -o -name "PROFILE.md" -o -name "THINKING.md" \
     -o -name "followup_*.md" \) \
     ! -path "$BUNDLE/REVIEW_COMMON.md" ! -path "$BUNDLE/ARCHITECTURE_COMMON.md" 2>/dev/null)
 if [[ -n "$REVIEW_LEAKS" ]]; then

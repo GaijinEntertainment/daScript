@@ -52,6 +52,8 @@ much it lost, rounded, or that the margin is not kept.**
 **A diff that ships a form a `refuted_ideas.md` entry says lost - a kernel's or a serving path's shape, layout
 or algorithm - deletes or rewrites that entry in the same change.**
 
+**A diff that adds a kernel `missing_kernels.md` lists corrects that file in the same change.**
+
 **A diff that times a kernel's or a serving path's shape, layout or algorithm - never one constant's value -
 against the current one, finds it slower or worse, and lands without that form's code, or that deletes a kernel
 form - a `[tune_perm]` row of a `[tune]` family - that no `performance/defaults/` profile picks, adds a

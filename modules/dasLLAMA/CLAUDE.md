@@ -8,8 +8,8 @@ are about to work in before writing code here. The rules binding a diff are `REV
 only when it names them, and the work each one covers; the `followup_<theme>.md` files hold the planned work
 (`REVIEW_FOLLOWUP.md`), `refuted_ideas.md` the ideas that were tried and lost - grep it for a kernel's or
 function's name before trying a new form of it, and write the entry when a form you measured loses, before its
-code goes - and a defect is a GitHub issue; `tests/CLAUDE.md` is the test discipline (run suites
-ONLY through `tests/run.das`).
+code goes - `missing_kernels.md` the kernels each platform lacks and what runs in their place, and a defect is a
+GitHub issue; `tests/CLAUDE.md` is the test discipline (run suites ONLY through `tests/run.das`).
 
 **A `.dlim` is a serving image: one home's memory image (the CPU, Vulkan, CUDA, Metal each have
 their own), minted once straight from the source file and never processed again.** Nothing

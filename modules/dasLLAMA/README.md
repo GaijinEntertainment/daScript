@@ -143,6 +143,7 @@ modules/dasLLAMA/
   ENVIRONMENT.md              # GENERATED from dasllama_env's [EnvConfig] declarations (harness/gen_env_doc.das writes it; tests/test_env_registry.das gates drift) — every knob
   THINKING.md                 # design notes and open questions
   refuted_ideas.md            # ideas that were tried and lost
+  missing_kernels.md          # the kernels each platform lacks, and what runs in their place
   followup_<theme>.md         # planned work, one file a theme; defects are GitHub issues
   dasllama/                   # the module — require dasllama/<name>
     dasllama_env.das          #   the [EnvConfig] knob declarations, loaded once into the g_env_* globals every read site uses (ENVIRONMENT.md is generated from it)
