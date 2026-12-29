@@ -30,6 +30,7 @@ require qwen35/qwen35_tower_vulkan
 require daslib/fio
 require daslib/linq
 require daslib/math_bits   // uint_bits_to_float
+require daslib/math_boost   // round_up
 require daslib/strings_boost
 require math
 require vulkan
@@ -46,6 +47,7 @@ let private IMAGE = ImageKind(family = "qwen35", home = "vulkan", version = 1ul,
 let private LAYERS_MOST = 8l            //! the layers of one command of a window
 let private FEW_ROWS = 32l              //! a window of no more rows multiplies as a step does: on KHR matrix cores a prompt's kernels cost as much for one row as for sixty-four
 let private FEW_ROWS_NV = 8l            //! ... on the vendor's own they start cheaper
+let private FRAGMENT_ROWS = 16l         //! the rows of keys, and of values, the KHR attention loads at a time
 let private TILE_PIECES_MOST = 64l      //! the pieces the prompt's kernel walks one row's keys in, a head; a round's rows take up to `DA_NSPLIT_MAX`
 let private ROUND_ROWS = 8l             //! the rows a round scores: the card reads the weights once for them all, and past these the sums take longer than that
 let private WORTH = 0.25                //! a draft that stands less often than this costs a round more than it gives
@@ -778,10 +780,29 @@ class Qwen35Vulkan : LlmModel {
         }
     }
 
+    //! Zeros the value rows behind each segment's end that the KHR attention loads together with the last ones. They weigh nothing, but the matrix
+    //! cores round a row by the one beside it, so a reply would turn on what the slot held before. A cache in blocks needs none: there the kernel
+    //! reads zeros itself
+    def clear_past_ends {
+        return if (!khr || kv_block_codec(kept_as))
+        cmd_full_barrier(s.raw)
+        for (g in segs) {
+            let to = g.start + g.rows
+            let rows = min(round_up(to, FRAGMENT_ROWS), plan.ctx) - to
+            continue if (rows <= 0l)
+            for (nth in range64(attentions)) {
+                let past = slot_rows(attentions + nth, g.slot, to, rows)
+                cmd_fill(s.raw, past.dev, past.off, past.bytes, 0u)
+            }
+        }
+        cmd_full_barrier(s.raw)
+    }
+
     def window_launches(run : MulRun; runs : array<DflashRows>) {
         let keeps = run_of(rows_of(runs))
         open_cmd()
         settle_owed()
+        clear_past_ends()
         carry(desk(0l, run.rows * 4l), w.ids, run.rows * 4l)
         carry(desk(WINDOW * 4l, run.rows * shape.rope * 4l), w.cossin, run.rows * shape.rope * 4l)
         if (head) {
