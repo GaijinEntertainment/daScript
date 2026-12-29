@@ -2300,6 +2300,31 @@ def operator *(a, b : OrderProbe) : int {
 def read_before_call(a, b : OrderProbe) : int => g_probe_x + (a * b)
 
 [sideeffects]
+def operator +(var a : int&; b : OrderProbe) : int {
+    a += b.x
+    return a
+}
+
+[sideeffects]
+def operator &&(var a : bool&; b : OrderProbe) : bool {
+    a = a != (b.x == 2)
+    return a
+}
+
+[sideeffects]
+def write_probes() : OrderProbe {
+    g_probe_x = 10
+    g_probe_left = false
+    return OrderProbe(x = 2)
+}
+
+[export, sideeffects]
+def add_to_place() : int => g_probe_x + write_probes()
+
+[export, sideeffects]
+def and_with_place() : bool => g_probe_left && write_probes()
+
+[sideeffects]
 def clear_probe_left() : float4 {
     g_probe_left = false
     return float4(1.)
@@ -2327,6 +2352,23 @@ def test_handled_operator(t : T?) {
     t |> success(has_jit_fastpath(@@clock_apart), "clock_apart runs native code")
     t |> equal(clock_apart(later, earlier), want)
     unsafe(remove_jit(@@clock_apart))
+}
+
+[test(description = "an operator that takes its left operand by reference changes the variable itself, with what the right operand wrote to it")]
+def test_operator_on_a_place(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    jit_these(t, ["add_to_place", "and_with_place"])
+    g_probe_x = 1
+    t |> equal(add_to_place(), 12)
+    t |> equal(g_probe_x, 12)
+    g_probe_left = true
+    t |> equal(and_with_place(), true)
+    t |> equal(g_probe_left, true)
+    unsafe(remove_jit(@@add_to_place))
+    unsafe(remove_jit(@@and_with_place))
 }
 
 [test(description = "*, &&=, unary - and == on a handled type over float4 call the host's functions, not lane math")]

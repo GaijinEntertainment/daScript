@@ -2742,7 +2742,8 @@ class JitVisitor : JitVec {
 
     //! the left side of an operator is a value as of now: when the right
     //! side may write the variable the left side names, the left side is
-    //! read before the right side runs, as the interpreter reads it
+    //! read before the right side runs, as the interpreter reads it. A
+    //! left side the operator takes by reference stays the place it names
     def read_now(e : Expression const?; may_write : bool = true) {
         let l = peek(e)
         if (isWideValue(e._type)) {
@@ -2804,7 +2805,8 @@ class JitVisitor : JitVec {
                 assign_logic_left(expr, row)
                 return
             }
-            if ((reads_operands(row) || isWideValue(expr.left._type)) && !writes_nothing(right)) {
+            if ((reads_operands(row) || isWideValue(expr.left._type))
+                    && !expr.left._type.flags.ref && !writes_nothing(right)) {
                 read_now(expr.left)
             }
             return
