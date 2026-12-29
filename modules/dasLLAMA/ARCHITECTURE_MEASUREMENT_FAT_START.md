@@ -60,8 +60,9 @@ Such a run now reads the box's file instead: `~/.dasllama/tune/box-<key>.tune.js
 folds it (`box_match_key`), one file for every program on the box. The default apply
 (`apply_box_profile_runtime_checked` with `box_fallback` on, the form `apply_box_profile_runtime`
 runs for the program's own manifest) asks for it through the box-runtime hook
-(`set_box_runtime_hook`, registered by `dasllama_fat_start`'s `[init]`) wherever that manifest
-holds no section of this box's own - absent, another box's, unreadable, or a kernels-only mint;
+(`set_box_runtime_hook`, registered by the `[init]` of `dasllama_box_runtime`: the engine requires
+that module, and so does each Metal driver of `modules/dasLLAMA_LLM`, which so needs no engine
+for its tensor twins) wherever that manifest holds no section of this box's own - absent, another box's, unreadable, or a kernels-only mint;
 an apply a caller points at a path of its own never falls back, since the path is the caller's
 choice. The hook (`dasllama_box_runtime_file`) answers "" for a process that keeps its manifest - a
 fat exe (its per-user sidecar above), an explicit `DAS_TUNE_MANIFEST`, a standalone exe with its
@@ -72,8 +73,8 @@ the records cells set the manifest, and the suite runner sets it on a box whose
 `performance/<box>.tune.json` is committed; a runner on a box with no committed manifest reaches
 the file like any other script.
 
-The file holds the runtime section alone - the Metal twin crowns and the knob snapshot
-(`dasllama_runtime_snapshot`) - beside the box identity and `kernel_library`, the digest of the
+The file holds the runtime section alone - the Metal twin crowns and the Metal knees the races
+picked, no knob that was not raced - beside the box identity and `kernel_library`, the digest of the
 Metal driver sources this process compiles its kernels from (`dasllama_kernel_sources_digest`: the
 name and content hash of every `dasllama_metal*.das`, `dasllama_gpu_kernels_common.das` and
 `dasllama_gpu_math.das` beside the engine's own source, located through `get_this_module_dir`,
@@ -81,7 +82,7 @@ and of the MSL emitter under `modules/dasMetal/metal/`, whose edits move every k
 content hash is FNV-1a, which costs 3.6-4.0 ms a process on an M5 Max where SHA-256 costs
 9.3-13.5 ms, against a 10 ms budget. A file whose identity or digest
 differs is not valid for this run (`dasllama_box_runtime_valid`), and the hook races again
-(`dasllama_box_runtime_race`: the same synthetic twin race the fat exe runs, no model, no child)
+(`dasllama_box_runtime_race`: the synthetic twin and knee races the fat exe runs, no model, no child)
 and overwrites it through `dasllama_box_runtime_write`, the file's one writer - the identity, the
 digest and the section in one rename; a shared binary's mtime is no key here, since every script
 on a box shares one binary and a kernel edit moves the verdict without rebuilding it. A race runs

@@ -2494,8 +2494,8 @@ def private runtime_race_writes() : bool => g_runtime_race_armed && invoke(g_run
 
 var private g_box_runtime_hook : function<() : string>
 
-//! Install what answers the per-box runtime file for a run that keeps no sidecar of its own (`dasllama_fat_start`
-//! registers the engine's): the path of a file this box raced, or "" where the process keeps its manifest.
+//! Install what answers the per-box runtime file for a run that keeps no sidecar of its own (`dasllama_box_runtime`
+//! registers it): the path of a file this box raced, or "" where the process keeps its manifest.
 def public set_box_runtime_hook(hook : function<() : string>) : function<() : string> {
     let old = g_box_runtime_hook
     g_box_runtime_hook = hook

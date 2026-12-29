@@ -2102,7 +2102,7 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
         print("note: TUNED_KERNEL_COUNT is {TUNED_KERNEL_COUNT} but {length(g_results)} kernels ran - the progress bar was scaled wrong; update the constant\n")
     }
 
-    // Metal-4 tensor twin race (dasllama_fat_start owns the race; the confirms below are the
+    // Metal-4 tensor twin race (dasllama_box_runtime owns the race; the confirms below are the
     // harness's alone): winners join the runtime "metal_tensor" crown list (empty = simdgroup
     // everywhere — the pre-M5 expectation). Skips cleanly with no Metal device.
     var metal_crowns : string   // nolint:LINT003,LINT019 — written by the das_metal arm

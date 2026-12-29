@@ -12,14 +12,14 @@ anchor.
   globals, the walks over the declared knobs (`registered_env_names`, `env_set_knobs`), and the
   paths derived from them: the user's home, the per-user `~/.dasllama` directory, the bench history root (`ARCHITECTURE_MEASUREMENT.md#bench-cards`) and the config lookup the server,
   its CLI and the exchange share; and a predicate over a knob's values the test runner shares with the engine.
+- **`dasllama_box_runtime.das`** - the Metal twin crown and knee races (synthetic, no model) and the per-box runtime file a run
+  with no sidecar of its own reads: its path, validity check, race and one writer
+  (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`). Of the GPU homes' kernels it requires Metal's alone.
 - **`dasllama_fat_start.das`** - a fat exe's first start: the runtime-section snapshot the tuner's
-  kernel half also writes, the Metal twin crown race and the three homes' short-window knee races
-  (`dasllama_metal_knee_race`, `dasllama_vulkan_knee_race`, `dasllama_cuda_knee_race`; synthetic, no model), the first-start hook
-  it registers with the box-profile apply, the per-user sidecar placement - the path, the
+  kernel half also writes, the Vulkan and CUDA races (`dasllama_knee_races`, `dasllama_vulkan_alt_race`; no model),
+  the first-start hook it registers with the box-profile apply, and the per-user sidecar placement - the path, the
   one-time adoption of a sidecar beside the exe, and the placement hook the apply runs first
-  (`ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`) - and the per-box runtime file a run
-  with no sidecar of its own reads: its path, its validity check, its race and its one writer
-  (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`). The placement hook is optional, unlike a
+  (`ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`). The placement hook is optional, unlike a
   hook that does the work itself: unset, the apply reads the sidecar where the tune framework put
   it, which is what every build but a fat exe wants.
 - **`dasllama_bench.das`** - the benchmark rows as one-rep steps over a `Model` and a `Session`:
