@@ -1283,6 +1283,15 @@ def public isExprCallFunc(expr : Expression?) {
         ||  (expr.__rtti == "ExprCall"))
 }
 
+def public is_host_logical_operator(func : Function const?) : bool {
+    //! Returns true if the function is a logical operator (``&&``,
+    //! ``||``, ``^^`` or an assignment form) that a C++ module binds
+    //! for its own types: it is called, as any function is.
+    return (func != null && func.flags.builtIn && func._module.name != "$"
+        && (func.name == "&&" || func.name == "||" || func.name == "^^"
+            || func.name == "&&=" || func.name == "||=" || func.name == "^^="))
+}
+
 def public get_workhorse_types {
     //! Returns a fixed array of all commonly used base types.
     return fixed_array(

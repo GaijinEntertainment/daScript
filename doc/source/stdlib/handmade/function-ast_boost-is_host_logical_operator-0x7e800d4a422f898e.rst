@@ -1,0 +1,1 @@
+Returns ``true`` if the function is a logical operator (``&&``, ``||``, ``^^`` or an assignment form) that a C++ module binds for its own types, not the language's own one. Such an operator is called like any function; the language's own one takes bools and may skip its right side.

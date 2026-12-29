@@ -3757,13 +3757,6 @@ class public LlvmJitVisitor : AstVisitor {
         make_call(expr, false)
     }
 
-    def isEnumeration(opType : TypeDeclPtr) {
-        return (opType.baseType == Type.tEnumeration ||
-               opType.baseType == Type.tEnumeration8 ||
-               opType.baseType == Type.tEnumeration16 ||
-               opType.baseType == Type.tEnumeration64)
-    }
-
     def isFloat(opType : TypeDeclPtr) =>
         (opType.isFloatOrDouble || is_f16_small_type(opType.baseType)
             || lane_type(opType) == Type.tFloat)
@@ -3906,11 +3899,6 @@ class public LlvmJitVisitor : AstVisitor {
                     monad_result = LLVMBuildAlloca(g_builder, types.t_int1, "{expr.op}_at_{int(expr.at.line)}_")
                 }
                 monad_cond = getE(expr.left)
-                if (isEnumeration(expr.left._type)) {
-                    monad_cond = LLVMBuildTruncOrBitCast(g_builder, getE(expr.left), types.t_int1, "if enum to_bool")
-                } else {
-                    monad_cond = getE(expr.left);
-                }
             } else {
                 monad_result = getE(expr.left)
                 monad_cond = LLVMBuildLoad2(g_builder, types.t_int1, monad_result, "")

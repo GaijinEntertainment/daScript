@@ -5277,6 +5277,7 @@ The AST_BOOST module provides high-level utilities for working with the AST. It 
 - `is_class_method` - Returns `true` if a `TypeDeclPtr` field represents a class method — a non-dim `tFunction` whose first argument is the class structure (or a parent of it).
 - `is_handled_ptr` - Returns `true` if `t` is a pointer to the handled (C++-bound) type `type_name` of the module `module_name`.
 - `is_hint_on` - Returns true when an argument of a [hint] annotation is a flag that is on: hint(hot) is, hint(hot = false) and a hint that names a parameter are not.
+- `is_host_logical_operator` - Returns `true` if the function is a logical operator (`&&`, `||`, `^^` or an assignment form) that a C++ module binds for its own types, not the language's own one.
 - `is_same_or_inherited` - Returns `true` if `child` is the same `Structure` as `parent` or is transitively inherited from `parent` by walking the parent chain.
 - `need_rtti` - Returns true when a standalone AOT context or JIT exe built from the program must carry its function and global RTTI tables.
 - `no_bracket` - Returns `true` when `expr` is printed without brackets according to `levels`.

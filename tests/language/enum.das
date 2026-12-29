@@ -550,3 +550,41 @@ def test_enum_limits(t : T?) {
     t |> equal(uint(IntLimits.top_bit), 0x80000000)
     t |> equal(int(IntLimits.high), 2147483647)
 }
+
+var g_marks_made = 0
+var g_mark = SomeEnum98.SomeEnum98_one
+
+[never_inline]
+def make_mark(m : SomeEnum98) : SomeEnum98 {
+    g_marks_made++
+    return m
+}
+
+[test(description = "a host's && on its enumeration is a call: it tests the common bits, and its right side runs whatever the left side is")]
+def test_host_and_operator(t : T?) {
+    g_marks_made = 0
+    g_mark = SomeEnum98.SomeEnum98_one
+    t |> equal(g_mark && make_mark(SomeEnum98.SomeEnum98_one), true)
+    t |> equal(g_mark && make_mark(SomeEnum98.SomeEnum98_two), false)
+    t |> equal(g_marks_made, 2)
+    g_mark = SomeEnum98.SomeEnum98_zero
+    t |> equal(g_mark && make_mark(SomeEnum98.SomeEnum98_two), false)
+    t |> equal(g_marks_made, 3)
+}
+
+var g_side = false
+
+[test(description = "a host's &&, || and ^^ of a bool and its enumeration are calls: the host's answer, and the right side runs whatever the left side is")]
+def test_host_logical_operators_with_a_bool_on_the_left(t : T?) {
+    g_marks_made = 0
+    for (side in [false, true]) {
+        g_side = side
+        t |> equal(g_side && make_mark(SomeEnum98.SomeEnum98_one), !side)
+        t |> equal(g_side && make_mark(SomeEnum98.SomeEnum98_two), side)
+        t |> equal(g_side || make_mark(SomeEnum98.SomeEnum98_one), !side)
+        t |> equal(g_side || make_mark(SomeEnum98.SomeEnum98_two), side)
+        t |> equal(g_side ^^ make_mark(SomeEnum98.SomeEnum98_one), !side)
+        t |> equal(g_side ^^ make_mark(SomeEnum98.SomeEnum98_two), side)
+    }
+    t |> equal(g_marks_made, 12)
+}

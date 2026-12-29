@@ -28,6 +28,8 @@ SomeEnum98_DasProxy efn_takeOne_giveTwo_98_DasProxy ( SomeEnum98_DasProxy two) {
     return (SomeEnum98_DasProxy) efn_takeOne_giveTwo_98( (SomeEnum98)two);
 }
 
+bool efn_bool_differs_98 ( bool a, SomeEnum98 b ) { return a != (b == SomeEnum98_one); }
+
 DAS_BASE_BIND_ENUM_98(SomeEnum_16, SomeEnum_16, SomeEnum_16_zero, SomeEnum_16_one, SomeEnum_16_two)
 
 bool testBindEnumFunction ( Context * context, LineInfoArg * at ) {
@@ -52,6 +54,10 @@ void Module_UnitTest::addEnumTest(ModuleLibrary &lib)
     addExtern<DAS_BIND_FUN(efn_flip)>(*this, lib, "efn_flip", SideEffects::modifyExternal, "efn_flip");
     // enum98
     addEnumeration(new EnumerationSomeEnum98());
+    addEnumFlagOps<SomeEnum98>(*this, lib, "SomeEnum98");
+    for ( auto op : { "&&", "||", "^^" } ) {
+        addExtern<DAS_BIND_FUN(efn_bool_differs_98)>(*this, lib, op, SideEffects::none, "efn_bool_differs_98")->args({"a", "b"});
+    }
     addExtern<DAS_BIND_FUN(efn_takeOne_giveTwo_98_DasProxy)>(*this, lib, "efn_takeOne_giveTwo_98",
         SideEffects::modifyExternal, "efn_takeOne_giveTwo_98");
     // enum16

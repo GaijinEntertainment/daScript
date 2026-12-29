@@ -50,6 +50,7 @@ DAS_MOD_API Goo::GooEnum efn_flip ( Goo::GooEnum goo );
 DAS_MOD_API SomeEnum efn_takeOne_giveTwo ( SomeEnum one );
 DAS_MOD_API SomeEnum98 efn_takeOne_giveTwo_98 ( SomeEnum98 one );
 DAS_MOD_API SomeEnum98_DasProxy efn_takeOne_giveTwo_98_DasProxy ( SomeEnum98_DasProxy two );
+DAS_MOD_API bool efn_bool_differs_98 ( bool a, SomeEnum98 b );
 
 //sample of your-engine-float3-type to be aliased as float3 in daslang.
 class Point3 {

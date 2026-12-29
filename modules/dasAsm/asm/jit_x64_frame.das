@@ -1041,7 +1041,8 @@ def lay_arguments(var slots : table<uint64; int>; arguments) {
 }
 
 def is_called_operator(func : Function const?; a, b : Expression const?) : bool =>
-    func != null && (!func.flags.builtIn || a._type.isHandle || b._type.isHandle)
+    (func != null && (!func.flags.builtIn || a._type.isHandle || b._type.isHandle
+        || is_host_logical_operator(func)))
 
 //! a value is passed by its address when it is a reference or lives
 //! only in memory
