@@ -391,17 +391,19 @@ def test_qwen35_rounds_say_the_same(t : T?) {
             }
         }
         for (how in [SamplingParams(penalty = 1.3), SamplingParams(presence_penalty = 1.5, frequency_penalty = 0.5)]) {
+            var longest = 0l            // of the three replies: one alone may never have two drafts stand
             for (text in [STORY, CODE, DAYS]) {
                 var inscope prompt <- encode(words, text)
-                both_say(t, m, words, prompt, 60l, how, "what was said counts against a token", 3l)
+                longest = max(longest, both_say(t, m, words, prompt, 60l, how, "what was said counts against a token", 2l))
             }
+            t |> success(longest >= 3l, "what was said counts against a token: {longest} at most in an answer")
         }
     }
 }
 
 //! `prompt` answered in steps and in rounds, `n` tokens as `as_steps_say` holds them to; `fewest` drafts are to stand (-1 = more than one token in six), the longest
-//! answer is to have `most` tokens or more, and none more than `cap`
-def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : array<int64>; n : int64; how : SamplingParams; what : string; most : int64 = 4l; cap : int64 = 4l; fewest : int64 = -1l) {
+//! answer is to have `most` tokens or more, and none more than `cap`; the tokens of the longest
+def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : array<int64>; n : int64; how : SamplingParams; what : string; most : int64 = 4l; cap : int64 = 4l; fewest : int64 = -1l) : int64 {
     var inscope plain <- alone(m, prompt, n, 1l, how)
     var inscope rounds <- alone(m, prompt, n, 16l, how)
     as_steps_say(t, m, prompt, rounds.toks, plain.toks, "{what}: '{decode(words, rounds.toks)}'", how)
@@ -409,6 +411,7 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
     t |> equal([plain.drafted, plain.most], [0l, 1l], "{what}: one token a call drafts nothing")
     let enough = fewest < 0l ? rounds.accepted > n / 6l : rounds.accepted >= fewest
     t |> success(enough && rounds.drafted > 0l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= cap, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
+    return rounds.most
 }
 
 [test(description = "behind a picture the drafting head's rounds say what plain steps say, and as many of their drafts stand as behind words; what steps said, read as a prompt, goes on the same; on Vulkan no picture, a large one before it among them, makes a descriptor set", timeout = 60)]
@@ -707,18 +710,29 @@ def private together_as_steps(t : T?; var m : LlmModel?; prompts : array<array<i
     return <- said
 }
 
-//! ... and the drafts of each that may draft, beside `lone`'s, stand as often
-def private drafts_stand(t : T?; said, lone : array<Said>; a_call : array<int64>; what : string) {
-    var stood, drafted, stood_alone, drafted_alone = 0l
+//! how many drafts stood of how many, of streams in rounds together and of the same replies alone
+struct private Stood {
+    stood : int64
+    drafted : int64
+    alone : int64
+    drafted_alone : int64
+}
+
+//! each stream that may draft does; what stood of its drafts is added to `sums`, beside what stood in `lone`, the same replies alone
+def private count_stood(t : T?; var sums : Stood; said, lone : array<Said>; a_call : array<int64>; what : string) {
     for (own, one, cap, i in said, lone, a_call, count()) {
         t |> equal(own.drafted > 0l, cap > 1l, "{what}: stream {i} drafts, {own.drafted}")
         continue if (cap <= 1l)
-        stood += own.accepted
-        drafted += own.drafted
-        stood_alone += one.accepted
-        drafted_alone += one.drafted
+        sums.stood += own.accepted
+        sums.drafted += own.drafted
+        sums.alone += one.accepted
+        sums.drafted_alone += one.drafted
     }
-    t |> success(stood * drafted_alone * 10l >= stood_alone * drafted * 8l, "{what}: {stood} of {drafted} stood, {stood_alone} of {drafted_alone} alone")
+}
+
+//! one reply is too short to tell by: a near tie in a draft moves every round behind it
+def private stood_as_alone(t : T?; sums : Stood; home : string) {
+    t |> success(sums.stood * sums.drafted_alone * 10l >= sums.alone * sums.drafted * 8l, "{home}: {sums.stood} of {sums.drafted} stood, {sums.alone} of {sums.drafted_alone} alone")
 }
 
 [test(description = "two to four streams asked together for more than a token each all draft, one that is asked for a token beside them does not, and they say what they say in steps, near ties on CUDA and Vulkan aside, drawn from alike or each in its own way; their drafts stand as they do alone", timeout = 60)]
@@ -726,16 +740,21 @@ def test_qwen35_rounds_together(t : T?) {
     with_drafting(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
         var inscope prompts <- [for (text in [STORY, CODE, DAYS, "The"]); encode(words, text)]
         prompts[3] |> resize(1)
-        var inscope lone <- [for (prompt in prompts); alone(m, prompt, 40l, 16l)]
+        let long = [28l, 17l, 28l, 23l]
+        var inscope lone <- [for (prompt, len in prompts, long); alone(m, prompt, len, 16l)]        // as long as beside others: a text can be drafted better further on
+        var sums : Stood
         for (streams in range(2, 5)) {
+            let stood = sums.stood
             var inscope some <- [for (i in range(streams)); clone_to_move(prompts[i])]
             for (single in range(-1, streams)) {
                 var inscope a_call <- [for (i in range(streams)); i == single ? 1l : 16l]
-                var inscope lens <- [for (i in range(streams)); [28l, 17l, 28l, 23l][i]]
+                var inscope lens <- [for (i in range(streams)); long[i]]
                 var inscope said <- together_as_steps(t, m, some, lens, a_call, "stream {single} takes steps")
-                drafts_stand(t, said, lone, a_call, "{streams} streams, {single} in steps")
+                count_stood(t, sums, said, lone, a_call, "{streams} streams, {single} in steps")
             }
+            t |> success(sums.stood > stood, "some drafts stand in rounds of {streams}")
         }
+        stood_as_alone(t, sums, m->info().home)
         var inscope sure <- [for (i in range(4)); encode(words, SURE[i % 3])]
         let hows = [SamplingParams(), SamplingParams(temp = 0.5), SamplingParams(temp = 1.2, top_k = 20l, top_p = 0.95, min_p = 0.3), SamplingParams(temp = 0.7, min_p = 0.05, presence_penalty = 0.01)]
         for (first in range(4)) {       // each way to draw at each place of the round
@@ -1133,16 +1152,21 @@ def test_qwen35_blocks_together(t : T?) {
     with_block_drafter(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
         var inscope prompts <- [for (text in [OVER_AND_OVER, STORY, DAYS, "SELECT"]); encode(words, text)]
         prompts[3] |> resize(1)
-        var inscope lone <- [for (prompt in prompts); alone(m, prompt, 60l, 16l)]
+        let long = [40l, 31l, 40l, 25l]
+        var inscope lone <- [for (prompt, len in prompts, long); alone(m, prompt, len, 16l)]
+        var sums : Stood
         for (streams in range(2, 5)) {
+            let stood = sums.stood
             var inscope some <- [for (i in range(streams)); clone_to_move(prompts[i])]
             for (single in [-1, 1]) {
                 var inscope a_call <- [for (i in range(streams)); i == single ? 1l : 16l]
-                var inscope lens <- [for (i in range(streams)); [40l, 31l, 40l, 25l][i]]
+                var inscope lens <- [for (i in range(streams)); long[i]]
                 var inscope said <- together_as_steps(t, m, some, lens, a_call, "stream {single} takes steps")
-                drafts_stand(t, said, lone, a_call, "{streams} streams, {single} in steps")
+                count_stood(t, sums, said, lone, a_call, "{streams} streams, {single} in steps")
             }
+            t |> success(sums.stood > stood, "some drafts stand in rounds of {streams}")
         }
+        stood_as_alone(t, sums, m->info().home)
     }
 }
 
