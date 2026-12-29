@@ -98,3 +98,15 @@ of the argument, a literal writes its elements into the local itself, over the h
 inliner leaves a call that takes one alone (`passesHeapLiteral`). Other passes know the literal by
 the name of its call: `stackLoopLiteral` (`ARCHITECTURE_LOOP_SOURCE.md#stack-loop-literal`) looks
 for an instance of `to_array_move`.
+
+## What a literal does besides building a value {#literal-effects}
+
+A literal writes storage outside itself in three ways: an element moves out of a place, which
+empties the place; the constructor of a struct literal runs field initializers with an effect; and
+the block after a struct literal runs. `literalHasEffects` answers for all three. Constant folding
+asks it (`NoSideEffectVisitor`), so an unused literal, or an unused call that takes one, stays
+when it has an effect.
+
+A place is an expression whose type is a reference, or a chain of casts over a variable
+(`isPlace`). The second half is needed for a parameter of a reference type: its type does not
+carry the reference flag, and a cast copies the flag it finds.

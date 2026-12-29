@@ -904,3 +904,63 @@ def test_unused_value_still_panics(t : T?) {
     }, "in range")
     t |> equal(got, 10)
 }
+
+var g_stamps = 0
+
+[never_inline]
+def next_stamp() : int {
+    g_stamps ++
+    return g_stamps
+}
+
+struct StampedCell {
+    id : int = next_stamp()
+    x : int
+}
+
+struct RatioCell {
+    ratio : int = 10 / g_stamps
+    x : int
+}
+
+struct ListHolder {
+    items : array<int>
+}
+
+variant ListOrCount {
+    items : array<int>
+    count : int
+}
+
+[never_inline]
+def list_size(holder : ListHolder) : int => length(holder.items)
+
+[never_inline]
+def named_size(pair : tuple<items : array<int>; n : int>) : int => length(pair.items)
+
+[never_inline]
+def holds_list(either : ListOrCount) : bool => either is items
+
+[never_inline]
+def ratio_x(cell : RatioCell) : int => cell.x
+
+[test(description = "an unused literal, and an unused call that takes one, still empties the array an element moves out of a variable and still runs the field initializers, with their effects and panics")]
+def test_unused_literal_keeps_its_effects(t : T?) {
+    var alone <- [1, 2, 3]
+    let _holder <- ListHolder(items <- alone)
+    t |> equal(length(alone), 0, "literal alone")
+    var in_struct <- [1, 2, 3]
+    let _size = list_size(ListHolder(items <- in_struct))
+    t |> equal(length(in_struct), 0, "struct")
+    var in_tuple <- [1, 2, 3]
+    let _named = named_size((items <- in_tuple, n = 1))
+    t |> equal(length(in_tuple), 0, "tuple")
+    var in_variant <- [1, 2, 3]
+    let _held = holds_list(ListOrCount(items <- in_variant))
+    t |> equal(length(in_variant), 0, "variant")
+    g_stamps = 0
+    let _stamped = StampedCell(x = 1)
+    t |> equal(g_stamps, 1, "field initializer")
+    g_stamps = 0
+    t |> success(panics() $ { let _x = ratio_x(RatioCell(x = 1)); }, "field initializer panics")
+}

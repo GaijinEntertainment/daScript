@@ -17,6 +17,9 @@ namespace das {
     void spendFoldingLoopBudget ( Context & context );
     bool droppable ( Expression * expr );
     Expression * peelCasts ( Expression * expr );
+    bool rootsInVar ( Expression * expr );
+    bool isPlace ( Expression * expr );
+    bool literalHasEffects ( Expression * literal, const Expression * before = nullptr );
     bool isMovableTemporary ( Expression * init );
     bool isTemporaryElement ( Expression * init, bool throughCasts = false );
     const Annotation * macroAnnotation ( const Function * fn, bool ignoreUnsafeDeref );
