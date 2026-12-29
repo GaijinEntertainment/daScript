@@ -388,6 +388,9 @@ namespace das {
                 Expression * c = to.nodes[i];
                 c->isForLoopSource = o->isForLoopSource;
                 c->isCallArgument = o->isCallArgument;
+                if ( o->rtti_isMakeLocal() ) {
+                    static_cast<ExprMakeLocal *>(c)->initAllFields = static_cast<ExprMakeLocal *>(o)->initAllFields;
+                }
                 if ( o->rtti_isCallFunc() ) {
                     static_cast<ExprCallFunc *>(c)->func = static_cast<ExprCallFunc *>(o)->func;
                 }
@@ -410,7 +413,6 @@ namespace das {
                     auto om = static_cast<ExprMakeStruct *>(o);
                     auto cm = static_cast<ExprMakeStruct *>(c);
                     cm->constructor = om->constructor;
-                    cm->initAllFields = om->initAllFields;
                 } else if ( o->rtti_isFor() ) {
                     auto cf = static_cast<ExprFor *>(c);
                     for ( size_t vi=0, vis=das::min(cf->iteratorVariables.size(), cf->sources.size()); vi!=vis; ++vi ) {

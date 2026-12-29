@@ -2856,6 +2856,32 @@ def test_no_fold_after_splice_unoptimized(t : T?) {
     t |> success(!has(as_written, "rows_for(") && has(as_written, "?"), "not folded: {as_written}")
 }
 
+def private returned_literal_is_whole(t : T?; name, result, literal : string) : bool {
+    let source = build_string() $(w) {
+        w |> write("options gen2\n[inline]\ndef pair_of(v : int) : {result} => {literal}\n")
+        w |> write("[export]\ndef target(v : int) : {result} => pair_of(v)\n")
+    }
+    var whole = false
+    with_compiled_function(t, name, source, "target") $(func) {
+        let blk = func.body ?as ExprBlock
+        return if (blk == null || empty(blk.list))
+        let ret = blk.list[0] ?as ExprReturn
+        return if (ret == null)
+        let pair = ret.subexpr ?as ExprMakeTuple
+        let row = ret.subexpr ?as ExprMakeArray
+        whole = (pair != null
+            ? pair.makeFlags.initAllFields
+            : row != null && row.makeFlags.initAllFields)
+    }
+    return whole
+}
+
+[test(description = "a tuple or array literal that sets every element keeps initAllFields when an [inline] call that returns it is spliced")]
+def test_spliced_literal_stays_whole(t : T?) {
+    t |> success(returned_literal_is_whole(t, "whole_tuple", "tuple<int; int>", "(v, v + 1)"))
+    t |> success(returned_literal_is_whole(t, "whole_array", "int[2]", "fixed_array(v, v + 1)"))
+}
+
 def private unroll_source(settings, hints : string) : string {
     return build_string() $(w) {
         w |> write("options gen2\n{settings}[export]\ndef target(v : int) : int \{\n")
