@@ -5,7 +5,11 @@ aarch64 has a fused multiply-add. So has a build for x86-64, unless the CMake op
 ``DAS_AVX2_FMA`` (on by default) is off. Such a build rounds ``mad`` and the multiply-adds inside
 ``sin``, ``cos``, ``tan`` and the vector ``tanh`` once. Any other build rounds them twice. In a
 module with ``options strict_math`` the interpreter and the JITs round them twice on every box,
-``sin``, ``cos``, ``tan`` and ``tanh`` of a wide vector aside. ``rcp_est`` and ``rsqrt_est`` start from the CPU's own
+``sin``, ``cos``, ``tan`` and ``tanh`` of a wide vector aside. There they also add the lanes of
+a vector in one order on every box in ``dot``, ``normalize``, ``fast_normalize`` and the
+``length`` and ``distance`` functions of ``float3``, and in ``hadd`` and ``normalize`` of
+``float4``; ``inv_length_sq``, ``reflect`` and ``refract`` of ``float3`` and ``hadd`` of a wide
+vector keep the order of the build. ``rcp_est`` and ``rsqrt_est`` start from the CPU's own
 table. ``exp`` and ``pow`` of a ``float`` or a ``double``, among others, come from the C
 library of the platform. On one box the interpreter, the LLVM JIT and the x86-64 JIT give
 the same bits, the sign and payload of a NaN aside, unless the program sets

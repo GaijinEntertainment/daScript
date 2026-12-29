@@ -67,7 +67,7 @@ def test_math_abs_sign(t : T?) {
     let ns <- math_ints()
     let want = math_abs_sign(fs, ds, ns)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["math_abs_sign"], ["abs", "sign"], 0, features)
+        jit_in_place(t, ["math_abs_sign"], ["abs", "sign"], features)
         t |> equal(math_abs_sign(fs, ds, ns), want)
         unsafe(remove_jit(@@math_abs_sign))
     }
@@ -185,10 +185,10 @@ def test_math_mad_lerp(t : T?) {
     let want_ints = math_mad_ints(ns)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
         jit_in_place(t, ["math_mad_lerp"],
-                     fuses_like_runtime(features) ? ["mad", "lerp"] : ["lerp"], 0, features)
+                     fuses_like_runtime(features) ? ["mad", "lerp"] : ["lerp"], features)
         t |> equal(math_mad_lerp(), want)
         unsafe(remove_jit(@@math_mad_lerp))
-        jit_in_place(t, ["math_mad_ints"], ["mad"], 0, features)
+        jit_in_place(t, ["math_mad_ints"], ["mad"], features)
         t |> equal(math_mad_ints(ns), want_ints)
         unsafe(remove_jit(@@math_mad_ints))
     }
@@ -391,7 +391,7 @@ def test_math_normals_sse4(t : T?) {
     let ts <- [float3(0.5, 0.5, 0.2), float3(0.5, 0.2, 0.7), float3(0.5, 0.3, 0.7),
                float3(0.5, 0.7, 0.2)]
     let want = normals_sse4(vs, ts)
-    jit_in_place(t, ["normals_sse4"], ["normalize", "fast_normalize"], 4)
+    jit_in_place(t, ["normals_sse4"], ["normalize", "fast_normalize"], host_features(), 4)
     t |> equal(normals_sse4(vs, ts), want)
     unsafe(remove_jit(@@normals_sse4))
 }
@@ -557,7 +557,7 @@ def test_math_hyperbolic_tangent(t : T?) {
     let want = hyperbolic_tangents(xs)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
         jit_in_place(t, ["hyperbolic_tangents"],
-                     fuses_like_runtime(features) ? ["tanh"] : array<string>(), 0, features)
+                     fuses_like_runtime(features) ? ["tanh"] : array<string>(), features)
         t |> equal(hyperbolic_tangents(xs), want)
         unsafe(remove_jit(@@hyperbolic_tangents))
     }
@@ -858,7 +858,7 @@ def test_lane_compares(t : T?) {
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
         jit_in_place(t, ["compares_32", "compares_small", "compares_wide",
                                     "compares_wide_small"],
-                                ["cmp_eq", "cmp_ne", "cmp_lt", "cmp_le", "cmp_gt", "cmp_ge"], 0,
+                                ["cmp_eq", "cmp_ne", "cmp_lt", "cmp_le", "cmp_gt", "cmp_ge"],
                                 features)
         t |> equal(compares_32(f, g, float3(nan, 1.0, -2.0), float3(nan, 1.0, 3.0),
                                patterned(int2(), 2), patterned(int2(), 3), patterned(uint4(), 4),
@@ -915,7 +915,7 @@ def test_lane_select(t : T?) {
                    patterned(vint8(), 14), patterned(vfloat8(), 15), patterned(vfloat8(), 16),
                    patterned(short32(), 17), patterned(half32(), 18), patterned(half32(), 19))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["selects"], ["select"], 0, features)
+        jit_in_place(t, ["selects"], ["select"], features)
         t |> equal(selects(patterned(int3(), 2), patterned(float3(), 3), patterned(float3(), 4),
                            patterned(short8(), 5), patterned(half8(), 6), patterned(half8(), 7),
                            patterned(byte4(), 8), patterned(byte4(), 9), patterned(byte4(), 10),
@@ -953,7 +953,7 @@ def test_unsigned_lanes(t : T?) {
                         patterned(ushort32(), 10), patterned(ushort32(), 11),
                         patterned(ushort2(), 12), patterned(ushort2(), 13))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["averages"], ["avg", "sub_sat"], 0, features)
+        jit_in_place(t, ["averages"], ["avg", "sub_sat"], features)
         t |> equal(averages(patterned(ubyte4(), 2), patterned(ubyte4(), 3), patterned(ushort8(), 4),
                             patterned(ushort8(), 5), patterned(ubyte3(), 6), patterned(ubyte3(), 7),
                             patterned(ubyte64(), 8), patterned(ubyte64(), 9),
@@ -997,7 +997,7 @@ def test_integer_dots(t : T?) {
                     patterned(ubyte64(), 11), patterned(byte64(), 12), patterned(short32(), 13),
                     patterned(short32(), 14))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["lattice_dots"], ["idot4", "idot", "idot2"], 0, features)
+        jit_in_place(t, ["lattice_dots"], ["idot4", "idot", "idot2"], features)
         t |> equal(lattice_dots(patterned(int4(), 2), patterned(byte16(), 3), patterned(byte16(), 4),
                         patterned(ubyte16(), 5), patterned(short8(), 6), patterned(short8(), 7),
                         patterned(vint8(), 8), patterned(byte32(), 9), patterned(byte32(), 10),
@@ -1027,7 +1027,7 @@ def test_byte_shuffle(t : T?) {
     let want = shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
                         patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7))
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["shuffles"], ["shuffle"], 0, features)
+        jit_in_place(t, ["shuffles"], ["shuffle"], features)
         t |> equal(shuffles(patterned(byte16(), 2), patterned(ubyte16(), 3), patterned(byte32(), 4),
                             patterned(ubyte32(), 5), patterned(byte64(), 6), patterned(ubyte64(), 7)),
                    want)
@@ -1085,7 +1085,7 @@ def test_lane_operands_behind_pointers(t : T?) {
     let want = compares_behind_pointers(p, arr)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
         jit_in_place(t, ["compares_behind_pointers"],
-                                ["cmp_lt", "cmp_gt", "cmp_le", "select"], 0, features)
+                                ["cmp_lt", "cmp_gt", "cmp_le", "select"], features)
         t |> equal(compares_behind_pointers(p, arr), want)
         unsafe(remove_jit(@@compares_behind_pointers))
     }
@@ -1338,7 +1338,7 @@ def test_lane_results_behind_pointers(t : T?) {
     var want_h : WideMask
     let want = masks_behind_pointers(want_h, a, b)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        jit_in_place(t, ["masks_behind_pointers"], ["cmp_ge", "cmp_lt"], 0, features)
+        jit_in_place(t, ["masks_behind_pointers"], ["cmp_ge", "cmp_lt"], features)
         var got_h : WideMask
         let got = masks_behind_pointers(got_h, a, b)
         t |> equal(got, want)

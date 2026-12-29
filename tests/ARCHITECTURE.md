@@ -226,8 +226,8 @@ and adds a check no tier of one box can give: the interpreter's rows against `_s
 which is the same file on every box. A line of it is a row's name, a hash of all its values and 16
 of them; a NaN counts as one NaN. The file holds the rows strict math gives the same bits for
 everywhere, and only those rows are compared. A row joins the file when its bits are the same on
-every box checked - x86-64 and aarch64, a row at a time, so `dot` of two lanes is there and `dot`
-of three is not (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo root). `--save` puts
+every box checked - x86-64 and aarch64, a row at a time, so `reflect` of two lanes is there and
+`reflect` of three is not (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo root). `--save` puts
 this box's bits into the lines the file has, and writes every row when there is no file; a line
 that differs on another box is deleted by hand. In the rows of `sin` and `cos` a value whose angle
 is 2^31 or more, an infinity or a NaN counts as zero, in the comparison of the tiers too: strict

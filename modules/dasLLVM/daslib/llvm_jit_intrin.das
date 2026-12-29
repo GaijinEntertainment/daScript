@@ -2169,6 +2169,9 @@ enum private LaneOrder {
 //! themselves in `hadd`
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#lane-sum-order")]
 def private lane_order(target : JitTarget; lanes : int; products : bool) : LaneOrder {
+    if (target.strict_math) {
+        return lanes == 4 ? LaneOrder.neighbours : LaneOrder.in_order
+    }
     let x64 = target_x64(target)
     let sse4 = x64 && DAS_VECMATH_SSE >= 4
     if (lanes == 4) {
@@ -2294,7 +2297,8 @@ def intrinsic_math_normalize(var ctx : JitCtx; expr : ExprCallFunc?;
     var res : LLVMOpaqueValue?
     ir_at(ctx.builder, null, null) {
         let zero = const_null(type_to_llvm_type(opType))
-        if (target_x64(ctx.target) && DAS_VECMATH_SSE < 4 && opType.vectorDim > 2) {
+        if (target_x64(ctx.target) && DAS_VECMATH_SSE < 4 && opType.vectorDim > 2
+            && !ctx.target.strict_math) {
             let sums = v_dot_sse2(fmul(ir(v), ir(v)))
             let unit = ir(over_root(ctx, opType, v, element(sums, ir(0u)).v, "normalize"))
             let tiny = const_real(LLVMTypeOf(sums.v), TINY)

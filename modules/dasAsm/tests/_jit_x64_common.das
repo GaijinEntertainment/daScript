@@ -21,12 +21,8 @@ def other_jit_host() : bool => jit_enabled() && jit_driver() != "just_in_time_x6
 //! compiles the named functions of the test's module into one blob
 //! and installs them
 def jit_these(t : T?; names : array<string>; vec3_ldu : bool = false; align : int = 0;
-              vecmath_sse : int = 0) : NativeCode {
-    var prog = JitProgram()
-    prog.vec3_ldu = vec3_ldu
-    if (vecmath_sse != 0) {
-        prog.vecmath_sse = vecmath_sse
-    }
+              vecmath_sse : int = DAS_VECMATH_SSE) : NativeCode {
+    var prog = JitProgram(vec3_ldu = vec3_ldu, vecmath_sse = vecmath_sse)
     //! a test that compares the sizes of two compilations asks for no
     //! padding, which would hide a difference of a few bytes
     if (align != 0) {
@@ -170,11 +166,9 @@ def called_by(prog : JitProgram) : table<string> {
 //! checks that the code calls none of `builtins` at its C address: a
 //! builtin left a call of the runtime is an address the code loads
 def jit_in_place(t : T?; names : array<string>; builtins : array<string>;
-                 vecmath_sse : int = 0; features : CpuFeatures = host_features()) : NativeCode {
-    var prog = JitProgram(dump = true, features = features)
-    if (vecmath_sse != 0) {
-        prog.vecmath_sse = vecmath_sse
-    }
+                 features : CpuFeatures = host_features();
+                 vecmath_sse : int = DAS_VECMATH_SSE) : NativeCode {
+    var prog = JitProgram(dump = true, features = features, vecmath_sse = vecmath_sse)
     jit_globals(prog, this_context())
     jit_into(t, prog, names)
     let called <- called_by(prog)

@@ -18,8 +18,10 @@ namespace das {
                 SideEffects::none, "SimPolicy<" #TT ">::" #FN)
 #define ADD_MATH_EX(SIG, TT, FN, NAME, ...) MATH_BIND(SIG, TT, FN, NAME)->args({__VA_ARGS__});
 // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers
+#define ADD_MATH_STRICT_FN(SIG, FN, STRICT, NAME) \
+            withStrictNode<DAS_BIND_FUN(STRICT)>(addExternInlineEx<SIG,DAS_BIND_FUN(FN)>(*this, lib, NAME, SideEffects::none, #FN))
 #define ADD_MATH_STRICT_EX(SIG, TT, FN, NAME, ...) \
-            withStrictNode<DAS_BIND_FUN(SimPolicy<TT>::Strict##FN)>(MATH_BIND(SIG, TT, FN, NAME))->args({__VA_ARGS__});
+            ADD_MATH_STRICT_FN(SIG, SimPolicy<TT>::FN, SimPolicy<TT>::Strict##FN, NAME)->args({__VA_ARGS__});
 #define ADD_MATH_FN1(TT, FN, NAME) ADD_MATH_EX(TT(TT), TT, FN, NAME, "x")
 #define ADD_MATH_FN2(TT, FN, NAME) ADD_MATH_EX(TT(TT,TT), TT, FN, NAME, "x", "y")
 #define ADD_MATH_FN3(TT, FN, NAME, A, B, C) ADD_MATH_EX(TT(TT,TT,TT), TT, FN, NAME, A, B, C)
@@ -519,7 +521,7 @@ namespace das {
             addExternInline<DAS_BIND_FUN(uint_noise2D_int2)>(*this, lib, "uint_noise_2D", SideEffects::none, "uint_noise2D_int2")->args({"position","seed"});
             addExternInline<DAS_BIND_FUN(uint_noise3D_int3)>(*this, lib, "uint_noise_3D", SideEffects::none, "uint_noise3D_int3")->args({"position","seed"});
             addExternInlineEx<float(float2,float2),DAS_BIND_FUN(dot2)>(*this, lib, "dot", SideEffects::none, "dot2")->args({"x","y"});
-            addExternInlineEx<float(float3,float3),DAS_BIND_FUN(dot3)>(*this, lib, "dot", SideEffects::none, "dot3")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float(float3,float3), dot3, strict_dot3, "dot")->args({"x","y"});
             addExternInlineEx<float(float4,float4),DAS_BIND_FUN(dot4)>(*this, lib, "dot", SideEffects::none, "dot4")->args({"x","y"});
             addExternInlineEx<float(float2),DAS_BIND_FUN(hmin2)>(*this, lib, "hmin", SideEffects::none, "hmin2")->arg("a");
             addExternInlineEx<float(float3),DAS_BIND_FUN(hmin3)>(*this, lib, "hmin", SideEffects::none, "hmin3")->arg("a");
@@ -529,34 +531,34 @@ namespace das {
             addExternInlineEx<float(float4),DAS_BIND_FUN(hmax4)>(*this, lib, "hmax", SideEffects::none, "hmax4")->arg("a");
             addExternInlineEx<float(float2),DAS_BIND_FUN(hadd2)>(*this, lib, "hadd", SideEffects::none, "hadd2")->arg("a");
             addExternInlineEx<float(float3),DAS_BIND_FUN(hadd3)>(*this, lib, "hadd", SideEffects::none, "hadd3")->arg("a");
-            addExternInlineEx<float(float4),DAS_BIND_FUN(hadd4)>(*this, lib, "hadd", SideEffects::none, "hadd4")->arg("a");
+            ADD_MATH_STRICT_FN(float(float4), hadd4, strict_hadd4, "hadd")->arg("a");
             addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(cross3)>(*this, lib, "cross", SideEffects::none, "cross3")->args({"x","y"});
             addExternInlineEx<float2(float2),DAS_BIND_FUN(normalize2)>(*this, lib, "fast_normalize", SideEffects::none, "normalize2")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(normalize3)>(*this, lib, "fast_normalize", SideEffects::none, "normalize3")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), normalize3, strict_normalize3, "fast_normalize")->arg("x");
             addExternInlineEx<float4(float4),DAS_BIND_FUN(normalize4)>(*this, lib, "fast_normalize", SideEffects::none, "normalize4")->arg("x");
             addExternInlineEx<float2(float2),DAS_BIND_FUN(safe_normalize2)>(*this, lib, "normalize", SideEffects::none, "safe_normalize2")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(safe_normalize3)>(*this, lib, "normalize", SideEffects::none, "safe_normalize3")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(safe_normalize4)>(*this, lib, "normalize", SideEffects::none, "safe_normalize4")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), safe_normalize3, strict_safe_normalize3, "normalize")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), safe_normalize4, strict_safe_normalize4, "normalize")->arg("x");
             addExternInlineEx<float(float2),DAS_BIND_FUN(length2)>(*this, lib, "length", SideEffects::none, "length2")->arg("x");
-            addExternInlineEx<float(float3),DAS_BIND_FUN(length3)>(*this, lib, "length", SideEffects::none, "length3")->arg("x");
+            ADD_MATH_STRICT_FN(float(float3), length3, strict_length3, "length")->arg("x");
             addExternInlineEx<float(float4),DAS_BIND_FUN(length4)>(*this, lib, "length", SideEffects::none, "length4")->arg("x");
             addExternInlineEx<float(float2),DAS_BIND_FUN(invlength2)>(*this, lib, "inv_length", SideEffects::none,"invlength2")->arg("x");
-            addExternInlineEx<float(float3),DAS_BIND_FUN(invlength3)>(*this, lib, "inv_length", SideEffects::none,"invlength3")->arg("x");
+            ADD_MATH_STRICT_FN(float(float3), invlength3, strict_invlength3, "inv_length")->arg("x");
             addExternInlineEx<float(float4),DAS_BIND_FUN(invlength4)>(*this, lib, "inv_length", SideEffects::none,"invlength4")->arg("x");
             addExternInlineEx<float(float2),DAS_BIND_FUN(invlengthSq2)>(*this, lib, "inv_length_sq", SideEffects::none, "invlengthSq2")->arg("x");
             addExternInlineEx<float(float3),DAS_BIND_FUN(invlengthSq3)>(*this, lib, "inv_length_sq", SideEffects::none, "invlengthSq3")->arg("x");
             addExternInlineEx<float(float4),DAS_BIND_FUN(invlengthSq4)>(*this, lib, "inv_length_sq", SideEffects::none, "invlengthSq4")->arg("x");
             addExternInlineEx<float(float2),DAS_BIND_FUN(lengthSq2)>(*this, lib, "length_sq", SideEffects::none, "lengthSq2")->arg("x");
-            addExternInlineEx<float(float3),DAS_BIND_FUN(lengthSq3)>(*this, lib, "length_sq", SideEffects::none, "lengthSq3")->arg("x");
+            ADD_MATH_STRICT_FN(float(float3), lengthSq3, strict_lengthSq3, "length_sq")->arg("x");
             addExternInlineEx<float(float4),DAS_BIND_FUN(lengthSq4)>(*this, lib, "length_sq", SideEffects::none, "lengthSq4")->arg("x");
             addExternInlineEx<float(float2,float2),DAS_BIND_FUN(distance2)>(*this, lib, "distance", SideEffects::none, "distance2")->args({"x","y"});
             addExternInlineEx<float(float2,float2),DAS_BIND_FUN(distanceSq2)>(*this, lib, "distance_sq", SideEffects::none, "distanceSq2")->args({"x","y"});
             addExternInlineEx<float(float2,float2),DAS_BIND_FUN(invdistance2)>(*this, lib, "inv_distance", SideEffects::none, "invdistance2")->args({"x","y"});
             addExternInlineEx<float(float2,float2),DAS_BIND_FUN(invdistanceSq2)>(*this, lib, "inv_distance_sq", SideEffects::none, "invdistanceSq2")->args({"x","y"});
-            addExternInlineEx<float(float3,float3),DAS_BIND_FUN(distance3)>(*this, lib, "distance", SideEffects::none, "distance3")->args({"x","y"});
-            addExternInlineEx<float(float3,float3),DAS_BIND_FUN(distanceSq3)>(*this, lib, "distance_sq", SideEffects::none, "distanceSq3")->args({"x","y"});
-            addExternInlineEx<float(float3,float3),DAS_BIND_FUN(invdistance3)>(*this, lib, "inv_distance", SideEffects::none, "invdistance3")->args({"x","y"});
-            addExternInlineEx<float(float3,float3),DAS_BIND_FUN(invdistanceSq3)>(*this, lib, "inv_distance_sq", SideEffects::none, "invdistanceSq3")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float(float3,float3), distance3, strict_distance3, "distance")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float(float3,float3), distanceSq3, strict_distanceSq3, "distance_sq")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float(float3,float3), invdistance3, strict_invdistance3, "inv_distance")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float(float3,float3), invdistanceSq3, strict_invdistanceSq3, "inv_distance_sq")->args({"x","y"});
             addExternInlineEx<float(float4,float4),DAS_BIND_FUN(distance4)>(*this, lib, "distance", SideEffects::none, "distance4")->args({"x","y"});
             addExternInlineEx<float(float4,float4),DAS_BIND_FUN(distanceSq4)>(*this, lib, "distance_sq", SideEffects::none, "distanceSq4")->args({"x","y"});
             addExternInlineEx<float(float4,float4),DAS_BIND_FUN(invdistance4)>(*this, lib, "inv_distance", SideEffects::none, "invdistance4")->args({"x","y"});
@@ -674,12 +676,9 @@ namespace das {
             addExternInlineEx<float2(float2),DAS_BIND_FUN(vcosh)>(*this, lib, "cosh", SideEffects::none, "vcosh")->arg("x");
             addExternInlineEx<float3(float3),DAS_BIND_FUN(vcosh)>(*this, lib, "cosh", SideEffects::none, "vcosh")->arg("x");
             addExternInlineEx<float4(float4),DAS_BIND_FUN(vcosh)>(*this, lib, "cosh", SideEffects::none, "vcosh")->arg("x");
-            withStrictNode<DAS_BIND_FUN(strict_tanh)>(addExternInlineEx<float2(float2),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh",
-                SideEffects::none, "vtanh"))->arg("x");
-            withStrictNode<DAS_BIND_FUN(strict_tanh)>(addExternInlineEx<float3(float3),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh",
-                SideEffects::none, "vtanh"))->arg("x");
-            withStrictNode<DAS_BIND_FUN(strict_tanh)>(addExternInlineEx<float4(float4),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh",
-                SideEffects::none, "vtanh"))->arg("x");
+            ADD_MATH_STRICT_FN(float2(float2), vtanh, strict_tanh, "tanh")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), vtanh, strict_tanh, "tanh")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), vtanh, strict_tanh, "tanh")->arg("x");
             addExternInlineEx<float2(float2),DAS_BIND_FUN(vasinh)>(*this, lib, "asinh", SideEffects::none, "vasinh")->arg("x");
             addExternInlineEx<float3(float3),DAS_BIND_FUN(vasinh)>(*this, lib, "asinh", SideEffects::none, "vasinh")->arg("x");
             addExternInlineEx<float4(float4),DAS_BIND_FUN(vasinh)>(*this, lib, "asinh", SideEffects::none, "vasinh")->arg("x");

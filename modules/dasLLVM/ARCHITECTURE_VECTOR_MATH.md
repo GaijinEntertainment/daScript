@@ -206,7 +206,11 @@ math, and the optimizer picks the order (`ARCHITECTURE_FAST_MATH.md#never-fast-m
 of four lanes are `as_written` there: reordered, they join the running sum of a loop that adds up
 dots, and each pass then waits for three additions in a row in place of one.
 
+In a module with `options strict_math` the order is aarch64's for every target, so that these sums
+give one answer on every box: (x + y) + z for three lanes, (x + y) + (z + w) for four, and
+`normalize` takes the sum of `dot`.
+
 `normalize` and `fast_normalize` divide each lane by the length, as vecmath does. `normalize`
-answers zero for a length whose square is below 4e-19. On x86-64 below SSE4 the sum of products of
-`normalize` for three and four lanes is that of `v_dot_sse2`, which adds x + w and y + z for four;
+answers zero for a length whose square is below 4e-19. Without strict math, on x86-64 below SSE4
+the sum of products of `normalize` for three and four lanes is that of `v_dot_sse2`, which adds x + w and y + z for four;
 `fast_normalize` keeps the order of `dot`.

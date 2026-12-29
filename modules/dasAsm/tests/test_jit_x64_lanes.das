@@ -1076,7 +1076,7 @@ def test_laned_operators_in_place(t : T?) {
         let want_wide = wide_lane_operators(x, g_seven * 1009, c)
         for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
             var inscope names = ["small_lane_operators", "wide_lane_operators"]
-            jit_in_place(t, names, operators, 0, features)
+            jit_in_place(t, names, operators, features)
             t |> success(has_jit_fastpath(@@small_lane_operators), "the function is native")
             t |> equal(small_lane_operators(g_seven, c), want_small)
             t |> equal(wide_lane_operators(x, g_seven * 1009, c), want_wide)
@@ -1340,16 +1340,33 @@ def private made_forms() : array<VectorForm> {
 }
 
 //! the functions `names` of `program` compiled for `features` against
-//! its context, none of them left to the interpreter
+//! its context, none of them left to the interpreter, beside a
+//! runtime of the SSE level `vecmath_sse`
 def private forms_compiled(t : T?; program : smart_ptr<Program>; var ctx : Context;
                            names : array<string>; features : CpuFeatures;
-                           win64 : bool = host_is_win64()) : JitProgram {
-    var prog = JitProgram(features = features, win64 = win64)
+                           win64 : bool = host_is_win64();
+                           vecmath_sse : int = DAS_VECMATH_SSE) : JitProgram {
+    var prog = JitProgram(features = features, win64 = win64, vecmath_sse = vecmath_sse)
     jit_globals(prog, ctx)
     for (name in names) {
         t |> equal(jit_function(prog, function_named(program, name)), "", name)
     }
     return <- prog
+}
+
+//! runs `body` on the context of `program` with the functions
+//! `names` native, built for `features` beside a runtime of the SSE
+//! level `vecmath_sse`, and the others interpreted
+def private with_native(t : T?; program : smart_ptr<Program>; names : array<string>;
+                        features : CpuFeatures; vecmath_sse : int;
+                        body : block<(var ctx : Context) : void>) {
+    simulate(program) $(ok; ctx; errors) {
+        t |> success(ok, "the program is ready to run: {errors}")
+        var prog <- forms_compiled(t, program, *ctx, names, features, host_is_win64(),
+                                   vecmath_sse)
+        jit_install(prog, *ctx)
+        invoke(body, *ctx)
+    }
 }
 
 //! what `answers` of the program of `count` forms writes for the
@@ -1359,10 +1376,7 @@ def private answers_of(t : T?; program : smart_ptr<Program>; count : int; names 
                        features : CpuFeatures) : array<uint64> {
     var res : array<uint64>
     res |> resize(SEEDS * count)
-    simulate(program) $(ok; ctx; errors) {
-        t |> success(ok, "the program of the forms is ready to run: {errors}")
-        var prog <- forms_compiled(t, program, *ctx, names, features)
-        jit_install(prog, *ctx)
+    with_native(t, program, names, features, DAS_VECMATH_SSE) $(ctx) {
         for (seed in range(SEEDS)) {
             unsafe {
                 invoke_in_context(ctx, "answers", seed, addr(res[seed * count]))
@@ -1390,6 +1404,57 @@ def test_every_form_as_the_interpreter(t : T?) {
             continue if ((features & host_features()) != features)
             for (g, w, i in answers_of(t, program, count, names, features), want, count()) {
                 t |> equal(g, w, "{forms[i % count].name}, seed {i / count}, {features}")
+            }
+        }
+    }
+}
+
+//! what `sums` of the strict program writes with the functions
+//! `names` native beside a runtime of the SSE level `vecmath_sse`
+def private strict_sums_of(t : T?; program : smart_ptr<Program>; names : array<string>;
+                           vecmath_sse : int = DAS_VECMATH_SSE) : array<float4> {
+    var res : array<float4>
+    res |> resize(4)
+    with_native(t, program, names, CpuFeatures.sse4_2, vecmath_sse) $(ctx) {
+        unsafe {
+            invoke_in_context(ctx, "sums", addr(res[0]))
+        }
+    }
+    return <- res
+}
+
+[test(description = "in a strict module dot, fast_normalize and normalize of a float3 and hadd and normalize of a float4 add the lanes x + y first and then z, or z + w, interpreted and native beside an SSE2 runtime and beside an SSE4 one, for vectors that give another float in every other order; the native code compiles for Windows too")]
+def test_strict_sums_have_one_order(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let v = float3(5167.0, 7178.0, -4013.0)
+    let q = float4(6778.0, 5661.0, 286.0, -2237.0)
+    let vv = v * v
+    let qq = q * q
+    let sum = (vv.x + vv.y) + vv.z
+    let sum4 = (qq.x + qq.y) + (qq.z + qq.w)
+    let root = sqrt(sum)
+    let root4 = sqrt(sum4)
+    let unit = float4(v.x / root, v.y / root, v.z / root, 0.0)
+    let want = fixed_array(float4(sum, sum4, 0.0, 0.0), unit, unit,
+        float4(q.x / root4, q.y / root4, q.z / root4, q.w / root4))
+    let names <- ["s_dot", "s_fast", "s_norm3", "s_norm4", "s_hadd"]
+    with_program(t, strict_sums_program()) $(program) {
+        for (g, w, i in strict_sums_of(t, program, array<string>()), want, count()) {
+            t |> equal(g, w, "row {i}, interpreted")
+        }
+        for (sse in fixed_array(2, 4)) {
+            for (g, w, i in strict_sums_of(t, program, names, sse), want, count()) {
+                t |> equal(g, w, "row {i}, beside an SSE{sse} runtime")
+            }
+        }
+        simulate(program) $(ok; ctx; errors) {
+            t |> success(ok, "the strict program is ready to compile: {errors}")
+            for (sse in fixed_array(2, 4)) {
+                let prog <- forms_compiled(t, program, *ctx, names, CpuFeatures.sse4_2, true, sse)
+                t |> success(!empty(prog.a.code), "the code for Windows is laid down")
             }
         }
     }

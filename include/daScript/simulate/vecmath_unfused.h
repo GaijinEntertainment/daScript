@@ -113,3 +113,24 @@ VECTORCALL VECMATH_FINLINE vec4f v_tanh_unfused(vec4f x)
   vec4f res = v_btsel(quotient, v_mul(x, s), v_cmp_lt(v_abs(x), v_splats(0.25f)));
   return v_btsel(x, res, v_cmp_eq(x, x));
 }
+
+// src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+VECTORCALL VECMATH_FINLINE vec4f v_dot3_x_strict(vec4f a, vec4f b)
+{
+#if _TARGET_SIMD_NEON
+  return v_dot3_x(a, b);
+#else
+  return v_hadd3_x(v_mul(a, b));
+#endif
+}
+
+// src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+VECTORCALL VECMATH_FINLINE vec4f v_hadd4_x_strict(vec4f a)
+{
+#if _TARGET_SIMD_NEON || _TARGET_SIMD_SSE >= 4
+  return v_hadd4_x(a);
+#else
+  vec4f s = v_add(a, v_perm_yxwz(a));
+  return v_add_x(s, v_splat_z(s));
+#endif
+}

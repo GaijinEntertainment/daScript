@@ -53,4 +53,15 @@ TEST_CASE("plain mad of a float, a double and a vector rounds once where the run
     CHECK((plainDouble != strictDouble) == das_math_is_fused());
 }
 
+TEST_CASE("a strict sum of three products adds x and y first, a strict sum of four lanes x + y and z + w, in every build") {
+    volatile float big = 16777216.0f;
+    const vec4f cancels = v_make_vec4f(big, 1.0f, -big, 1.0f);
+    CHECK(strict_dot3(cancels, V_C_ONE) == 0.0f);
+    CHECK(strict_hadd4(cancels) == 1.0f);
+
+    const vec4f lanes = v_make_vec4f(-7700.0f, 7626.0f, 2642.0f, 1922.0f);
+    const vec4f length = v_splat_x(v_sqrt_x(v_set_x(strict_hadd4(v_mul(lanes, lanes)))));
+    CHECK(v_signmask(v_cmp_eq(strict_safe_normalize4(lanes), v_div(lanes, length))) == 15);
+}
+
 #endif

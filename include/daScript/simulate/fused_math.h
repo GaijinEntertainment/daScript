@@ -28,6 +28,33 @@ namespace das {
     __forceinline vec4f strict_tan ( vec4f x ) { return v_tan_unfused(x); }
     __forceinline vec4f strict_tanh ( vec4f x ) { return v_tanh_unfused(x); }
 
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+    __forceinline float strict_dot3 ( vec4f a, vec4f b ) { return v_extract_x(v_dot3_x_strict(a, b)); }
+    __forceinline float strict_lengthSq3 ( vec4f a ) { return v_extract_x(v_dot3_x_strict(a, a)); }
+    __forceinline float strict_length3 ( vec4f a ) { return v_extract_x(v_sqrt_x(v_dot3_x_strict(a, a))); }
+    __forceinline float strict_invlength3 ( vec4f a ) { return v_extract_x(v_rsqrt_x(v_dot3_x_strict(a, a))); }
+    __forceinline float strict_distanceSq3 ( vec4f a, vec4f b ) { return strict_lengthSq3(v_sub(a, b)); }
+    __forceinline float strict_distance3 ( vec4f a, vec4f b ) { return strict_length3(v_sub(a, b)); }
+    __forceinline float strict_invdistance3 ( vec4f a, vec4f b ) { return strict_invlength3(v_sub(a, b)); }
+    __forceinline float strict_invdistanceSq3 ( vec4f a, vec4f b ) {
+        vec4f d = v_sub(a, b);
+        return v_extract_x(v_rcp_x(v_dot3_x_strict(d, d)));
+    }
+    __forceinline float strict_hadd4 ( vec4f a ) { return v_extract_x(v_hadd4_x_strict(a)); }
+    __forceinline vec4f strict_normalize3 ( vec4f a ) {
+        return v_div(a, v_splat_x(v_sqrt_x(v_dot3_x_strict(a, a))));
+    }
+    __forceinline vec4f strict_safe_over_length ( vec4f a, vec4f lenSq ) {
+        vec4f len = v_splat_x(v_sqrt_x(lenSq));
+        return v_sel(v_div(a, len), v_zero(), v_is_unsafe_positive_divisor(lenSq));
+    }
+    __forceinline vec4f strict_safe_normalize3 ( vec4f a ) {
+        return strict_safe_over_length(a, v_splat_x(v_dot3_x_strict(a, a)));
+    }
+    __forceinline vec4f strict_safe_normalize4 ( vec4f a ) {
+        return strict_safe_over_length(a, v_splat_x(v_dot4_x(a, a)));
+    }
+
     // include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#build-fuses
 #if !defined(VECMATH_FUSED_MADD)
     __forceinline float plain_mad ( float a, float b, float c ) { return strict_mad(a, b, c); }

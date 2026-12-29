@@ -6344,10 +6344,13 @@ def lengths(a : float3; c : float4; e : float2) : float =>
 def dot_of_three(a, b : float3) : float => dot(a, b)
 
 [export, sideeffects]
+def dot_of_four(a, b : float4) : float => dot(a, b)
+
+[export, sideeffects]
 def lane_sums(a : float3; c : float4; e : float2) : float =>
     hadd(a) + hadd(c) * 2. + hadd(e) * 4.
 
-[test(description = "the lane sums of two, three and four lanes pick the right lanes in the order of an SSE2 build of the runtime and of an SSE4 one: sums of whole numbers, which no order rounds, equal the interpreter's at either level")]
+[test(description = "the lane sums of two, three and four lanes pick the right lanes in the order of an SSE2 build of the runtime and of an SSE4 one: sums of whole numbers, which no order rounds, equal the interpreter's at either level, and a dot product of four lanes adds x + y and z + w at both, where hadd of an SSE2 build adds x + z and y + w")]
 def test_lane_sums_at_either_level(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -6363,8 +6366,14 @@ def test_lane_sums_at_either_level(t : T?) {
     let squared = lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), e)
     let summed = lane_sums(a, c, e)
     t |> equal(summed, 54.)
+    //! 2^24 + 1 is 2^24 and 1 - 2^24 is exact, so the neighbours add
+    //! to 1 and x + z with y + w to 2
+    let big = float4(16777216., 1., -16777216., 1.)
     for (level in [2, 4]) {
-        jit_these(t, ["dots", "lengths", "lane_sums"], false, 0, level)
+        jit_these(t, ["dots", "lengths", "lane_sums", "dot_of_four"], false, 0, level)
+        t |> equal(dot_of_four(big, float4(1.)), 1., "a dot of four at level {level}")
+        t |> equal(lane_sums(float3(), big, float2()), level == 4 ? 2. : 4.,
+                   "hadd of four at level {level}")
         t |> equal(dots(a, b, c, d, e, g), dotted, "dots at level {level}")
         t |> equal(lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), e), squared,
                    "lengths at level {level}")
@@ -6373,6 +6382,7 @@ def test_lane_sums_at_either_level(t : T?) {
             remove_jit(@@dots)
             remove_jit(@@lengths)
             remove_jit(@@lane_sums)
+            remove_jit(@@dot_of_four)
         }
     }
 }

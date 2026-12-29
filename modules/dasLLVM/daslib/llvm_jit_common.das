@@ -609,7 +609,8 @@ struct public JitTarget {
     //! arch's alone
     features : CpuFeatures
     //! the code being built is of a module with
-    //! `options strict_math`: no product fuses with a sum
+    //! `options strict_math`: no product fuses with a sum, and the
+    //! lanes of a sum add in one order
     strict_math : bool
 }
 
