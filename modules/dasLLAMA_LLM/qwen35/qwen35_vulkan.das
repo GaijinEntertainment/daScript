@@ -2327,7 +2327,7 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     var counted = VulBump()
     lay_scratch(m, counted)
     m.plan = plan_card(m.file, how, free, image + uint64(counted.bytes) + uint64(history_start(m.shape, m.file)) * 4ul + 2ul * uint64(m.attentions * m->plane_slack()), m.head,
-        m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape))
+        m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape), [fragment = FRAGMENT_ROWS])
     if (!empty(m.plan.why)) return m.plan.why
     if (m.drafts > 0l) {
         if (m->round_rows(1l) <= m.drafts) return "{layers_of(m.file, true)} deltanets: with {m.drafts} drafts a round up to {WINDOW / (m.drafts + 1l)} are served"

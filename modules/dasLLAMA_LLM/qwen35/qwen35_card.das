@@ -320,15 +320,21 @@ def drafts_to_score(sure : float[int(STEP_ROWS)]; n : int64) : int64 {
 //! the plan of a card with `free` bytes ahead of the weights, `fixed` of them the weights, the scratch and the numbers. A file `headed`,
 //! drafting by its own head, has rows for it as for an attention, and a place the model's last row; a block drafter has a `ring` of so
 //! many bytes a stream, and beside each state of the extra cache. `round_states` more states are what a round reads; a card that `unpacks`
-//! has one stream's rows of an attention as halves beside a cache of blocks
-def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : bool = false; ring : uint64 = 0ul; round_states : int64 = 0l; unpacks : bool = false) : MemPlan {
+//! has one stream's rows of an attention as halves beside a cache of blocks; one that loads keys `fragment` rows at a time has contexts of
+//! whole fragments, since past a slot's end lie the next one's rows
+def plan_card(f : Qwen35File; how : LlmSettings; free, fixed : uint64; headed : bool = false; ring : uint64 = 0ul; round_states : int64 = 0l; unpacks : bool = false;
+              fragment : int64 = 1l) : MemPlan {
     let s & = unsafe(f.shape)
+    let most = s.max_ctx / fragment * fragment
+    var ask = mem_ask(how)
+    let typed = ask.ctx != AUTO && ask.ctx <= s.max_ctx
+    ask.ctx = typed ? min(round_up(ask.ctx, fragment), most) : ask.ctx
     let stands = state_bytes(s, f) + history_bytes(s, f)
     let place = stands + (headed ? uint64(s.dim) * 4ul : 0ul)
     let host_free = available_memory()      // 0 = the system does not say; a quarter stays the system's and the other programs'
     var plan = plan_memory(
-        MemCosts(max_ctx = s.max_ctx, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s, kept_as(how)), gpu_token = unpacks ? shadow_token_bytes(s, kept_as(how)) : 0ul, stream = place + ring, checkpoint = place, beside = ring, gpu_fixed = fixed + uint64(round_states) * stands),
-        mem_ask(how),
+        MemCosts(max_ctx = ask.ctx > most ? s.max_ctx : most, token = 2ul * uint64(attentions_of(f, headed)) * row_bytes(s, kept_as(how)), gpu_token = unpacks ? shadow_token_bytes(s, kept_as(how)) : 0ul, stream = place + ring, checkpoint = place, beside = ring, gpu_fixed = fixed + uint64(round_states) * stands),
+        ask,
         MemBox(gpu = free, host = host_free == 0ul ? 0xFFFFFFFFFFFFFFFFul : host_free / 4ul * 3ul, spared = true))
     // a step's kernel counts the streams' states in 32 bits, and one that keeps rows for the next convolution all places' rows
     let places = uint64(own_places(plan) + round_states)

@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require ../_made_tower.das
 require ../_qwen35_chats.das
 require ../_qwen35_drafts.das
+require ../../../dasLLAMA/tests/_compares.das   // mismatch_exact
 require dasllama/dasllama_gpu_rail   // RailBuf
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_vulkan_common
@@ -140,25 +141,29 @@ def private of_the_tale(words : ModelText; from, n : int64) : array<int64> {
     return <- [for (i in range64(n)); tale[(from + i * 3l) % long_length(tale)]]
 }
 
+//! what stream `id` leaves of its state in slot `slot`, `prompt` read in windows of so many tokens
+def private left_in(t : T?; var m : LlmModel?; id, slot : int64; prompt, windows : array<int64>) : array<uint> {
+    opens(m, id, prompt, true)
+    t |> equal(held(unsafe(reinterpret<Qwen35Vulkan?>(m)).book, id), slot, "stream {id}'s slot")
+    for (rows in windows) {
+        var inscope window <- [PrefillAsk(id = id, rows = rows)]
+        m->prefill(window)
+    }
+    var inscope state <- state_words(m, id)
+    m->end(id, StreamEnd())
+    m->cache_clear()
+    return <- state
+}
+
 //! what `prompt`, its last window `last` tokens, leaves in a slot that held `before`
 def private left_behind(t : T?; var m : LlmModel?; before, prompt : array<int64>; last : int64) : array<uint> {
-    let book & = unsafe(unsafe(reinterpret<Qwen35Vulkan?>(m)).book)
     opens(m, 0l, before, true)
-    let slot = held(book, 0l)
+    let slot = held(unsafe(reinterpret<Qwen35Vulkan?>(m)).book, 0l)
     var inscope all <- [PrefillAsk(id = 0l, rows = long_length(before))]
     m->prefill(all)
     m->end(0l, StreamEnd())
     m->cache_clear()
-    opens(m, 1l, prompt, true)
-    t |> equal(held(book, 1l), slot, "the same slot")
-    for (rows in [long_length(prompt) - last, last]) {
-        var inscope window <- [PrefillAsk(id = 1l, rows = rows)]
-        m->prefill(window)
-    }
-    var inscope state <- state_words(m, 1l)
-    m->end(1l, StreamEnd())
-    m->cache_clear()
-    return <- state
+    return <- left_in(t, m, 1l, slot, prompt, [long_length(prompt) - last, last])
 }
 
 //! The attention loads value rows past a prompt's end, sixteen at a time, and a matrix core rounds a row by the one beside it: of all lengths and
@@ -168,12 +173,28 @@ def private nothing_of_the_slot_before(t : T?; var m : LlmModel?; words : ModelT
         var inscope prompt <- of_the_tale(words, 1l, rows)
         var inscope one <- left_behind(t, m, of_the_tale(words, 0l, rows + 40l), prompt, last)
         var inscope other <- left_behind(t, m, of_the_tale(words, 40l, rows + 40l), prompt, last)
-        var off = 0l
-        for (a, b in one, other) {
-            off += a == b ? 0l : 1l
-        }
-        t |> equal(off, 0l, "{rows} rows: words of {long_length(one)} that turn on what the slot held")
+        t |> equal(mismatch_exact(one, other), 0, "{rows} rows: words of {long_length(one)} that turn on what the slot held")
     }
+}
+
+let private EDGE = 195l         //! a context whose last value rows the attention would load together with the next slot's first
+
+//! what `prompt` leaves in the first slot with the values of the next one's first rows all `half`, a half float's bits
+def private left_beside(t : T?; var m : LlmModel?; prompt : array<int64>; half : uint16) : array<uint> {
+    let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+    for (nth in range64(own.attentions)) {
+        let first = own->slot_rows(own.attentions + nth, 1l, 0l, 16l)
+        var inscope halves <- [for (_ in range64(first.bytes / 2l)); half]
+        put_bytes(first, unsafe(addr<uint8 const?>(halves[0])))
+    }
+    return <- left_in(t, m, 0l, 0l, prompt, [long_length(prompt)])
+}
+
+def private nothing_of_the_slot_beside(t : T?; var m : LlmModel?; words : ModelText) {
+    var inscope prompt <- of_the_tale(words, 1l, EDGE - 1l)
+    var inscope zeros <- left_beside(t, m, prompt, uint16(0))
+    var inscope nans <- left_beside(t, m, prompt, uint16(0x7e00))
+    t |> equal(mismatch_exact(zeros, nans), 0, "words of {long_length(zeros)} that turn on the next slot's rows")
 }
 
 //! the first `rows` rows of `wide` kept for `slot` as a prompt's windows leave them, by the card's own passes
@@ -304,6 +325,11 @@ def test_four_draft(t : T?) {
 [test(description = "four streams draft together, short ones beside long ones, five and eight take steps, and each says what it says in steps", timeout = 240)]
 def test_eight_draft(t : T?) {
     eight_draft(t, [("a prompt leaves the same state to the bit whoever had its slot before", @@nothing_of_the_slot_before)])
+}
+
+[test(description = "a prompt that fills a context of no whole sixteens leaves the same state to the bit whatever the next slot holds", timeout = 120)]
+def test_edge_of_a_slot(t : T?) {
+    ask_model(t, DRAFTING, LlmSettings(ctx = EDGE, streams = 2l, drafts = 0l), [("... in the first of two slots", @@nothing_of_the_slot_beside)])
 }
 
 [test(description = "of nineteen streams the three past a step draft together, of nine those left as the others end, and each says what it says in steps", timeout = 120)]
