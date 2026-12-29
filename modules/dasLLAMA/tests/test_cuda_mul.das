@@ -46,6 +46,24 @@ def test_window_plans(t : T?) {
     }
 }
 
+[test(description = "A window of fewer than 32 rows is padded to 32 and split as a window of 32 is, on every card")]
+def test_few_rows(t : T?) {
+    var split = 0
+    for (box in CARDS) {
+        for (d in [512l, 5120l, 17408l]) {
+            for (n in [1024l, 5120l, 17408l]) {
+                let whole = pick_cud_mul(CudAsk(fmt = KqFmt.k4, d = d, n = n, rows = 32l), box)
+                for (rows in [1l, 7l, 31l]) {
+                    let few = pick_cud_mul(CudAsk(fmt = KqFmt.k4, d = d, n = n, rows = rows), box)
+                    t |> equal("{few}", "{whole}", "{rows} rows of {n} by {d} on {box}")
+                }
+                split += whole.ways > 1l ? 1 : 0
+            }
+        }
+    }
+    t |> success(split > 0, "some of the windows split")
+}
+
 [test(description = "A step's rows go to the tensor cores from five up, where the format and the width have a kernel")]
 def test_step_plans(t : T?) {
     let ask = CudAsk(fmt = KqFmt.k4, has = CudHas.cores, d = 512l, n = 2048l, step = true)

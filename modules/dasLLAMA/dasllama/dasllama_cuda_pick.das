@@ -40,7 +40,6 @@ enum CudForm {
 struct CudPicks {
     cores : int64                   //!< its SMs; 0 = not known, and nothing splits
     fp4 : bool                      //!< its tensor cores multiply FP4
-    split_tiles : int64 = 64l       //!< cud_split_k_tgs
     split_bytes : int64              //!< cud_mmq_split_tgs
     use_bytes : int64 = 1l          //!< DASLLAMA_CUDA_MMQ: 0 no int8 or FP4 window, 1 the formats it won for on every card measured, 2 all
     cores_rows : int64 = 5l         //!< the fewest rows of a step the tensor cores take
@@ -134,11 +133,7 @@ def private pick_tiles(a : CudAsk; box : CudPicks; var p : CudPlan) {
     p.rows = padded(a.rows, 32l)
     p.tile = cm2_wave_col(a.d, p.rows, box.cores, slots)
     var ways, share = 1l
-    if (a.rows < 32l) {
-        let s = short_split_pick(a.d, a.rows, a.n, 0l, LONG_MAX, box.split_tiles)
-        ways = s.nsplit
-        share = s.ksplit
-    } elif (box.cores > 0l) {
+    if (box.cores > 0l) {
         var want = ways_wanted(cm2_tiles_at(a.d, p.rows, p.tile), slots)
         if (p.tile != 32l) {
             for (tile in [256l, 128l]) {
