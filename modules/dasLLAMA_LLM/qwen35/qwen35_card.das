@@ -52,7 +52,7 @@ struct KeyPieces {
     tile : bool                         //!< by the prompt's kernel: one row over many keys, or a round's rows together
 }
 
-let TEAM = 4l                   //!< the most streams that draft together: more take a plain step
+let TEAM = 4l                   //!< the most streams that draft together, but for CUDA's `WIDE_TEAM`: more take a plain step
 
 //! a stream of a round: the token it feeds and the drafts behind it, scored in the rows from `row0` on
 struct Drafting {
@@ -134,16 +134,16 @@ def drafts_of(s : Qwen35Shape; how : LlmSettings) : int64 => s.drafts ? min(how.
 let TOK_WORDS = TOK_META_BYTES / 4l     //!< the words that place a step's row
 
 //! What the host hands a step: a row's place, its token, its rope, then what a row drawn from its largest logits asks for; in words.
-//! A window's rows are handed over in the same memory
-def top_asks_word(s : Qwen35Shape) : int64 => STEP_ROWS * (TOK_WORDS + 1l + s.rope)
-def desk_in_bytes(s : Qwen35Shape) : int64 => max(WINDOW * (1l + s.rope), top_asks_word(s) + STEP_ROWS * SEL_WORDS) * 4l
+//! A window's rows are handed over in the same memory. `rows` = the most of one decode pass
+def top_asks_word(s : Qwen35Shape; rows : int64 = STEP_ROWS) : int64 => rows * (TOK_WORDS + 1l + s.rope)
+def desk_in_bytes(s : Qwen35Shape; rows : int64 = STEP_ROWS) : int64 => max(WINDOW * (1l + s.rope), top_asks_word(s, rows) + rows * SEL_WORDS) * 4l
 
 //! ... and what a step hands back: each row's best token, its logits, then its largest ones (`SelLanding`, four planes); in bytes
-def top_byte(s : Qwen35Shape; plane : int64) : int64 => STEP_ROWS * (1l + s.vocab) * 4l + cls_sel_plane_off(plane, STEP_ROWS)
-def desk_out_bytes(s : Qwen35Shape) : int64 => top_byte(s, SEL_PLANES)
+def top_byte(s : Qwen35Shape; plane : int64; rows : int64 = STEP_ROWS) : int64 => rows * (1l + s.vocab) * 4l + cls_sel_plane_off(plane, rows)
+def desk_out_bytes(s : Qwen35Shape; rows : int64 = STEP_ROWS) : int64 => top_byte(s, SEL_PLANES, rows)
 
-//! the floats of an attention's partial sums, a step's rows in up to `DA_NSPLIT_MAX` pieces each, or one row in up to `tile_pieces`
-def part_floats(s : Qwen35Shape; tile_pieces : int64) : int64 => s.heads * max(DA_NSPLIT_MAX * STEP_ROWS, tile_pieces) * (HEAD + 2l)
+//! the floats of an attention's partial sums: a step's rows in up to `DA_NSPLIT_MAX` pieces each, or `tile_pieces` in all off the prompt's kernel
+def part_floats(s : Qwen35Shape; tile_pieces : int64; rows : int64 = STEP_ROWS) : int64 => s.heads * max(DA_NSPLIT_MAX * rows, tile_pieces) * (HEAD + 2l)
 
 //! a row of keys, or of values, in halves
 def row_bytes(s : Qwen35Shape) : uint64 => uint64(kv_dim(s)) * 2ul
@@ -156,9 +156,10 @@ def state_bytes(s : Qwen35Shape; f : Qwen35File) : uint64 => uint64(layers_of(f,
 def history_bytes(s : Qwen35Shape; f : Qwen35File) : uint64 => uint64(layers_of(f, true)) * 2ul * uint64(history_floats(s)) * 4ul
 
 let private MOST_VALUE_HEADS = 64l
-let DECAY_AT = 0u                                                       //!< a pass's decay gates, a row of them a row
-let WRITE_AT = uint((WINDOW + WINDOW_PAD) * MOST_VALUE_HEADS)           //!< ... and its write gates
-let private NUMBERS_AT = 2l * (WINDOW + WINDOW_PAD) * MOST_VALUE_HEADS
+let GATE_ROWS = 2l * WINDOW                                             //!< the rows a pass's gates have room for: a window's, or a round's of every deltanet
+let DECAY_AT = 0u                                                       //!< its decay gates, a row of them a row
+let WRITE_AT = uint(GATE_ROWS * MOST_VALUE_HEADS)                       //!< ... and its write gates
+let private NUMBERS_AT = 2l * GATE_ROWS * MOST_VALUE_HEADS
 
 //! where a deltanet's own numbers lie
 struct DeltaNumbers {

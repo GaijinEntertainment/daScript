@@ -765,6 +765,25 @@ def test_qwen35_rounds_together(t : T?) {
     }
 }
 
+//! rounds of so many `streams` draft for all of them up to `most` and for none past it, and each says what it says in steps; the tokens the best round
+//! of each count kept
+def private who_drafts(t : T?; var m : LlmModel?; words : ModelText; streams : array<int>; most : int) : array<int64> {
+    var kept : array<int64>
+    kept |> reserve(length(streams))
+    for (n in streams) {
+        var inscope prompts <- [for (i in range(n)); encode(words, [STORY, CODE, DAYS][i % 3])]
+        var inscope lens <- [for (_ in range(n)); 24l]        // steps end them all in one call, so none is left to draft alone
+        var inscope a_call <- [for (_ in lens); 16l]
+        var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "{n} together")
+        t |> equal([for (own in said); own.drafted > 0l], [for (_ in said); n <= most], "who of {n} drafts")
+        kept |> push(0l)
+        for (own in said) {
+            kept |> back() = max(kept |> back(), own.most)
+        }
+    }
+    return <- kept
+}
+
 //! streams 0, 1, .. on `prompts`, read in calls that end at each of a stream's `marks`, or whole in one call, with a checkpoint at each: what
 //! each checkpoint is gone on from
 def private leaves_at(var m : LlmModel?; prompts, marks : array<array<int64>>; at_each : bool) : array<array<array<float>>> {
@@ -813,6 +832,22 @@ def test_qwen35_checkpoints_in_one_window(t : T?) {
                 t |> success(off < 0.1 && off < apart(x, other) * 0.5, "checkpoint {mark}, {what}: {off} apart, {apart(x, other)} from the next one's")
             }
         }
+    }
+}
+
+[test(description = "of four, five and eight streams asked together all draft on CUDA and the four alone on the other homes, and each says what it says in steps, near ties on CUDA and Vulkan aside; on CUDA some round of each count keeps more than a draft", timeout = 60)]
+def test_qwen35_rounds_wide(t : T?) {
+    with_drafting(t, LlmSettings(ctx = 256l, streams = 8l)) $(var m; words) {
+        let wide = m->info().home == "cuda"
+        let kept <- who_drafts(t, m, words, [4, 5, 8], wide ? 8 : 4)
+        t |> success(!wide || (kept[0] > 2l && kept[1] > 2l && kept[2] > 2l), "the most kept by a round: {kept}")
+    }
+}
+
+[test(description = "a block drafter drafts for four, five and eight streams asked together on CUDA and for the four alone on the other homes, and each says what it says in steps, near ties on CUDA and Vulkan aside", timeout = 60)]
+def test_qwen35_blocks_wide(t : T?) {
+    with_block_drafter(t, LlmSettings(ctx = 256l, streams = 8l)) $(var m; words) {
+        who_drafts(t, m, words, [4, 5, 8], m->info().home == "cuda" ? 8 : 4)
     }
 }
 
@@ -1238,23 +1273,41 @@ def test_qwen35_blocks_in_eights(t : T?) {
     }
 }
 
-[test(description = "on CUDA, where a format has no kernel for a step of sixteen rows, two streams have blocks drafted and three take plain steps; all three say what they say in steps", timeout = 60)]
-def test_qwen35_blocks_in_narrow_steps(t : T?) {
-    with_block_drafter(t, LlmSettings(ctx = 512l, streams = 4l)) $(var m; words) {
-        static_if (typeinfo builtin_module_exists(cuda)) {
+[test(description = "on CUDA, where a format has no kernel for a step of 32 rows, a block drafter drafts for two streams and not for three, and the file's head for four and not for five; all say what they say in steps", timeout = 60)]
+def test_qwen35_drafts_in_narrow_steps(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        let narrow = $(var m : LlmModel?; words : ModelText; most : int) {
             return if (m->info().home != "cuda")
             var own = unsafe(reinterpret<Qwen35Cuda?>(m))
             t |> success(own.wide_steps, "every format of the file has such a kernel")
             own.wide_steps = false
-            for (streams in [2, 3]) {
-                var inscope prompts <- [for (text, _i in [OVER_AND_OVER, STORY, DAYS], range(streams)); encode(words, text)]
-                var inscope a_call <- [for (_ in range(streams)); 16l]
-                var inscope lens <- [for (_ in range(streams)); 24l]
-                var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "{streams} streams")
-                t |> equal([for (one in said); one.drafted > 0l], [for (_ in range(streams)); streams == 2], "{streams} streams")
-            }
+            who_drafts(t, m, words, [most, most + 1], most)
             own.wide_steps = true
         }
+        with_block_drafter(t, LlmSettings(ctx = 256l, streams = 4l)) $(var m; words) {
+            invoke(narrow, m, words, 2)
+        }
+        with_drafting(t, LlmSettings(ctx = 256l, streams = 5l)) $(var m; words) {
+            invoke(narrow, m, words, 4)
+        }
+    }
+}
+
+[test(description = "on CUDA a decode pass has room for 32 rows where several streams may draft, and for 16 where one does or nothing is drafted", timeout = 60)]
+def test_qwen35_cuda_pass_room(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (!cud_init()) {
+            t |> skip("no CUDA card")
+            return
+        }
+        for (streams, drafts, rows, pieces in [4l, 1l, 4l], [-1l, -1l, 0l], [32l, 16l, 16l], [2048l, 512l, 128l]) {
+            with_model(t, path_join(MODELS, DRAFTING), LlmSettings(home = "cuda", ctx = 256l, streams = streams, drafts = drafts)) $(var m; _words) {
+                let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+                t |> equal([own.pass_rows, own.pass_pieces], [rows, pieces], "{streams} streams, {drafts == 0l ? "no drafts" : "drafts"}")
+            }
+        }
+    } else {
+        t |> skip("built without CUDA")
     }
 }
 
@@ -1927,13 +1980,18 @@ def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide :
         unsafe {
             by_its_own(t, f, picks, want, BYTES_OUT, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
         }
-        blocks_alike(t, wide, row, start, feed, n, $(back; at, blocks_rows) {
-            d.seen[1] = DflashSeen(lo = at, to = at)
-            windows_kept_cuda(m, back, at, blocks_rows, 1l)
-        }, $(var some; lens) {
-            own->draft_blocks(some)
-            return <- [for (g, len in some, lens); [for (r in range64(len)); unsafe(own->guesses(g)[r + 1l])]]
-        })
+        let most = d.blocks_a_pass
+        for (blocks in [most, 2l]) {        // all of a round in one pass, then no more than two
+            d.blocks_a_pass = blocks
+            blocks_alike(t, wide, row, start, feed, n, $(back; at, blocks_rows) {
+                d.seen[1] = DflashSeen(lo = at, to = at)
+                windows_kept_cuda(m, back, at, blocks_rows, 1l)
+            }, $(var some; lens) {
+                own->draft_blocks(some)
+                return <- [for (g, len in some, lens); [for (r in range64(len)); unsafe(own->guesses(g)[r + 1l])]]
+            })
+        }
+        d.blocks_a_pass = most
         return <- picks
     } else {
         return <- array<int64>()

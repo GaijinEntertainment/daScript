@@ -12,6 +12,7 @@ require dasllama/dasllama_gpu_kernels_common
 require dasllama/dasllama_gpu_kernels_discrete
 require dasllama/dasllama_gpu_math   // ACT_SILU
 require dasllama/dasllama_kqformat
+require qwen35/qwen35_card   // STEP_ROWS
 require qwen35/qwen35_dflash public
 require qwen35/qwen35_file
 require math
@@ -38,9 +39,18 @@ struct private DflashMuls {             //! a `DflashLayer`'s norms, and its mul
     down : CudMul = CudMul()
 }
 
-//! a block's scratch, a row each of its rows
+let PICKED_WORDS = 2l * STEP_ROWS       //!< what a block leaves of its walk, room for the longest one
+
+//! a stream's block to draft
+struct DflashAsk {
+    slot : int64
+    pos : int64                         //! the position the token its drafts follow is to be fed at
+    n : int64                           //! the drafts wanted
+}
+
+//! the scratch of the blocks drafted side by side, a row each of a block's rows
 struct private BlockSpans {
-    tok : uint64                        //! the token to feed, then the masks
+    tok : uint64                        //! each block's token to feed, then its masks: a round's streams each have a place here and at `picked`
     x : uint64
     normed : CudX = CudX()
     factors : uint64
@@ -62,7 +72,7 @@ struct private BlockSpans {
     slice_vals : uint64
     ids : uint64                        //! a row's candidates
     vals : uint64
-    picked : uint64                     //! the token fed and the drafts behind it; from a block's rows on, how sure the walk was of each
+    picked : uint64                     //! a block's token fed and the drafts behind it; from its rows on, how sure the walk was of each: `PICKED_WORDS` apart
 }
 
 //! the scratch of the rows on their way into the rings
@@ -89,6 +99,7 @@ class Qwen35DflashCuda {
     seen : array<DflashSeen>            //! one for each stream, then one for each state of the extra cache, whose rings the trunk's driver keeps
     rings : uint64                      //! a ring for each stream, `dflash_ring_bytes` apart: a layer's keys, then its values, then the next layer's
     freqs : uint64                      //! how fast each pair of a head turns
+    blocks_a_pass : int64               //! the most blocks drafted side by side
     b : BlockSpans = BlockSpans()
     step : KeepSpans = KeepSpans()      //! a step's or a round's rows
     window : KeepSpans = KeepSpans()    //! a prompt's
@@ -183,80 +194,109 @@ class Qwen35DflashCuda {
 
     // ===== the block =====
 
-    //! `n` tokens drafted behind the one at `b.tok`, which is to be position `pos` of stream `slot`: they land behind it at `b.picked`, with
-    //! how sure the walk was of each past them. `words` = the trunk's token table, `likely` = the rows of its output table a draft is picked from
-    def draft(var s : void?; k : CudKit; slot, pos, n : int64; words : DevPlane; likely : CudMul) {
-        go_on(seen[slot], pos, shape.window)
-        let lo = first_seen(seen[slot], shape, pos)
-        let run = step_rows(shape.rows)
-        table_rows(s, words, b.tok, b.x, run.rows)
+    //! Tokens drafted behind the one at `b.tok` of each of `asks`: they land behind it at `b.picked`, with how sure the walk was of each past
+    //! them. `words` = the trunk's token table, `likely` = the rows of its output table a draft is picked from
+    def draft(var s : void?; k : CudKit; asks : array<DflashAsk>; words : DevPlane; likely : CudMul) {
+        for (a in asks) {
+            go_on(seen[a.slot], a.pos, shape.window)
+        }
+        var first = 0l
+        while (first < long_length(asks)) {
+            var inscope some <- [for (i in range64(first, min(first + blocks_a_pass, long_length(asks)))); asks[i]]
+            draft_beside(s, k, some, first, words, likely)
+            first += blocks_a_pass
+        }
+    }
+
+    //! ... of as many as go side by side, the first of them the round's `first`
+    def draft_beside(var s : void?; k : CudKit; asks : array<DflashAsk>; first : int64; words : DevPlane; likely : CudMul) {
+        let run = step_rows(long_length(asks) * shape.rows)
+        table_rows(s, words, b.tok + uint64(first * shape.rows) * 4ul, b.x, run.rows)
         norm_rows(s, b.x, 0ul, layers[0].attn_norm, shape.dim, run, shape.eps, mul_forms(k, layers[0].attn_mix, run) | CudForms.floats, b.normed)
         for (y, l in layers, count()) {
-            attend(s, k, y, keys_at(slot, int64(l)), lo, pos)
-            feed_forward(s, k, y)
+            attend(s, k, y, int64(l), asks, run)
+            feed_forward(s, k, y, run)
             if (l + 1 < length(layers)) {
                 let next & = unsafe(layers[l + 1])
                 norm_rows(s, b.x, b.mixed.floats, next.attn_norm, shape.dim, run, shape.eps, mul_forms(k, next.attn_mix, run) | CudForms.floats, b.normed)
             }
         }
-        pick(s, k, n, likely)
+        pick(s, k, asks, first, likely)
     }
 
-    //! a row's mix with the row before it, `side` 0 into a sublayer and 1 out of it
-    def mix(var s : void?; x, base : uint64; side : int64) {
-        enc_dflash_conv_cls(s, fixed_array(x, b.mixed.floats, b.factors, base),
-            GkDflashConvArgs(dim = uint(shape.dim), g = uint(shape.group), side = uint(side), convk = 2u, rows = uint(shape.rows)), (shape.rows * shape.dim + 255l) / 256l)
+    //! a row's mix with the row before it in its block, `side` 0 into a sublayer and 1 out of it
+    def mix(var s : void?; x, base : uint64; side : int64; run : MulRun) {
+        let pc = GkDflashConvArgs(dim = uint(shape.dim), g = uint(shape.group), side = uint(side), convk = 2u, rows = uint(shape.rows))
+        for (nth in range64(run.rows / shape.rows)) {
+            let row0 = nth * shape.rows
+            let at = uint64(row0 * shape.dim) * 4ul
+            enc_dflash_conv_cls(s, fixed_array(x + at, b.mixed.floats + at, b.factors + uint64(row0 * mix_dim(shape)) * 4ul, base), pc, (shape.rows * shape.dim + 255l) / 256l)
+        }
     }
 
-    //! a layer's attention over the stream's keys, which start at `layer_keys`, from position `lo` on, and over the block's own. The norm ahead of the
-    //! feed-forward, sent here too, adds what it says to x
-    def attend(var s : void?; k : CudKit; y : DflashMuls; layer_keys : uint64; lo, pos : int64) {
-        let run = step_rows(shape.rows)
+    //! A layer's attention: each block's over the keys of its stream's ring and over its own. The norm ahead of the feed-forward, sent here
+    //! too, adds what it says to x
+    def attend(var s : void?; k : CudKit; y : DflashMuls; l : int64; asks : array<DflashAsk>; run : MulRun) {
         let qd = q_dim(shape)
         let kvd = kv_dim(shape)
         run_mul(s, k, y.attn_mix, run, b.normed, [CudY(at = b.factors, stride = mix_dim(shape))], muls)
-        mix(s, b.normed.floats, y.attn_base, 0l)
+        mix(s, b.normed.floats, y.attn_base, 0l, run)
         convert_rows(s, b.mixed, mul_forms(k, y.qkv, run), shape.dim, run)
         run_mul(s, k, y.qkv, run, b.mixed, [CudY(at = b.q, stride = qd), CudY(at = b.k, stride = kvd), CudY(at = b.v, stride = kvd)], muls)
-        rope_heads(s, b.q, y.q_norm, b.q_roped, shape.heads, 0l, run.rows, pos)
-        rope_heads(s, b.k, y.k_norm, b.k_roped, shape.kv_heads, 0l, run.rows, pos)
-        let kv_mul = shape.heads / shape.kv_heads
-        let pc = GkDflashAttnArgs(rows = uint(run.rows), pos0 = uint(pos), lo = uint(lo), nctx = uint(pos - lo), w = uint(shape.window), hs = uint(shape.head), nheads = uint(shape.heads),
-            grp = uint(kv_mul), scale = 1.0 / sqrt(float(shape.head)), causal = shape.causal ? 1u : 0u)
-        enc_dflash_attn_tile_cls(s, fixed_array(b.q_roped, b.k_roped, b.v, layer_keys, layer_keys + layer_bytes(), b.parts), pc,
-            gk_dflash_attn_tile_wgs(run.rows, shape.heads, kv_mul, gk_dflash_attn_tiles(pos - lo + run.rows)))
-        enc_dflash_attn_merge_cls(s, fixed_array(b.parts, b.att.floats), pc, shape.heads * run.rows)
+        for (a, nth in asks, range64(long_length(asks))) {
+            attend_block(s, y, l, a, nth * shape.rows)
+        }
         convert_rows(s, b.att, mul_forms(k, y.out, run), qd, run)
         run_mul(s, k, y.out, run, b.att, [CudY(at = b.out, stride = shape.dim)], muls)
-        mix(s, b.out, y.attn_base, 1l)
+        mix(s, b.out, y.attn_base, 1l, run)
         norm_rows(s, b.x, b.mixed.floats, y.ffn_norm, shape.dim, run, shape.eps, mul_forms(k, y.ffn_mix, run) | CudForms.floats, b.normed)
     }
 
-    //! ... and its feed-forward, which leaves what x is to take on at `b.mixed`
-    def feed_forward(var s : void?; k : CudKit; y : DflashMuls) {
-        let run = step_rows(shape.rows)
+    //! the block whose rows start at `row0`, over the keys its stream has from the first it sees on and over its own
+    def attend_block(var s : void?; y : DflashMuls; l : int64; a : DflashAsk; row0 : int64) {
+        let kv_mul = shape.heads / shape.kv_heads
+        let lo = first_seen(seen[a.slot], shape, a.pos)
+        let at_q = uint64(row0 * q_dim(shape)) * 4ul
+        let at_kv = uint64(row0 * kv_dim(shape)) * 4ul
+        let layer_keys = keys_at(a.slot, l)
+        rope_heads(s, b.q, y.q_norm, b.q_roped, shape.heads, row0, shape.rows, a.pos)
+        rope_heads(s, b.k, y.k_norm, b.k_roped, shape.kv_heads, row0, shape.rows, a.pos)
+        let pc = GkDflashAttnArgs(rows = uint(shape.rows), pos0 = uint(a.pos), lo = uint(lo), nctx = uint(a.pos - lo), w = uint(shape.window), hs = uint(shape.head), nheads = uint(shape.heads),
+            grp = uint(kv_mul), scale = 1.0 / sqrt(float(shape.head)), causal = shape.causal ? 1u : 0u)
+        enc_dflash_attn_tile_cls(s, fixed_array(b.q_roped + at_q, b.k_roped + at_kv, b.v + at_kv, layer_keys, layer_keys + layer_bytes(), b.parts), pc,
+            gk_dflash_attn_tile_wgs(shape.rows, shape.heads, kv_mul, gk_dflash_attn_tiles(a.pos - lo + shape.rows)))
+        enc_dflash_attn_merge_cls(s, fixed_array(b.parts, b.att.floats + at_q), pc, shape.heads * shape.rows)
+    }
+
+    //! a layer's feed-forward over all the blocks, which leaves what x is to take on at `b.mixed`
+    def feed_forward(var s : void?; k : CudKit; y : DflashMuls; run : MulRun) {
         run_mul(s, k, y.ffn_mix, run, b.normed, [CudY(at = b.factors, stride = mix_dim(shape))], muls)
-        mix(s, b.normed.floats, y.ffn_base, 0l)
+        mix(s, b.normed.floats, y.ffn_base, 0l, run)
         convert_rows(s, b.mixed, mul_forms(k, y.gated, run), shape.dim, run)
         run_gated(s, k, y.gated, ACT_SILU, run, b.mixed, b.gate, b.up, mul_forms(k, y.down, run), b.hidden, muls)
         run_mul(s, k, y.down, run, b.hidden, [CudY(at = b.out, stride = shape.dim)], muls)
-        mix(s, b.out, y.ffn_base, 1l)
+        mix(s, b.out, y.ffn_base, 1l, run)
     }
 
-    //! the drafts of the block's rows 1 .. n: each row's candidates by the trunk's own output table, then a walk over them from the token fed
-    def pick(var s : void?; k : CudKit; n : int64; likely : CudMul) {
-        let run = step_rows(n)
+    //! The blocks' drafts. The trunk's output table gives the candidates of one run of rows, from row 1 of the first block to the last row
+    //! drafted of the last one; then each block's are walked from the token it was fed
+    def pick(var s : void?; k : CudKit; asks : array<DflashAsk>; first : int64; likely : CudMul) {
+        let last = long_length(asks) - 1l
+        let run = step_rows(last * shape.rows + asks[last].n)
         let row = uint64(shape.dim) * 4ul
         let ids = likely.planes[0].d
         norm_rows(s, b.x + row, b.mixed.floats + row, out_norm, shape.dim, run, shape.eps, mul_forms(k, likely, run) | mul_forms(k, select, run), b.normed)
         run_mul(s, k, likely, run, b.normed, [CudY(at = b.logits, stride = ids)], muls)
         run_mul(s, k, select, run, b.normed, [CudY(at = b.narrowed, stride = shape.rank)], muls)
         let top = gk_dflash_topk_args(ids, shape.top)
-        enc_dflash_topk_slices_cls(s, fixed_array(b.logits, b.logits, b.slice_ids, b.slice_vals), top.slices, gk_dflash_topk_slices(ids) * n)
-        enc_dflash_topk_merge_cls(s, fixed_array(b.slice_vals, b.slice_ids, b.ids, b.vals), top.merge, n)
-        enc_dflash_walk_cls(s, fixed_array(b.tok, b.narrowed, b.ids, b.vals, before.quants, before.quants, before.scales, before.scales,
-            after.quants, after.quants, after.scales, after.scales, b.picked),
-            GkDflashWalkArgs(rank = uint(shape.rank), k = uint(shape.top), nd = uint(n), pfmt = uint(kq_walk_code(before.fmt)), nfmt = uint(kq_walk_code(after.fmt)), cbase = uint(shape.rows)), 1l)
+        enc_dflash_topk_slices_cls(s, fixed_array(b.logits, b.logits, b.slice_ids, b.slice_vals), top.slices, gk_dflash_topk_slices(ids) * run.rows)
+        enc_dflash_topk_merge_cls(s, fixed_array(b.slice_vals, b.slice_ids, b.ids, b.vals), top.merge, run.rows)
+        for (a, nth in asks, range64(long_length(asks))) {
+            let lists = uint64(nth * shape.rows * shape.top) * 4ul
+            enc_dflash_walk_cls(s, fixed_array(b.tok + uint64((first + nth) * shape.rows) * 4ul, b.narrowed + uint64(nth * shape.rows * shape.rank) * 4ul, b.ids + lists, b.vals + lists, before.quants, before.quants,
+                before.scales, before.scales, after.quants, after.quants, after.scales, after.scales, b.picked + uint64((first + nth) * PICKED_WORDS) * 4ul),
+                GkDflashWalkArgs(rank = uint(shape.rank), k = uint(shape.top), nd = uint(a.n), pfmt = uint(kq_walk_code(before.fmt)), nfmt = uint(kq_walk_code(after.fmt)), cbase = uint(shape.rows)), 1l)
+        }
     }
 
     def const kv_forms(k : CudKit; run : MulRun) : CudForms {
@@ -329,10 +369,11 @@ class Qwen35DflashCuda {
         return s
     }
 
-    //! `stepped` = the most rows kept as a step's are, `most` = a prompt's window; `likely` = the rows of the trunk's output table a draft is picked from
-    def lay_scratch(var m : CudBump; k : CudKit; stepped, most : int64; likely : CudMul) {
+    //! `streams` = the most that draft in a round, `stepped` = the most rows kept as a step's are, `most` = a prompt's window; `likely` = the
+    //! rows of the trunk's output table a draft is picked from
+    def lay_scratch(var m : CudBump; k : CudKit; streams, stepped, most : int64; likely : CudMul) {
         let s = shape
-        let n = s.rows
+        let n = blocks_a_pass * s.rows
         let ids = likely.planes[0].d
         let run = step_rows(n)
         var norms = mul_forms_most(k, likely, run) | mul_forms_most(k, select, run) | CudForms.floats
@@ -340,15 +381,15 @@ class Qwen35DflashCuda {
         mixes.floats = true
         outs.floats = true
         for (y in layers) {
-            norms |= mul_forms(k, y.attn_mix, run) | mul_forms(k, y.ffn_mix, run)
-            mixes |= mul_forms(k, y.qkv, run) | mul_forms(k, y.gated, run)
-            outs |= mul_forms(k, y.out, run)
-            downs |= mul_forms(k, y.down, run)
+            norms |= mul_forms_most(k, y.attn_mix, run) | mul_forms_most(k, y.ffn_mix, run)
+            mixes |= mul_forms_most(k, y.qkv, run) | mul_forms_most(k, y.gated, run)
+            outs |= mul_forms_most(k, y.out, run)
+            downs |= mul_forms_most(k, y.down, run)
         }
         step = lay_keep(m, k, step_rows(stepped))
         window = lay_keep(m, k, window_rows(most))
         freqs = take_floats(m, 1l, s.head / 2l)
-        b.tok = take_floats(m, 1l, n)
+        b.tok = take_floats(m, streams, s.rows)
         b.x = take_floats(m, n, s.dim)
         b.normed = take_x(m, n, s.dim, norms)
         b.factors = take_floats(m, n, mix_dim(s))
@@ -358,7 +399,7 @@ class Qwen35DflashCuda {
         b.v = take_floats(m, n, kv_dim(s))
         b.q_roped = take_floats(m, n, q_dim(s))
         b.k_roped = take_floats(m, n, kv_dim(s))
-        b.parts = take_floats(m, 1l, gk_dflash_attn_partials(n, s.heads, s.head, s.window + n))
+        b.parts = take_floats(m, 1l, gk_dflash_attn_partials(s.rows, s.heads, s.head, s.window + s.rows))
         b.att = take_x(m, n, q_dim(s), outs)
         b.gate = take_floats(m, n, s.ffn)
         b.up = take_floats(m, n, s.ffn)
@@ -370,7 +411,7 @@ class Qwen35DflashCuda {
         b.slice_vals = take_floats(m, n * gk_dflash_topk_slices(ids), s.top)
         b.ids = take_floats(m, n, s.top)
         b.vals = take_floats(m, n, s.top)
-        b.picked = take_floats(m, 2l, n)
+        b.picked = take_floats(m, streams, PICKED_WORDS)
     }
 
     //! a ring for each of `streams`, and what the rings of them and of `saved` states have; false = the card has no room for them
