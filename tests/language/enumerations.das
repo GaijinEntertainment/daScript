@@ -389,3 +389,15 @@ def test_enumeration_named_like_a_private_one(t : T?) {
     t |> equal(int(HiddenMode.slow), 7)
     t |> equal(hidden_total(), 5)
 }
+
+[string_to_enum]
+enum private Single {
+    only
+}
+
+[test(description = "an enumeration with one name converts from it")]
+def test_names_of_an_enumeration_with_one_value(t : T?) {
+    t |> success(Single("only") == Single.only)
+    t |> success(to_enum(type<Single>, "other", Single.only) == Single.only)
+    t |> equal(length(enum_to_table(type<Single>)), 1)
+}

@@ -61,8 +61,8 @@ def public bool(arg) : bool {
 def public to_enum(ent : auto(EnumT), name : string) : EnumT {
     //! converts string to enum value, panics if not found
     //!  usage: let e = to_enum(type<EnumType>,"EnumValueName")
-    for (e, e_name in type<EnumT>, typeinfo enum_names(type<EnumT>)) {
-        if (e_name == name) return e
+    for (entry in *(typeinfo rtti_typeinfo(type<EnumT>)).enumType) {
+        if (entry.name == name) return unsafe(reinterpret<EnumT>(entry.value))
     }
     panic("to_enum: enum value '{name}' not found in enum '{typeinfo typename(type<EnumT>)}'")
 }
@@ -71,8 +71,8 @@ def public to_enum(ent : auto(EnumT), name : string) : EnumT {
 def public to_enum(ent : auto(EnumT), name : string; defaultValue : EnumT) : EnumT {
     //! converts string to enum value, returns defaultValue if not found
     //!  usage: let e = to_enum(type<EnumType>,"EnumValueName", EnumType.DefaultValue)
-    for (e, e_name in type<EnumT>, typeinfo enum_names(type<EnumT>)) {
-        if (e_name == name) return e
+    for (entry in *(typeinfo rtti_typeinfo(type<EnumT>)).enumType) {
+        if (entry.name == name) return unsafe(reinterpret<EnumT>(entry.value))
     }
     return defaultValue
 }
@@ -82,8 +82,8 @@ def public enum_to_table(ent : auto(EnumT)) : table<string, EnumT -const -&> {
     //! converts enum type to a table of name => value pairs
     //!  usage: let t = enum_to_table(type<EnumType>)
     var tab : table<string, EnumT -const -&>
-    for (e, e_name in type<EnumT>, typeinfo enum_names(type<EnumT>)) {
-        unsafe(tab[e_name]) = e
+    for (entry in *(typeinfo rtti_typeinfo(type<EnumT>)).enumType) {
+        unsafe(tab[entry.name]) = unsafe(reinterpret<EnumT>(entry.value))
     }
     return <- tab
 }
