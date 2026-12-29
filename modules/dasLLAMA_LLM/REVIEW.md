@@ -15,6 +15,9 @@ baked and which kernel multiplies it.** `REVIEW.das` checks it.
 **Where a kernel is missing for a format, a family that serves the model a slower way says so at load, a `log_slow_path` line
 for every missing kernel its plans would have used.** A slower way with no line is a finding; a slow one with its line is not.
 
+**A diff that starts calling a kernel `modules/dasLLAMA/missing_kernels.md` lists as not called, or adds or removes a
+`log_slow_path` line, corrects that file in the same change.**
+
 **A family that takes a model over from the drivers of `modules/dasLLAMA` accounts for every kernel they run for it, those
 picked by context length, row count, head width or device among them: it runs the kernel, or the change gives the measurement
 by which it does without, taken on the hardware and at the shape the kernel's comment or architecture section names.** A
