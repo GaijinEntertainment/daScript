@@ -132,11 +132,23 @@ below know no family; they stand beside the families, not in the platform, while
   V, and goes on with only the rows whose logits are wanted. The plan may use three quarters of the memory that is free at
   the load.
 - **`qwen35/qwen35.das`** - the family the server finds by name: each call goes to the driver of the home the settings name.
+- **`tests/<home>/`** - the tests that serve a model, a file for each family: `cpu`, `cuda`, `vulkan` or `metal`. A file compiles its home's
+  driver alone, and `run_<family>.das` beside it is the batch: that file and the family's tests of its files and its tower,
+  `bin/daslang modules/dasLLAMA_LLM/tests/<home>/run_<family>.das`. Each file has a process
+  of its own, without the device modules it has no use for. One that passed and has not changed is not run again; `--rerun` runs it.
+  An image a test bakes of a model stands beside that model, as the server's does, so two runs of one file do not share a box.
+  A home's file takes `persistent_heap` and the large stack for all its tests, those that load no model among them.
+- **`tests/_qwen35_rig.das`**, **`_qwen35_chats.das`**, **`_qwen35_drafts.das`** - what Qwen3.5's homes are all asked: a model
+  loaded once for each settings, and each check a sub-test of that load. `Qwen35Home` is what a home's file answers for its driver.
+- **`tests/test_qwen35_family.das`** - what the family says over its homes, and a load beside the engine of `modules/dasLLAMA`:
+  the one test that compiles every driver, and so the one outside a home's folder that serves a model.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
 - **`tests/_made_dflash.das`** - writes a block drafter's file for a model of any size: one that drafts the token the last rows
   call for most, or one of hashed weights, beside which it has the drafts the same math in plain floats gives. The drafters
   there are fit the 27B alone.
+- **`tests/_made_llama.das`**, **`_made_qwen35.das`** - write a small model's file of zero weights, and what can be wrong with one, a
+  thing at a time.
 - **`tests/_made_folder.das`** - writes a small model's safetensors folder in halves, in NVFP4 with FP8 beside it, or in MLX's
   4 bits, and a block drafter's, each weight a value its test can name.
 - **`tests/_made_tower.das`** - writes a picture tower's file of any size from hashed weights, and has the rows the same math in

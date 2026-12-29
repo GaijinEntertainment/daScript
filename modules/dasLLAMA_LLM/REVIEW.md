@@ -44,4 +44,9 @@ whose value is no size, count or position.
 
 **A kernel's test loads no model file.**
 
+**A test that serves a model on one home stands in `tests/<home>/`.** A change to one home's driver runs that folder's tests alone.
+
+**Checks of a served model that share a file, its `LlmSettings` as written and the global switches they run under share one load,
+each a sub-test of it (`ask_model`).**
+
 **A diff that adds a member to `LlmModel` or `LlmFamily` names the server request that reaches it.**

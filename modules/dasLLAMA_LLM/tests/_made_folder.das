@@ -4,6 +4,11 @@ options _dasllama_internal = true
 module _made_folder shared public
 
 require dastest/testing_boost public
+require dasllama/dasllama_gguf
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_mint_only
+require dasllama/dasllama_weight_file
+require dasllama/dasllama_weight_image   // plane_rows, plane_codes
 require ../../dasLLAMA/tests/_gguf_writer.das      // write_safetensors, half_bytes, le_bytes
 require daslib/fio
 require daslib/strings_boost
@@ -232,4 +237,52 @@ def write_drafter_folder(t : T?; path : string) {
         + "\"num_key_value_heads\": 2, \"head_dim\": 128, \"rms_norm_eps\": 1e-06, \"rope_theta\": 10000, \"use_sliding_window\": true, \"sliding_window\": 256, "
         + "\"dflash_config\": \{\"block_size\": 8, \"conv_group_size\": 64, \"conv_kernel_size\": 2, \"mask_token_id\": 3, \"selector_rank\": 64, "
         + "\"selector_top_k\": 4, \"target_layer_ids\": [0, 1]\}\}")
+}
+
+//! plane `p` of NVFP4 or MLX's codes, its quants and scales in file order, as values
+def coded_values(p : FilePlane; quants, scales : array<uint8>; var out : array<float>) {
+    if (p.fmt == KqFmt.nv4) {
+        for (g in range64(p.values / KQ_SB_ELEMS)) {
+            dequant_nv4_plane_superblock(quants, g * kq_qsb(p.fmt), scales, g * kq_ssb(p.fmt), out, g * KQ_SB_ELEMS)
+        }
+        for (v in out) {
+            v *= p.scale
+        }
+        return
+    }
+    for (b in range64(p.values / 32l)) {
+        dequant_b32_plane_block(p.fmt, quants, scales, b, out, b * 32l)
+    }
+}
+
+//! what plane `at` holds, however it is stored, its factor over it
+[mint_only(root = true, description = "a test reads what a bake makes of a folder")]
+def plane_values(f : WeightFile; at : int) : array<float> {
+    let p = f.planes[at]
+    var out : array<float>
+    out |> reserve(p.values)
+    out |> resize(p.values)
+    if (p.norm) {
+        unsafe {
+            memcpy(addr(out[0]), f32_at(f, at), p.values * 4l)
+        }
+    } elif (p.floats >= 0) {
+        plane_rows(f, p, 0l, p.values / p.n, out)
+    } else {
+        var inscope @exact_size quants : array<uint8>
+        var inscope @exact_size scales : array<uint8>
+        plane_codes(f, p, quants, scales)
+        coded_values(p, quants, scales, out)
+    }
+    return <- out
+}
+
+def in_a_made_folder(t : T?; body : block<(path : string) : void>) {
+    var err = ""
+    let dir_ = create_temp_directory("qwen35_folder", err)
+    t |> equal(err, "")
+    let path = path_join(dir_, "made")
+    mkdir(path)
+    body |> invoke(path)
+    rmdir_rec(dir_)
 }
