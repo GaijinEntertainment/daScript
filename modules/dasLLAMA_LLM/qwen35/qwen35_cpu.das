@@ -33,6 +33,7 @@ require math
 let private IMAGE_VERSION = 1ul         //!< goes up with the order the planes are taken in
 let private WINDOW = 512l               //! the rows of one prefill pass
 let private STREAMS_A_PASS = 16l        //! ... and the most streams in one, of a prompt or of a step
+let private KEEP_INSIDE = 4l            //! the checkpoints each of them leaves on the way through its rows
 let private OPENER = 16l                //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
 struct private CpuLayer {
@@ -99,6 +100,7 @@ struct private Scratch {
     marks : array<Mark>
     mark_rows : array<int64>
     mark_states : array<uint64>
+    fed : array<int64>                  //! the asks of the decode step being gathered
 }
 
 class Qwen35Cpu : LlmModel {
@@ -125,7 +127,7 @@ class Qwen35Cpu : LlmModel {
 
     def override const info : LlmInfo =>
         LlmInfo(family = "qwen35", home = "cpu", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, keeps_unclosed = true, shares_filed = true,
-            dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, keep_inside = 4l)
+            dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, keep_inside = KEEP_INSIDE)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra),
         kept = "{attn.keys} rows and f32 states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
@@ -246,8 +248,7 @@ class Qwen35Cpu : LlmModel {
     def override decode(asks : array<DecodeAsk>; var out : array<DecodeAnswer>) : void {
         delete out
         out <- [for (a in asks); DecodeAnswer(id = a.id)]
-        var inscope fed : array<int64>      // the asks of the step being gathered
-        fed |> reserve(STREAMS_A_PASS)
+        s.fed |> clear()
         for (a, i in asks, count()) {
             var st & = unsafe(book.slots[held(book, a.id)])
             if (a.feed < 0l) {
@@ -256,15 +257,15 @@ class Qwen35Cpu : LlmModel {
                 out[i].why = "the context of {plan.ctx} tokens is full"
             } else {
                 st.s.recent |> push(a.feed)
-                fed |> push(int64(i))
-                if (long_length(fed) == STREAMS_A_PASS) {
-                    step(asks, fed, out)
-                    fed |> clear()
+                s.fed |> push(int64(i))
+                if (long_length(s.fed) == STREAMS_A_PASS) {
+                    step(asks, s.fed, out)
+                    s.fed |> clear()
                 }
             }
         }
-        if (!empty(fed)) {
-            step(asks, fed, out)
+        if (!empty(s.fed)) {
+            step(asks, s.fed, out)
         }
     }
 
@@ -715,6 +716,10 @@ def private lay_scratch(var m : Qwen35Cpu) {
     s.streams |> resize(STREAMS_A_PASS)
     s.states |> resize(STREAMS_A_PASS)
     s.stages |> resize(2)
+    s.marks |> reserve(STREAMS_A_PASS * KEEP_INSIDE)
+    s.mark_rows |> reserve(KEEP_INSIDE)
+    s.mark_states |> reserve(KEEP_INSIDE)
+    s.fed |> reserve(STREAMS_A_PASS)
     m.segs |> reserve(STREAMS_A_PASS)
 }
 
