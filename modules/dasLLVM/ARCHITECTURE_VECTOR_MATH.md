@@ -56,7 +56,9 @@ three constants, the first two short enough that their products with q are exact
 
 `target_fuses_math(target)` is true on aarch64 and on an x64 target with FMA when the runtime of
 this process fuses (`math_is_fused()`), or when this box cannot say: it has no FMA, or is not an
-aarch64 one. A runtime compiled with `VECMATH_NO_FMA` fuses on neither. The runtime fuses by its
+aarch64 one. A runtime compiled with `VECMATH_NO_FMA` fuses on neither, and no function of a module
+with `options strict_math` fuses (`JitTarget.strict_math`, set for the code being emitted, a
+function or a global's initializer). The runtime fuses by its
 CPU, so a program and the interpreter beside it agree on every box but in two cases. One is a class
 built without FMA (`DAS_JIT_BASELINE=x86-base`, `-exe` for such a class). The other is `sin` and
 `cos` of |x| above 3.37e9 beside a runtime compiled for AVX that does not fuse: vecmath cuts the
@@ -79,7 +81,9 @@ already: in a function that takes the fast-math stamp, and in the body of a loop
 `vectorize` or a `vectorize_width` above 1 (`hints_let_reorder`), loops inside it included. Those
 are the hints under which LLVM reorders a sum written with `+` and `*` as well. They do not reach
 the sources of that `for` or the condition of that `while`, which decide how many rounds it runs
-(`let_body_reorder`). The sum of every other `mad` stays scalar.
+(`let_body_reorder`). The sum of every other `mad` stays scalar. So does every sum in a function of
+a strict module: `attach_loop_metadata` leaves those two hints off its loops, since under them LLVM
+reorders a sum of separate products as well.
 
 ### Functions the loop vectorizer widens {#lane-functions}
 

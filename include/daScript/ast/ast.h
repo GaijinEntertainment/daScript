@@ -833,6 +833,10 @@ namespace das
         SimNode * simulate (Context & context) const;
         SimNode * simulate (Context & context, daslang_dense_map<const Expression *, SimNode *> & e2v) const;
         virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & arguments );
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+        virtual SimNode * makeStrictSimNode ( Context & context, const vector<ExpressionPtr> & arguments ) {
+            return makeSimNode(context, arguments);
+        }
         static int getArgumentSlot ( const vector<VariablePtr> & arguments, int index );
         int getArgumentSlot ( int index ) const { return getArgumentSlot(arguments, index); }
         bool hasWideSignature() const;

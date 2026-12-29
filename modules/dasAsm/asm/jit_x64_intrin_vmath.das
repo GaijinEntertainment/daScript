@@ -126,12 +126,12 @@ def sine_cosine(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.orps, h, 0x3f000000u)
     a |> sse(Sse.addps, Reg.xmm0, h)
     a |> sse(Sse.cvttps2dq, q, Reg.xmm0)
-    if (f.prog.vecmath_fma) {
+    let fused = f.fuses
+    if (fused) {
         a |> roundps(Reg.xmm0, Reg.xmm0, 11)
     } else {
         a |> sse(Sse.cvtdq2ps, Reg.xmm0, q)
     }
-    let fused = f.prog.vecmath_fma
     if (fused) {
         for (part in fixed_array(0x3fc90fdau, 0x33a22169u)) {
             f->spread(Reg.xmm1, f->every(part))
@@ -199,7 +199,7 @@ def tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.paddd, q, 1u)
     by(f, Sse.pand, q, 0xfffffffeu)
     a |> sse(Sse.cvtdq2ps, Reg.xmm0, q)
-    let fused = f.prog.vecmath_fma
+    let fused = f.fuses
     for (step in fixed_array(0xbf490000u, 0xb97da000u, 0xb3222169u)) {
         f->spread(Reg.xmm1, f->every(step))
         if (fused) {
@@ -246,7 +246,7 @@ def hyperbolic_tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     by(f, Sse.minps, Reg.xmm0, 0x41100000u)
     by(f, Sse.maxps, Reg.xmm0, 0xc1100000u)
     a |> sse(Sse.addps, Reg.xmm0, Reg.xmm0)
-    let fused = f.prog.vecmath_fma
+    let fused = f.fuses
     //! z: the power times log2(e), plus the number that rounds the sum
     //! to a whole one and leaves it in the low bits; n: that whole number
     a |> sse(Sse.movaps, z, Reg.xmm0)

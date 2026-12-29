@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x11dul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x11eul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -553,6 +553,9 @@ def public is_never_fast_math(annotations : AnnotationList) : bool {
     }
     return false
 }
+
+def public keeps_float_bits(fun : Function?) : bool =>
+    fun._module.moduleFlags.strictMath || is_never_fast_math(fun.annotations)
 
 //! `--jit-sanitize` / `options _jit_sanitize`, resolved: `address`
 //! runs LLVM's asan pass over the emitted IR, `undefined` its bounds

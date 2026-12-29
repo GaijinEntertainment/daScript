@@ -242,12 +242,12 @@ SET(AOT_MACRO_BOOST_MODULE_FILES
 )
 
 FILE(GLOB AOT_MATH_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/math/*.das")
-# Exclude module file (macro module, not a test)
-list(FILTER AOT_MATH_FILES EXCLUDE REGEX "fake_numeric")
+das_drop_underscore_prefixed(AOT_MATH_FILES)
 
 # Math test module files (libraries required by math tests)
 SET(AOT_MATH_MODULE_FILES
     tests/math/_fake_numeric.das
+    tests/math/_strict_math_helper.das
 )
 
 FILE(GLOB AOT_STRINGS_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/strings/*.das")

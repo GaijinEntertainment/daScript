@@ -20,6 +20,10 @@ namespace das {
         return nodeMaker(context, at, context.code->allocateName(this->name), fn);
     }
 
+    SimNode * ExternalFn::makeStrictSimNode ( Context & context, const vector<ExpressionPtr> & ) {
+        return (strictNodeMaker ? strictNodeMaker : nodeMaker)(context, at, context.code->allocateName(this->name), fn);
+    }
+
     void * ExternalFn::getBuiltinAddress() const {
         return builtinAddress;
     }

@@ -290,11 +290,11 @@ let private FUSED_BY_RUNTIME <- {
 }
 
 //! true for a row of `FUSED_BY_RUNTIME` called with floats where the
-//! runtime fuses and the code is built without FMA: no code here
+//! function fuses and the code is built without FMA: no code here
 //! gives the runtime's bits, and the call stays the runtime's
 def private fused_declines(row : uint64; func : Function const?; features : CpuFeatures;
-                           fused_runtime : bool) : bool =>
-    (fused_runtime && !features.fma && FUSED_BY_RUNTIME |> key_exists(row)
+                           fuses : bool) : bool =>
+    (fuses && !features.fma && FUSED_BY_RUNTIME |> key_exists(row)
         && (math_shape(func.arguments[0]._type) != MathShape.none
             || wide_floats(func.arguments[0]._type)))
 
@@ -313,9 +313,9 @@ def is_ymm_verb(func : Function const?; features : CpuFeatures) : bool {
 //! every builtin that converts or compares half floats have theirs
 //! under F16C alone, the 32-byte verbs of `daslib/x64_avx` under
 //! AVX2, and the rows of `FUSED_BY_RUNTIME` under FMA where the
-//! runtime fuses, which `fused_runtime` says
+//! calling function `fuses`
 def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
-                     fused_runtime : bool) : bool {
+                     fuses : bool) : bool {
     return false if (!empty(func.arguments) && func.arguments[0]._type.isHandle)
     let origin = named_by(func)
     let mod = string(origin._module.name)
@@ -324,7 +324,7 @@ def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
     return false if ((halves && !features.f16c)
                      || (mod == "x64_avx" && !verb_is_built(name, features)))
     let row = intrinsic_key(mod, name)
-    return (!shape_declines(row, func) && !fused_declines(row, func, features, fused_runtime)
+    return (!shape_declines(row, func) && !fused_declines(row, func, features, fuses)
         && INTRINSICS |> key_exists(row))
 }
 
@@ -335,7 +335,7 @@ def jit_intrinsic(var f : JitFrame; expr : ExprCall const?) : bool {
     let origin = named_by(expr.func)
     let row = intrinsic_key(string(origin._module.name), string(origin.name))
     return false if (shape_declines(row, expr.func)
-                     || fused_declines(row, expr.func, f.prog.features, f.prog.vecmath_fma))
+                     || fused_declines(row, expr.func, f.prog.features, f.fuses))
     INTRINSICS |> get(row) $(handler) {
         taken = invoke(handler, f, expr)
     }

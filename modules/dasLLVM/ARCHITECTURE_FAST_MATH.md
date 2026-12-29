@@ -21,7 +21,8 @@ NaN inside 130 samples wherever the backend rounds the two copies apart, as it d
 AVX-512 target. An AVX2 target lowers both copies the same way and stays exact, so the target
 decides which machines break, not the source.
 
-`[never_fast_math]` on a das function withholds the stamp. The emitter tags the function's impl,
+`[never_fast_math]` on a das function withholds the stamp, and so does `options strict_math` for
+every function of its module (`keeps_float_bits`). The emitter tags the function's impl,
 and the impl of every block literal written in its body, with the string attribute
 `das-never-fast-math` (`JIT_NEVER_FAST_MATH_ATTR`, `daslib/llvm_jit_plan.das`), and the stamp
 pass skips a tagged function whole. The flags live on instructions, so the exemption survives

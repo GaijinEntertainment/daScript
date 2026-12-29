@@ -1174,6 +1174,11 @@ struct NativeShape {
 //! are kept for the C++ that calls the interpreter's entry
 def vector_parameters(prog : JitProgram) : int => prog.win64 ? 4 : 6
 
+//! the code of `fun` rounds a product and a sum once where the
+//! runtime does: never in a module with `options strict_math`
+def function_fuses(prog : JitProgram; fun : Function?) : bool =>
+    prog.vecmath_fma && !fun._module.moduleFlags.strictMath
+
 //! true for a parameter of `fun` that nothing reads: no code of the
 //! function does, and the function runs as that code. One a JIT is
 //! told to leave alone, or one bound to a C function, runs as
@@ -1433,6 +1438,7 @@ class JitFrame : AstConstVisitor {
     //! compared with the array's size
     unchecked_index : bool
     vec3_ldu : bool         //! the program's setting, or the function's own hint(vec3_ldu)
+    fuses : bool            //! `function_fuses` of the function
     //! the function carries [unsafe_deref] or hint(unsafe_range_check):
     //! a pointer is not compared with null before it is used
     unchecked_deref : bool
@@ -3501,6 +3507,7 @@ class JitFrame : AstConstVisitor {
 
     def open(fun : Function?) { // nolint:STYLE037 one arm per part of the prologue
         vec3_ldu = prog.vec3_ldu
+        fuses = function_fuses(*prog, fun)
         lay_arguments(arg_slots, fun.arguments)
         unchecked_deref = fun.flags.unsafeDeref
         for (ann in fun.annotations) {

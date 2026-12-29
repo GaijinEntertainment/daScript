@@ -176,7 +176,7 @@ class private JitPlanner : AstConstVisitor {
     //! what the code is built for: it says which wide variable may live
     //! in a ymm register, and which builtin compiles in place
     features : CpuFeatures
-    fused_runtime : bool    //! the program's `vecmath_fma`
+    fuses : bool
     wide_candidates : int   //! how many candidates are wide
     tail_calls : table<uint64>  //! the calls a return hands straight back
     //! by open loop, whether it runs over an iterator, which the runtime
@@ -206,7 +206,7 @@ class private JitPlanner : AstConstVisitor {
         }
         return if (range_sources |> key_exists(intptr(expr)))
         let lowered = (expr.func != null && (expr.func.flags.builtIn || is_isa_verb(expr.func))
-            && is_jit_intrinsic(expr.func, features, fused_runtime))
+            && is_jit_intrinsic(expr.func, features, fuses))
         wide_ops ||= lowered && is_ymm_verb(expr.func, features)
         return if (lowered && !copies_unknown_size(expr))
         let das_call = expr.func != null && !expr.func.flags.builtIn
@@ -715,15 +715,15 @@ class private JitPlanner : AstConstVisitor {
 //! longer once it ends. Without `call_free` no variable takes a pool
 //! register; with `native` the function's parameters arrive in
 //! registers and are planned with its variables; `features` are what
-//! the code is built for and `fused_runtime` is the program's
-//! `vecmath_fma`. True when the function works on wide vectors
+//! the code is built for and `fuses` is `function_fuses` of it. True
+//! when the function works on wide vectors
 def plan_homes(fun : Function?; var homes : table<uint64; Home>;
                var kept_bodies : table<uint64; int>;
                var pool_bodies : table<uint64; int>; var home_ends : table<uint64; int>;
                call_free, native : bool; xmm_count : int; xmm_own_body_only : bool;
-               features : CpuFeatures; fused_runtime : bool) : bool {
+               features : CpuFeatures; fuses : bool) : bool {
     var planner = new JitPlanner(native = native, own_body_only = xmm_own_body_only,
-                                 features = features, fused_runtime = fused_runtime)
+                                 features = features, fuses = fuses)
     if (native) {
         planner->parameters(fun)
     }

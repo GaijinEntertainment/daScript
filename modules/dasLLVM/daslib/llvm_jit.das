@@ -94,12 +94,25 @@ struct SLabel {
     blk : LLVMOpaqueBasicBlock?
 }
 
+def private hint_lets_reorder(h : AnnotationArgument) : bool =>
+    h.name == "vectorize" || (h.name == "vectorize_width" && h.iValue > 1)
+
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#mad-in-a-sum")]
 def private hints_let_reorder(hints : AnnotationArgumentList) : bool {
     for (h in hints) {
-        return true if (h.name == "vectorize" || (h.name == "vectorize_width" && h.iValue > 1))
+        return true if (hint_lets_reorder(h))
     }
     return false
+}
+
+def private has_strict_initializer(prog : Program?) : bool {
+    var found = false
+    prog |> for_each_module() $(mod) {
+        mod |> for_each_global() $(glob) {
+            found ||= glob.init != null && glob._module.moduleFlags.strictMath
+        }
+    }
+    return found
 }
 
 //! a das scalar or pointer value is never undef; a vector is left
@@ -867,7 +880,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_llvm_function_pair(fnmna, isCMRES(fun), fun.arguments, fun.result, null,
             fun.annotations, g_jit_split_active && !partition_local, partition_local)
         LLVMAddTargetDependentFunctionAttr(ffunc, JIT_IMPL_ATTR, "")
-        if (is_never_fast_math(fun.annotations)) {
+        if (keeps_float_bits(fun)) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
         mark_strict_aliasing(ffunc, fun)
@@ -936,7 +949,7 @@ class public LlvmJitVisitor : AstVisitor {
             build_llvm_function_pair(copy, isCMRES(callee), callee.arguments, callee.result, null,
                 callee.annotations)
             target_for_class(ffunc, copy_klass)
-            if (is_never_fast_math(callee.annotations)) {
+            if (keeps_float_bits(callee)) {
                 LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
             }
             mark_strict_aliasing(ffunc, callee)
@@ -1247,6 +1260,7 @@ class public LlvmJitVisitor : AstVisitor {
     def override preVisitFunction(var fun : FunctionPtr) : void {
         assert(g_builder != null, "missing builder")
         thisFunc = fun
+        jit_target.strict_math = fun._module.moduleFlags.strictMath
         uid.reset(fun)
         g2v |> clear()
         di_globals |> clear()
@@ -1422,6 +1436,7 @@ class public LlvmJitVisitor : AstVisitor {
         LLVM_JIT_ALLOW_UNALIGNED_VECTOR_READ_OUT_OF_BOUNDS = ldu_hint
         ffunc = null
         thisFunc = null
+        jit_target.strict_math = false
         uid.reset(null)
         return fun
     }
@@ -7178,7 +7193,7 @@ class public LlvmJitVisitor : AstVisitor {
         build_llvm_function_pair(fnmna, isCmres, thisBlock.arguments, thisBlock.returnType, captureType, expr.annotations)
         // function pair
         ffunc = LLVMGetNamedFunction(g_mod, fnmna.impl())
-        if (func != null && is_never_fast_math(func.annotations)) {
+        if (jit_target.strict_math || (func != null && is_never_fast_math(func.annotations))) {
             LLVMAddTargetDependentFunctionAttr(ffunc, JIT_NEVER_FAST_MATH_ATTR, "")
         }
         wfunc = LLVMGetNamedFunction(g_mod, fnmna.publ())
@@ -8027,10 +8042,13 @@ class public LlvmJitVisitor : AstVisitor {
         } else failed("unknown loop hint '{a.name}'")
     }
 
+    [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#mad-in-a-sum")]
     def attach_loop_metadata(branch_inst : LLVMValueRef; args : AnnotationArgumentList) {
         var operands : array<LLVMOpaqueMetadata?>
         for (a in args) {
-            append_loop_hint_operand(operands, a)
+            if (!jit_target.strict_math || !hint_lets_reorder(a)) {
+                append_loop_hint_operand(operands, a)
+            }
         }
         attach_loop_ops(g_ctx, branch_inst, operands)
     }
@@ -8309,6 +8327,9 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
         } else {
             set_private_linkage(globals_fn)
         }
+        if (has_strict_initializer(prog)) {
+            LLVMAddTargetDependentFunctionAttr(globals_fn, JIT_NEVER_FAST_MATH_ATTR, "")
+        }
         visitor.ffunc = globals_fn
         let entry = LLVMAppendBasicBlockInContext(g_ctx, globals_fn, "entry")
         let body = LLVMAppendBasicBlockInContext(g_ctx, globals_fn, "body")
@@ -8352,7 +8373,9 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
                         // register CMRES destination so init expressions that return by copy/move
                         // write directly into the global variable's memory
                         let usedCmres = visitor.make_call_to_cmres(glob.init, vptr)
+                        visitor.jit_target.strict_math = glob._module.moduleFlags.strictMath
                         visit_expression(glob.init, adapter)
+                        visitor.jit_target.strict_math = false
                         if (!usedCmres) {
                             visitor.build_copy(vptr, glob.init)
                         }

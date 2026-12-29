@@ -216,7 +216,22 @@ LLVM's JIT, dasAsm's, an AOT binary - and fails on every row whose bits differ; 
 other NaN. A process per tier is what a `[test]` cannot give: inside one JIT-compiled test file the
 expected value is compiled by the tier under test. The target `run_tests_math_bits`
 (`math_bits/CMakeLists.txt`) names the tiers the build has, and `run_build` runs it outside Debug.
+Its second command is the strict run (`#math-bits-strict`).
 A fast-math build has no such target: there the compiler may reorder the sums of any one tier.
+
+## The strict run of the math bits check {#math-bits-strict}
+
+`_compare.das --strict` runs `_program_strict.das`, the same program under `options strict_math`,
+and adds a check no tier of one box can give: the interpreter's rows against `_strict_bits.txt`,
+which is the same file on every box. A line of it is a row's name, a hash of all its values and 16
+of them; a NaN counts as one NaN. The file holds the rows strict math gives the same bits for
+everywhere, and only those rows are compared. A row joins the file when its bits are the same on
+every box checked - x86-64 and aarch64, a row at a time, so `dot` of two lanes is there and `dot`
+of three is not (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo root). `--save` puts
+this box's bits into the lines the file has, and writes every row when there is no file; a line
+that differs on another box is deleted by hand. In the rows of `sin` and `cos` a value whose angle
+is 2^31 or more, an infinity or a NaN counts as zero, in the comparison of the tiers too: strict
+math leaves those to the box. The strict run has no AOT tier.
 
 ## What the web lane can read {#web-lane}
 

@@ -13,16 +13,20 @@
 #include "daScript/misc/performance_time.h"
 
 namespace das {
-#define ADD_MATH_EX(SIG, TT, FN, NAME, ...) \
+#define MATH_BIND(SIG, TT, FN, NAME) \
             addExternInlineEx<SIG,DAS_BIND_FUN(SimPolicy<TT>::FN)>(*this, lib, NAME, \
-                SideEffects::none, "SimPolicy<" #TT ">::" #FN)->args({__VA_ARGS__});
+                SideEffects::none, "SimPolicy<" #TT ">::" #FN)
+#define ADD_MATH_EX(SIG, TT, FN, NAME, ...) MATH_BIND(SIG, TT, FN, NAME)->args({__VA_ARGS__});
+// src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers
+#define ADD_MATH_STRICT_EX(SIG, TT, FN, NAME, ...) \
+            withStrictNode<DAS_BIND_FUN(SimPolicy<TT>::Strict##FN)>(MATH_BIND(SIG, TT, FN, NAME))->args({__VA_ARGS__});
 #define ADD_MATH_FN1(TT, FN, NAME) ADD_MATH_EX(TT(TT), TT, FN, NAME, "x")
 #define ADD_MATH_FN2(TT, FN, NAME) ADD_MATH_EX(TT(TT,TT), TT, FN, NAME, "x", "y")
 #define ADD_MATH_FN3(TT, FN, NAME, A, B, C) ADD_MATH_EX(TT(TT,TT,TT), TT, FN, NAME, A, B, C)
 #define ADD_MATH_TRIG(TT) \
-            ADD_MATH_FN1(TT, Sin, "sin") \
-            ADD_MATH_FN1(TT, Cos, "cos") \
-            ADD_MATH_FN1(TT, Tan, "tan")
+            ADD_MATH_STRICT_EX(TT(TT), TT, Sin, "sin", "x") \
+            ADD_MATH_STRICT_EX(TT(TT), TT, Cos, "cos", "x") \
+            ADD_MATH_STRICT_EX(TT(TT), TT, Tan, "tan", "x")
 #define ADD_MATH_POW(TT) \
             ADD_MATH_FN1(TT, Exp, "exp") \
             ADD_MATH_FN1(TT, Log, "log") \
@@ -52,6 +56,8 @@ namespace das {
 #define ADD_MATH_MAD(TT) \
             ADD_MATH_FN3(TT, Mad, "mad", "a", "b", "c")
 #define ADD_MATH_MAD_SCALAR(TT, ST) ADD_MATH_EX(TT(TT,ST,TT), TT, MadS, "mad", "a", "b", "c")
+#define ADD_MATH_STRICT_MAD(TT) ADD_MATH_STRICT_EX(TT(TT,TT,TT), TT, Mad, "mad", "a", "b", "c")
+#define ADD_MATH_STRICT_MAD_SCALAR(TT) ADD_MATH_STRICT_EX(TT(TT,float,TT), TT, MadS, "mad", "a", "b", "c")
 #define ADD_MATH_TO_INT_FN(RT, TT, FN, NAME) ADD_MATH_EX(RT(TT), TT, FN, NAME, "x")
 #define ADD_MATH_TO_INT(RT, TT) \
             ADD_MATH_TO_INT_FN(RT, TT, Floori, "floori") \
@@ -453,20 +459,20 @@ namespace das {
             ADD_MATH_POW(float3)
             ADD_MATH_POW(float4)
             // op3
-            ADD_MATH_MAD(float)
+            ADD_MATH_STRICT_MAD(float)
             ADD_MATH_FN3(float, Lerp, "lerp", "a", "b", "t")
-            ADD_MATH_MAD(float2)
+            ADD_MATH_STRICT_MAD(float2)
             ADD_MATH_FN3(float2, Lerp, "lerp", "a", "b", "t")
-            ADD_MATH_MAD(float3)
+            ADD_MATH_STRICT_MAD(float3)
             ADD_MATH_FN3(float3, Lerp, "lerp", "a", "b", "t")
-            ADD_MATH_MAD(float4)
+            ADD_MATH_STRICT_MAD(float4)
             ADD_MATH_FN3(float4, Lerp, "lerp", "a", "b", "t")
             ADD_MATH_FN2(float2, PowEst, "pow_est")
             ADD_MATH_FN2(float3, PowEst, "pow_est")
             ADD_MATH_FN2(float4, PowEst, "pow_est")
-            ADD_MATH_MAD_SCALAR(float2, float)
-            ADD_MATH_MAD_SCALAR(float3, float)
-            ADD_MATH_MAD_SCALAR(float4, float)
+            ADD_MATH_STRICT_MAD_SCALAR(float2)
+            ADD_MATH_STRICT_MAD_SCALAR(float3)
+            ADD_MATH_STRICT_MAD_SCALAR(float4)
             // op3i - int
             ADD_MATH_MAD(int32_t)
             ADD_MATH_MAD(int2)
@@ -484,7 +490,7 @@ namespace das {
             ADD_MATH_MAD_SCALAR(uint3, uint32_t)
             ADD_MATH_MAD_SCALAR(uint4, uint32_t)
             // and double
-            ADD_MATH_MAD(double)
+            ADD_MATH_STRICT_MAD(double)
             ADD_MATH_FN3(double, Lerp, "lerp", "a", "b", "t")
             // double common (sqrt/rsqrt/rcp already registered as externs below)
             ADD_MATH_ROUNDING(double)
@@ -668,9 +674,12 @@ namespace das {
             addExternInlineEx<float2(float2),DAS_BIND_FUN(vcosh)>(*this, lib, "cosh", SideEffects::none, "vcosh")->arg("x");
             addExternInlineEx<float3(float3),DAS_BIND_FUN(vcosh)>(*this, lib, "cosh", SideEffects::none, "vcosh")->arg("x");
             addExternInlineEx<float4(float4),DAS_BIND_FUN(vcosh)>(*this, lib, "cosh", SideEffects::none, "vcosh")->arg("x");
-            addExternInlineEx<float2(float2),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh", SideEffects::none, "vtanh")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh", SideEffects::none, "vtanh")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh", SideEffects::none, "vtanh")->arg("x");
+            withStrictNode<DAS_BIND_FUN(strict_tanh)>(addExternInlineEx<float2(float2),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh",
+                SideEffects::none, "vtanh"))->arg("x");
+            withStrictNode<DAS_BIND_FUN(strict_tanh)>(addExternInlineEx<float3(float3),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh",
+                SideEffects::none, "vtanh"))->arg("x");
+            withStrictNode<DAS_BIND_FUN(strict_tanh)>(addExternInlineEx<float4(float4),DAS_BIND_FUN(vtanh)>(*this, lib, "tanh",
+                SideEffects::none, "vtanh"))->arg("x");
             addExternInlineEx<float2(float2),DAS_BIND_FUN(vasinh)>(*this, lib, "asinh", SideEffects::none, "vasinh")->arg("x");
             addExternInlineEx<float3(float3),DAS_BIND_FUN(vasinh)>(*this, lib, "asinh", SideEffects::none, "vasinh")->arg("x");
             addExternInlineEx<float4(float4),DAS_BIND_FUN(vasinh)>(*this, lib, "asinh", SideEffects::none, "vasinh")->arg("x");
@@ -704,9 +713,13 @@ namespace das {
             addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
             addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
             addExternInlineEx<float4(float4,float4),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
-#define ADD_WIDE_FN(WT, WRAPPER, FN, NAME, ...) \
+#define WIDE_BIND(WT, WRAPPER, FN, NAME) \
             addExternInline<decltype(&WRAPPER<WT,FN>), WRAPPER<WT,FN>>(*this, lib, NAME, SideEffects::none, \
-                #WRAPPER "<" #WT "," #FN ">")->args({__VA_ARGS__});
+                #WRAPPER "<" #WT "," #FN ">")
+#define ADD_WIDE_FN(WT, WRAPPER, FN, NAME, ...) WIDE_BIND(WT, WRAPPER, FN, NAME)->args({__VA_ARGS__});
+#define ADD_WIDE_STRICT_FN(WT, WRAPPER, FN, STRICT, NAME, ...) \
+            withStrictNode<decltype(&WRAPPER<WT,STRICT>), WRAPPER<WT,STRICT>>( \
+                WIDE_BIND(WT, WRAPPER, FN, NAME))->args({__VA_ARGS__});
 #define ADD_WIDE_FN1(WTO, WFROM, WRAPPER, FN, NAME, ...) \
             addExternInline<decltype(&WRAPPER<WTO,WFROM,FN>), WRAPPER<WTO,WFROM,FN>>(*this, lib, NAME, \
                 SideEffects::none, #WRAPPER "<" #WTO "," #WFROM "," #FN ">")->args({__VA_ARGS__});
@@ -718,11 +731,17 @@ namespace das {
             ADD_WIDE_FN(WT, wide_map2, SimPolicy<QT>::Max,   "max",   "x", "y") \
             ADD_WIDE_FN(WT, wide_map3, SimPolicy<QT>::Clamp, "clamp", "t", "a", "b") \
             ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<QT>::Abs,   "abs",   "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<QT>::Sign,  "sign",  "x") \
+            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<QT>::Sign,  "sign",  "x")
+#define ADD_WIDE_INT(WT, QT) \
+            ADD_WIDE_COMMON(WT, QT) \
             ADD_WIDE_FN(WT, wide_map3, SimPolicy<QT>::Mad,   "mad",   "a", "b", "c") \
             ADD_WIDE_FN(WT, wide_map_scalar_b, SimPolicy<QT>::MadS, "mad", "a", "b", "c")
 #define ADD_WIDE_FLOAT(WT) \
             ADD_WIDE_COMMON(WT, float4) \
+            ADD_WIDE_STRICT_FN(WT, wide_map3, SimPolicy<float4>::Mad, SimPolicy<float4>::StrictMad, \
+                "mad", "a", "b", "c") \
+            ADD_WIDE_STRICT_FN(WT, wide_map_scalar_b, SimPolicy<float4>::MadS, SimPolicy<float4>::StrictMadS, \
+                "mad", "a", "b", "c") \
             ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Sin,      "sin",       "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Cos,      "cos",       "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Tan,      "tan",       "x") \
@@ -794,10 +813,10 @@ namespace das {
             ADD_WIDE_ROUNDING(vint8, vfloat8)
             ADD_WIDE_ROUNDING(vint16, vfloat16)
 #undef ADD_WIDE_ROUNDING
-            ADD_WIDE_COMMON(vint8, int4)
-            ADD_WIDE_COMMON(vint16, int4)
-            ADD_WIDE_COMMON(vuint8, uint4)
-            ADD_WIDE_COMMON(vuint16, uint4)
+            ADD_WIDE_INT(vint8, int4)
+            ADD_WIDE_INT(vint16, int4)
+            ADD_WIDE_INT(vuint8, uint4)
+            ADD_WIDE_INT(vuint16, uint4)
 #define ADD_SVEC_ABS(VT, ET) \
             addExternInline<DAS_BIND_FUN((das_sv_abs<VT,ET>))>(*this, lib, "abs", SideEffects::none, "das_sv_abs<" #VT "," #ET ">")->args({"x"});
             ADD_SVEC_ABS(byte2, int8_t)
@@ -818,6 +837,8 @@ namespace das {
 #undef ADD_WIDE_COMMON
 #undef ADD_WIDE_PLAIN
 #undef ADD_WIDE_FN1
+#undef ADD_WIDE_INT
+#undef ADD_WIDE_STRICT_FN
 #undef ADD_WIDE_FN
 
             addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(reflect)>(*this, lib, "reflect",

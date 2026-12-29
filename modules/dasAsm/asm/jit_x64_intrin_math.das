@@ -393,7 +393,7 @@ def mad_of(var f : JitFrame; expr : ExprCall const?) : bool {
     if (whole) {
         f->imul_loc(d, b)
         f->alu_loc(Alu.add, d, c)
-    } elif (s != MathShape.none && f.prog.vecmath_fma) {
+    } elif (s != MathShape.none && f.fuses) {
         var by = Reg.xmm1
         if (by_lanes) {
             by = f->read_reg(b, 1)
@@ -435,7 +435,7 @@ def private wide_mad(var f : JitFrame; expr : ExprCall const?) : bool {
     let floats = wide_floats(expr.arguments[0]._type)
     let wide_b = isWideValue(expr.arguments[1]._type)
     return f->lanewise(expr, !wide_b, 0u, f->wide_step(floats)) $(ops, c, t) {
-        if (floats && f.prog.vecmath_fma) {
+        if (floats && f.fuses) {
             f->read_lanes(ops[2], c, f.x0)
             let lanes = f->lane_reg(ops[0], c, f.x1)
             if (wide_b && ops[1].placed) {

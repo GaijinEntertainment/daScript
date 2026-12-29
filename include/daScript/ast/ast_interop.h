@@ -48,12 +48,14 @@ namespace das
     class DAS_API ExternalFn : public ExternalFnBase {
     public:
         ExternFnNodeMaker nodeMaker;
+        ExternFnNodeMaker strictNodeMaker = nullptr;
         ExternFnAddress fn;
         void * builtinAddress = nullptr;
         ExternalFn(ExternFnNodeMaker maker, ExternFnAddress fnp, JitTarget jit, const char * name,
             BuiltinArgMaker argMaker, const ModuleLibrary & lib, const char * cppName, bool isNttp = false);
         ExternalFn(ExternFnNodeMaker maker, ExternFnAddress fnp, JitTarget jit, const char * name, const char * cppName);
         virtual SimNode * makeSimNode ( Context & context, const vector<ExpressionPtr> & ) override;
+        virtual SimNode * makeStrictSimNode ( Context & context, const vector<ExpressionPtr> & ) override;
         virtual void * getBuiltinAddress() const override;
     };
 
@@ -302,6 +304,13 @@ namespace das
                                   const char * cppName = nullptr, QQ && tempFn = QQ() ) {
         return addExternInlineNode<SimNode_ExtFuncCallInline<FuncT, fn>, FuncT, fn, QQ>(mod, lib, name, seFlags, cppName,
             static_cast<QQ &&>(tempFn));
+    }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+    template <typename FuncT, FuncT fn>
+    inline ExternalFn * withStrictNode ( ExternalFn * fnX ) {
+        fnX->strictNodeMaker = &makeExternNttpNode<SimNode_ExtFuncCallInline<FuncT, fn>>;
+        return fnX;
     }
 
     // addExternEx's NTTP sibling: explicit FuncArgT for signature-adjusted binds
