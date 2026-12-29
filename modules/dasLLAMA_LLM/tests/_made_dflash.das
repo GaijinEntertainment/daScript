@@ -357,33 +357,40 @@ def walked(f : DflashFile; ids : array<int64>; vals, by : array<float>; feed : i
     return <- picks
 }
 
-//! the block's last rows picked from: each row's best tokens by the model's own table, and a walk over them
-def private picked(f : DflashFile; trunk : Qwen35File; x : array<float>; likely, feed : int64) : array<int64> {
+//! what the block's last rows are picked by: the logits of each row's best tokens by the model's own table, best first, and the row
+//! itself in the selector's width
+struct DflashSays {
+    ids : array<int64>
+    vals : array<float>
+    narrowed : array<float>
+}
+
+def private says(f : DflashFile; trunk : Qwen35File; x : array<float>; likely : int64) : DflashSays {
     let s & = unsafe(f.shape)
     var inscope last <- normed(f.weights, f.out_norm, x, s.eps)
     var inscope logits <- times(trunk.weights, trunk.head, last, likely)
-    var inscope narrowed <- times(f.weights, f.select, last)
+    var narrowed <- times(f.weights, f.select, last)
     let rows = long_length(x) / s.dim
-    var inscope ids : array<int64>
-    var inscope vals : array<float>
-    ids |> reserve(rows * s.top)
+    var vals : array<float>
+    var ids : array<int64>
     vals |> reserve(rows * s.top)
+    ids |> reserve(rows * s.top)
     for (r in range64(rows)) {
         for (_ in range64(s.top)) {
             var top = 0l
             for (c in range64(1l, likely)) {
                 top = logits[r * likely + c] > logits[r * likely + top] ? c : top
             }
-            ids |> push(top)
             vals |> push(logits[r * likely + top])
+            ids |> push(top)
             logits[r * likely + top] = -FLT_MAX
         }
     }
-    return <- walked(f, ids, vals, narrowed, feed)
+    return <- DflashSays(ids <- ids, vals <- vals, narrowed <- narrowed)
 }
 
-//! The tokens `f` drafts behind `feed`: `wide` = the trunk's rows it read, the first at position `start` and the last the one before `feed`
-def dflash_says(f : DflashFile; trunk : Qwen35File; wide : array<float>; start, likely, feed, n : int64) : array<int64> {
+//! What `f` drafts `n` tokens behind `feed` by: `wide` = the trunk's rows it read, the first at position `start` and the last the one before `feed`
+def dflash_says(f : DflashFile; trunk : Qwen35File; wide : array<float>; start, likely, feed, n : int64) : DflashSays {
     let s & = unsafe(f.shape)
     let w & = unsafe(f.weights)
     let pos = start + long_length(wide) / wide_dim(f)
@@ -422,5 +429,5 @@ def dflash_says(f : DflashFile; trunk : Qwen35File; wide : array<float>; start, 
             to += more
         }
     }
-    return <- picked(f, trunk, [for (i in range64(s.dim, (n + 1l) * s.dim)); x[i]], likely, feed)
+    return <- says(f, trunk, [for (i in range64(s.dim, (n + 1l) * s.dim)); x[i]], likely)
 }

@@ -130,28 +130,32 @@ struct private Said {
     accepted : int64
     highest : int64             //! the highest id of a draft that stood
     rng : int4                  //! where its random numbers stand after the last
+    under : float               //! the farthest a token of `forced` lay under the step's own pick, where the host has the logits
 }
 
-def private rng_of(m : LlmModel?; id : int64) : int4 {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        if (m->info().home == "metal") {
-            let own = unsafe(reinterpret<Qwen35Metal?>(m))
-            return own.book.slots[held(own.book, id)].s.rng
+//! the driver's own record of stream `id`, null where the home has none
+def private slot_of(m : LlmModel?; id : int64) : Slot? {
+    unsafe {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            if (m->info().home == "metal") {
+                var own = reinterpret<Qwen35Metal?>(m)
+                return addr<Slot?>(own.book.slots[held(own.book, id)])
+            }
+        }
+        static_if (typeinfo builtin_module_exists(cuda)) {
+            if (m->info().home == "cuda") {
+                var own = reinterpret<Qwen35Cuda?>(m)
+                return addr<Slot?>(own.book.slots[held(own.book, id)])
+            }
+        }
+        static_if (typeinfo builtin_module_exists(vulkan)) {
+            if (m->info().home == "vulkan") {
+                var own = reinterpret<Qwen35Vulkan?>(m)
+                return addr<Slot?>(own.book.slots[held(own.book, id)])
+            }
         }
     }
-    static_if (typeinfo builtin_module_exists(cuda)) {
-        if (m->info().home == "cuda") {
-            let own = unsafe(reinterpret<Qwen35Cuda?>(m))
-            return own.book.slots[held(own.book, id)].s.rng
-        }
-    }
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        if (m->info().home == "vulkan") {
-            let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
-            return own.book.slots[held(own.book, id)].s.rng
-        }
-    }
-    return int4()
+    return null
 }
 
 //! what stream `id` says next, `n` tokens of it or up to a refusal, `feed` its last token (-1 = its prompt was all) and `a_call` the
@@ -177,13 +181,18 @@ def private says(var m : LlmModel?; id, feed, n, a_call : int64; twin : int64 = 
         for (r in range64(got.accepted)) {
             said.highest = max(said.highest, got.toks[r])
         }
+        if (!empty(forced) && got.toks[0] != forced[long_length(said.toks) - 1l]) {
+            let row & = unsafe(slot_of(m, id).s.logits)
+            said.under = max(said.under, row[got.toks[0]] - row[forced[long_length(said.toks) - 1l]])
+        }
         if (!empty(said.toks)) {
             for (ask in asks) {
                 ask.feed = empty(forced) ? said.toks |> back() : forced[long_length(said.toks) - 1l]
             }
         }
     }
-    said.rng = rng_of(m, id)
+    let slot = slot_of(m, id)
+    said.rng = slot != null ? slot.s.rng : int4()
     return <- said
 }
 
@@ -220,22 +229,30 @@ def private alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; h
     return <- said
 }
 
-let private NEAR_TIE_ONE_IN = 12l   //! where a round scans its rows together one token of a reply in so many may be another than a step draws: a near tie, or a draw at the edge of two tokens
+let private NEAR_TIE = 0.25             //! two tokens whose logits lie no farther apart are told from each other by how a card rounds
+let private EDGE_ONE_IN = 12l           //! ... and of a reply that is drawn one token in so many may be another, at the edge between two tokens
 
 //! `said`, a reply to `prompt` drafted in rounds, is what steps say, `plain`. A card's rounds scan a deltanet's rows together, which rounds
-//! otherwise than a step does: there it is token by token what a step draws after the tokens ahead of it, all but one in `NEAR_TIE_ONE_IN`
+//! otherwise than a step does: there it is token by token what a step says after the tokens ahead of it, near ties aside
 def private as_steps_say(t : T?; var m : LlmModel?; prompt, said, plain : array<int64>; what : string; how : SamplingParams = SamplingParams()) {
     if (m->info().home == "metal" || sequence_equal(said, plain)) {
         t |> equal(said, plain, what)
         return
     }
     t |> equal(long_length(said), long_length(plain), what)
-    var inscope steps <- alone(m, prompt, long_length(said), 1l, how, 0l, said)
+    let best = sampler_is_argmax(how)
+    let by_host = SamplingParams(presence_penalty = 1.0e-6)     // too small to change a word: the host has the logits then
+    var inscope steps <- alone(m, prompt, long_length(said), 1l, best ? by_host : how, 0l, said)
     var differ = long_length(said) - long_length(steps.toks)
+    t |> equal(best ? differ : 0l, 0l, what)
     for (tok, step in said, steps.toks) {
         differ += tok == step ? 0l : 1l
     }
-    t |> success(differ * NEAR_TIE_ONE_IN <= long_length(said), "{what}: {differ} of {long_length(said)} tokens are others than a step draws")
+    if (best) {
+        t |> success(steps.under < NEAR_TIE, "{what}: {differ} of {long_length(said)} tokens are others than a step says, one {steps.under} under its pick")
+    } else {
+        t |> success(differ * EDGE_ONE_IN <= long_length(said), "{what}: {differ} of {long_length(said)} tokens are others than a step draws")
+    }
 }
 
 //! the drafting head of the file at `from` as a file of its own at `to`, but for its tensors named as `without`
@@ -1561,13 +1578,30 @@ def test_qwen35_blocks_cut_short(t : T?) {
     }
 }
 
-//! `picks` are those of a walk over the card's own shortlist, `ids` with their logits, and its own narrowed rows
-def private by_its_own(t : T?; f : DflashFile; picks : array<int64>; ids : uint const?; vals, by : float const?; feed : int64) {
+let private FLOATS_OUT = 0.01       //! the most kernels that multiply floats are off the same math in plain ones: a logit by this much, a row by this part of its length
+let private BYTES_OUT = 0.1         //! ... and those that multiply rows of 8-bit values
+
+//! `picks` are those of a walk over the card's own shortlist, `ids` with their logits, and its own narrowed rows; and these are the book's,
+//! `want`, where it has any, but for `most`. The picks are not held to it: they swing on the last digits
+def private by_its_own(t : T?; f : DflashFile; picks : array<int64>; want : DflashSays; most : float; ids : uint const?; vals, by : float const?; feed : int64) {
     let n = long_length(picks)
     let s & = unsafe(f.shape)
     unsafe {
-        t |> equal(picks, walked(f, [for (i in range64(n * s.top)); int64(ids[i])], [for (i in range64(n * s.top)); vals[i]], [for (i in range64(n * s.rank)); by[i]], feed),
-            "a walk over the card's own shortlist")
+        let logits = [for (i in range64(n * s.top)); vals[i]]
+        let narrowed = [for (i in range64(n * s.rank)); by[i]]
+        t |> equal(picks, walked(f, [for (i in range64(n * s.top)); int64(ids[i])], logits, narrowed, feed), "a walk over the card's own shortlist")
+        for (x, y, id, i in want.vals, logits, want.ids, range64(long_length(want.ids))) {
+            t |> success(abs(x - y) < most, "logit {i} of the shortlists: {y}, the book has {x}")
+            let row = range64(i / s.top * s.top, (i / s.top + 1l) * s.top)
+            if (x > want.vals[row.y - 1l] + 2.0 * most) {       // too far above the least of its shortlist to be crowded out
+                t |> success(any([for (c in row); int64(ids[c])]) $(own) => own == id, "token {id} is on shortlist {i / s.top}")
+            }
+        }
+        for (r in range64(long_length(want.narrowed) / s.rank)) {
+            let row = range64(r * s.rank, (r + 1l) * s.rank)
+            let off = apart([for (i in row); narrowed[i]], [for (i in row); want.narrowed[i]])
+            t |> success(off < most, "row {r} in the selector's width is out by {off} of its length")
+        }
     }
 }
 
@@ -1699,7 +1733,7 @@ def private read_metal(var m : LlmModel?; slot : int64; wide : array<float>; sta
 }
 
 //! ... and slot 1 the same rows back to front, `PAST` positions further on: two to four blocks of the two slots draft in one round what each does alone
-def private drafts_behind_metal(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+def private drafts_behind_metal(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64; want : DflashSays) : array<int64> {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let PAST = 5l
         let own = unsafe(reinterpret<Qwen35Metal?>(m))
@@ -1721,7 +1755,7 @@ def private drafts_behind_metal(t : T?; f : DflashFile; var m : LlmModel?; wide 
         }
         var inscope picks <- drafts_of(m, int4(0, int(feed), int(start + all), int(n)))
         unsafe {
-            by_its_own(t, f, picks, reinterpret<uint const?>(host_at(d.b.ids)), reinterpret<float const?>(host_at(d.b.vals)), reinterpret<float const?>(host_at(d.b.narrowed)), feed)
+            by_its_own(t, f, picks, want, FLOATS_OUT, reinterpret<uint const?>(host_at(d.b.ids)), reinterpret<float const?>(host_at(d.b.vals)), reinterpret<float const?>(host_at(d.b.narrowed)), feed)
         }
         for (blocks in range(2, int(own.pass_rows / 4l) + 1)) {
             var inscope said <- team_drafts(m, [for (i in range(blocks)); asks[i % 2]])
@@ -1765,7 +1799,7 @@ def private windows_kept_cuda(var m : LlmModel?; wide : array<float>; start, row
     }
 }
 
-def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64; want : DflashSays) : array<int64> {
     static_if (typeinfo builtin_module_exists(cuda)) {
         var own = unsafe(reinterpret<Qwen35Cuda?>(m))
         var d = own.block_drafter
@@ -1787,7 +1821,7 @@ def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide :
         var inscope vals <- cuda_values(d.b.vals, n * d.shape.top, type<float>)
         var inscope by <- cuda_values(d.b.narrowed, n * d.shape.rank, type<float>)
         unsafe {
-            by_its_own(t, f, picks, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
+            by_its_own(t, f, picks, want, BYTES_OUT, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
         }
         blocks_alike(t, wide, row, start, feed, n, $(back; at, blocks_rows) {
             d.seen[1] = DflashSeen(lo = at, to = at)
@@ -1802,7 +1836,7 @@ def private drafts_behind_cuda(t : T?; f : DflashFile; var m : LlmModel?; wide :
     }
 }
 
-def private drafts_behind_vulkan(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+def private drafts_behind_vulkan(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64; want : DflashSays) : array<int64> {
     static_if (typeinfo builtin_module_exists(vulkan)) {
         var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
         var d = own.block_drafter
@@ -1827,7 +1861,7 @@ def private drafts_behind_vulkan(t : T?; f : DflashFile; var m : LlmModel?; wide
         var inscope vals <- card_words(RailBuf(dev = d.b.vals.dev, bytes = n * d.shape.top * 4l, off = d.b.vals.off))
         var inscope by <- card_words(RailBuf(dev = d.b.narrowed.dev, bytes = n * d.shape.rank * 4l, off = d.b.narrowed.off))
         unsafe {
-            by_its_own(t, f, picks, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
+            by_its_own(t, f, picks, want, BYTES_OUT, addr<uint const?>(ids[0]), addr<float const?>(vals[0]), addr<float const?>(by[0]), feed)
         }
         blocks_alike(t, wide, row, start, feed, n, $(back; at, blocks_rows) {
             d.seen[1] = DflashSeen(lo = at, to = at)
@@ -1845,14 +1879,14 @@ def private drafts_behind_vulkan(t : T?; f : DflashFile; var m : LlmModel?; wide
 }
 
 //! the tokens the driver drafts behind `feed` where it read `wide`, the last `fed` rows of it in a step and those before in a window, the first at position `start`
-def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64) : array<int64> {
+def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64; want : DflashSays = DflashSays()) : array<int64> {
     let home = m->info().home
-    return <- drafts_behind_metal(t, f, m, wide, start, fed, feed, n) if (home == "metal")
-    return <- drafts_behind_cuda(t, f, m, wide, start, fed, feed, n) if (home == "cuda")
-    return <- drafts_behind_vulkan(t, f, m, wide, start, fed, feed, n)
+    return <- drafts_behind_metal(t, f, m, wide, start, fed, feed, n, want) if (home == "metal")
+    return <- drafts_behind_cuda(t, f, m, wide, start, fed, feed, n, want) if (home == "cuda")
+    return <- drafts_behind_vulkan(t, f, m, wide, start, fed, feed, n, want)
 }
 
-[test(description = "a block drafter with weights of every kind of its own drafts what the same math in plain floats does: two layers with fewer K/V heads than heads, keys in several pieces and in one, a ring that goes round, a window past one share, and planes out of an image; blocks of several streams in one round are what each is alone, and on Metal weights in Q4_0 take one block at a time", timeout = 60)]
+[test(description = "a block drafter with weights of every kind of its own drafts by the numbers the same math in plain floats has, a tenth off at the most: two layers with fewer K/V heads than heads, keys in several pieces and in one, a ring that goes round, a window past one share, and planes out of an image; blocks of several streams in one round are what each is alone, and on Metal weights in Q4_0 take one block at a time", timeout = 60)]
 def test_qwen35_blocks_by_the_book(t : T?) {
     var shape = made_shape(1024l, 0l, 1024l)
     shape.layers = 2l
@@ -1864,7 +1898,7 @@ def test_qwen35_blocks_by_the_book(t : T?) {
         for (start, rows, fed in [0l, 1000l], [1100l, 60l], [3l, 1l]) {
             var inscope wide <- [for (i in range64((rows + fed) * 2048l)); float(int(uint(i + start) * 2654435761u >> 25u) - 64) / 64.0]
             var inscope want <- dflash_says(f, model, wide, start, draft_ids(model.shape), 1000l, 7l)
-            t |> equal(drafts_behind(t, f, m, wide, start, fed, 1000l, 7l), want, "{rows} rows from {start} on, then {fed}")
+            t |> equal(long_length(drafts_behind(t, f, m, wide, start, fed, 1000l, 7l, want)), 7l, "{rows} rows from {start} on, then {fed}")
         }
     }
     // tables in superblocks, whose scores swing so far that a rounding at the end of a shortlist shows: only the walk is held to the book
