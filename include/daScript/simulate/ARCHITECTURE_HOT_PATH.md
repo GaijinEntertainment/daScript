@@ -200,3 +200,24 @@ correctness required it, and the alternative that was rejected.
   build; a 64-bit build folds them away. Correctness requires it because a bare cast to `size_t` cuts
   a 64-bit size, and the program gets a shorter block than it asked for. Rejected alternative: a
   test in `malloc` alone, a second copy of the one the heap needs.
+
+- **The check of a `format` string** (`printf_format_of` in
+  `src/builtin/module_builtin_string.cpp`, reached from the `format` and `format_and_write`
+  templates of `aot_builtin_string.h`) - one walk over the format string and one `string` copy of
+  it per call, ahead of the `snprintf`. Correctness requires it because `snprintf` reads its
+  arguments as the format string says: a second conversion, or one of the other kind, reads a value
+  nobody passed, and a 64-bit value needs a length prefix that differs between platforms. Rejected
+  alternative: a check at compile time, which sees only a constant format string.
+
+- **The zero test of `das_clz` and `das_ctz`** (`misc/platform.h`, reached from `clz` and `ctz` in
+  `aot.h`) - one compare per call. Clang drops it on arm64 and on x86-64 with LZCNT and BMI, and
+  turns it into one move of a constant on a baseline x86-64. Correctness requires it because the
+  builtins and `_BitScanReverse` leave the answer for zero undefined, where the JIT answers the
+  width of the type. Rejected alternative: the test in the four `aot.h` wrappers alone, which leaves
+  the other callers with the undefined answer.
+
+- **The `FuncInfo` of a compiled block** (`jit_make_block` in `src/builtin/jit_runtime.cpp`, repo
+  root) - one null test each time compiled code makes a block. Correctness requires it because the
+  stack walkers read the frame size from the block's `FuncInfo`, and without one `heap_collect`
+  loses its place on the stack and frees live arrays. Rejected alternative: a null test in every
+  stack walker, which still has no frame size to step over.
