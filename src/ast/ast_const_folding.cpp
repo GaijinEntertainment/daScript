@@ -1203,7 +1203,7 @@ namespace das {
                 // !(a<b) → a>=b etc. FP compares change NaN behavior → fast_math
                 if ( expr->op=="!" && expr->subexpr->rtti_isOp2() ) {
                     auto cmp = static_cast<ExprOp2 *>(expr->subexpr);
-                    if ( cmp->func && cmp->func->builtIn && !cmp->func->hasObservableEffects() && cmp->type && cmp->type->isSimpleType(Type::tBool) ) {
+                    if ( cmp->func && isLanguageOperator(cmp) && !cmp->func->hasObservableEffects() && cmp->type && cmp->type->isSimpleType(Type::tBool) ) {
                         const char * flip = nullptr;
                         if ( cmp->op=="==" ) flip = "!=";
                         else if ( cmp->op=="!=" ) flip = "==";
@@ -1283,7 +1283,7 @@ namespace das {
             //   exact           - always on (bit-identical for every input but a NaN, whose sign IEEE 754 leaves unspecified)
             //   zeroSignLaxOk   - sign-of-zero-only difference (float32 always, double under fast_math)
             //   valueChangeOk   - inf/NaN results change (FP under fast_math only)
-            if ( expr->func->builtIn && expr->type && !expr->type->ref ) {
+            if ( isLanguageOperator(expr) && expr->type && !expr->type->ref ) {
                 const auto bt = expr->type->baseType;
                 auto L = expr->left;
                 auto R = expr->right;

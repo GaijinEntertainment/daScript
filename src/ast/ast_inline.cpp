@@ -1265,7 +1265,7 @@ namespace das {
                 auto op2 = static_cast<ExprOp2 *>(e);
                 bool condRight = (op2->op=="&&" || op2->op=="||"
                         || op2->op=="&&=" || op2->op=="||=")
-                    && (!op2->func || op2->func->builtIn);
+                    && isLanguageOperator(op2);
                 out.emplace_back(op2->left, EvalKind::Eager);
                 out.emplace_back(op2->right, condRight ? EvalKind::Conditional : EvalKind::Eager);
             } else if ( e->rtti_isNullCoalescing() ) {

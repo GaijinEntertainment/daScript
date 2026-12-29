@@ -56,6 +56,18 @@ namespace das {
             && !fn->init && !fn->shutdown && !fn->lateInit && !fn->macroFunction;
     }
 
+    static bool isLanguageFunction ( const Function * fn ) {
+        return !fn || (fn->builtIn && fn->module->name=="$");
+    }
+
+    static bool isHandledOperand ( const Expression * expr ) {
+        return expr->type && expr->type->isHandle();
+    }
+
+    bool isLanguageOperator ( const ExprOp2 * expr ) {
+        return isLanguageFunction(expr->func) && !isHandledOperand(expr->left) && !isHandledOperand(expr->right);
+    }
+
     bool callRaises ( Function * fn ) {
         return fn && (fn->mayRaise() || (!fn->builtIn && !fn->knownSideEffects));
     }

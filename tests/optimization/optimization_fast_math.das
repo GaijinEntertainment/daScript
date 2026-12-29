@@ -64,3 +64,11 @@ def test_reassociation(t : T?) {
     t |> equal((2.0 + g_f) + 1.0, 6.5)
     t |> equal((g_d + 1.0lf) + 2.0lf, 5.25lf)
 }
+
+[test(description = "under fast_math a matrix with a translation times a zero vector is the translation, not zero")]
+def test_matrix_by_zero_vector_keeps_the_translation(t : T?) {
+    var m : float3x4
+    m[0] = g_v
+    m[3] = float3(5., 6., 7.)
+    t |> equal(m * float3(0.), float3(5., 6., 7.))
+}

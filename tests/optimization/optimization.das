@@ -4,6 +4,7 @@ options _nolint = "PERF013" // the '-= 1' compound write is a shape under test, 
 require dastest/testing_boost public
 require daslib/defer
 require daslib/strings_boost
+require UnitTest
 require _optimized_body_helper
 require ../language/_stack_fill_helper.das
 
@@ -790,4 +791,64 @@ def test_partial_literal_inside_a_literal_is_zeroed(t : T?) {
         t |> equal(filled, -1)
         t |> equal(bit, 0u, name)
     }
+}
+
+[test(description = "a host's && and || on a handled type with a constant on the left are called, not folded as the language's own")]
+def test_host_logical_operator_is_not_folded(t : T?) {
+    let r = abi_rotor(float4(1., 2., 3., 4.))
+    t |> equal(true && r, false)
+    t |> equal(false && r, true)
+    t |> equal(true || r, false)
+    t |> equal(false || r, true)
+}
+
+[test(description = "!(a < b) on a handled type whose order is partial negates the host's <, and does not become its >=")]
+def test_negated_host_comparison_is_not_flipped(t : T?) {
+    let a = abi_rotor(float4(1., 4., 0., 0.))
+    let b = abi_rotor(float4(2., 3., 0., 0.))
+    t |> equal(a >= b, false)
+    t |> equal(!(a < b), true)
+}
+
+var g_rotors_made = 0
+var g_flag = false
+
+[inline]
+def make_rotor(x : float) : AbiRotor {
+    g_rotors_made++
+    return abi_rotor(float4(x))
+}
+
+[test(description = "a call spliced into the right side of a host's && or || on a handled type runs when the left side would decide the language's own")]
+def test_splice_right_of_host_logical_operator(t : T?) {
+    g_rotors_made = 0
+    g_flag = false
+    let both = g_flag && make_rotor(1.)
+    t |> equal(both, true)
+    t |> equal(g_rotors_made, 1)
+    g_flag = true
+    let either = g_flag || make_rotor(2.)
+    t |> equal(either, false)
+    t |> equal(g_rotors_made, 2)
+}
+
+var g_marks_made = 0
+var g_mark = SomeEnum98.SomeEnum98_one
+
+[inline]
+def splice_mark(m : SomeEnum98) : SomeEnum98 {
+    g_marks_made++
+    return m
+}
+
+[test(description = "a call spliced into the right side of a host's && on its enumeration runs whatever the left side is, and the operator is called")]
+def test_splice_right_of_host_and_on_an_enumeration(t : T?) {
+    g_marks_made = 0
+    g_mark = SomeEnum98.SomeEnum98_one
+    t |> equal(g_mark && splice_mark(SomeEnum98.SomeEnum98_one), true)
+    t |> equal(g_mark && splice_mark(SomeEnum98.SomeEnum98_two), false)
+    t |> equal(g_marks_made, 2)
+    g_mark = SomeEnum98.SomeEnum98_zero
+    t |> equal(g_mark && splice_mark(SomeEnum98.SomeEnum98_two), false)
+    t |> equal(g_marks_made, 3)
 }
