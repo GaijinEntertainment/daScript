@@ -13,3 +13,5 @@ This module's functions are never inlined (``options never_inline``).
 This module was read from the module cache.
 This module was read from a record embedded in the binary.
 This module allows aliasing (``options no_aliasing = false``), and the instances of its generics are not checked for it.
+This module computes strict math (``options strict_math``, or the policy of that name).
+This module allows fast math (``options fast_math``, or the policy of that name).

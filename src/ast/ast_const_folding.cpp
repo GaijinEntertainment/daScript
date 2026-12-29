@@ -1004,7 +1004,7 @@ namespace das {
     public:
         using PassVisitor::visit;
         ConstFolding( const ProgramPtr & prog, int32_t round ) : FoldingVisitor(prog, round) {
-            fastMath = prog->options.getBoolOption("fast_math", prog->policies.fast_math);
+            fastMath = prog->thisModule->fastMath;
         }
     public:
         vector<Function *> needRun;

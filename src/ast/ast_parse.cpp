@@ -1722,6 +1722,21 @@ namespace das {
         }
     }
 
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode
+    static void refusePlainModulesUnderStrictPolicy ( Program * program ) {
+        vector<string> plain;
+        for ( auto & required : program->thisModule->requireModule ) {
+            auto mod = required.first;
+            if ( mod != program->thisModule.get() && mod->fromDasFile() && !mod->strictMath ) plain.push_back(mod->name);
+        }
+        sort(plain.begin(), plain.end());
+        for ( auto & name : plain ) {
+            program->stickyError("module '" + name + "' was compiled without strict_math, and this program is compiled with the strict_math policy",
+                "a module another compile left in the module group or in the process keeps that compile's float mode", "",
+                LineInfo(), CompilationError::invalid_module_require);
+        }
+    }
+
     static void inferModule ( const ProgramPtr & program, const string & fileName, const string & moduleName,
             const FileAccessPtr & access, TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies,
             ModuleCompileTimes & times ) {
@@ -1730,6 +1745,18 @@ namespace das {
         }
         program->thisModule->doNotAllowUnsafe = !access->canModuleBeUnsafe(program->thisModule->name, fileName);
         program->thisModule->aliasingAllowed = !program->options.getBoolOption("no_aliasing", true);
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode
+        bool fastOption = program->options.getBoolOption("fast_math", false);
+        bool strictOption = program->options.getBoolOption("strict_math", false);
+        if ( fastOption && (strictOption || policies.strict_math) ) {
+            program->stickyError(strictOption ? "options strict_math and options fast_math exclude each other"
+                : "options fast_math in a program compiled with the strict_math policy", "", "",
+                LineInfo(), CompilationError::invalid_options);
+        }
+        program->thisModule->strictMath = strictOption || policies.strict_math;
+        if ( policies.strict_math ) refusePlainModulesUnderStrictPolicy(program.get());
+        program->thisModule->fastMath = !program->thisModule->strictMath
+            && program->options.getBoolOption("fast_math", policies.fast_math);
         if ( policies.solid_context || program->options.getBoolOption("solid_context",false) ) {
             program->thisModule->isSolidContext = true;
         }
@@ -2523,7 +2550,9 @@ namespace das {
     }
 
     static ProgramPtr addDefaultDependencies ( const string & fileName, PrerequisiteWalk & walk, const FileAccessPtr & access,
-            TextWriter & logs, ModuleGroup & libGroup, const CodeOfPolicies & policies ) {
+            TextWriter & logs, ModuleGroup & libGroup, CodeOfPolicies & policies ) {
+        // src/ast/ARCHITECTURE_SHARED.md#shared-promotion
+        policies.ignore_shared_modules |= policies.strict_math;
         [[maybe_unused]] auto builtinModule = Module::require("$");
         DAS_ASSERTF(builtinModule, "Somehow `builtin` module is missing.");
         bool allGood = addExtraDependency("builtin", get_builtin_path(access), walk.missing, walk.circular, walk.notAllowed, walk.req,

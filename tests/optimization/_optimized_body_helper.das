@@ -92,6 +92,29 @@ def public count_named(mod : Module?; nm : string) : int {
 def public count_in_module(mod, nm : string) : int =>
     count_named(find_module(this_program(), mod), nm)
 
+def public with_first_function(program : ProgramPtr; fn : string;
+                               blk : block<(func : FunctionPtr) : void>) : bool {
+    //! invokes `blk` with the first function `fn` of the program's own
+    //! module; false without one
+    var found = false
+    for_each_function(get_this_module(program), fn) $(func) {
+        return if (found)
+        found = true
+        invoke(blk, func)
+    }
+    return found
+}
+
+def public described(program : ProgramPtr; fn : string) : string {
+    //! the body of the first function `fn` of the program's own module,
+    //! "" without one
+    var body = ""
+    with_first_function(program, fn) $(func) {
+        body = "{describe(func.body)}"
+    }
+    return body
+}
+
 def public with_compiled_function(t : T?; name, src, fn : string;
                                   blk : block<(func : FunctionPtr) : void>) {
     //! invokes `blk` with the first function of `src` named `fn`
@@ -99,11 +122,7 @@ def public with_compiled_function(t : T?; name, src, fn : string;
     using() $(var cop : CodeOfPolicies) {
         compile(name, src, cop) $(ok; program; issues) {
             t |> success(ok, "{name} compiles: {issues}")
-            for_each_function(get_this_module(program), fn) $(func) {
-                return if (found)
-                found = true
-                invoke(blk, func)
-            }
+            found = with_first_function(program, fn, blk)
         }
     }
     t |> success(found, "function {fn} of {name} found")
@@ -159,4 +178,37 @@ def public plain_cell_value(var c : ForwardCell) : int64& {
     unsafe {
         return *addr<int64?>(c.value)
     }
+}
+
+def public with_compiled(t : T?; source : string; libraries : table<string; string>;
+                         policies : block<(var cop : CodeOfPolicies) : void>;
+                         blk : block<(program : ProgramPtr; optimizer_log : string) : void>) {
+    //! compiles `source` over `libraries`, sources by module name, under
+    //! the policies `policies` sets
+    var inscope access <- make_file_access("")
+    for (name, text in keys(libraries), values(libraries)) {
+        set_file_source(access, "{name}.das", text)
+    }
+    set_file_source(access, "compiled_main.das", source)
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.log_optimization = true
+            cop.keep_symbol_tables = true
+            invoke(policies, cop)
+            let root = "compiled_main.das"
+            compile_file(root, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                t |> success(ok, "the program compiles: {issues}")
+                if (ok) {
+                    invoke(blk, program, string(issues))
+                }
+            }
+        }
+    }
+}
+
+def public with_compiled(t : T?; source : string;
+                         policies : block<(var cop : CodeOfPolicies) : void>;
+                         blk : block<(program : ProgramPtr; optimizer_log : string) : void>) {
+    let no_libraries : table<string; string>
+    with_compiled(t, source, no_libraries, policies, blk)
 }

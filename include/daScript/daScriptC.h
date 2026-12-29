@@ -823,7 +823,8 @@ typedef enum das_bool_policy {
     DAS_POLICY_JIT_ENABLED,                      // Enable JIT compilation of [jit] functions. The flag alone is not enough: the host must also register the "just_in_time" extra module (see das_fileaccess_add_extra_module) so the LLVM JIT backend is compiled in
     DAS_POLICY_JIT_DLL_MODE,                     // With JIT: cache generated code as per-script DLLs under .cache/daslang/ in the working directory (default: on). Off = codegen in-memory every run, no cache writes. The cache path needs a DLL build of daslang; a static-linked host always codegens in-memory regardless of this flag
     DAS_POLICY_DISABLE_SINK,                     // Disable the pass that sinks a pure local into the one `if` arm reading it
-    DAS_POLICY_DISABLE_FORWARD                   // Keep a pure local that is read once in the next statement
+    DAS_POLICY_DISABLE_FORWARD,                  // Keep a pure local that is read once in the next statement
+    DAS_POLICY_STRICT_MATH                       // Every module is strict, as with options strict_math; options fast_math is an error
 } das_bool_policy;
 
 // Integer policy fields (stack size, heap limits).
