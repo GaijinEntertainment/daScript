@@ -41,6 +41,12 @@ if(DAS_FAST_MATH)
     set_property(SOURCE small/test_float2string.cpp APPEND PROPERTY COMPILE_DEFINITIONS DAS_FMT_ORACLE_IS_FAST_MATH=1)
 endif()
 
+if(DAS_AVX2_FMA)
+    set_property(SOURCE small/test_fused_build.cpp APPEND PROPERTY COMPILE_DEFINITIONS DAS_TEST_AVX2_FMA=1)
+else()
+    set_property(SOURCE small/test_fused_build.cpp APPEND PROPERTY COMPILE_DEFINITIONS DAS_TEST_AVX2_FMA=0)
+endif()
+
 add_executable(tests-cpp-small doctest_main.cpp ${SMALL_SOURCES})
 target_link_libraries(tests-cpp-small PRIVATE
     doctest libDaScript ${SRC_LIBRARIES} ${DAS_MODULES_LIBS})

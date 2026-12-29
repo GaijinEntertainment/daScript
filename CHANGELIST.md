@@ -70,8 +70,8 @@
 
 #### Math Gives the Same Bits in Every Tier of One Box
 
-- **The interpreter, the LLVM JIT and the x86-64 JIT agree on every function of `math`** - on one box, without `options fast_math`, a program prints the same digits in each. AOT code built by CMake agrees too. Two boxes may still differ: a CPU without a fused multiply-add rounds twice where another rounds once, and `exp`, `pow` and the `double` functions are the platform's C library.
-- **`mad`, `sin`, `cos`, `tan` round once on a CPU that can** - a gcc or clang build of the runtime targets plain x86-64 and rounded each product; it now asks the CPU, as the JITs do. `sin` and `cos` of a large float are closer to the true value there: `sin(1e6)` is -0.35, not -0.379.
+- **The interpreter, the LLVM JIT and the x86-64 JIT agree on every function of `math`** - on one box, without `options fast_math`, a program prints the same digits in each. AOT code built by CMake agrees too. Two builds may still differ: one that does not fuse multiply-adds rounds twice where another rounds once, and `exp`, `pow` and the `double` functions are the platform's C library.
+- **x86-64 builds compile for AVX2 and FMA** - gcc and clang get `-mavx2 -mfma -mf16c`, MSVC and clang-cl `/arch:AVX2` on every build machine, so `mad`, `sin`, `cos` and `tan` round once in every default build, as on aarch64: `sin(1e6)` is -0.35, not -0.379. A default x86-64 binary needs a CPU with AVX2 and FMA. `-DDAS_AVX2_FMA=OFF` compiles for plain x86-64 (SSE2), where the runtime and both JITs round twice.
 - **`tanh` of a float vector is vecmath's `v_tanh`** - within 4 ulp of the exact value, 1 and -1 past 9; it was four calls of the C library in the interpreter and another polynomial in each JIT.
 - **`floor`, `ceil`, `fract` and `trunc` of a float past the range of int are right in an SSE2 build** - `floor(1e10)` answered -2147483648.0; a zero keeps its sign.
 - **The LLVM JIT calls the runtime's C library functions** - `exp`, `exp2`, `log2`, `pow`, `tanh` of a float, `sinh`, `cosh`, and the `double` functions gave the bits of the library the DLL links. `options fast_math` keeps LLVM's own forms.

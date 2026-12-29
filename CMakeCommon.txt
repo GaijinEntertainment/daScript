@@ -21,57 +21,6 @@ IF(CMAKE_GENERATOR MATCHES "^Visual Studio")
 	SET(DAS_NESTED_BUILD_TOOL_ARGS -- /nodeReuse:false)
 ENDIF()
 
-IF(WIN32)
-include(CheckCXXSourceRuns)
-
-# AVX
-set(CMAKE_REQUIRED_FLAGS "-mavx")
-set(AVX_TEST_SOURCE "
-#include <immintrin.h>
-int main() {
-    __m256 a = _mm256_set_ps(0, 1, 2, 3, 4, 5, 6, 7);
-    __m256 b = _mm256_set_ps(7, 6, 5, 4, 3, 2, 1, 0);
-    __m256 c = _mm256_add_ps(a, b);
-    return 0;
-}")
-check_cxx_source_runs("${AVX_TEST_SOURCE}" AVX_SUPPORTED)
-
-# AVX2
-set(CMAKE_REQUIRED_FLAGS "-mavx2")
-set(AVX2_TEST_SOURCE "
-#include <immintrin.h>
-int main() {
-    __m256i a = _mm256_set_epi32(0, 1, 2, 3, 4, 5, 6, 7);
-    __m256i b = _mm256_set_epi32(7, 6, 5, 4, 3, 2, 1, 0);
-    __m256i c = _mm256_add_epi32(a, b);
-    return 0;
-}")
-check_cxx_source_runs("${AVX2_TEST_SOURCE}" AVX2_SUPPORTED)
-
-set(AVX512_TEST_SOURCE "
-#include <immintrin.h>
-int main() {
-    __m512d a = _mm512_set_pd(0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0);
-    __m512d b = _mm512_set_pd(7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0, 0.0);
-    __m512d c = _mm512_add_pd(a, b);
-    return 0;
-}")
-
-check_cxx_source_runs("${AVX512_TEST_SOURCE}" AVX512_SUPPORTED)
-
-# SSE2
-set(CMAKE_REQUIRED_FLAGS "-msse2")
-set(SSE2_TEST_SOURCE "
-#include <emmintrin.h>
-int main() {
-    __m128i a = _mm_set_epi32(0, 1, 2, 3);
-    __m128i b = _mm_set_epi32(3, 2, 1, 0);
-    __m128i c = _mm_add_epi32(a, b);
-    return 0;
-}")
-check_cxx_source_runs("${SSE2_TEST_SOURCE}" SSE2_SUPPORTED)
-ENDIF()
-
 MACRO(SETUP_SANITIZERS)
     # apple | unix | win32 clang
     IF(APPLE OR UNIX OR (WIN32 AND (("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang" AND (NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")))))
@@ -148,6 +97,21 @@ MACRO(SETUP_COMPILER)
         ADD_COMPILE_OPTIONS(/clang:-ffp-contract=off)
     ELSEIF(NOT MSVC)
         ADD_COMPILE_OPTIONS(-ffp-contract=off)
+    ENDIF()
+    # include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#build-fuses
+    IF(DAS_AVX2_FMA AND NOT DAS_VECMATH_SCALAR)
+        include(CheckCXXSourceCompiles)
+        check_cxx_source_compiles("
+#if !defined(__x86_64__) && !(defined(_M_X64) && !defined(_M_ARM64EC))
+#error the target is not x86-64
+#endif
+int main() { return 0; }
+" DAS_TARGET_X86_64)
+        IF(DAS_TARGET_X86_64 AND MSVC)
+            ADD_DEFINITIONS("/arch:AVX2")
+        ELSEIF(DAS_TARGET_X86_64)
+            ADD_COMPILE_OPTIONS(-mavx2 -mfma -mf16c)
+        ENDIF()
     ENDIF()
     # a host's das_config.h can print vector lanes with its own separator, so a lane builds with one;
     # the value is the C literal with its quotes, because cmake trims the space off a bare ", "
@@ -315,14 +279,6 @@ int main() { return 0; }
 				ADD_DEFINITIONS("-DDAS_ENABLE_FPE")
 				ADD_DEFINITIONS("/arch:IA32")
 				ADD_DEFINITIONS("-D_TARGET_SIMD_SSE=2")
-			ELSEIF(AVX2_SUPPORTED)
-				MESSAGE("AVX2 bit build")
-				ADD_DEFINITIONS("/arch:AVX2")
-			ELSEIF(AVX_SUPPORTED)
-				MESSAGE("AVX bit build")
-				ADD_DEFINITIONS("/arch:AVX")
-			ELSEIF(SSE2_SUPPORTED)
-				ADD_DEFINITIONS("/arch:SSE2")
 			ENDIF()
 			# CRT selection — single source of truth. DAS_USE_STATIC_STD_LIBS drives
 			# CMAKE_MSVC_RUNTIME_LIBRARY (CMP0091; applies to every target and every

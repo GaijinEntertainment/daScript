@@ -58,13 +58,13 @@ three constants, the first two short enough that their products with q are exact
 this process fuses (`math_is_fused()`), or when this box cannot say: it has no FMA, or is not an
 aarch64 one. A runtime compiled with `VECMATH_NO_FMA` fuses on neither, and no function of a module
 with `options strict_math` fuses (`JitTarget.strict_math`, set for the code being emitted, a
-function or a global's initializer). The runtime fuses by its
-CPU, so a program and the interpreter beside it agree on every box but in two cases. One is a class
-built without FMA (`DAS_JIT_BASELINE=x86-base`, `-exe` for such a class). The other is `sin` and
-`cos` of |x| above 3.37e9 beside a runtime compiled for AVX that does not fuse: vecmath cuts the
-quadrant as a float there, both JITs cut it as an int, and past the range of int neither answer is a
-sine. wasm fuses nowhere. Unfused, `sin` and `cos` stay within 1.2e-7 of libm for |x| up to 1e4 and
-within 9.6e-7 up to 1e5; fused, within one ulp up to 1e5.
+function or a global's initializer). The runtime fuses as it was built, an x86-64 one unless
+`DAS_AVX2_FMA` is off, so a program and the interpreter beside it agree on every box but in two
+cases. One is a class built without FMA (`DAS_JIT_BASELINE=x86-base`, `-exe` for such a class). The
+other is `sin` and `cos` of |x| above 3.37e9 beside a runtime compiled for AVX that does not fuse:
+vecmath cuts the quadrant as a float there, both JITs cut it as an int, and past the range of int
+neither answer is a sine. wasm fuses nowhere. Unfused, `sin` and `cos` stay within 1.2e-7 of libm
+for |x| up to 1e4 and within 9.6e-7 up to 1e5; fused, within one ulp up to 1e5.
 
 The interpreter's side of the agreement holds because no build of the runtime contracts a product
 and a sum its source rounds apart (`-ffp-contract=off` in `CMakeCommon.txt`, repo root). Under

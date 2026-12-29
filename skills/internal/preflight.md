@@ -523,13 +523,15 @@ Windows the same flag runs one process and changes nothing.
 (`"$EMSDK_NODE"`, the system node may be older) two things - the `tests/language` suite
 through `web/test/dastest_wasm.js`, and the vecmath backend battery, which runs the same C++
 rows twice: `test_vecmath_native` on the wasm SIMD128 backend and `test_vecmath_scalar` on the
-per-lane fallback it is checked against. Build both in `web/cmake_temp`
-(`ninja test_vecmath_native test_vecmath_scalar` - `web/` adds the repo tree
-`EXCLUDE_FROM_ALL`, so plain `ninja` builds neither), then from `web/`:
+per-lane fallback it is checked against; `test_vecmath_unfused` compares the unfused bodies with
+vecmath built without FMA. Build the three in `web/cmake_temp`
+(`ninja test_vecmath_native test_vecmath_scalar test_vecmath_unfused` - `web/` adds the repo tree
+`EXCLUDE_FROM_ALL`, so plain `ninja` builds none of them), then from `web/`:
 
 ```
 "$EMSDK_NODE" --experimental-wasm-exnref output/tests/test_vecmath_native.js
 "$EMSDK_NODE" --experimental-wasm-exnref output/tests/test_vecmath_scalar.js
+"$EMSDK_NODE" --experimental-wasm-exnref output/tests/test_vecmath_unfused.js
 ```
 
 Mirror = that job's own emsdk commands verbatim, its version included (on Windows

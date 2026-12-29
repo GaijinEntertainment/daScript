@@ -55,20 +55,11 @@ correctness required it, and the alternative that was rejected.
   the odd bit of `trunc(y)` shifted to bit 31, anded with x. `pow_est` is the same without the
   xor, which is `GLSLstd450.Pow` - undefined for a negative base, as GLSL leaves it.
 
-- **The CPU's pick of a fused body** (`math_*` in `fused_math.h`, reached from `Mad`, `MadS`, `Sin`,
-  `Cos` and `Tan` of `sim_policy.h`, `vtanh` and `sincosF` of `aot_builtin_math.h`) - in an x86-64
-  build whose vecmath has no FMA, one load of `g_fusedMath` and one branch per evaluation, and an
-  indirect call for all but `mad`, where the vecmath body was inlined. A build whose vecmath fuses
-  keeps the inlined body. Correctness requires it because both JITs fuse on a CPU with FMA, and one
-  program must give one answer in every tier of a box (`ARCHITECTURE_FUSED_MATH.md#fused-by-cpu`).
-  Rejected alternatives: JITs that never fuse, which leaves `sin(1e6)` 0.03 off in every tier; and a
-  second set of nodes picked at simulation, which doubles the fused ops' permutations and leaves AOT
-  out.
-
 - **`lerp` rounds its product** (`Lerp` in `sim_policy.h`, `lerp_vec_float` in `aot_builtin_math.h`) -
-  a product and a sum where a build whose vecmath fuses (aarch64, MSVC with `/arch:AVX2`) had one
+  a product and a sum where a build whose vecmath fuses (aarch64, a default x86-64 build) had one
   fused step. Correctness requires it because the scalar arm and both JITs round the product.
-  Rejected alternative: `math_mad`, which adds the load and the branch above to every other build.
+  Rejected alternative: `v_madd`, which gives the vector arm other bits than the scalar arm and both
+  JITs in a build that fuses.
 
 - **Floats past the int range on SSE2** (`sse2_whole_internal` in
   `include/vecmath/dag_vecMath_pc_sse.h`, reached from `Floor`, `Ceil`, `Fract`, `Floori` and `Ceili`

@@ -59,6 +59,23 @@ if(NOT DAS_VECMATH_SCALAR)
     add_dependencies(test-small test_vecmath_fast_math)
 endif()
 
+if(NOT DAS_VECMATH_SCALAR)
+    add_executable(test_vecmath_unfused test_vecmath_unfused.cpp)
+    target_compile_definitions(test_vecmath_unfused PRIVATE VECMATH_NO_FMA=1)
+    target_compile_options(test_vecmath_unfused PRIVATE ${DAS_PRECISE_MATH_FLAG})
+    if(NOT MSVC)
+        target_compile_options(test_vecmath_unfused PRIVATE -ffp-contract=off)
+    endif()
+    target_include_directories(test_vecmath_unfused PRIVATE ${PROJECT_SOURCE_DIR}/include)
+    SETUP_CPP11(test_vecmath_unfused)
+    set_target_properties(test_vecmath_unfused PROPERTIES FOLDER "tests-cpp/big")
+
+    add_test(NAME vecmath_unfused COMMAND test_vecmath_unfused
+             WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+    set_tests_properties(vecmath_unfused PROPERTIES LABELS "small")
+    add_dependencies(test-small test_vecmath_unfused)
+endif()
+
 # LINK_OPTIONS replaces the web scope's inherited flags: embedded daslib and -sINVOKE_RUN=0 belong to the
 # interpreter binary, not a standalone test; the ABI flags the objects were compiled with stay.
 if(EMSCRIPTEN)
@@ -72,7 +89,7 @@ if(EMSCRIPTEN)
     set(_wasm_arms test_vecmath_scalar ${_fast_math_arms})
     if(NOT DAS_VECMATH_SCALAR)
         target_compile_definitions(test_vecmath_native PRIVATE EXPECT_WASM=1)
-        list(APPEND _wasm_arms test_vecmath_native)
+        list(APPEND _wasm_arms test_vecmath_native test_vecmath_unfused)
     endif()
     foreach(_arm ${_wasm_arms})
         set_target_properties(${_arm} PROPERTIES

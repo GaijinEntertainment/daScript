@@ -230,7 +230,7 @@ namespace das {
             cosh(v_extract_w(a))
         );
     }
-    __forceinline vec4f vtanh(vec4f a){return math_tanh(a);}
+    __forceinline vec4f vtanh(vec4f a){return v_tanh(a);}
     __forceinline vec4f vasinh(vec4f a){
         return v_make_vec4f(
             asinh(v_extract_x(a)),
@@ -315,7 +315,7 @@ namespace das {
 
     __forceinline void sincosF ( float a, float & sv, float & cv ) {
         vec4f s,c;
-        math_sincos(v_set_x(a), s, c);
+        v_sincos(v_set_x(a), s, c);
         sv = v_extract_x(s);
         cv = v_extract_x(c);
     }

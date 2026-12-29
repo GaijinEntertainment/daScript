@@ -17,7 +17,6 @@ set(NANO_SHARED_SRC
     ${DASLANG_NANO_ROOT}/src/simulate/debug_info.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/escape_string.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/fused_math.cpp
-    ${DASLANG_NANO_ROOT}/src/simulate/fused_math_kernels.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/heap.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/name_lookup.cpp
     ${DASLANG_NANO_ROOT}/src/simulate/runtime_array.cpp
