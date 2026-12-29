@@ -321,3 +321,14 @@ def test_argument_names(t : T?) {
     on_delegate += @@subtract
     t |> equal(on_delegate.invoke(7, 3), 4)
 }
+
+typedef OnNamed = delegate(type<function<(who : string; n : int) : int>>)
+
+def private length_plus(text : string; extra : int) : int => length(text) + extra
+
+[test(description = "invoke takes the arguments by the names of the delegate type")]
+def test_named_arguments(t : T?) {
+    var on_named = OnNamed()
+    on_named += @@length_plus
+    t |> equal(on_named.invoke([who = "abc", n = 2]), 5)
+}

@@ -26,7 +26,13 @@ require daslib/typemacro_boost
 // ── helpers ────────────────────────────────────────────────────────────
 
 [macro_function]
-def private get_arg_name(index : int) : string => "_delegate_arg_{index}"
+def private get_arg_name(funcType : TypeDeclPtr; index : int) : string {
+    if (index < length(funcType.argNames)) {
+        let n = string(funcType.argNames[index])
+        if (!empty(n) && n != "self") return n
+    }
+    return "_delegate_arg_{index}"
+}
 
 [macro_function]
 def private build_invoke_call(at : LineInfo; var targetExpr : ExpressionPtr; funcType : TypeDeclPtr) : ExpressionPtr {
@@ -34,7 +40,7 @@ def private build_invoke_call(at : LineInfo; var targetExpr : ExpressionPtr; fun
     var call = new ExprInvoke(at = at, name := "invoke")
     call.arguments |> emplace(targetExpr)
     for (i in range(length(funcType.argTypes))) {
-        call.arguments |> emplace_new <| new ExprVar(at = at, name := get_arg_name(i))
+        call.arguments |> emplace_new <| new ExprVar(at = at, name := get_arg_name(funcType, i))
     }
     return call
 }
@@ -74,16 +80,16 @@ struct template public DelegateReturn {
     }
 
     def invoke($a(invokeArgs)) : $t(retType) {
-        if (empty(invocation_list)) {
+        if (empty(self.invocation_list)) {
             static_if (typeinfo can_copy(type<$t(retType) -const>)) {
                 return default<$t(retType) -const>
             } else {
-                var delegate_default : $t(retType) -const
-                return <- delegate_default
+                var delegate`default : $t(retType) -const
+                return <- delegate`default
             }
         }
-        let delegate_n = length(invocation_list)
-        for (delegate_i in 0..delegate_n - 1) {
+        let delegate`n = length(self.invocation_list)
+        for (delegate`i in 0..delegate`n - 1) {
             $e(discardCall)
         }
         return <- $e(lastCall)
@@ -137,7 +143,7 @@ struct template public DelegateVoid {
     }
 
     def invoke($a(invokeArgs)) {
-        for (cb in invocation_list) {
+        for (delegate`cb in self.invocation_list) {
             $e(voidCall)
         }
     }
@@ -206,7 +212,7 @@ def public delegate(macroArgument, passArgument : TypeDeclPtr; FuncType : TypeDe
     var fwdExprs : array<ExpressionPtr>
     fwdExprs |> reserve(nArgs)
     for (idx in range(nArgs)) {
-        let argName = get_arg_name(idx)
+        let argName = get_arg_name(FuncType, idx)
         invokeArgs |> emplace_new <| new Variable(at = macroArgument.at, name := argName,
             _type = clone_type(FuncType.argTypes[idx]))
         fwdExprs |> push(new ExprVar(at = macroArgument.at, name := argName))
@@ -216,7 +222,7 @@ def public delegate(macroArgument, passArgument : TypeDeclPtr; FuncType : TypeDe
     var lambdaFwd  : array<ExpressionPtr>
     lambdaFwd |> reserve(nArgs)
     for (idx in range(nArgs)) {
-        let argName = get_arg_name(idx)
+        let argName = "_delegate_arg_{idx}"
         lambdaArgs |> emplace_new <| new Variable(at = macroArgument.at, name := argName,
             _type = clone_type(FuncType.argTypes[idx]))
         lambdaFwd |> push(new ExprVar(at = macroArgument.at, name := argName))
@@ -225,16 +231,16 @@ def public delegate(macroArgument, passArgument : TypeDeclPtr; FuncType : TypeDe
     var resType : TypeDeclPtr
     if (is_void) {
         var voidCall = build_invoke_call(macroArgument.at,
-            new ExprVar(at = macroArgument.at, name := "cb"), FuncType)
+            new ExprVar(at = macroArgument.at, name := "delegate`cb"), FuncType)
         var wrapperLambda = qmacro(@($a(lambdaArgs)) {
             invoke(fn, $a(lambdaFwd))
         })
         resType = qmacro_template_class(struct_name, type<DelegateVoid>)
     } else {
         var discardCall = build_invoke_call(macroArgument.at,
-            qmacro(invocation_list[delegate_i]), FuncType)
+            qmacro(self.invocation_list[delegate`i]), FuncType)
         var lastCall = build_invoke_call(macroArgument.at,
-            qmacro(invocation_list[delegate_n - 1]), FuncType)
+            qmacro(self.invocation_list[delegate`n - 1]), FuncType)
         var retType = clone_type(FuncType.firstType)
         var wrapperLambda = qmacro(@($a(lambdaArgs)) : $t(retType) {
             return invoke(fn, $a(lambdaFwd))
