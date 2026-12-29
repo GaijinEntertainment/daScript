@@ -1077,11 +1077,11 @@ class Qwen35Cuda : LlmModel {
     def launch_round(team : array<Drafting>; draws : Draws; keys : int64) {
         let rows = rows_of(team)
         if (long_length(team) > 1l) {
-            round_launches(team, draws, keys, key_pieces(rows, keys))
+            round_launches(team, draws, keys, round_pieces(team, keys))
             return
         }
         lend_state(team[0].slot)
-        let all = round_pieces(rows, keys)
+        let all = round_pieces(team, keys)
         launch_as(rounds, round_key(step_rows(rows), draws, head ? key_pieces(1l, keys) : KeyPieces(), all)) $ {
             round_launches(team, draws, keys, all)
         }
@@ -1143,7 +1143,8 @@ class Qwen35Cuda : LlmModel {
         let l = shape.layers
         head_input(ids, before, d, run)
         norm_rows(s, d.x, 0ul, layers[l].attn_norm, shape.dim, run, shape.eps, forms_in(l, run), d.normed)
-        step_attention(l, run, pieces, e.head_tok + uint64(row * TOK_META_BYTES), d.head_cossin + uint64(row * shape.rope) * 4ul)
+        let no_team : array<Drafting>
+        step_attention(l, run, pieces, e.head_tok + uint64(row * TOK_META_BYTES), d.head_cossin + uint64(row * shape.rope) * 4ul, no_team)
         rest(l, d, run, head_norm, mul_forms(k, table_out, run) | CudForms.floats)
         let likely_ids = likely.planes[0].d
         run_mul(s, k, likely, run, d.normed, [CudY(at = e.logits, stride = likely_ids)], muls)
@@ -1208,11 +1209,12 @@ class Qwen35Cuda : LlmModel {
         return far > 0l ? KeyPieces(count = far, tile = true) : KeyPieces(count = keys < WHOLE_KEYS ? 1l : attention_pieces(shape))
     }
 
-    //! ... and how a round's do, all of one stream: the prompt's kernel reads many keys once for them all
-    def const round_pieces(rows, keys : int64) : KeyPieces {
-        return key_pieces(rows, keys) if (!key_pieces(1l, keys).tile)
-        let most = min(ROUND_PIECES_MOST, DA_NSPLIT_MAX * STEP_ROWS / rows)
-        return KeyPieces(count = fa_dec_pieces(2l * int64(g_cud.sm_count), fa_dec_groups(shape.kv_heads, rows, shape.heads / shape.kv_heads), most), tile = true)
+    //! ... and how a round's do: the prompt's kernel reads a stream's many keys once for its rows together
+    def const round_pieces(team : array<Drafting>; keys : int64) : KeyPieces {
+        let rows = rows_of(team)
+        return key_pieces(rows, keys) if (!key_pieces(1l, keys).tile || (long_length(team) > 1l && keys < WHOLE_KEYS))
+        let groups = fa_dec_groups(shape.kv_heads, most_rows(team), shape.heads / shape.kv_heads)
+        return KeyPieces(count = fa_dec_pieces(2l * int64(g_cud.sm_count), groups, ROUND_PIECES_MOST), tile = true)
     }
 
     //! row `r` of the step feeds `tok` to slot `slot` at position `at`
@@ -1279,7 +1281,7 @@ class Qwen35Cuda : LlmModel {
             } elif (layers[l].deltanet) {
                 round_deltanet(l, run, team)
             } else {
-                step_attention(l, run, pieces, e.tok, d.cossin)
+                step_attention(l, run, pieces, e.tok, d.cossin, team)
             }
             if (l < last) {
                 rest(l, d, run, layers[l + 1l].attn_norm, forms_in(l + 1l, run))
@@ -1385,8 +1387,8 @@ class Qwen35Cuda : LlmModel {
     def const step_row : int64 => 2l * q_dim(shape) + 2l * kv_dim(shape)
 
     //! The step's rows through attention `l`, each where `tok` says and under its rope at `cossin_at`: the K and V rows into the streams'
-    //! planes, Q over all the keys there, in `pieces`
-    def step_attention(l : int64; run : MulRun; pieces : KeyPieces; tok, cossin_at : uint64) {
+    //! planes, Q over all the keys there, in `pieces`; a round's rows are the streams' of `team`
+    def step_attention(l : int64; run : MulRun; pieces : KeyPieces; tok, cossin_at : uint64; team : array<Drafting>) {
         let y & = unsafe(layers[l])
         let qd = q_dim(shape)
         let kvd = kv_dim(shape)
@@ -1407,10 +1409,12 @@ class Qwen35Cuda : LlmModel {
         let planes = fixed_array(d.rows_in, keys, values, d.att.floats, tok, e.parts, !whole ? d.att.floats : q8k ? d.att.q8k : d.att.q8,
             !whole ? d.att.floats : q8k ? d.att.q8k_scales : d.att.q8_scales)
         if (pieces.tile) {              // the tile leaves each piece's sums: the row form then only adds them up
-            let tiles = fa_dec_groups(shape.kv_heads, run.rows, kv_mul)
-            let far = FaArgs(rows = uint(run.rows), qd = uint(qd), kvd = uint(kvd), kv_mul = uint(kv_mul), scale = pc.scale, qstride = uint(row), qhs = uint(2l * HEAD),
-                nsplit = uint(pieces.count))
-            enc_fa_khr_dec_h256_cls(s, fixed_array(d.rows_in, keys, values, e.parts, tok), far, tiles * pieces.count)
+            if (empty(team)) {
+                tile_rows(y.nth, 0l, run.rows, pieces.count, tok)
+            }
+            for (g in team) {
+                tile_rows(y.nth, g.row0, g.n + 1l, pieces.count, tok)
+            }
             groups = da_attn_comb_wgs(shape.heads)
             pc.nsplit = da_attn_comb_pieces(pieces.count)
             pc.rowwg = uint(groups)
@@ -1424,6 +1428,16 @@ class Qwen35Cuda : LlmModel {
         if (!whole) {
             convert_rows(s, d.att, forms, qd, run)
         }
+    }
+
+    //! `rows` of the step's rows from its row `row0` on, one stream's, over attention `nth`'s keys in `count` pieces, into the partial sums
+    def tile_rows(nth, row0, rows, count : int64; tok : uint64) {
+        let row = step_row()
+        let kv_mul = shape.heads / shape.kv_heads
+        let pc = tile_args(shape, rows, row, count)
+        let sums = e.parts + uint64(row0 * shape.heads * count * (HEAD + 2l)) * 4ul
+        enc_fa_khr_dec_h256_cls(s, fixed_array(d.rows_in + uint64(row0 * row) * 4ul, row_at(0l, nth, 0l), row_at(0l, attentions + nth, 0l), sums, tok + uint64(row0 * TOK_META_BYTES)), pc,
+            fa_dec_groups(shape.kv_heads, rows, kv_mul) * count)
     }
 
     //! the logits of the rows in `d.normed`, and to the host what the rows' tokens are drawn from

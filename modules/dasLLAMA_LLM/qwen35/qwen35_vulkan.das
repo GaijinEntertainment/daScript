@@ -1240,7 +1240,7 @@ class Qwen35Vulkan : LlmModel {
                 send_cmd(false)
             }
             open_cmd()
-            round_launches(team, draws, length(team) == 1 ? round_pieces(rows_of(team), keys) : key_pieces(rows_of(team), keys))
+            round_launches(team, draws, round_pieces(team, keys))
             send_cmd(true)
         }
     }
@@ -1360,7 +1360,8 @@ class Qwen35Vulkan : LlmModel {
         let l = shape.layers
         head_input(e.pick, d, run)
         norm_rows(s, d.x, VUL_NONE, layers[l].attn_norm, shape.dim, run, shape.eps, forms_in(l, run), d.normed)
-        step_attention(l, run, pieces, e.head_tok, d.head_cossin)
+        let no_team : array<Drafting>
+        step_attention(l, run, pieces, e.head_tok, d.head_cossin, no_team)
         rest(l, d, run, head_norm, mul_forms(table_out, run) | VulForms.floats, d.normed)
         let ids = likely.planes[0].d
         run_mul(s, k, likely, run, d.normed, [VulY(at = e.logits, stride = ids)], muls)
@@ -1426,9 +1427,23 @@ class Qwen35Vulkan : LlmModel {
         return KeyPieces(count = min(most, keys <= RD_UNSPLIT_POS ? 1l : (rows > 1l || keys <= RD_WIDE_POS) ? RD_SPLIT_PIECES : RD_SPLIT_WIDE_PIECES))
     }
 
-    //! ... and how a round's do, all of one stream: the prompt's kernel reads the keys once for them all
-    def const round_pieces(rows, keys : int64) : KeyPieces =>
-        far_ok && keys > RD_UNSPLIT_POS ? tile_pieces(rows, DA_NSPLIT_MAX) : key_pieces(rows, keys)
+    //! ... and how a round's rows do: the prompt's kernel reads each stream's keys once for its rows together, where the card binds them
+    def const round_pieces(team : array<Drafting>; keys : int64) : KeyPieces {
+        if (far_ok && keys > RD_UNSPLIT_POS) {
+            let tile = tile_pieces(most_rows(team), DA_NSPLIT_MAX)
+            return tile if (long_length(team) == 1l || binds_any_row(tile.count))
+        }
+        return key_pieces(rows_of(team), keys)
+    }
+
+    //! the bytes of a step's row of partial sums, in `count` pieces a head
+    def const row_sums(count : int64) : int64 => shape.heads * count * (HEAD + 2l) * 4l
+
+    //! the card takes `tile_rows` from any row of a step on: a buffer may start at each one's numbers, token record and sums in `count` pieces
+    def const binds_any_row(count : int64) : bool {
+        let unit = max(g_gpu.storage_align, 1l)
+        return step_row() * 4l % unit == 0l && TOK_META_BYTES % unit == 0l && row_sums(count) % unit == 0l
+    }
 
     def const tile_pieces(rows, most : int64) : KeyPieces =>
         KeyPieces(count = fa_dec_pieces(2l * int64(g_gpu.attn_wave), fa_dec_groups(shape.kv_heads, rows, shape.heads / shape.kv_heads), most), tile = true)
@@ -1499,7 +1514,7 @@ class Qwen35Vulkan : LlmModel {
             } elif (layers[l].deltanet) {
                 round_deltanet(l, run, team)
             } else {
-                step_attention(l, run, pieces, e.tok, d.cossin)
+                step_attention(l, run, pieces, e.tok, d.cossin, team)
             }
             if (l < last) {
                 rest(l, d, run, layers[l + 1l].attn_norm, forms_in(l + 1l, run), rows_for(l + 1l, d))
@@ -1590,7 +1605,7 @@ class Qwen35Vulkan : LlmModel {
 
     //! The step's rows through attention `l`, each where `tok` says and under its rope at `cossin_at`: the K and V rows into the streams'
     //! planes, Q over all the keys there, in `pieces`
-    def step_attention(l : int64; run : MulRun; pieces : KeyPieces; tok, cossin_at : RailBuf) {
+    def step_attention(l : int64; run : MulRun; pieces : KeyPieces; tok, cossin_at : RailBuf; team : array<Drafting>) {
         let y & = unsafe(layers[l])
         let qd = q_dim(shape)
         let kvd = kv_dim(shape)
@@ -1609,10 +1624,12 @@ class Qwen35Vulkan : LlmModel {
         var pc = DaAttnArgs(kvd = uint(kvd), hs = uint(HEAD), kv_mul = uint(kv_mul), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(2l * HEAD), gated = 1u, nsplit = uint(pieces.count),
             rqk = !whole ? DA_RQ_NONE : q8k ? DA_RQ_Q8K : DA_RQ_Q8, rowwg = uint(groups), qrow = uint(row), cntoff = uint(part_floats(shape, TILE_PIECES_MOST)))
         if (pieces.tile) {              // the tile leaves each piece's sums: the row form then only adds them up
-            var far = FaArgs(rows = uint(run.rows), qd = uint(qd), kvd = uint(kvd), kv_mul = uint(kv_mul), scale = pc.scale, qstride = uint(row), qhs = uint(2l * HEAD),
-                nsplit = uint(pieces.count))
-            var tile_at = seat_fa_khr_dec_cls(fixed_array(d.rows_in, keys, values, e.parts, tok))
-            enc_fa_khr_dec_h256_cls(s.raw, s.h, tile_at, far, fa_dec_groups(shape.kv_heads, run.rows, kv_mul) * pieces.count)
+            if (empty(team)) {
+                tile_rows(y.nth, 0l, run.rows, pieces.count, tok)
+            }
+            for (g in team) {
+                tile_rows(y.nth, g.row0, g.n + 1l, pieces.count, tok)
+            }
             groups = da_attn_comb_wgs(shape.heads)
             pc.nsplit = da_attn_comb_pieces(pieces.count)
             pc.rowwg = uint(groups)
@@ -1627,6 +1644,34 @@ class Qwen35Vulkan : LlmModel {
         }
         if (!whole) {
             convert_rows(s, d.att, forms, qd, run)
+        }
+    }
+
+    //! what is left of a place past its first `bytes`
+    def static past(r : RailBuf; bytes : int64) : RailBuf => RailBuf(dev = r.dev, bytes = r.bytes - bytes, bit = r.bit, off = r.off + bytes)
+
+    //! `rows` of the step's rows from its row `row0` on, one stream's, over attention `nth`'s keys in `count` pieces, into the partial sums
+    def tile_rows(nth, row0, rows, count : int64; tok : RailBuf) {
+        let row = step_row()
+        let kv_mul = shape.heads / shape.kv_heads
+        var pc = tile_args(shape, rows, row, count)
+        var at = seat_fa_khr_dec_cls(fixed_array(past(d.rows_in, row0 * row * 4l), keys_of(nth), values_of(nth),
+            past(e.parts, row0 * row_sums(count)), past(tok, row0 * TOK_META_BYTES)))
+        enc_fa_khr_dec_h256_cls(s.raw, s.h, at, pc, fa_dec_groups(shape.kv_heads, rows, kv_mul) * count)
+    }
+
+    //! `tile_rows` recorded at load from every row a stream's rows can start at: rounds of uneven drafts start them anywhere
+    def rehearse_tiles() {
+        let tok = e.tok
+        vk_as(k.own) $ {
+            open_cmd()
+            for (most in range64(2l, drafts + 2l)) {
+                let count = tile_pieces(most, DA_NSPLIT_MAX).count
+                for (at in range64(binds_any_row(count) ? attentions * STEP_ROWS : 0l)) {
+                    tile_rows(at % attentions, at / attentions, 1l, count, tok)
+                }
+            }
+            send_cmd(true)
         }
     }
 
@@ -1971,6 +2016,10 @@ def private rehearse_rounds(var m : Qwen35Vulkan) {
             m->keep_round(team)
             m->await_card()
         }
+    }
+    if (m.far_ok && m.plan.streams > 1l && m.plan.ctx > RD_UNSPLIT_POS) {
+        m->rehearse_tiles()
+        m->await_card()
     }
     for (stands in m.image) {
         stands = 0l

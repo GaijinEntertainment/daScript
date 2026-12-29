@@ -99,6 +99,7 @@ below know no family; they stand beside the families, not in the platform, while
   Up to eight streams that decode take rounds together, eight rows for each and thirty-two a pass at the most, their drafts
   shared out as on Vulkan. Where a format has no kernel for so many rows at once, a pass has eight in all and up to four
   streams share them, or two behind a block drafter; more take plain steps.
+  A round reads each stream's many keys once for all of its rows, with the prompt's attention kernel.
   A round leaves the streams' states as they were: a deltanet scans each stream's rows together, as it does a prompt's, and
   they wait in the window's scratch until the ones kept are scanned into the state. The round of a stream alone is one
   captured graph, which reads a copy of its state, since a graph's addresses stand; the launches of several streams' go out
