@@ -186,6 +186,23 @@ Optimization
        leaves them unspecified, and the interpreter, the JIT, AOT and the constant folder may differ
        there; a NaN constant keeps its bits in every tier. Also available as
        ``CodeOfPolicies::fast_math``.
+   * - ``strict_math``
+     - bool
+     - false
+     - Makes ``mad`` of a float, a double and a float vector of any width, ``sin``, ``cos`` and
+       ``tan`` of ``float`` through ``float4``, and ``tanh`` of ``float2`` through ``float4`` give
+       the same bits on every box, in the interpreter and both JITs. They round every product and
+       sum apart instead of fusing them where the CPU can. None of the rewrites of ``fast_math``
+       applies. These keep the bits of the box: ``sincos``; ``sin``, ``cos``, ``tan`` and ``tanh``
+       of a wide vector (``vfloat8``, ``vfloat16``); ``asin``, ``acos``, ``atan`` and ``atan2`` of
+       a vector; the matrix and quaternion functions; the functions the C library computes;
+       ``dot``, ``length``, ``normalize`` and the other sums over the lanes of a vector;
+       ``rcp_est`` and ``rsqrt_est``; ``sin`` and ``cos`` of an angle of 2^31 and above. Cannot
+       be combined with ``fast_math``. The inline pass splices a function of a module with this
+       option only into a module that has it too; elsewhere its call stays a call. AOT code is
+       not covered. Also available as ``CodeOfPolicies::strict_math``, which makes every module
+       of the program strict; a module that was compiled without the policy, and that a module
+       group or the process still holds, is a compile error in such a program.
    * - ``fusion``
      - bool
      - true

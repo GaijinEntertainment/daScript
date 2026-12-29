@@ -24,8 +24,8 @@ answers to it wherever the diff puts it under this module, and to this checklist
 - **A diff that adds or changes, in a file outside `tests/`, a branch keyed on a fact of the machine
   or of the running binary - what `get_platform_name()`, `get_architecture_name()`,
   `cpu_supports()`, `cpu_features_native()`, `math_is_fused()` or `LLVMGetHostCPUFeatures()`
-  returns, `HOST_FAST_MATH`, a constant of the `jit` module, or a value built from one of these, a
-  host target's `JitTarget` fields included - runs the module-owned suite with a binary and on a
+  returns, `HOST_FAST_MATH`, a constant of the `jit` module, or a value built from one of these,
+  even one a host target's `JitTarget` holds - runs the module-owned suite with a binary and on a
   machine that take that branch, when a build whose target is its own host can take that branch, and
   names in the PR body the cell of that run that executed the changed arm.** A child run under a
   forced CPU feature (`DAS_JIT_ARM64_FORCE_FEATURES`, `DAS_JIT_X64_FORCE_FEATURES`) that reaches the
@@ -179,20 +179,21 @@ answers to it wherever the diff puts it under this module, and to this checklist
 
 - **A diff that adds to `daslib/llvm_jit_vecmath.das` or `daslib/llvm_jit_intrin.das` an emitter of
   a function whose runtime body has a `v_madd`, `v_nmsub` or `v_msub`, or a `madd` or `nmsub` of
-  `vecmath_ieee` (also spelled `op::`), with a product that can round leaves that function with a
-  `math_*` wrapper in `include/daScript/simulate/fused_math.h` (repo root).** `math_is_fused()`, by
-  which this module fuses on x86-64, answers only for the functions with a wrapper; any other fuses
-  as the runtime was compiled. A product by a power of two never rounds.
+  `vecmath_ieee` (also spelled `op::`), with a product that can round leaves the runtime calling
+  that function through a `math_*` wrapper of `include/daScript/simulate/fused_math.h` (repo root),
+  and the interpreter through a `strict_*` one in a module with `options strict_math`.** On x86-64
+  this module fuses where `math_is_fused()` says so, and never in such a module, while a function
+  with no wrapper fuses as the runtime was compiled. A product by a power of two never rounds.
 
-- **A diff that changes the machine code a twinned emitter produces - its body, which of its arms a
-  call selects, or the feature set its output is lowered under - leaves that code run, over the
-  operand range it serves (every vector width for a vector emitter, every operand value for one over
-  8-bit operands, each operand class its arms branch on otherwise), by a row of
-  `tests/math_bits/_program.das` (repo root; `../../tests/ARCHITECTURE.md#math-bits`), which runs no
-  fast-math code, or by a `[test]` comparing its result with the interpreted one, or both bit for
-  bit with one expected value, adding what is missing.** A twinned emitter - a
-  `daslib/llvm_jit_intrin.das` table row, a `daslib/llvm_jit_vecmath.das` function, an
-  `[llvm_code]` generator, a template stamp - emits a call the interpreter also answers.
+- **A diff that changes the machine code a twinned emitter produces - its body, the arm a call
+  selects, or the feature set its output is lowered under - leaves that code run, over the operand
+  range it serves (every vector width for a vector emitter, every value for one over 8-bit
+  operands, each operand class its arms branch on otherwise), by a row of
+  `tests/math_bits/_program.das` (repo root), run with and without `options strict_math`, never
+  with fast math, or by a `[test]` comparing its result with the interpreted one, or both with one
+  expected bit pattern, adding what is missing.** A twinned emitter - a `daslib/llvm_jit_intrin.das`
+  table row, a `daslib/llvm_jit_vecmath.das` function, an `[llvm_code]` generator, a `def template`
+  clone - emits a call the interpreter also answers.
 
 - **A diff that lets a class copy - a callee `generate_class_copies` (`daslib/llvm_jit.das`)
   compiles again for a fat clone's class - be emitted in a compile the JIT cache serves (the DLL

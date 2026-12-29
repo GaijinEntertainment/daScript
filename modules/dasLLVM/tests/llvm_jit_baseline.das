@@ -15,6 +15,7 @@ require daslib/strings_boost
 require strings
 require _spawn_common
 require _llvm_cache_common
+require _exe_test_common
 require daslib/cpu_class
 
 let HOST_CPU_LINE = "targeting the current box"
@@ -168,6 +169,23 @@ def test_baseline_under_a_cross_target(t : T?) {
     t |> success(rcx != 0, "a cross target of the other arch refuses the class")
     t |> success(lx |> has("never crosses architectures"), "the refusal names the arch mismatch against the triple: {join(lx, "\n")}")
     rmdir_rec(work)
+}
+
+[test(description = "an -exe compiled for a CPU class with a fused multiply-add computes the mad in a global's initializer of a strict_math module as a product and a sum", timeout = 1200)]
+def test_strict_initializer_rounds_the_product(t : T?) {
+    if (!jit_enabled()) {
+        t |> success(true)
+        return
+    }
+    with_temp_dir(t, "llvm_jit_baseline_strict_") $(dir) {
+        let built = spawn_exe_build(dir, "strict",
+            "modules/dasLLVM/tests/_strict_initializer_root.das", "",
+            ["DAS_JIT_BASELINE={lowest_class()}"], [],
+            ["--jit-target", own_arch_triple(), "--jit-compile-only", "--jit-dump"])
+        t |> equal(0, built.rc, "the strict root compiles: {tail(built.log)}")
+        t |> success(built.log |> contains("fmul float"), "the product is there: {tail(built.log)}")
+        t |> success(!(built.log |> contains("llvm.fma")), "and no fused multiply-add")
+    }
 }
 
 [test(description = "--jit-target-arch sets the baseline, and beside --jit-target picks the triple's class", timeout = 1200)]

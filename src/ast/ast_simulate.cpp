@@ -208,10 +208,13 @@ namespace das
         das_hash_map<const ExprLet*, vector<SimNode*>> letInitVec;
         das_hash_set<const Expression*> inLogicalChain;
 
-        SimulateVisitor ( Context & ctx, ExprSimMap & map ) : context(ctx), e2v(map) {}
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+        SimulateVisitor ( Context & ctx, ExprSimMap & map, const Module * codeModule )
+            : context(ctx), e2v(map), strictMath(codeModule && codeModule->strictMath) {}
 
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
         const Function * func = nullptr;
+        bool strictMath;
         int argumentSlot ( const ExprVar * expr ) const {
             return func ? func->getArgumentSlot(expr->argumentIndex) : expr->argumentIndex;
         }
@@ -412,13 +415,13 @@ namespace das
     // Free function wrapper for SimulateVisitor — usable from other translation units.
     SimNode * simulateExpression ( Context & context, Expression * expr ) {
         ExprSimMap e2v;
-        SimulateVisitor sv(context, e2v);
+        SimulateVisitor sv(context, e2v, context.thisProgram ? context.thisProgram->thisModule.get() : nullptr);
         return sv.simulateExpression(expr);
     }
 
     SimNode * simulateLetInit ( Context & context, const VariablePtr & var, bool local ) {
         ExprSimMap e2v;
-        SimulateVisitor sv(context, e2v);
+        SimulateVisitor sv(context, e2v, var->module);
         if ( var->init ) sv.simulateExpression(var->init);
         return sv.sv_simulateLetInit(var, local);
     }
@@ -603,7 +606,7 @@ namespace das
                 }
             }
         }
-        SimulateVisitor sv(context, e2v);
+        SimulateVisitor sv(context, e2v, module);
         sv.func = this;
         sv.simulateExpression(body);
         if ( fastCall ) {
@@ -3676,7 +3679,8 @@ namespace das
 
     void SimulateVisitor::visit(const ExprCall * expr) {
         const auto &at = expr->at;
-        auto pCall = static_cast<SimNode_CallBase *>(expr->func->makeSimNode(context, expr->arguments));
+        auto pCall = static_cast<SimNode_CallBase *>(strictMath ? expr->func->makeStrictSimNode(context, expr->arguments)
+            : expr->func->makeSimNode(context, expr->arguments));
         sv_simulateCall(expr->func, expr, pCall);
         if ( needsLateTempStringArm(expr) ) lateArmTempStringSite(context, pCall);
         if ( !expr->doesNotNeedSp && expr->stackTop ) {
@@ -4332,11 +4336,17 @@ namespace das
         return initSemanticHashWithDep;
     }
 
+    static constexpr uint64_t STRICT_MATH_HASH_SALT = 0x9e3779b97f4a7c15ull;
+
     // src/ast/ARCHITECTURE.md#program-scoped-symbol-state
     void Program::hashFunctions ( Context & context, const vector<Function *> & byIndex, bool owned ) {
         for ( auto & it : functionStates ) it.second.aotHash = 0;
         for ( size_t index=0, is=byIndex.size(); index!=is; ++index ) {
-            setHash(byIndex[index], owned ? 0 : getFunctionHash(byIndex[index], context.functions[index].code, &context));
+            auto fn = byIndex[index];
+            uint64_t hash = owned ? 0 : getFunctionHash(fn, context.functions[index].code, &context);
+            // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+            if ( hash && fn->module && fn->module->strictMath ) hash = (hash ^ STRICT_MATH_HASH_SALT) | 1;
+            setHash(fn, hash);
         }
     }
 

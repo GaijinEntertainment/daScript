@@ -191,3 +191,29 @@ def test_declined_splice_names_the_option(t : T?) {
         }
     }
 }
+
+let private HASHED = ("options gen2\nrequire math\n" +
+    "[export]\ndef target(a, b, c : float) : float => mad(a, b, c)\n")
+
+def private target_hash(t : T?; strict_policy : bool) : uint64 {
+    var hash = 0ul
+    with_compiled(t, HASHED, $(var cop : CodeOfPolicies) {
+        cop.strict_math = strict_policy
+    }) $(program, _log) {
+        simulate(program) $(ready; _ctx; errors) {
+            t |> success(ready, "{errors}")
+            return if (!ready)
+            with_first_function(program, "target") $(fn) {
+                hash = get_function_aot_hash(program, fn)
+            }
+        }
+    }
+    return hash
+}
+
+[test(description = "one function has another hash under the policy strict_math, and the same hash in two compiles without it")]
+def test_strict_changes_the_function_hash(t : T?) {
+    let plain = target_hash(t, false)
+    t |> equal(plain, target_hash(t, false), "two plain compiles")
+    t |> success(plain != target_hash(t, true), "strict and plain share the hash {plain}")
+}

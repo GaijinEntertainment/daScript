@@ -77,6 +77,12 @@
 - **The LLVM JIT calls the runtime's C library functions** - `exp`, `exp2`, `log2`, `pow`, `tanh` of a float, `sinh`, `cosh`, and the `double` functions gave the bits of the library the DLL links. `options fast_math` keeps LLVM's own forms.
 - **C++: `math_is_fused()` of module `jit` replaces the constant `DAS_VECMATH_FMA`**, and gcc and clang builds of the tree set `-ffp-contract=off`.
 
+#### Strict Math
+
+- **`options strict_math` gives `mad`, `sin`, `cos`, `tan` and the vector `tanh` the same bits on every box** - in the interpreter, the LLVM JIT and the x86-64 JIT they round every product and sum apart, where a CPU with a fused multiply-add rounds once without the option. `CodeOfPolicies::strict_math` makes every module of a program strict. The other functions and AOT code keep the bits of the box; the option's row in the language reference lists them.
+- **It excludes `options fast_math`** - both in one module, or `options fast_math` under the policy, is a compile error, so is a module under the policy that requires one compiled without it, and the inline pass keeps a call that would move a body from one mode into the other.
+- **ABI: `Function` gains the virtual `makeStrictSimNode`, `ExternalFn` gains `strictNodeMaker`, `Module` two flags and `CodeOfPolicies` the field `strict_math`** - `DAS_ABI_VERSION` is 25 and `DAS_POLICIES_VERSION` is 12; a shared module and a host built against earlier headers are rebuilt.
+
 #### Sealed and Private Class Methods Compile to Direct Calls (#4500, #4559)
 
 - **A call to a method a sealed class declares is a direct call** - `p->method()` through a `class sealed`, for a method no ancestor declares, compiles to a call of that function instead of a load from the instance's method field, so the JIT and AOT can inline it; a `def sealed` override and an inherited method stay virtual, since their base field can still be assigned

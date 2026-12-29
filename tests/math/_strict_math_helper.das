@@ -1,0 +1,15 @@
+options gen2
+
+module _strict_math_helper public
+
+require math
+
+//! a module without `options strict_math`, for the strict tests
+
+[inline]
+def spliced_mad(a, b, c : float) : float => mad(a, b, c)
+
+[never_inline]
+def called_mad(a, b, c : float) : float => mad(a, b, c)
+
+def generic_mad(a, b, c : auto(TT)) : TT => mad(a, b, c)

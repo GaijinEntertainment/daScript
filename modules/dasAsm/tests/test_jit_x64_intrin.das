@@ -223,17 +223,17 @@ def test_mad_is_fused(t : T?) {
     let fused = sums_of(1.0 / 2048.0 + 1.0 / 16777216.0,
                         1.0lf / 536870912.0lf + 1.0lf / 1152921504606846976.0lf)
     for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
-        for (fused_runtime in fixed_array(false, true)) {
+        for (fuses in fixed_array(false, true)) {
             var prog <- compiled(t, ["fused_sums"], features, true, false, host_is_win64(),
-                                 fused_runtime)
-            let is_call = fused_runtime && !features.fma
+                                 fuses)
+            let is_call = fuses && !features.fma
             t |> equal(key_exists(called_by(prog), "mad"), is_call,
                        "is mad a call of the runtime")
             t |> equal(prog.replanned, 0, "the function was planned once")
             jit_install(prog, this_context())
             if (!is_call) {
-                t |> equal(fused_sums(a, a, -1.0, d, d, -1.0lf), fused_runtime ? fused : separate,
-                           "built for a runtime that {fused_runtime ? "fuses" : "does not fuse"}")
+                t |> equal(fused_sums(a, a, -1.0, d, d, -1.0lf), fuses ? fused : separate,
+                           "built for a runtime that {fuses ? "fuses" : "does not fuse"}")
             }
             unsafe(remove_jit(@@fused_sums))
         }

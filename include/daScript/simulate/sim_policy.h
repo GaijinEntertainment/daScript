@@ -201,6 +201,7 @@ namespace  das {
         static __forceinline int Ceili  ( double a )          { return int(ceil(a)); }
         static __forceinline double Lerp ( double a, double b, double t ) { return (b-a)*t +a; }
         static __forceinline double Mad  ( double a, double b, double c ) { return math_mad(a, b, c); }
+        static __forceinline double StrictMad ( double a, double b, double c ) { return strict_mad(a, b, c); }
     };
 
     struct SimPolicy_Pointer : SimPolicy_CoreType<void *> {
@@ -257,6 +258,7 @@ namespace  das {
         static __forceinline float Max      ( float a, float b ) { return a > b ? a : b; }
         static __forceinline float Sat      ( float a )          { return a > 0 ? (a < 1.0f ? a : 1.0f) : 0.0f; }
         static __forceinline float Mad      ( float a, float b, float c ) { return math_mad(a, b, c); }
+        static __forceinline float StrictMad ( float a, float b, float c ) { return strict_mad(a, b, c); }
         static __forceinline float Lerp     ( float a, float b, float t ) { return (b-a)*t +a; }
         static __forceinline float Clamp    ( float t, float a, float b ) { return t>a ? (t<b ? t : b) : a; }
 
@@ -284,6 +286,9 @@ namespace  das {
         static __forceinline float Sin   ( float a )          { return v_extract_x(math_sin(v_set_x(a))); }
         static __forceinline float Cos   ( float a )          { return v_extract_x(math_cos(v_set_x(a))); }
         static __forceinline float Tan   ( float a )          { return v_extract_x(math_tan(v_set_x(a))); }
+        static __forceinline float StrictSin ( float a )      { return v_extract_x(strict_sin(v_set_x(a))); }
+        static __forceinline float StrictCos ( float a )      { return v_extract_x(strict_cos(v_set_x(a))); }
+        static __forceinline float StrictTan ( float a )      { return v_extract_x(strict_tan(v_set_x(a))); }
         static __forceinline float ATan   ( float a, Context &, LineInfo * )         { return v_extract_x(v_atan_x(v_set_x(a))); }
         static __forceinline float ATan_est ( float a, Context &, LineInfo * )       { return v_extract_x(v_atan_est_x(v_set_x(a))); }
         static __forceinline float ASin   ( float a, Context &, LineInfo * )         { return v_extract_x(v_asin_x(v_set_x(a))); }
@@ -319,6 +324,8 @@ namespace  das {
         static __forceinline vec4f Clamp    ( vec4f a, vec4f r0, vec4f r1 ) { return v_clamp(a,r0,r1); }
         static __forceinline vec4f Mad      ( vec4f a, vec4f b, vec4f c ) { return math_mad(a, b, c); }
         static __forceinline vec4f MadS     ( vec4f a, float b, vec4f c ) { return math_mad(a, v_splats(b), c); }
+        static __forceinline vec4f StrictMad  ( vec4f a, vec4f b, vec4f c ) { return strict_mad(a, b, c); }
+        static __forceinline vec4f StrictMadS ( vec4f a, float b, vec4f c ) { return strict_mad(a, v_splats(b), c); }
         static __forceinline vec4f Lerp     ( vec4f a, vec4f b, vec4f t ) { return v_add(v_mul(v_sub(b, a), t), a); }
 
         static __forceinline vec4f Exp   ( vec4f a )          { return v_exp(a); }
@@ -333,6 +340,9 @@ namespace  das {
         static __forceinline vec4f Sin ( vec4f a ) { return math_sin(a); }
         static __forceinline vec4f Cos ( vec4f a ) { return math_cos(a); }
         static __forceinline vec4f Tan ( vec4f a ) { return math_tan(a); }
+        static __forceinline vec4f StrictSin ( vec4f a ) { return strict_sin(a); }
+        static __forceinline vec4f StrictCos ( vec4f a ) { return strict_cos(a); }
+        static __forceinline vec4f StrictTan ( vec4f a ) { return strict_tan(a); }
         static __forceinline vec4f ATan( vec4f a, Context &, LineInfo * ) { return v_atan(a); }
         static __forceinline vec4f ATan_est( vec4f a, Context &, LineInfo * ) { return v_atan_est(a); }
         static __forceinline vec4f ASin( vec4f a, Context &, LineInfo * ) { return v_asin(a); }
