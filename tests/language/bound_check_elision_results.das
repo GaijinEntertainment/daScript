@@ -119,3 +119,19 @@ def test_unproven_dim_and_vector_index_checked(t : T?) {
 def test_elided_small_int_reads(t : T?) {
     t |> equal(elided_small_int_sum(), 356)
 }
+
+[never_inline]
+def operator <(_a : uint; _b : int64) : bool => true
+
+[never_inline]
+def under_own_comparison(a : int[4]; i : uint) : int {
+    if (i < 4l) return a[i]
+    return -1
+}
+
+[test(description = "a program's own < before an index does not prove it: the index past the end still panics")]
+def test_own_comparison_does_not_prove_an_index(t : T?) {
+    let a = fixed_array(1, 2, 3, 4)
+    t |> equal(under_own_comparison(a, 3u), 4)
+    t |> success(panics() $ { let _x = under_own_comparison(a, 7u); }, "index past the end")
+}

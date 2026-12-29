@@ -215,6 +215,7 @@ namespace das {
         static void condFacts ( Expression * cond, bool isTrue, FactSet & out ) {
             if ( !cond || !cond->rtti_isOp2() ) return;
             auto op2 = (ExprOp2 *) cond;
+            if ( !isLanguageOperator(op2) ) return;
             int pred = 0;   // 1:<  2:<=  3:>  4:>=
             if ( op2->name=="<" ) pred=1; else if ( op2->name=="<=" ) pred=2;
             else if ( op2->name==">" ) pred=3; else if ( op2->name==">=" ) pred=4;
