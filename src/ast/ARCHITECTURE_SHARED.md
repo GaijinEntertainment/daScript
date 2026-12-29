@@ -25,6 +25,8 @@ and the lint runner outside its shared-modules mode set `ignore_shared_modules` 
 `module:` pin (`ARCHITECTURE.md#module-cache-read`) follow the same policy: under
 `ignore_shared_modules` a promoted module does not count as present, so neither the folded value
 nor the record's pin depends on what the process compiled earlier.
+A compile under the policy `strict_math` sets `ignore_shared_modules` itself: a promoted body
+keeps the float mode of the compile that made it (`ARCHITECTURE_STRICT_MATH.md#float-mode`).
 `promote_shared_unoptimized` is the override: a compile under `no_optimizations` that sets it
 promotes its shared dependencies as an optimizing compile would, for a process that compiles many
 programs under one policy set and never serializes them - the lint's shared-modules mode, where

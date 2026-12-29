@@ -776,6 +776,9 @@ namespace das
         TT getValue() const { return cast<TT>::to(value); }
     };
 
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode
+    enum class FloatMode { unspecified, strict, fast };
+
     enum class SideEffects : uint32_t {
         none =              0
     ,   unsafe =            (1<<0)
@@ -1203,6 +1206,9 @@ namespace das
         ReaderMacro * findReaderMacro ( const string & name ) const;
         TypeInfoMacro * findTypeInfoMacro ( const string & name ) const;
         ExprCallFactory * findCall ( const string & name ) const;
+        FloatMode getFloatMode() const {
+            return strictMath ? FloatMode::strict : (fastMath ? FloatMode::fast : FloatMode::unspecified);
+        }
         __forceinline bool isVisibleDirectly ( Module * objModule ) const {
             if ( objModule==this ) return true;
             if ( objModule->visibleEverywhere ) return true;
@@ -1320,6 +1326,8 @@ namespace das
                 bool    fromModuleCache : 1;
                 bool    fromBinary : 1;
                 bool    aliasingAllowed : 1;
+                bool    strictMath : 1;
+                bool    fastMath : 1;
             };
             uint32_t        moduleFlags = 0;
         };
@@ -1998,7 +2006,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 24
+    #define DAS_ABI_VERSION 25
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

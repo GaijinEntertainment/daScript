@@ -192,6 +192,36 @@ def test_build_panic_leaves_make_program(t : T?) {
     }
 }
 
+[test(description = "under the policy strict_math a built program that requires a shared module a compile without the policy promoted is refused by the module's name")]
+def test_strict_policy_refuses_a_plain_shared_module(t : T?) {
+    var inscope access <- make_file_access("")
+    set_file_source(access, "mp_plain_shared.das",
+        "options gen2\nmodule mp_plain_shared shared public\n" +
+        "[export]\ndef same(x : float) : float => x\n")
+    set_file_source(access, "mp_plain_main.das",
+        "options gen2\nrequire mp_plain_shared\n" +
+        "[export]\ndef target(x : float) : float => same(x)\n")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            let root = "mp_plain_main.das"
+            compile_file(root, access, unsafe(addr(mg)), cop) $(ok; _program; issues) {
+                t |> success(ok, "the program that promotes the module compiles: {issues}")
+            }
+        }
+    }
+    using() $(var cop : CodeOfPolicies) {
+        cop.strict_math = true
+        make_program(cop) $ {
+            var inscope program <- make_main_module() $(var mmain) {
+                mmain |> add_module_require(get_module("mp_plain_shared"), false)
+            }
+            t |> success(program.failed, "the built program is refused")
+            let refusal = "module 'mp_plain_shared' was compiled without strict_math"
+            t |> success(has_error(program, refusal), "the error names the module")
+        }
+    }
+}
+
 [test(description = "add_module_require refuses a null module, a self-require, a cycle and a module from another make_program")]
 def test_build_requires_refused(t : T?) {
     t |> run("add_module_require refuses a null module and a module requiring itself") @(t : T?) {
