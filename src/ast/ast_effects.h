@@ -4,6 +4,7 @@
 
 namespace das {
     struct ExprAt;
+    struct ExprOp1;
     struct ExprOp2;
     bool nodeRaises ( Expression * expr );
     bool callRaises ( Function * fn );
@@ -12,6 +13,7 @@ namespace das {
     bool isVec3InMemory ( const Expression * expr );
     bool constEquals ( Expression * e, double v );
     bool canOnlyBeCalled ( const Function * fn );
+    bool isLanguageOperator ( const ExprOp1 * expr );
     bool isLanguageOperator ( const ExprOp2 * expr );
     bool hasOpenContract ( const Function * fn );
     bool nodeMayNotEnd ( Expression * expr );

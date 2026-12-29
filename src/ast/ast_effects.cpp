@@ -64,6 +64,10 @@ namespace das {
         return expr->type && expr->type->isHandle();
     }
 
+    bool isLanguageOperator ( const ExprOp1 * expr ) {
+        return isLanguageFunction(expr->func) && !isHandledOperand(expr->subexpr);
+    }
+
     bool isLanguageOperator ( const ExprOp2 * expr ) {
         return isLanguageFunction(expr->func) && !isHandledOperand(expr->left) && !isHandledOperand(expr->right);
     }
