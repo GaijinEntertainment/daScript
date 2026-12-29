@@ -4,7 +4,9 @@ options _dasllama_internal = true
 module dasllama_llm shared public
 
 require dasllama/dasllama_lint public
-require dasllama/dasllama   // SamplingParams, TokenConstraint
+require dasllama/dasllama_chat_template   // ModelText
+require dasllama/dasllama_prefix   // ContextFile
+require dasllama/dasllama_sampler   // SamplingParams, TokenConstraint
 require dasllama/dasllama_vision   // VisionImage
 require dasllama/dasllama_kv_dtype public
 
@@ -155,7 +157,7 @@ struct StreamEnd {
 class LlmText {
     //! what prompts render and replies are read off; null = the caller holds the `Model` this text is of
     def const words : ModelText const? => null
-    def const piece(tok : int64) : string => piece(*words(), tok)
+    def const piece(tok : int64) : string => piece_(*words(), tok)
 }
 
 class LlmModel {

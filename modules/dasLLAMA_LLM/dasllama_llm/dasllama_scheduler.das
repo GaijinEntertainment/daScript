@@ -5,7 +5,11 @@ module dasllama_scheduler shared public
 
 require dasllama/dasllama_lint public
 require dasllama_llm/dasllama_llm public   // the served model, all the scheduler knows of it
-require dasllama/dasllama   // SamplingParams, the stop guards, the media position ids
+require dasllama/dasllama_chat_template   // ModelText
+require dasllama/dasllama_chat_text   // the stop guards, the media position ids
+require dasllama/dasllama_common   // prof_ticks
+require dasllama/dasllama_prefix   // ContextFile
+require dasllama/dasllama_sampler   // SamplingParams
 require dasllama/dasllama_env   // g_env_engine.turn_close: the finished turn's close; g_env_gpu.gpu_prof: the reap's time line
 require math
 require strings             // tail bookkeeping for the poll surface (length / slice / peek_data)
@@ -647,7 +651,7 @@ def private advance_with(sch : Scheduler; var st : Stream; tok : int64; var even
         }
     }
     let ptxt = sch.model->text()->piece(tok)
-    if (nothink_stop_here(st.nothink, tok, ptxt)) {
+    if (nothink_stop_here_(st.nothink, tok, ptxt)) {
         finish_stream(st, "stop", events)
         return false
     }
