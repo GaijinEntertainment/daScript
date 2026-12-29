@@ -54,8 +54,9 @@ namespace das {
     template <> __forceinline uint64_t hash_function ( Context &, uint32_t value ) {
         return hash_uint32(value);
     }
-    template <> __forceinline uint64_t hash_function ( Context &, Bitfield value ) {
-        return hash_uint32(value.value);
+    template <typename ST>
+    __forceinline uint64_t hash_function ( Context & context, BitfieldAny<ST> value ) {
+        return hash_function(context, value.value);
     }
     template <> __forceinline uint64_t hash_function ( Context &, float value ) {
         return hash_uint32(*((uint32_t *)&value));
