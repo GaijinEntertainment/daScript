@@ -9,6 +9,7 @@ require dasllama/dasllama_attn_prefill   // attn_head_flash_d
 require dasllama/dasllama_common   // attn_head_decode_d, kv_store_batch, KVRun, the box profile's thresholds
 require dasllama/dasllama_convert   // requant_rows_ptr
 require dasllama/dasllama_kqformat   // KQ_B32_ELEMS
+require dasllama/dasllama_kv_codec   // tq4's rotation
 require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_math
 require dasllama/dasllama_par
@@ -18,14 +19,15 @@ require math
 //! Attention over one layer's keys and values in host memory, a stream's rows one after another in a place of their own:
 //!
 //!     var room <- cpu_attn_room(a, most_step, ctx)            // at load, the job threads up; most_step: a step's rows, a window's are bound by ctx
-//!     put_kv(a, k, v, at, rows, keys, values)                 // rows `at` and on
+//!     put_kv(a, k, v, at, rows, keys, values, room)           // rows `at` and on
 //!     attend_window(a, k, v, at, rows, q, room, y)            // a prompt's rows `at` and on, each over the keys up to its own
 //!     attend_step(a, streams, rows, q, room, y)               // one row of each of several streams
 //!     pack_row(a, k, v, at, rows, key, value)                 // row `at` of the `rows` that attend to each other, floats: a picture's
 //!     attend_all(a, k, v, rows, q, room, y)                   // each of them over every one
 //!
 //! q, keys, values and y are floats, `heads * width` a row of q and y and `kv_heads * width` a row of keys and values; q and the keys
-//! come with their positions already turned into them.
+//! come with their positions already turned into them. tq4 keeps a head's row rotated: `put_kv`, `attend_window` and `attend_step` turn the
+//! keys, the values and the q they are given in place: do not read them after the call.
 
 struct CpuAttn {
     heads : int64
@@ -36,9 +38,9 @@ struct CpuAttn {
     values : KVDtype
 }
 
-def private keeps(dt : KVDtype; width : int64) : bool => dt == KVDtype.f32 || dt == KVDtype.f16 || (dt == KVDtype.q8_0 && width % KQ_B32_ELEMS == 0l)
+def private keeps(dt : KVDtype; width : int64) : bool => dt != KVDtype.automatic && kv_head_fits(dt, width)
 
-//! these kernels keep keys and values this way: 8 bits go by whole blocks of 32 values of one head
+//! these kernels keep keys and values this way
 def cpu_attn_serves(a : CpuAttn) : bool => keeps(a.keys, a.width) && keeps(a.values, a.width)
 
 //! the bytes of one stream's keys, or values, of `rows` rows
@@ -58,31 +60,56 @@ struct CpuAttnRoom {
     lanes : int
     @exact_size scores : array<float>   //!< `ctx` a lane
     @exact_size tile : array<float>     //!< a lane's packed tiles of a window
-    @exact_size quants : array<int8>    //!< a step's q, where the keys are in 8 bits
+    @exact_size quants : array<int8>    //!< a step's q in 8 bits, where the keys are q8_0 or tq4
     @exact_size scales : array<float>
+    @exact_size signs : array<float>    //!< of tq4's rotation of a head; empty = neither side is tq4
 }
 
 def private tile_floats(width : int64) : int64 => (2l * ATTN_FLASH_QT + 2l * ATTN_FLASH_KV + 1l) * width + ATTN_FLASH_QT * ATTN_FLASH_KV
 
+def private q_in_quants(a : CpuAttn) : bool => a.keys == KVDtype.q8_0 || a.keys == KVDtype.tq4
+
 def cpu_attn_room(a : CpuAttn; most_step, ctx : int64) : CpuAttnRoom {
     verify(cpu_attn_serves(a), "dasLLAMA: no CPU kernel attends over such keys and values")
-    let q = a.keys == KVDtype.q8_0 ? most_step * a.heads * a.width : 0l
+    let q = q_in_quants(a) ? most_step * a.heads * a.width : 0l
     var room = CpuAttnRoom(ctx = ctx, most = most_step, lanes = get_dispatch_slot_bound())
     room.scores |> reserve_resize(int64(room.lanes) * ctx)
     room.tile |> reserve_resize(int64(room.lanes) * tile_floats(a.width))
     room.quants |> reserve_resize(q)
     room.scales |> reserve_resize(q / KQ_B32_ELEMS)
+    if (a.keys == KVDtype.tq4 || a.values == KVDtype.tq4) {
+        tq4_fill_signs(room.signs, a.width)
+    }
     return <- room
 }
 
+//! `rows` rows of `heads` heads turned to tq4's basis, in place
+def private turn_heads(var x : float?; rows, heads, width : int64; room : CpuAttnRoom) {
+    unsafe {
+        let signs = addr<float const?>(room.signs[0])
+        maybe_parallel_for(rows * heads * width >= g_norm_par_threshold, 0, int(rows * heads), get_dispatch_lanes()) $(h0, h1) {
+            unsafe {
+                var from = x + int64(h0) * width
+                tq4_basis_rows(from, int64(h1 - h0), width, width, signs, false)
+            }
+        }
+    }
+}
+
 //! `rows` rows of keys and values into places `at` and on
-def put_kv(a : CpuAttn; var k, v : uint8?; at, rows : int64; keys, values : float const?) {
+def put_kv(a : CpuAttn; var k, v : uint8?; at, rows : int64; var keys, values : float?; room : CpuAttnRoom) {
     let run = KVRun(j0 = at, j1 = at + rows, row0 = at)
+    if (a.keys == KVDtype.tq4) {
+        turn_heads(keys, rows, a.kv_heads, a.width, room)
+    }
+    if (a.values == KVDtype.tq4) {
+        turn_heads(values, rows, a.kv_heads, a.width, room)
+    }
     kv_store_batch(k, v, a.keys, a.values, keys, values, unsafe(addr(run)), 1l, at, rows, a.kv_heads * a.width)
 }
 
 //! `n` rows of q, row `i` over every key of `streams[i]` up to its own place
-def attend_step(a : CpuAttn; streams : CpuAttnRow const?; n : int64; q : float const?; var room : CpuAttnRoom; var y : float?) {
+def attend_step(a : CpuAttn; streams : CpuAttnRow const?; n : int64; var q : float?; var room : CpuAttnRoom; var y : float?) {
     let qd = a.heads * a.width
     let heads = a.heads
     var keys = 0l
@@ -93,7 +120,10 @@ def attend_step(a : CpuAttn; streams : CpuAttnRow const?; n : int64; q : float c
             verify(streams[i].at < room.ctx, "dasLLAMA: a row past the context the attention's room was made for")
             keys += streams[i].at + 1l
         }
-        let small = a.keys == KVDtype.q8_0
+        if (a.keys == KVDtype.tq4) {
+            turn_heads(q, n, heads, a.width, room)
+        }
+        let small = q_in_quants(a)
         var quants = small ? addr(room.quants[0]) : null
         var qscales = small ? addr(room.scales[0]) : null
         if (small) {
@@ -101,6 +131,7 @@ def attend_step(a : CpuAttn; streams : CpuAttnRow const?; n : int64; q : float c
         }
         let ap = addr(a)
         let ctx = room.ctx
+        let back = a.values == KVDtype.tq4 ? addr<float const?>(room.signs[0]) : null
         var scores = addr(room.scores[0])
         let lanes = min(int(n * heads), lanes_for_work(2l * keys * a.width * heads, g_gemv_lane_cap))
         maybe_parallel_for_indexed(0, int(n * heads), lanes) $(slot, r0, r1) {
@@ -113,6 +144,9 @@ def attend_step(a : CpuAttn; streams : CpuAttnRow const?; n : int64; q : float c
                     attn_head_decode_d(scores + int64(slot) * ctx, y + i * qd, q + i * qd, small ? quants + i * qd : null, small ? qscales + i * qd / KQ_B32_ELEMS : null,
                         streams[i].k, streams[i].v, ap.keys, ap.values, addr(run), 1l, h * ap.width, h * ap.kv_heads / heads * ap.width, 0l, count,
                         ap.kv_heads * ap.width, ap.width, h, ap.scale, 0.0, null)
+                    if (back != null) {
+                        fwht_unsign_row(y + i * qd + h * ap.width, back, ap.width)
+                    }
                 }
             }
         }
@@ -120,12 +154,16 @@ def attend_step(a : CpuAttn; streams : CpuAttnRow const?; n : int64; q : float c
 }
 
 //! a prompt's `rows` rows of q, the first at place `at`: each over the keys up to its own place, 64 rows by 64 keys at a time
-def attend_window(a : CpuAttn; k, v : uint8 const?; at, rows : int64; q : float const?; var room : CpuAttnRoom; var y : float?) {
+def attend_window(a : CpuAttn; k, v : uint8 const?; at, rows : int64; var q : float?; var room : CpuAttnRoom; var y : float?) {
     let heads = a.heads
     verify(room.lanes >= get_dispatch_slot_bound(), "dasLLAMA: the attention's room was made before the job threads were up")
     verify(at + rows <= room.ctx, "dasLLAMA: a window past the context the attention's room was made for")
+    if (a.keys == KVDtype.tq4) {
+        turn_heads(q, rows, heads, a.width, room)
+    }
     unsafe {
         let ap = addr(a)
+        let back = a.values == KVDtype.tq4 ? addr<float const?>(room.signs[0]) : null
         var tile = addr(room.tile[0])
         // narrow windows are decode-shaped: under the prefill threshold they lose every lane
         let par = rows <= ATTN_NARROW_NPOS || rows * (at + rows) * heads >= g_attn_par_threshold
@@ -142,6 +180,11 @@ def attend_window(a : CpuAttn; k, v : uint8 const?; at, rows : int64; q : float 
                 for (h in range64(int64(h0), int64(h1))) {
                     attn_head_flash_d(q, k, v, ap.keys, ap.values, y, qt, kt, vt, scores, sums, row, addr(run), 1l, rows, at, 0l, 0l, w, heads * w,
                         ap.kv_heads * w, h * ap.kv_heads / heads * w, h * w, ap.scale, false, 0l, 0.0, false, 0.0)
+                    if (back != null) {
+                        for (r in range64(rows)) {
+                            fwht_unsign_row(y + (r * heads + h) * w, back, w)
+                        }
+                    }
                 }
             }
         }
