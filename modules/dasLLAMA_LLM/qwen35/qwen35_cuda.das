@@ -136,6 +136,7 @@ class Qwen35Cuda : LlmModel {
     segs : array<Segment>
     steps : table<int64; void?>         //! the graphs captured of them
     rounds : table<int64; void?>
+    sides : int                         //! the card's queues beside `s` that a round's streams go on; 0 on Windows, where they cost more than they save
     far_ok : bool                       //! there is a kernel for one row over many keys
     wide_steps : bool                   //! ... and for a step of `STEP_ROWS` rows of every format
 
@@ -722,8 +723,8 @@ class Qwen35Cuda : LlmModel {
         run_mul(s, k, y.ins, run, w.normed, [CudY(at = w.rows_in, stride = cd), CudY(at = z, stride = value_dim(shape))], muls)
         gates(l, w, run)
         for (g in segs) {
-            convolve(l, g.slot, image[g.slot], g.rows, g.row0)
-            keep_ahead(l, g.slot, image[g.slot], g.rows, g.row0)
+            convolve(s, l, g.slot, image[g.slot], g.rows, g.row0)
+            keep_ahead(s, l, g.slot, image[g.slot], g.rows, g.row0)
         }
         for (g in segs) {
             let pc = scan_args(l, g.rows, g.row0)
@@ -735,20 +736,20 @@ class Qwen35Cuda : LlmModel {
     }
 
     //! deltanet `l`'s convolution of `rows` rows of the window's scratch from row `row0` on, image `was` of `slot` the rows ahead of them
-    def convolve(l, slot, was, rows, row0 : int64) {
+    def convolve(var q : void?; l, slot, was, rows, row0 : int64) {
         let own & = unsafe(layers[l].own)
         let cd = conv_dim(shape)
-        enc_dn_conv_cls(s, fixed_array(w.rows_in, w.conv, floats),
+        enc_dn_conv_cls(q, fixed_array(w.rows_in, w.conv, floats),
             GkDnConvArgs(npos = uint(rows), cd = uint(cd), kd = uint(shape.key_heads * STATE), ds = uint(STATE), dconv = uint(shape.taps), hist_mode = 1u, taps_off = own.taps,
             hist_off = history_float(shape, file, own_index(slot), layers[l].nth, was), eps = shape.eps, qscale = 1.0 / sqrt(float(STATE)), row0 = uint(row0)), dn_conv_wgs(cd, rows))
     }
 
     //! ... and the other image, for the next convolution: the last of the rows and, where they are few, the end of image `was`
-    def keep_ahead(l, slot, was, rows, row0 : int64) {
+    def keep_ahead(var q : void?; l, slot, was, rows, row0 : int64) {
         let nth = layers[l].nth
         let cd = conv_dim(shape)
         let taps = shape.taps - 1l
-        enc_dn_tail_cls(s, fixed_array(w.rows_in, floats),
+        enc_dn_tail_cls(q, fixed_array(w.rows_in, floats),
             DnTailArgs(cd = uint(cd), taps = uint(taps), row0 = uint(row0 + max(rows - taps, 0l)), hist_off = history_float(shape, file, slot, nth, 1l - was),
             old_rows = uint(max(taps - rows, 0l)), old_off = history_float(shape, file, slot, nth, was)), (cd * taps + 255l) / 256l)
     }
@@ -1291,33 +1292,53 @@ class Qwen35Cuda : LlmModel {
         let lone = long_length(team) == 1l
         run_mul(s, k, y.ins, run, d.normed, [CudY(at = w.rows_in + uint64(base * cd) * 4ul, stride = cd), CudY(at = d.rows_in, stride = value_dim(shape))], muls)
         gates(l, d, run, base * shape.value_heads)
-        for (g in team) {
+        on_own_queues(team) $(var q; g) {
             let place = lone ? state_places(plan) : g.slot          // what `lend_state` left, or the stream's own
-            convolve(l, place, lone ? 0l : image[g.slot], g.n + 1l, base + g.row0)
-            scan_round(l, place, g.row0, g.n + 1l, false)
+            convolve(q, l, place, lone ? 0l : image[g.slot], g.n + 1l, base + g.row0)
+            scan_round(q, l, place, g.row0, g.n + 1l, false)
         }
         output_gate(l, d, d.rows_in, run)
     }
 
+    //! What `blk` sends for a stream of `team` past the first goes to a queue of its own, behind all sent so far: the streams' rows do not
+    //! depend on each other, and the card takes them side by side. What is sent next waits for them all. With no queues they go one by one
+    def on_own_queues(team : array<Drafting>; blk : block<(var q : void?; g : Drafting) : void>) {
+        let more = min(length(team) - 1, sides)
+        if (more > 0) {
+            sent(cud_fork_mark(s))
+        }
+        for (g, i in team, count()) {
+            if (i == 0 || more == 0) {
+                invoke(blk, s, g)
+            } else {
+                sent(cud_fork_branch(i - 1))
+                invoke(blk, g_cud.side.streams[i - 1], g)
+            }
+        }
+        for (i in range(more)) {
+            sent(cud_fork_join(s, i))
+        }
+    }
+
     //! `rows` rows of a round from its row `row0` on through deltanet `l`, from its state at `place`, which goes on only where `keep`
-    def scan_round(l, place, row0, rows : int64; keep : bool) {
+    def scan_round(var q : void?; l, place, row0, rows : int64; keep : bool) {
         let nth = layers[l].nth
         let there = round_base(nth) + row0
         var pc = scan_args(l, rows, 0l, there * shape.value_heads)
         pc.no_state = keep ? 0u : 1u
         let conv = w.conv + uint64(there * conv_dim(shape)) * 4ul
         let to = d.att.floats + uint64(row0 * value_dim(shape)) * 4ul
-        enc_dn_scan_chunk_st16_cls(s, fixed_array(conv, state_at(place, nth), floats, to, conv, conv), pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
+        enc_dn_scan_chunk_st16_cls(q, fixed_array(conv, state_at(place, nth), floats, to, conv, conv), pc, dn_scan_chunk_wgs(shape.value_heads, STATE, DNC_V))
     }
 
     //! The rows of the last round that stand into its streams' states, and where the head drafts the model's row of the last of each beside
     //! them; no graph, as each slot, image and number of rows would need its own
     def keep_round(team : array<Drafting>) {
-        for (y, l in layers, range64(shape.layers)) {
-            continue if (!y.deltanet)
-            for (g in team) {
-                scan_round(l, g.slot, g.row0, g.kept, true)
-                keep_ahead(l, g.slot, image[g.slot], g.kept, round_base(y.nth) + g.row0)
+        on_own_queues(team) $(var q; g) {
+            for (y, l in layers, range64(shape.layers)) {
+                continue if (!y.deltanet)
+                scan_round(q, l, g.slot, g.row0, g.kept, true)
+                keep_ahead(q, l, g.slot, image[g.slot], g.kept, round_base(y.nth) + g.row0)
             }
         }
         for (g in team) {
@@ -1692,6 +1713,7 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
         why = m.tower.refuse_kernels()
     }
     if (!empty(why)) return why
+    m.wide_steps = takes_wide_steps(m)
     var counted = CudBump()
     lay_scratch(m, counted)
     let lent = m.drafts > 0l ? 1l : 0l          // the state a round reads
@@ -1706,6 +1728,8 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (m.head) {
         m.lasts = cuda_mem_alloc(uint64(places * s.dim) * 4ul)
     }
+    m.sides = m.drafts == 0l || get_platform_name() == "windows" ? 0 : int(min(m.plan.streams, m->team_most())) - 1
+    let queued = cud_ensure_sides(m.sides)
     let ringed = m.block_drafter == null || m.block_drafter.take_rings(m.plan.streams, m.plan.extra_checkpoints)
     var oom = false
     if (m.plan.extra_tokens > 0l) {
@@ -1720,7 +1744,7 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     }
     m.desk_in = cud_mapped_make(oom, desk_in_bytes(s) + (m.head ? m->head_desk_bytes() : TEAM * STEP_ROWS * 4l))
     m.desk_out = cud_mapped_make(oom, desk_out_bytes(s) + TEAM * 2l * STEP_ROWS * 4l)
-    if (oom || !ringed || (m.head && m.lasts == 0ul) || m.scratch == 0ul || m.rows_at == 0ul || m.states == 0ul || m.floats == 0ul) {
+    if (oom || !queued || !ringed || (m.head && m.lasts == 0ul) || m.scratch == 0ul || m.rows_at == 0ul || m.states == 0ul || m.floats == 0ul) {
         return "the card refused the {int64(m.plan.gpu_bytes >> 20ul)} MB of the plan: {cuda_last_error()}"
     }
     if (m.tower != null) {
@@ -1920,7 +1944,6 @@ def load_qwen35_cuda(path : string; how : LlmSettings; var why : string&) : Qwen
         return null
     }
     m.far_ok = ensure_fa_khr_dec_h256_cls()
-    m.wide_steps = takes_wide_steps(*m)
     for (what in slow_paths(*m)) {
         log_slow_path("qwen35 on cuda", what)
     }
