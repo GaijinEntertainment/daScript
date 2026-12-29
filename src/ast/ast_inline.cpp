@@ -133,6 +133,16 @@ namespace das {
             return origin ? origin : fn;
         }
 
+        FloatMode floatModeOf ( const Function * fn ) {
+            return fn->module ? fn->module->getFloatMode() : FloatMode::unspecified;
+        }
+
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode-boundary
+        bool floatModeKeepsCall ( FloatMode callee, FloatMode caller ) {
+            if ( callee == FloatMode::strict ) return caller != FloatMode::strict;
+            return callee == FloatMode::fast && caller == FloatMode::strict;
+        }
+
         // `options never_inline` - the function's home module opted out (an instance
         // answers for its origin's module too): it never splices, in either direction
         bool moduleNeverInlines ( Function * fn ) {
@@ -1033,12 +1043,14 @@ namespace das {
         // collects splice sites, each tagged with its (block, index) statement anchor
         class InlineCollect : public Visitor {
         public:
-            InlineCollect ( const AutoInlineCfg & cfg, TextWriter * log = nullptr ) : cfg(cfg), logs(log) {}
+            InlineCollect ( const Function * caller, const AutoInlineCfg & cfg, TextWriter * log = nullptr )
+                : cfg(cfg), callerMode(floatModeOf(caller)), logs(log) {}
             vector<PlannedSite> sites;      // in visit order: within a block, increasing index
             vector<PlannedLoop> loops;
             int64_t heldBytes = 0;
         protected:
             const AutoInlineCfg & cfg;
+            FloatMode callerMode;
             int finallyDepth = 0;
             TextWriter * logs = nullptr;    // log_optimization sink; a degraded [inline] contract must be visible
             vector<StmtAnchor> blockStack;
@@ -1080,6 +1092,14 @@ namespace das {
                     if ( moduleNeverInlines(callee) ) {         // stays a plain call
                         if ( logs && (kind==SiteKind::MustCall || callee->tryInline) ) {
                             *logs << "INLINE  declined " << callee->name << " - `options never_inline` module " << callee->module->name << "\n";
+                        }
+                        return;
+                    }
+                    if ( floatModeKeepsCall(floatModeOf(callee), callerMode) ) {
+                        if ( logs && (kind==SiteKind::MustCall || callee->tryInline) ) {
+                            *logs << "INLINE  declined " << callee->name << " - module " << callee->module->name
+                                << (callee->module->strictMath ? " has options strict_math and the caller does not\n"
+                                    : " has options fast_math and the caller has options strict_math\n");
                         }
                         return;
                     }
@@ -2551,7 +2571,7 @@ namespace das {
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
             if ( logOpt && callerCfg.functions && callerTooHeavy(caller) ) callerCfg.functions = false;
             if ( again ) callerCfg.budgetExempt = nullptr;
-            InlineCollect collect(callerCfg, logOpt ? logs : nullptr);
+            InlineCollect collect(caller, callerCfg, logOpt ? logs : nullptr);
             caller->body->visit(collect);
             if ( !logOpt && callerCfg.functions ) {
                 bool anyAuto = any_of(collect.sites.begin(), collect.sites.end(), [](const PlannedSite & site) {
@@ -2607,7 +2627,7 @@ namespace das {
         void InlinePatch::reportUnsplicedCalls ( Function * caller ) {
             if ( moduleNeverInlines(caller) ) return;
             AutoInlineCfg callerCfg = callerAutoCfg(caller);
-            InlineCollect collect(callerCfg);
+            InlineCollect collect(caller, callerCfg);
             caller->body->visit(collect);
             for ( auto & site : collect.sites ) {
                 if ( site.kind!=SiteKind::MustCall || keptCalls.count(site.callLike) ) continue;

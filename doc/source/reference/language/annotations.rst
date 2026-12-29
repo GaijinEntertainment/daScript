@@ -354,6 +354,9 @@ Optimization and AOT
             return saturate(x)
         }
 
+    A call across float modes stays a call, with no error: a function of a module with
+    ``options strict_math`` called from a module without it, and a function of a
+    ``fast_math`` module called from a strict one (see :ref:`Options <options>`).
     Leaf arguments (constants and variables) substitute textually; pure single-use
     arguments substitute in place; everything else binds a temporary at the call site,
     preserving call-order evaluation of side effects.
