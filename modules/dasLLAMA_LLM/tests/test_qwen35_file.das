@@ -404,6 +404,22 @@ def test_qwen35_ring_planned(t : T?) {
     }
 }
 
+[test(description = "a card that loads keys 16 rows at a time has contexts of whole sixteens, typed or not, inside a model's limit that is none, and refuses one past it by the model's own number")]
+def test_qwen35_fragments_planned(t : T?) {
+    with_a_made_path(t) $(path) {
+        write_made(t, path, made_tensors(), [key = "context_length", said = 1000l])
+        var inscope f <- open_qwen35(path, false)
+        t |> equal(f.why, "")
+        for (typed, whole, plain in [0l, 195l, 208l, 996l, 1000l], [992l, 208l, 208l, 992l, 992l], [1000l, 195l, 208l, 996l, 1000l]) {
+            let how = LlmSettings(ctx = typed, streams = 2l, checkpoints = 0l)
+            t |> equal(plan_card(f, how, 1ul << 30ul, 0ul, [fragment = 16l]).ctx, whole, "{typed} on such a card")
+            t |> equal(plan_card(f, how, 1ul << 30ul, 0ul).ctx, plain, "{typed} on any other")
+        }
+        t |> success(find(plan_card(f, LlmSettings(ctx = 1001l), 1ul << 30ul, 0ul, [fragment = 16l]).why, "1001 is past the model's 1000") >= 0)
+        unmap(f.weights)
+    }
+}
+
 [test(description = "a card's plan counts a cache of blocks at their bytes, 34 or 18 a 32 values, and once on the GPU one attention's rows of one stream as halves")]
 def test_qwen35_cache_planned(t : T?) {
     with_a_made_path(t) $(path) {
