@@ -341,16 +341,27 @@ def public async_run(var a : iterator<auto>) {
 }
 
 
-def public async_run_all(var a : array<iterator<auto(TT)>>) {
+def private step(var task : iterator<auto(TT)>) : bool {
+    static_if (typeinfo is_ref_value(type<TT>)) {
+        var place : TT -const -&?
+        return _builtin_iterator_iterate(task, unsafe(addr(place))) && !empty(task)
+    } else {
+        unsafe {
+            var value : TT -const -&
+            return _builtin_iterator_iterate(task, addr(value)) && !empty(task)
+        }
+    }
+}
+
+
+def public async_run_all(var a : array<iterator<auto>>) {
     //! This function runs all async function until they are finished (in parallel, starting from the last one).
     while (true) {
         var i = length(a)
         if (i == 0) break
         while (i > 0) {
             i --
-            var t : TT -const -&
-            next(a[i], t)
-            if (empty(a[i])) {
+            if (!step(a[i])) {
                 delete a[i]
                 a |> erase(i)
             }
@@ -372,14 +383,12 @@ def public async_timeout(var a : iterator<auto>; max_frames : int) : bool {
 }
 
 
-def public async_race(var a : iterator<auto(TA)>; var b : iterator<auto(TB)>) : int {
+def public async_race(var a : iterator<auto>; var b : iterator<auto>) : int {
     //! This function runs two async functions concurrently and returns the
     //! index (0 or 1) of whichever finishes first. The other is abandoned.
-    var ta : TA -const -&
-    var tb : TB -const -&
     while (true) {
-        if (!next(a, ta) || empty(a)) return 0
-        if (!next(b, tb) || empty(b)) return 1
+        if (!step(a)) return 0
+        if (!step(b)) return 1
     }
     return -1
 }

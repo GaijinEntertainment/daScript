@@ -167,6 +167,67 @@ def test_run_all_and_race_of_value_tasks(t : T?) {
 }
 
 [async]
+def private numbers_after(frames : int) : array<int> {
+    for (_ in range(frames)) {
+        await_next_frame()
+    }
+    var numbers <- [frames]
+    yield numbers
+}
+
+struct private Counter {
+    count : int = 1
+}
+
+[async]
+def private count_after(frames : int) : Counter {
+    for (_ in range(frames)) {
+        await_next_frame()
+    }
+    yield Counter(count = frames)
+}
+
+[test(description = "async_race and async_run_all take iterators over arrays, which yield places and not values")]
+def test_iterators_over_arrays(t : T?) {
+    unsafe {
+        var longer <- [1, 2, 3]
+        var shorter <- [7]
+        var slow <- each(longer)
+        var fast <- each(shorter)
+        t |> equal(async_race(slow, fast), 1)
+        var tasks <- [each(longer), each(shorter)]
+        async_run_all(tasks)
+        t |> equal(length(tasks), 0)
+        t |> equal(longer[2], 3)
+        var one <- [Counter()]
+        var two <- [Counter(), Counter()]
+        var first <- each(one)
+        var second <- each(two)
+        t |> equal(async_race(first, second), 0)
+    }
+}
+
+[test(description = "async_race and async_run_all take tasks whose result has field initializers")]
+def test_result_with_field_initializers(t : T?) {
+    var slow <- count_after(5)
+    var fast <- count_after(1)
+    t |> equal(async_race(slow, fast), 1)
+    var tasks <- [count_after(2), count_after(3)]
+    async_run_all(tasks)
+    t |> equal(length(tasks), 0)
+}
+
+[test(description = "async_race and async_run_all take tasks whose result can not be copied")]
+def test_result_that_can_not_be_copied(t : T?) {
+    var slow <- numbers_after(5)
+    var fast <- numbers_after(1)
+    t |> equal(async_race(slow, fast), 1)
+    var tasks <- [numbers_after(2), numbers_after(3)]
+    async_run_all(tasks)
+    t |> equal(length(tasks), 0)
+}
+
+[async]
 def private sum_of_generated(count : int) : int {
     var numbers <- generator<int> {
         for (i in range(count)) {
