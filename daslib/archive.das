@@ -245,17 +245,12 @@ def public serialize(var arch : Archive; var value : array<auto(TT)>) {
             }
         } else {
             let len = arch |> read_length(0)
-            let room = min(len, arch.stream->remaining())
-            value |> reserve(room)
-            unsafe(value |> resize(room))
-            for (element in value) {
-                arch |> _::serialize(element)
-            }
-            // past `room` only elements that take no bytes can follow
-            for (index in range(room, len)) {
-                break if (!arch.stream->OK())
-                unsafe(value |> resize(index + 1))
-                arch |> _::serialize(value[index])
+            while (length(value) < len && arch.stream->OK()) {
+                let start = length(value)
+                unsafe(value |> resize(start + clamp(arch.stream->remaining(), 1, len - start)))
+                for (index in range(start, length(value))) {
+                    arch |> _::serialize(value[index])
+                }
             }
             if (length(value) != len) {
                 unsafe { delete value; }
