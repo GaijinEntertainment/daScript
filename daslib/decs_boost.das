@@ -265,7 +265,7 @@ def private append_index_lookup(arch_name : string; var qblock : ExprBlock?; a; 
         ftype.flags.ref = false
         var getFn = qmacro($c(getter)($i(arch_name), $v("{prefix}{a.name}"), unsafe(type<$t(ftype)>)))
         getFn.genFlags.alwaysSafe = true
-        iget = qmacro($e(getFn)[entity_index])
+        iget = qmacro($e(getFn)[$i("{arch_name}_index")])
         force_generated(iget, true)
     }
     var vlet = new ExprLet(at = a.at, atInit = a.at)
@@ -382,7 +382,7 @@ class DecsQueryMacro : AstCallMacro {
         let mblk = expr.arguments[block_arg_index] as ExprMakeBlock
         let qblk = mblk._block as ExprBlock
         macro_verify(!empty(qblk.arguments), compiling_program(), expr.at, "expecting query($(block_with_arguments)), arguments are missing")
-        let prefix = "__{expr.at.line}_desc"
+        let prefix = make_unique_private_name("__desc", expr.at)
         let arch_name = "{prefix}_arch"
         var req <- build_req_from_args(qblk)
         req.at = EcsRequestPos(expr.at)
@@ -437,6 +437,7 @@ class DecsQueryMacro : AstCallMacro {
             }
             rules |> replaceVariable("tag_erq") <| add_ptr_ref(erq_fun)
             rules |> replaceBlockArgument("tag_arch") <| arch_name
+            rules |> replaceBlockArgument("entity_index") <| "{arch_name}_index"
             rules |> replaceVariable("tag_req") <| new ExprConstUInt64(at = expr.at, value = req.hash)
             rules |> replaceVariable("tag_loop") <| add_ptr_ref(qtop)
         }
@@ -618,8 +619,9 @@ class FromDecsTemplateMacro : AstCallMacro {
             mkTuple.values |> push(new ExprVar(at = fld.at, name := "{prefix}{fld.name}"))
             mkTuple.recordNames[idx] := fld.name
         }
+        let res = make_unique_private_name("__from_decs", expr.at)
         var qblock = qmacro(${
-            res |> push($e(mkTuple))
+            $i(res) |> push($e(mkTuple))
         })
         var qba = qblock as ExprMakeBlock
         var qbb = qba._block as ExprBlock
@@ -638,9 +640,9 @@ class FromDecsTemplateMacro : AstCallMacro {
         (callquery as ExprCallMacro).arguments |> push(clone_expression(qblock))
         return qmacro(
             invoke(${
-                var res : array<$t(tupleType)>
+                var $i(res) : array<$t(tupleType)>
                 $e(callquery)
-                return res.to_sequence()
+                return $i(res).to_sequence()
             })
         )
     }

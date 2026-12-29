@@ -324,3 +324,57 @@ def test_from_decs_component_named_res(t : T?) {
     t |> equal(total, 5)
     restart()
 }
+
+[decs_template(prefix = "")]
+struct private ResRow {
+    res : int
+}
+
+[test(description = "from_decs_template reads a component named like a local of the generated code")]
+def test_from_decs_template_component_named_res(t : T?) {
+    restart()
+    create_entity() @(eid, cmp) {
+        cmp |> set("res", 5)
+    }
+    commit()
+    var total = 0
+    for (row in from_decs_template(type<ResRow>)) {
+        total += row.res
+    }
+    t |> equal(total, 5)
+    restart()
+}
+
+[test(description = "a component named entity_index does not replace the index of the entity")]
+def test_component_named_entity_index(t : T?) {
+    restart()
+    for (i in range(2)) {
+        create_entity() @(eid, cmp) {
+            cmp |> set("entity_index", 1 - i)
+            cmp |> set("weight", i)
+        }
+    }
+    commit()
+    query() $(eid : EntityId) {
+        query(eid) $(entity_index, weight : int) {
+            t |> equal(entity_index, 1 - weight)
+        }
+    }
+    restart()
+}
+
+[test(description = "two queries on one line have their own names")]
+def test_nested_queries_on_one_line(t : T?) {
+    restart()
+    for (i in range(1, 4)) {
+        create_entity() @(eid, cmp) {
+            cmp |> set("row", i)
+            cmp |> set("column", i)
+        }
+    }
+    commit()
+    var total = 0
+    query() $(row : int) { query() $(column : int) { total += row * column; } }
+    t |> equal(total, 36)
+    restart()
+}
