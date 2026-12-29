@@ -311,10 +311,7 @@ struct template TCuckooHashTable {
             let freeIndex = firstIsFree ? firstIndex : secondIndex
             khv[freeIndex].hash = firstIsFree ? firstHash : secondHash
             khv[freeIndex].key := key
-            unsafe {    // nolint:STYLE024,LINT019
-                var fresh : ValueType
-                khv[freeIndex].value <- fresh
-            }
+            khv[freeIndex].value := default<ValueType>
             data_length ++
             unsafe {
                 return khv[freeIndex].value
