@@ -624,7 +624,7 @@ def test_fail_plus_inf_with_bare_tail(t : T?) {
 
 [test(description = "a plus sign is refused on a hex, octal or binary number and on a key")]
 def test_fail_plus_sign_where_toml_has_none(t : T?) {
-    for (text in ["a = +0xff", "a = +0o10", "a = +0b10", "+inf = 1", "+nan = 1"]) {
+    for (text in ["a = +0xff", "a = +0o10", "a = +0b10", "+inf = 1", "+nan = 1", "[+inf]"]) {
         expect_fail(t, text, text)
     }
 }
@@ -736,7 +736,7 @@ def test_signed_and_out_of_range_numbers(t : T?) {
     t |> equal(read_toml("a = +5", err)?["a"] ?? 0l, 5l)
     t |> equal(read_toml("a = +1.5", err)?["a"] ?? 0.0lf, 1.5lf)
     t |> equal(err, "")
-    for (text in ["a = 9223372036854775808", "a = 1e400"]) {
+    for (text in ["a = 9223372036854775808", "a = 1e400", "a = 0xFFFFFFFFFFFFFFFF"]) {
         t |> success(read_toml(text, err) == null, text)
         t |> success(find(err, "1:4") >= 0, err)
     }

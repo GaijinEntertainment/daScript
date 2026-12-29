@@ -432,16 +432,13 @@ def private parse_int_prefixed(rest : string; radix : int; var err : string&) : 
     peek_data(cleaned) $(d) {
         for (b in d) {
             let c = int(b)
-            var v = -1
-            if (radix == 16) {
-                v = hex_value(c)
-            } elif (radix == 8) {
-                v = (c >= '0' && c <= '7') ? c - '0' : -1
-            } elif (radix == 2) {
-                v = (c == '0' || c == '1') ? c - '0' : -1
-            }
-            if (v < 0) {
+            let v = hex_value(c)
+            if (v < 0 || v >= radix) {
                 err = "invalid digit '{to_char(c)}' in literal"
+                return
+            }
+            if (acc > (LONG_MAX - int64(v)) / int64(radix)) {
+                err = "number {rest} is out of range"
                 return
             }
             acc = acc * int64(radix) + int64(v)
@@ -501,11 +498,10 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
     if (c0 == '+' || c0 == '-') {
         if (c0 == '-') {
             sign_int = -1l
-            push(buf, data[st.pos])
         }
+        push(buf, data[st.pos])
         advance(data, st)
     }
-    let is_signed = st.pos != start_pos
     if (st.pos >= n) {
         out = TomlTokenAt(value = TomlToken(_error = "stray sign at {start_line}:{start_row}"), line = start_line, row = start_row)
         return true
@@ -519,7 +515,7 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
             rewind_to_bare(data, st, start_pos, start_line, start_row, out)
             return true
         }
-        if (!is_signed) {
+        if (empty(buf)) {
             out = TomlTokenAt(value = TomlToken(_bare = "inf"), line = start_line, row = start_row)
             return true
         }
@@ -535,14 +531,14 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
             rewind_to_bare(data, st, start_pos, start_line, start_row, out)
             return true
         }
-        if (!is_signed) {
+        if (empty(buf)) {
             out = TomlTokenAt(value = TomlToken(_bare = "nan"), line = start_line, row = start_row)
             return true
         }
         out = TomlTokenAt(value = TomlToken(_float = DBL_NAN), line = start_line, row = start_row)
         return true
     }
-    if (!is_signed && c1 == '0' && st.pos + 1 < n) {
+    if (empty(buf) && c1 == '0' && st.pos + 1 < n) {
         let prefix = int(data[st.pos + 1])
         if (prefix == 'x' || prefix == 'o' || prefix == 'b') {
             advance(data, st); advance(data, st)
@@ -677,7 +673,7 @@ def private classify_number_or_datetime(data : array<uint8>&; var st : LexState&
         rewind_to_bare(data, st, start_pos, start_line, start_row, out)
         return true
     }
-    let text = strip_underscores(string(buf))
+    let text = strip_underscores(string(buf)) |> trim_prefix("+")
     var conversion = ConversionResult.ok
     var consumed = 0
     let value = (is_float
