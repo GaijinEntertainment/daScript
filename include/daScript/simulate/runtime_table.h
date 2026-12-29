@@ -17,7 +17,9 @@ namespace das
     struct KeyHash {
         __forceinline uint64_t operator () ( Context & context, const KeyType & key ) {
             using workhorse = typename WrapType<KeyType>::type;
-            if constexpr ( is_same<KeyType, workhorse>::value || WrapsBuiltinValue<KeyType>::value ) {
+            if constexpr ( is_enum<KeyType>::value ) {
+                return hash_function(context, make_signed_t<underlying_type_t<KeyType>>(key));
+            } else if constexpr ( is_same<KeyType, workhorse>::value || WrapsBuiltinValue<KeyType>::value ) {
                 return hash_function(context, key);
             } else {
                 return hash_function(context, cast<workhorse>::to(cast<KeyType>::from(key)));
