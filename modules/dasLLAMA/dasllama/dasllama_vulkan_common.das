@@ -2264,6 +2264,7 @@ def vk_drop_model_state {
         return
     }
     vk_turn(null)
+    vkd_drop_kv_codec(VKD_RESIDENT)
     for (fn in g_vk_drop_hooks) {
         invoke(fn)
     }
@@ -4140,6 +4141,25 @@ let VK_SPEC_KV_CODEC = 7u     //! the specialization id a block-codec flash stam
 let private VKD_NO_CODEC = 0xFFFFFFFFu   //! a slot whose kernel reads no codec
 
 var private g_vkd_kv_codec : uint   //! what a class pipeline's `VK_SPEC_KV_CODEC` is built at
+
+var private g_vkd_kv_codec_users : table<uint64; uint>   //! who keeps keys and values in blocks on this device, each with its codec
+
+//! `who` reads rows of blocks in `codec` until `vkd_drop_kv_codec`: the stamps are built at it. false = another user reads them in another
+//! codec, and a slot has one pipeline
+def vkd_take_kv_codec(who : uint64; codec : uint) : bool {
+    for (other, its in keys(g_vkd_kv_codec_users), values(g_vkd_kv_codec_users)) {
+        return false if (other != who && its != codec)
+    }
+    g_vkd_kv_codec_users |> insert(who, codec)
+    vkd_set_kv_codec(codec)
+    return true
+}
+
+def vkd_drop_kv_codec(who : uint64) {
+    g_vkd_kv_codec_users |> erase(who)
+}
+
+let VKD_RESIDENT = 0ul   //! the resident driver among the codec's users: it has one model at a time
 
 //! the codec ordinal the block-codec flash stamps read their mirror as: a slot built at another one builds again at its next ensure
 def vkd_set_kv_codec(codec : uint) {

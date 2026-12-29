@@ -566,13 +566,13 @@ def test_qwen35_ring_planned(t : T?) {
         let headed = plan_card(f, how, 1ul << 30ul, 0ul, true, 0ul, 8l)
         t |> equal([plain.why, ringed.why, headed.why], ["", "", ""])
         t |> equal(ringed.streams_bytes, plain.streams_bytes + 3ul * 4096ul)
-        t |> equal(headed.streams_bytes, plain.streams_bytes + 3ul * (64ul * 2ul * row_bytes(f.shape) + uint64(f.shape.dim) * 4ul), "a head has rows of its own and the model's last one")
+        t |> equal(headed.streams_bytes, plain.streams_bytes + 3ul * (64ul * 2ul * row_bytes(f.shape, KVDtype.f16) + uint64(f.shape.dim) * 4ul), "a head has rows of its own and the model's last one")
         t |> equal(ringed.gpu_bytes - ringed.streams_bytes, headed.gpu_bytes - headed.streams_bytes, "the rows of a round have a state each, whatever drafts them")
         t |> equal(ringed.gpu_bytes - ringed.streams_bytes, plain.gpu_bytes - plain.streams_bytes + 8ul * (state_bytes(f.shape, f) + history_bytes(f.shape, f)), "... on a card that asks for them")
         t |> equal(plan_card(f, how, ringed.gpu_bytes, 0ul, false, 4096ul, 8l).why, "", "room for no more")
         t |> success(!empty(plan_card(f, how, ringed.gpu_bytes - 1ul, 0ul, false, 4096ul, 8l).why), "a byte short")
         var roomy := how
-        roomy.extra_tokens = int64((1ul << 30ul) / row_bytes(f.shape))      // two planes of them: twice the card
+        roomy.extra_tokens = int64((1ul << 30ul) / row_bytes(f.shape, KVDtype.f16))      // two planes of them: twice the card
         roomy.extra_checkpoints = 1l
         t |> success(find(plan_card(f, roomy, 1ul << 30ul, 0ul).why, "gpu memory holds") >= 0, "an extra cache larger than the card, on it")
         roomy.extra_host = true
@@ -584,6 +584,28 @@ def test_qwen35_ring_planned(t : T?) {
         roomy.extra_tokens = 256l
         roomy.extra_checkpoints = 1l << 30l
         t |> equal(plan_card(f, roomy, 1ul << 60ul, 0ul, false, 0ul, 8l).why, "", "the extra cache's states are no part of what it reaches")
+        unmap(f.weights)
+    }
+}
+
+[test(description = "a card's plan counts a cache of blocks at their bytes, 34 or 18 a 32 values, and once on the GPU one attention's rows of one stream as halves")]
+def test_qwen35_cache_planned(t : T?) {
+    in_a_folder(t) $(path) {
+        var inscope f <- opened(t, path, made_tensors())
+        t |> equal(f.why, "")
+        var how = LlmSettings(ctx = 64l, streams = 3l, checkpoints = 0l)
+        let halves = plan_card(f, how, 1ul << 30ul, 0ul)
+        let values = 2ul * uint64(attentions_of(f, false) * kv_dim(f.shape))      // a token's
+        for (kv, bytes in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4], [64ul, 34ul, 18ul, 18ul]) {
+            how.kv = kv
+            for (unpacks in [false, true]) {
+                let p = plan_card(f, how, 1ul << 30ul, 0ul, false, 0ul, 0l, unpacks)
+                t |> equal(p.why, "")
+                t |> equal(halves.streams_bytes - p.streams_bytes, 3ul * 64ul * values / 32ul * (64ul - bytes), "{kv}: the streams' rows")
+                let beside = unpacks && kv != KVDtype.f16 ? 64ul * 2ul * row_bytes(f.shape, KVDtype.f16) : 0ul
+                t |> equal(p.gpu_bytes - p.streams_bytes, halves.gpu_bytes - halves.streams_bytes + beside, "{kv}, a card that unpacks {unpacks}: beside them")
+            }
+        }
         unmap(f.weights)
     }
 }

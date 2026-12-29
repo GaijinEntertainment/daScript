@@ -6,6 +6,7 @@ module dasllama_llm shared public
 require dasllama/dasllama_lint public
 require dasllama/dasllama   // SamplingParams, TokenConstraint
 require dasllama/dasllama_vision   // VisionImage
+require dasllama/dasllama_kv_dtype public
 
 //! What the scheduler and the server may ask of a served language model, and nothing else: no session, no config, no
 //! weight crosses here. A family implements `LlmModel` and registers an `LlmFamily`.
@@ -199,6 +200,7 @@ struct LlmSettings {
     mode : string               //! the family's own word for a way to serve: "" or "hybrid"
     ctx : int64
     streams : int64
+    kv : KVDtype = KVDtype.automatic    //! what the cache's keys and values are kept as; automatic = the family's pick
     checkpoints : int64 = -1l       //! a stream's; -1 = the plan's pick
     extra_tokens : int64            //! room for conversations that lost their slot; 0 = none
     extra_checkpoints : int64 = -1l //! the states there; -1 = the plan's pick

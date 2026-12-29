@@ -102,6 +102,7 @@ def private with_model(t : T?; path : string; how : LlmSettings; blk : block<(va
         t |> skip("needs {base_name(path)} in {MODELS}")
         return
     }
+    return if (!keeps_rows(how.home, how.kv))
     var family = find_llm_family("qwen35")
     with_job_que() {
         setup_dasllama_jobque()
@@ -230,12 +231,19 @@ def private alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; h
 }
 
 let private NEAR_TIE = 0.25             //! two tokens whose logits lie no farther apart are told from each other by how a card rounds
+let private NEAR_TIE_4 = 1.0            //! ... with a cache of 4 bits, where a last bit that rounds the other way is another of sixteen codes
 let private EDGE_ONE_IN = 12l           //! ... and of a reply that is drawn one token in so many may be another, at the edge between two tokens
 
+def private in_4_bits(m : LlmModel?) : bool {
+    let kept = m->stats().kept
+    return starts_with(kept, "{KVDtype.tq4} ") || starts_with(kept, "{KVDtype.nvfp4} ")
+}
+
 //! `said`, a reply to `prompt` drafted in rounds, is what steps say, `plain`. A card's rounds scan a deltanet's rows together, which rounds
-//! otherwise than a step does: there it is token by token what a step says after the tokens ahead of it, near ties aside
+//! otherwise than a step does: there, and with a cache of 4 bits, it is token by token what a step says after the tokens ahead of it, near ties aside
 def private as_steps_say(t : T?; var m : LlmModel?; prompt, said, plain : array<int64>; what : string; how : SamplingParams = SamplingParams()) {
-    if (m->info().home == "metal" || sequence_equal(said, plain)) {
+    let coarse = in_4_bits(m)
+    if ((m->info().home == "metal" && !coarse) || sequence_equal(said, plain)) {
         t |> equal(said, plain, what)
         return
     }
@@ -249,7 +257,7 @@ def private as_steps_say(t : T?; var m : LlmModel?; prompt, said, plain : array<
         differ += tok == step ? 0l : 1l
     }
     if (best) {
-        t |> success(steps.under < NEAR_TIE, "{what}: {differ} of {long_length(said)} tokens are others than a step says, one {steps.under} under its pick")
+        t |> success(steps.under < (coarse ? NEAR_TIE_4 : NEAR_TIE), "{what}: {differ} of {long_length(said)} tokens are others than a step says, one {steps.under} under its pick")
     } else {
         t |> success(differ * EDGE_ONE_IN <= long_length(said), "{what}: {differ} of {long_length(said)} tokens are others than a step draws")
     }
@@ -1216,6 +1224,32 @@ def test_qwen35_blocks_say_the_same(t : T?) {
             t |> equal(rounds.why, plain.why)
             t |> equal(long_length(rounds.toks), min(250l, m->info().ctx - long_length(prompt) + 1l))
             t |> success(rounds.accepted > 40l, "past {n} tokens: {rounds.accepted} of {rounds.drafted} accepted")
+        }
+    }
+}
+
+[test(description = "with the cache as q8_0, tq4 or nvfp4 the file's own head and a block drafter have drafts stand, and the replies are what steps say, near ties aside", timeout = 120)]
+def test_qwen35_drafts_in_cache_formats(t : T?) {
+    for (kv in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
+        with_drafting(t, LlmSettings(ctx = 1024l, streams = 2l, kv = kv)) $(var m; words) {
+            t |> success(starts_with(m->stats().kept, "{kv} rows"), "{m->stats().kept}")
+            for (text in [STORY, DAYS]) {
+                both_say(t, m, words, encode(words, text), 60l, SamplingParams(), "{kv}")
+            }
+        }
+        with_block_drafter(t, LlmSettings(ctx = 700l, streams = 2l, kv = kv)) $(var m; words) {
+            both_say(t, m, words, encode(words, OVER_AND_OVER), 100l, SamplingParams(), "{kv}", 1l, 8l, 60l)
+        }
+    }
+}
+
+[test(description = "with the cache as q8_0, tq4 or nvfp4 a stream goes on in rounds past eight thousand tokens, where another attention reads them, as steps say, near ties aside", timeout = 240)]
+def test_qwen35_rounds_far_in_cache_formats(t : T?) {
+    for (kv in [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
+        with_drafting(t, LlmSettings(ctx = 8600l, streams = 2l, kv = kv)) $(var m; words) {
+            var inscope tale <- encode(words, STORY)
+            var inscope prompt <- [for (i in range64(m->info().ctx - 60l)); tale[i % long_length(tale)]]
+            both_say(t, m, words, prompt, 60l, SamplingParams(), "{kv}, far")
         }
     }
 }

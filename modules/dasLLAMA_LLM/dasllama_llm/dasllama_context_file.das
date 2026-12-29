@@ -5,6 +5,7 @@ module dasllama_context_file shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_chat_text   // is_media_position
+require dasllama/dasllama_kv_dtype
 require dasllama_llm/dasllama_slots
 require daslib/fio
 require strings
@@ -15,7 +16,7 @@ require strings
 //!     out.bytes = write_context_header(f, cut, kept)    // then write_bytes(f, at, n) for the planes, the ring, the states
 //!     let why = read_context_header(f, path, cut, ctx, vocab, kept)     // "" = `kept` is the file's, and read_bytes takes the rest
 
-let private CONTEXT_MAGIC = int64(0x3130464354584C44ul)     //! "DLXTCF01"
+let private CONTEXT_MAGIC = int64(0x3230464354584C44ul)     //! "DLXTCF02"
 let private MOST_STATES = 1024l
 let private LONGEST_HEAD = 4096l
 
@@ -25,6 +26,7 @@ struct ContextCut {
     drafter : int64                     //! a block drafter's weights, hashed; 0 = there is none
     planes : int64                      //! the planes a row lies in, keys' and values'
     row_bytes : int64                   //! ... and its bytes in each
+    kept_as : KVDtype = KVDtype.f16     //! ... and what they are
     state_bytes : int64
     ring_row_bytes : int64              //! a block drafter's keys and values of one position, every layer's; 0 = there is none
     ring_rows : int64                   //! ... and the most positions it has them for
@@ -80,6 +82,7 @@ def read_context_header(f : file; path : string; cut : ContextCut; ctx, vocab : 
     let own & = unsafe(h.cut)
     if (long_fread(f, opens) != HEADER_BYTES || h.magic != CONTEXT_MAGIC) return "'{path}' is not a context file of this version"
     if (own.mark != cut.mark) return "another model recorded the file, or another home"
+    if (own.kept_as != cut.kept_as) return "the file's keys and values are {own.kept_as}, this model's cache keeps {cut.kept_as}"
     if (own.planes != cut.planes || own.row_bytes != cut.row_bytes || own.state_bytes != cut.state_bytes || own.ring_row_bytes != cut.ring_row_bytes || own.ring_rows != cut.ring_rows || own.drafter != cut.drafter) return "the file was recorded beside another drafter, or none"
     let n = h.rows
     if (n <= 0l || n > ctx) return "the file holds {n} tokens, a stream here {ctx}"

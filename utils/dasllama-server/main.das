@@ -71,7 +71,7 @@ struct ServerArgs {
     @clarg_doc = "Weight serving mode: fp32 | q8 (default); file-format spellings q8_0 | q4_0 | q4_k | q5_k | q6_k | mxfp4 | f16 | bf16 select q8, where those planes serve natively; fp32 = the exactness instrument: CPU home, weights widened at each load, no image"
     quant : string
 
-    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) | nvfp4 (FP4 under a scale a 16 elements; needs a head_size of whole 64-element groups; the Vulkan and Metal homes and the CUDA home on a Blackwell card serve it, any other steps down to q8_0) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert, or nvfp4 for a Qwen4 model where it is served); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0, tq4 and nvfp4"
+    @clarg_doc = "KV cache codec: auto | f32 | f16 | q8_0 | tq4 (rotated 4-bit; needs pow2 head_size) | nvfp4 (FP4 under a scale a 16 elements; needs a head_size of whole 64-element groups; the Vulkan and Metal homes and the CUDA home on a Blackwell card serve it, any other steps down to q8_0) (default auto: f16, or q8_0 on a CPU with no hardware half-float convert, or nvfp4 for a Qwen4 model where it is served); under --gpu vulkan the whole-model driver holds its cache in the same codec for f16, q8_0, tq4 and nvfp4; a --family model takes f16, and a qwen35 one q8_0, tq4 and nvfp4 too: any other codec, or nvfp4 on a CUDA card below compute capability 12.0, fails the start with the reason"
     kv_dtype : string
 
     @clarg_doc = "Metal (GPU) serving mode: off | required (default off). required = the Metal home serves: a model it cannot take fails the load, a call it cannot serve is a hard failure"
@@ -989,10 +989,8 @@ def private family_home(gpu : string) : string {
 //! dasLLAMA reads them; `env_rope` is what the environment sets. Non-private: test_server_flags.das gates it.
 def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeScalingOverride) : string {
     let quant = !empty(ent.quant) ? ent.quant : cfg.quant
-    let kv = !empty(ent.kv_dtype) ? ent.kv_dtype : cfg.kv_dtype
     let own = "a family picks its own; leave it out, or name it on the [[models]] entries it is for"
     return "quant = {quant}: {own}" if (pick_quant(quant) == QuantMode.fp32)
-    return "kv_dtype = {kv}: {own}" if (pick_kv_dtype(kv) != KVDtype.automatic)
     return "mtp_accept = {cfg.mtp_accept}: a family's draws are the ones it makes with no drafts" if (entry_mtp(ent, cfg) == 1 && !empty(cfg.mtp_accept) && cfg.mtp_accept != "exact")
     let cached = "a family's prompt cache is extra_cache, extra_checkpoints, extra_host and checkpoints"
     return "page_rows is set: {cached}" if (ent.page_rows >= 0 || cfg_sourced("page_rows"))
@@ -1017,6 +1015,7 @@ def private family_drafts(ent : ModelEntry; cfg : ServerArgs) : int64 {
 //! What `ent` asks of its family: its own keys over the flat ones, `ctx` 0 = the family's choice. Non-private: test_server_flags.das gates it.
 def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, streams : int64; drafter : string; tower : string = "") : LlmSettings =>
     LlmSettings(home = home, ctx = ctx > 0l ? ctx : AUTO, streams = ent.streams > 0 ? int64(ent.streams) : streams, drafter = drafter,
+        kv = pick_kv_dtype(!empty(ent.kv_dtype) ? ent.kv_dtype : cfg.kv_dtype),
         drafts = family_drafts(ent, cfg), must_draft = entry_mtp(ent, cfg) == 1,
         extra_tokens = int64(ent.extra_cache >= 0 ? ent.extra_cache : max(cfg.extra_cache, 0)),
         extra_checkpoints = int64(ent.extra_checkpoints >= 0 ? ent.extra_checkpoints : cfg.extra_checkpoints),

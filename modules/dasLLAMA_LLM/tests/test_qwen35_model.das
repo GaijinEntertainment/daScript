@@ -116,15 +116,20 @@ def private with_qwen35(t : T?; asked : LlmSettings; blk : block<(var m : LlmMod
 }
 
 def private with_qwen35(t : T?; asked : LlmSettings; homes : array<string>; blk : block<(var m : LlmModel?) : void>) {
+    with_qwen35(t, asked, homes, [for (f in FILES); f], blk)
+}
+
+def private with_qwen35(t : T?; asked : LlmSettings; homes, files : array<string>; blk : block<(var m : LlmModel?) : void>) {
     var family = find_llm_family("qwen35")
-    let paths <- [for (f in FILES); path_join(MODELS, f); where stat(path_join(MODELS, f)).is_valid]
-    if (length(paths) < length(FILES)) {
-        t |> skip("needs {FILES} in {MODELS}")
+    let paths <- [for (f in files); path_join(MODELS, f); where stat(path_join(MODELS, f)).is_valid]
+    if (length(paths) < length(files)) {
+        t |> skip("needs {files} in {MODELS}")
         return
     }
     with_job_que() {
         setup_dasllama_jobque()
         for (home in homes) {
+            continue if (!keeps_rows(home, asked.kv))
             var how := asked
             how.home = home
             for (path in paths) {
@@ -271,21 +276,121 @@ def test_qwen35_twenty_streams(t : T?) {
 [test(description = "one stream goes on right past two and three thousand tokens of context, and four past seven hundred, where a step walks the keys other ways", timeout = 120)]
 def test_qwen35_long_context(t : T?) {
     with_qwen35(t, EIGHT) $(var m) {
-        let words & = unsafe(*(m->text()->words()))
-        let round = encode(words, " a b c d e f g", false)
-        var inscope one : array<array<int64>>
-        one |> emplace([for (i in range64(2400l)); round[i % long_length(round)]])
-        var inscope said <- greedy(m, one, 21l, 2048l)
-        t |> equal(said[0], [for (i in range64(2400l, 2421l)); round[i % long_length(round)]], "'{decode(words, said[0])}'")
-        var inscope tale <- encode(words, TALE, false)
-        for (n, streams in [3200l, 700l], [1l, 4l]) {
-            var inscope far <- [for (s in range64(streams)); told(tale, 0l, n + s * 9l)]
-            var inscope on <- greedy(m, far, 40l, 2048l)
-            for (x, s in on, count()) {
-                t |> equal(x, told(tale, n + int64(s) * 9l, 40l), "{streams} streams past {n} tokens, stream {s}")
+        goes_on_far(t, m)
+    }
+}
+
+def private goes_on_far(t : T?; var m : LlmModel?) {
+    let words & = unsafe(*(m->text()->words()))
+    let round = encode(words, " a b c d e f g", false)
+    var inscope one : array<array<int64>>
+    one |> emplace([for (i in range64(2400l)); round[i % long_length(round)]])
+    var inscope said <- greedy(m, one, 21l, 2048l)
+    t |> equal(said[0], [for (i in range64(2400l, 2421l)); round[i % long_length(round)]], "'{decode(words, said[0])}'")
+    var inscope tale <- encode(words, TALE, false)
+    for (n, streams in [3200l, 700l], [1l, 4l]) {
+        var inscope far <- [for (s in range64(streams)); told(tale, 0l, n + s * 9l)]
+        var inscope on <- greedy(m, far, 40l, 2048l)
+        for (x, s in on, count()) {
+            t |> equal(x, told(tale, n + int64(s) * 9l, 40l), "{streams} streams past {n} tokens, stream {s}")
+        }
+    }
+}
+
+//! the formats that keep a cache in blocks
+let private BLOCK_FORMATS = [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
+
+[test(description = "with its cache as q8_0, tq4 or nvfp4 a model counts up the primes, says the same in windows of one row, of sixteen and of all, and goes on right past three thousand tokens", timeout = 240)]
+def test_qwen35_cache_formats(t : T?) {
+    for (kv in BLOCK_FORMATS) {
+        var how := EIGHT
+        how.kv = kv
+        with_qwen35(t, how, homes_here(), [FILES[0]]) $(var m) {
+            let words & = unsafe(*(m->text()->words()))
+            t |> success(starts_with(m->stats().kept, "{kv} rows"), "{m->stats().kept}")
+            var inscope prompts <- [for (p in PROMPTS); encode(words, p)]
+            var inscope whole <- greedy(m, prompts, 24l, 2048l)
+            t |> success(find(decode(words, whole[6]), "7, 11") >= 0, "{kv}: '{decode(words, whole[6])}'")
+            for (window in [1l, 16l]) {
+                var inscope cut <- greedy(m, prompts, 24l, window)
+                for (said, want, i in cut, whole, count()) {
+                    t |> equal(said, want, "{kv}: windows of {window} rows, stream {i}")
+                }
+            }
+            goes_on_far(t, m)
+        }
+    }
+}
+
+[test(description = "of what a cache of f16 takes one of q8_0 saves 30 parts in 64, and one of tq4 or of nvfp4 46", timeout = 120)]
+def test_qwen35_cache_formats_sized(t : T?) {
+    for (home in homes_here()) {
+        var inscope bytes : array<int64>
+        for (kv in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]) {
+            with_qwen35(t, LlmSettings(ctx = 4096l, streams = 4l, kv = kv), [home], [FILES[0]]) $(var m) {
+                bytes |> push(m->stats().kv_bytes)
+            }
+        }
+        continue if (length(bytes) < 3)
+        let (saved_8, saved_4) = (bytes[0] - bytes[1], bytes[0] - bytes[2])
+        t |> success(saved_8 > 0l && abs(saved_8 * 46l - saved_4 * 30l) * 100l < saved_4 * 30l, "{home}: {bytes}")
+        t |> equal(bytes[2], length(bytes) > 3 ? bytes[3] : bytes[2], home)
+    }
+}
+
+[test(description = "a card's plan counts the sixteen spare rows behind the streams' own: with them taken off, a cache of q8_0 and one of nvfp4 leave the same bytes that no stream adds to", timeout = 120)]
+def test_qwen35_spare_rows_planned(t : T?) {
+    for (home in homes_here()) {
+        var inscope rest : array<uint64>
+        for (kv in [KVDtype.q8_0, KVDtype.nvfp4]) {
+            with_qwen35(t, LlmSettings(ctx = 1024l, streams = 2l, kv = kv), [home], [FILES[0]]) $(var m) {
+                static_if (typeinfo builtin_module_exists(cuda)) {
+                    if (home == "cuda") {           // one allocation, spare rows behind the last attention's
+                        let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+                        rest |> push(own.plan.gpu_bytes - own.plan.streams_bytes - 16ul * row_bytes(own.shape, kv))
+                    }
+                }
+                static_if (typeinfo builtin_module_exists(vulkan)) {
+                    if (home == "vulkan") {         // one for the keys and one for the values of each attention
+                        let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+                        rest |> push(own.plan.gpu_bytes - own.plan.streams_bytes - 2ul * uint64(own.attentions) * 16ul * row_bytes(own.shape, kv))
+                    }
+                }
+            }
+        }
+        continue if (length(rest) < 2)
+        t |> equal(rest[0], rest[1], home)
+    }
+}
+
+[test(description = "a conversation kept in one format is refused by a model whose cache has another, with both named, two formats of as many bytes among them", timeout = 120)]
+def test_qwen35_saved_in_another_format(t : T?) {
+    let homes <- [for (h in homes_here()); h; where h != "cpu"]
+    if (empty(homes)) {
+        t |> skip("a box with no home that saves a conversation")
+    }
+    var err = ""
+    let dir = create_temp_directory("qwen35_formats", err)
+    let path = path_join(dir, "saved.ctx")
+    for (home in homes) {
+        var was = KVDtype.automatic
+        for (kv in [KVDtype.f16, KVDtype.nvfp4, KVDtype.tq4]) {
+            with_qwen35(t, LlmSettings(ctx = 1024l, streams = 1l, kv = kv), [home]) $(var m) {
+                if (was != KVDtype.automatic && was != kv) {
+                    var inscope back <- m->context_restore(path)
+                    t |> equal(back.why, "the file's keys and values are {was}, this model's cache keeps {kv}")
+                }
+                var inscope tale <- encode(*(m->text()->words()), TALE)
+                opens(m, 1l, tale)
+                reply(m, 1l, long_length(tale), 2)
+                m->end(1l, StreamEnd(keep = true))
+                var inscope saved <- m->context_save(path)
+                t |> equal(saved.why, "", "{kv} is kept")
+                was = kv
             }
         }
     }
+    rmdir_rec(dir, err)
 }
 
 //! `n` tokens of the tale told over and over, from its token `from` on
@@ -771,51 +876,71 @@ def test_qwen35_checkpoints_make_room(t : T?) {
     }
 }
 
+let private ONE_WITH_EXTRA = LlmSettings(ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)
+
+//! a conversation that lost the model's one slot to another goes on from the extra cache, and so does a third on its opening
+def private lost_and_back(t : T?; var m : LlmModel?) {
+    let kept = m->stats().kept
+    let words & = unsafe(*(m->text()->words()))
+    var inscope opening : array<int64>
+    while (long_length(opening) < 300l) {
+        opening |> push_from(encode(words, PROMPTS[long_length(opening) % 8l]))
+    }
+    let common = long_length(opening)
+    var inscope first := opening
+    first |> push_from(encode(words, PROMPTS[1]))
+    var inscope other := opening
+    other |> push_from(encode(words, PROMPTS[5]))
+    var inscope apart <- encode(words, PROMPTS[3])
+    var inscope first_says <- fresh(m, first, 12l)
+    var inscope other_says <- fresh(m, other, 12l)
+    var inscope apart_says <- fresh(m, apart, 12l)
+    var inscope turn := first
+    turn |> push_from(first_says, encode(words, PROMPTS[7], false))
+    var inscope turn_says <- fresh(m, turn, 12l)
+    m->cache_clear()
+    var inscope marks <- [common]
+    opens(m, 1l, first)
+    feed(m, 1l, 0l, first, marks)
+    t |> equal(go_on(m, 1l, -1l, 12), first_says, kept)
+    m->end(1l, StreamEnd(keep = true, head = "first"))
+    t |> equal(m->stats().cache_pages, 0l, "nothing is filed while the slot has it")
+    t |> equal(opens(m, 2l, apart).cached, 0l)
+    t |> equal(reply(m, 2l, long_length(apart), 12), apart_says, "in the slot of the one that is filed, {kept}")
+    m->end(2l, StreamEnd())
+    t |> equal(m->stats().cache_pages, 2l)
+    t |> equal(m->cached_len(other), common, "the state after the shared opening")
+    let cached = opens(m, 3l, other).cached
+    t |> success(cached >= common, "{cached} of {common} shared")
+    t |> equal(reply(m, 3l, long_length(other) - cached, 12), other_says, "another on the filed opening, {kept}")
+    m->end(3l, StreamEnd(keep = true, head = "other"))
+    let back = opens(m, 4l, turn)
+    t |> equal(back.cached, long_length(first) + 11l, "the prompt and all of the reply that was fed")
+    t |> equal(reply(m, 4l, long_length(turn) - back.cached, 12), turn_says, "the next turn, {kept}")
+    m->end(4l, StreamEnd(keep = true, head = "turn"))
+    t |> success(m->cache_clear().pages >= 2l)
+    t |> equal(m->cached_len(turn), 0l)
+}
+
+[test(description = "with its cache as q8_0, tq4 or nvfp4 a conversation that lost its slot comes back from the extra cache and says what it says fresh", timeout = 240)]
+def test_qwen35_extra_cache_formats(t : T?) {
+    for (kv in BLOCK_FORMATS) {
+        var how := ONE_WITH_EXTRA
+        how.kv = kv
+        with_qwen35(t, how, homes_here(), [FILES[0]]) $(var m) {
+            lost_and_back(t, m)
+        }
+    }
+}
+
 [test(description = "a conversation that lost the one slot there is comes back from the extra cache and says what it says fresh, as does another on its opening", timeout = 120)]
 def test_qwen35_extra_cache(t : T?) {
-    with_qwen35(t, LlmSettings(ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)) $(var m) {
+    with_qwen35(t, ONE_WITH_EXTRA) $(var m) {
+        lost_and_back(t, m)
         let words & = unsafe(*(m->text()->words()))
-        var inscope opening : array<int64>
-        while (long_length(opening) < 300l) {
-            opening |> push_from(encode(words, PROMPTS[long_length(opening) % 8l]))
-        }
-        let common = long_length(opening)
-        var inscope first := opening
-        first |> push_from(encode(words, PROMPTS[1]))
-        var inscope other := opening
-        other |> push_from(encode(words, PROMPTS[5]))
         var inscope apart <- encode(words, PROMPTS[3])
-        var inscope first_says <- fresh(m, first, 12l)
-        var inscope other_says <- fresh(m, other, 12l)
-        var inscope apart_says <- fresh(m, apart, 12l)
-        var inscope turn := first
-        turn |> push_from(first_says, encode(words, PROMPTS[7], false))
-        var inscope turn_says <- fresh(m, turn, 12l)
-        m->cache_clear()
-        var inscope marks <- [common]
-        opens(m, 1l, first)
-        feed(m, 1l, 0l, first, marks)
-        t |> equal(go_on(m, 1l, -1l, 12), first_says)
-        m->end(1l, StreamEnd(keep = true, head = "first"))
-        t |> equal(m->stats().cache_pages, 0l, "nothing is filed while the slot has it")
-        t |> equal(opens(m, 2l, apart).cached, 0l)
-        t |> equal(reply(m, 2l, long_length(apart), 12), apart_says, "in the slot of the one that is filed")
-        m->end(2l, StreamEnd())
-        t |> equal(m->stats().cache_pages, 2l)
-        t |> equal(m->cached_len(other), common, "the state after the shared opening")
-        let cached = opens(m, 3l, other).cached
-        t |> success(cached >= common, "{cached} of {common} shared")
-        t |> equal(reply(m, 3l, long_length(other) - cached, 12), other_says, "another on the filed opening")
-        m->end(3l, StreamEnd(keep = true, head = "other"))
-        let back = opens(m, 4l, turn)
-        t |> equal(back.cached, long_length(first) + 11l, "the prompt and all of the reply that was fed")
-        t |> equal(reply(m, 4l, long_length(turn) - back.cached, 12), turn_says, "the next turn")
-        m->end(4l, StreamEnd(keep = true, head = "turn"))
-        t |> success(m->cache_clear().pages >= 2l)
-        t |> equal(m->cached_len(turn), 0l)
-        // free text: what a lost row or state changes
-        var inscope tale <- told(encode(words, TALE, false), 0l, 320l)
-        marks[0] = 320l
+        var inscope marks <- [320l]
+        var inscope tale <- told(encode(words, TALE, false), 0l, 320l)      // free text: what a lost row or state changes
         var inscope evening := tale
         evening |> push_from(encode(words, ENDINGS[0], false))
         var inscope smith := tale
@@ -1007,7 +1132,7 @@ def test_qwen35_large_picture(t : T?) {
     }
 }
 
-[test(description = "the family refuses, with a reason, a home, a mode, a drafter and a file it does not serve")]
+[test(description = "the family refuses, with a reason, a home, a mode, a drafter, a cache's format and a file it does not serve")]
 def test_qwen35_refusals(t : T?) {
     var family = find_llm_family("qwen35")
     let homes <- homes_here()
@@ -1016,6 +1141,7 @@ def test_qwen35_refusals(t : T?) {
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, mode = "hybrid")), "hybrid") >= 0, "{home}: a mode")
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, drafter = "d.gguf")), home == "cpu" ? "not on cpu" : "d.gguf") >= 0, "{home}: a drafter")
         t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = home)), "no_such.gguf") >= 0, "{home}: a file")
+        t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, kv = KVDtype.f32)), "not as f32") >= 0, "{home}: a cache of floats")
         t |> success(find(family->refuses(path_join(MODELS, FILES[0]), LlmSettings(home = home, tower = "eye.gguf")), "eye.gguf") >= 0, "{home}: a tower")
     }
 }
@@ -1051,6 +1177,43 @@ def private with_vulkan(t : T?; blk : block<(path : string) : void>) {
         }
     }
     t |> skip("needs a Vulkan card and {path}")
+}
+
+[test(description = "beside a model whose cache is q8_0 a Vulkan card refuses one of nvfp4 and takes one of halves and one of q8_0; the first then says what it said, and with both gone nvfp4 is taken", timeout = 120)]
+def test_qwen35_vulkan_two_formats(t : T?) {
+    with_vulkan(t) $(path) {
+        var family = find_llm_family("qwen35")
+        var how = LlmSettings(home = "vulkan", ctx = 512l, streams = 1l, kv = KVDtype.q8_0)
+        var why = ""
+        var first = family->load(path, how, why)
+        t |> equal(why, "")
+        return if (first == null)
+        var inscope prompt <- encode(*(first->text()->words()), PROMPTS[6])
+        var inscope alone <- fresh(first, prompt, 24l)
+        how.kv = KVDtype.nvfp4
+        t |> success(family->load(path, how, why) == null)
+        t |> success(find(why, "another format") >= 0, "'{why}'")
+        for (kv in [KVDtype.f16, KVDtype.q8_0]) {
+            how.kv = kv
+            why = ""
+            var second = family->load(path, how, why)
+            t |> equal(why, "", "{kv} beside q8_0")
+            t |> equal(fresh(first, prompt, 24l), alone, "beside {kv}")
+            unsafe {
+                delete second
+            }
+        }
+        unsafe {
+            delete first
+        }
+        how.kv = KVDtype.nvfp4
+        why = ""
+        var last = family->load(path, how, why)
+        t |> equal(why, "", "nvfp4 on a card no other cache is on")
+        unsafe {
+            delete last
+        }
+    }
 }
 
 //! `blk` with a model and its tower on an NVIDIA card, where the box has them and the files
@@ -1094,12 +1257,70 @@ def test_qwen35_cuda_full_card(t : T?) {
     }
 }
 
-[test(description = "a deleted model, its extra cache and its tower leave nothing on an NVIDIA card, however often they are loaded", timeout = 120)]
+[test(description = "an NVIDIA card short of compute capability 12.0 is refused a cache kept as nvfp4, by the question and by the load alike, and not one kept as tq4", timeout = 60)]
+def test_qwen35_cuda_older_card(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        with_cuda_tower(t) $(path, how) {
+            var fours := how
+            fours.kv = KVDtype.nvfp4
+            var turned := how
+            turned.kv = KVDtype.tq4
+            let had = g_cud.sm
+            g_cud.sm = 89
+            let left_out = !keeps_rows("cuda", KVDtype.nvfp4) && keeps_rows("cuda", KVDtype.tq4) && keeps_rows("vulkan", KVDtype.nvfp4)
+            let asked = refuses_qwen35_cuda(path, fours)
+            let other = refuses_qwen35_cuda(path, turned)
+            var why = ""
+            let m = load_qwen35_cuda(path, fours, why)
+            g_cud.sm = had
+            t |> success(left_out, "the tests of formats leave out that one alone")
+            t |> success(find(asked, "compute capability 12.0, this one has 8.9") >= 0, "'{asked}'")
+            t |> equal(other, "")
+            t |> success(m == null)
+            t |> equal(why, asked)
+        }
+    } else {
+        t |> skip("built without CUDA")
+    }
+}
+
+[test(description = "behind the last stream's rows on an NVIDIA card lie sixteen of zeros, whatever the memory held before", timeout = 60)]
+def test_qwen35_cuda_rows_behind(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        with_cuda_tower(t) $(path, how) {
+            for (kv in [KVDtype.f16, KVDtype.q8_0]) {
+                let held = cuda_mem_alloc(1ul << 30ul)
+                t |> success(cuda_memset_d8(held, 0xFFu8, 1ul << 30ul))
+                cuda_mem_free(held)
+                var asked := how
+                asked.kv = kv
+                var why = ""
+                var m = load_qwen35_cuda(path, asked, why)
+                t |> equal(why, "", "{kv}")
+                return if (m == null)
+                var inscope behind : array<uint8>
+                behind |> resize(16l * int64(row_bytes(m.shape, kv)))
+                t |> success(cuda_memcpy_dtoh(unsafe(addr<void?>(behind[0])), m->row_at(0l, 2l * m.attentions, 0l), uint64(long_length(behind))), cuda_last_error())
+                var inscope dirt <- [for (b in behind); b; where b != 0u8]
+                t |> equal(length(dirt), 0, "{kv}: bytes that are not zero")
+                unsafe {
+                    delete m
+                }
+            }
+        }
+    } else {
+        t |> skip("built without CUDA")
+    }
+}
+
+[test(description = "a deleted model, its extra cache and its tower leave nothing on an NVIDIA card, nor does the copy a prompt's keys are unpacked to, however often they are loaded", timeout = 120)]
 def test_qwen35_cuda_reloads(t : T?) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         with_cuda_tower(t) $(path, how) {
             var cached := how
-            cached.extra_tokens = 65536l        // 64 MB of keys a layer: one load's left behind would show
+            cached.kv = KVDtype.tq4             // a prompt's keys are unpacked to a copy in halves
+            cached.ctx = 65536l
+            cached.extra_tokens = 65536l        // over 100 MB of them, and as much of that copy: one load's left behind would show
             var free = 0l
             for (i in range(4)) {
                 var why = ""

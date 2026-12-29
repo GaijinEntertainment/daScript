@@ -135,8 +135,8 @@ installs its seat (`install_rdec_nvfp4_kv`) when it arms on a card of compute ca
 the Vulkan home installs it on every device, and the Metal home answers where it serves - its mode required, or its decode the one selected (`metal_home_serves`): a
 home switch resets the discrete homes' seats (`set_gpu_home`), and the Metal home's answer sits in none of them.
 Everywhere else - the CUDA home on an older card, a process with no GPU home - an nvfp4 ask steps down by name as any codec
-a model cannot serve does: to q8_0 where that serves, else f16. A plain CPU session steps down with them, so no user
-serves on the reference bodies.
+a model cannot serve does: to q8_0 where that serves, else f16. A plain CPU session steps down with them. A CPU driver of a
+model family (`dasllama_cpu_attn`) takes nvfp4 where it is asked for and serves on the reference bodies, with a slow path line at its load.
 
 **Where nothing names a codec, a Qwen4 model takes nvfp4 on a home that serves it (`default_kv_dtype_for`).** A Qwen4
 model's K/V rows were trained under this cache; the loader marks one by its arch and a name that starts with `Qwen4` -

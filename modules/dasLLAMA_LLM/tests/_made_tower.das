@@ -13,6 +13,7 @@ require dasllama/dasllama_weight_file
 require dasllama/dasllama_weight_image
 require dasllama_llm/dasllama_llm
 require qwen35/qwen35_tower public
+require ?cuda dasllama/dasllama_cuda_common
 require daslib/f16_cvt
 require daslib/fio
 require strings
@@ -140,6 +141,17 @@ def can_see(t : T?; tower : string; homes : array<string>) : bool {
         t |> skip(empty(homes) ? "no home here runs this test" : "needs {tower}")
     }
     return there
+}
+
+//! whether `home` keeps a cache as `kv` on this box, and a line where it does not: a CUDA card short of FP4's convert is refused nvfp4
+def keeps_rows(home : string; kv : KVDtype) : bool {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (home == "cuda" && kv == KVDtype.nvfp4 && g_cud.sm < FP4_RUNG_SM) {
+            to_log(LOG_WARNING, "left out: a cache of nvfp4 on a card of compute capability {g_cud.sm / 10}.{g_cud.sm % 10}\n")
+            return false
+        }
+    }
+    return true
 }
 
 //! `parts` as a chat's template has them, one in angle brackets the marker of that name: `encode` makes none of text

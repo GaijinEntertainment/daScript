@@ -41,6 +41,10 @@ struct Qwen35Shape {
 
 def q_dim(s : Qwen35Shape) : int64 => s.heads * s.head
 def kv_dim(s : Qwen35Shape) : int64 => s.kv_heads * s.head
+//! a row of keys, or of values, as the cache has it
+def row_bytes(s : Qwen35Shape; kv : KVDtype) : uint64 => uint64(kv_row_bytes(kv, kv_dim(s)))
+//! what a home keeps its K/V rows as: `unasked` where the settings leave it to the home
+def kept_as(how : LlmSettings; unasked : KVDtype = KVDtype.f16) : KVDtype => how.kv == KVDtype.automatic ? unasked : how.kv
 def value_dim(s : Qwen35Shape) : int64 => s.value_heads * s.state
 def conv_dim(s : Qwen35Shape) : int64 => 2l * s.key_heads * s.state + value_dim(s)     //!< a row's queries, keys and values
 

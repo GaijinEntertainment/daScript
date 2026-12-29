@@ -106,10 +106,13 @@ def private homes : array<string> {
     return <- all
 }
 
+let private KV_FORMATS = [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
+
 def private refuse_settings(how : LlmSettings) : string {
     var inscope served <- homes()
     return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
     return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))
+    return "the qwen35 family keeps its cache as one of {KV_FORMATS}, not as {how.kv}" if (how.kv != KVDtype.automatic && !has_value(KV_FORMATS, how.kv))
     return how.home == "cpu" && (how.must_draft || !empty(how.drafter)) ? "the qwen35 family drafts on a GPU, not on {how.home}" : ""
 }
 

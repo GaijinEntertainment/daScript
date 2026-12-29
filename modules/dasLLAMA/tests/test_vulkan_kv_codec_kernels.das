@@ -82,6 +82,25 @@ def private codec_store_arm(t : T?; kv : KVDtype; window : bool) {
     }
 }
 
+[test(description = "The block codec the stamps are built at stays its users' while one of them reads rows in it: another user is taken in the same codec and refused in another, till the first lets go")]
+def test_vkc_codec_users(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        let before = vkd_kv_codec()
+        let (q8, nv4) = (fa_codec_of(KVDtype.q8_0), fa_codec_of(KVDtype.nvfp4))
+        t |> success(vkd_take_kv_codec(11ul, q8), "the first user")
+        t |> success(vkd_take_kv_codec(12ul, q8), "another in the same codec")
+        t |> success(!vkd_take_kv_codec(12ul, nv4), "another in another codec")
+        t |> equal(vkd_kv_codec(), q8)
+        vkd_drop_kv_codec(11ul)
+        t |> success(vkd_take_kv_codec(12ul, nv4), "with the first gone")
+        t |> equal(vkd_kv_codec(), nv4)
+        vkd_drop_kv_codec(12ul)
+        vkd_set_kv_codec(before)
+    } else {
+        t |> skip("dasVulkan not present")
+    }
+}
+
 [test(description = "The q8_0 K/V store writes the CPU cache codec bytes bit for bit at token rows over two regions and at window rows off an odd layer base, other bytes left at fill, a past-half-range scale clamped")]
 def test_vkc_q8_store(t0 : T?) {
     t0 |> run("the q8_0 K/V store == the CPU cache's bytes, at token rows and at window rows; a block scale past the half range clamped") <| @(t : T?) {

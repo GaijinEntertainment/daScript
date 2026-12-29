@@ -30,6 +30,7 @@ struct MemCosts {
     beside : uint64                 //! what a drafter keeps beside each state of the extra cache
     gpu_fixed : uint64              //! weights and scratch on the GPU
     host_fixed : uint64             //! weights the host keeps (a hybrid)
+    gpu_token : uint64              //! GPU bytes a token of context takes once, however many the streams
     host_token : uint64             //! host bytes a token of context takes once, however many the streams: a rope's row
 }
 
@@ -106,7 +107,7 @@ def private fill(c : MemCosts; a : MemAsk; ctx, streams, checkpoints : int64) : 
     p.streams_bytes = times(uint64(streams), plus(plus(times(uint64(ctx), c.token), c.stream), times(uint64(checkpoints), c.checkpoint)))
     p.extra_bytes = plus(times(uint64(p.extra_tokens), c.token), times(uint64(p.extra_checkpoints), plus(c.checkpoint, c.beside)))
     let on_host = a.extra_place == ExtraPlace.host
-    p.gpu_bytes = plus(plus(c.gpu_fixed, p.streams_bytes), on_host ? 0ul : p.extra_bytes)
+    p.gpu_bytes = plus(plus(plus(c.gpu_fixed, times(uint64(ctx), c.gpu_token)), p.streams_bytes), on_host ? 0ul : p.extra_bytes)
     p.host_bytes = plus(plus(c.host_fixed, times(uint64(ctx), c.host_token)), on_host ? p.extra_bytes : 0ul)
     return p
 }

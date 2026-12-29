@@ -22,8 +22,8 @@ below know no family; they stand beside the families, not in the platform, while
   alone; a driver lays it out as one more slot, of the cache's own length. What a block drafter keeps of a conversation is
   saved beside each of its states there.
 - **`dasllama_llm/dasllama_context_file.das`** - a finished conversation in a file: what the slot book knows of it, then the
-  driver's own bytes, a block drafter's ring among them. The file names the weights, the home and the drafter it was made
-  beside, and is refused by a server that differs in any of them before a slot is touched. Qwen3.5 does this on every GPU
+  driver's own bytes, a block drafter's ring among them. The file names the weights, the home, the cache's format and the
+  drafter it was made beside, and is refused by a server that differs in any of them before a slot is touched. Qwen3.5 does this on every GPU
   home; on the CPU it answers that it keeps no context file, as Llama does.
 - **`llama/llama_file.das`** - a Llama file mapped and read: shape, weight planes, rope factors, words. No device. The mapping,
   the tensor checks and the image a family is served from are the platform's: `dasllama_weight_file`,
@@ -99,7 +99,8 @@ below know no family; they stand beside the families, not in the platform, while
   Up to eight streams that decode take rounds together, eight rows for each and thirty-two a pass at the most, their drafts
   shared out as on Vulkan. Where a format has no kernel for so many rows at once, a pass has eight in all and up to four
   streams share them, or two behind a block drafter; more take plain steps.
-  A round reads each stream's many keys once for all of its rows, with the prompt's attention kernel.
+  A round over a cache of halves reads each stream's many keys once for all of its rows, with the prompt's attention kernel;
+  over one of blocks each row walks them.
   A round leaves the streams' states as they were: a deltanet scans each stream's rows together, as it does a prompt's, and
   they wait in the window's scratch until the ones kept are scanned into the state. The round of a stream alone is one
   captured graph, which reads a copy of its state, since a graph's addresses stand; the launches of several streams' go out

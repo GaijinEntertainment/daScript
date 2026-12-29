@@ -11,6 +11,8 @@ require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_gpu_rail   // RailBuf
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_kv_codec   // tq4_fill_signs
+require dasllama/dasllama_kv_dtype
 require dasllama/dasllama_prefix   // context_weights_mark
 require dasllama/dasllama_sampler
 require dasllama/dasllama_vulkan_classes
@@ -81,9 +83,11 @@ struct private PassSpans {
     normed : VulX = VulX()              //! what an attention, the feed-forward and the head read
     normed_delta : VulX = VulX()        //! ... and a deltanet: a window's halves stand apart there
     rows_in : RailBuf                   //! an attention's q, k and v; a deltanet's convolution's rows and its output gate
-    keys : RailBuf                      //! a window's alone: its k rows
+    keys : RailBuf                      //! a window's k rows; a step's, normed and roped, where the cache keeps blocks
     values : RailBuf                    //! ... its v rows
-    z : RailBuf                         //! ... a deltanet's output gate
+    tok : RailBuf                       //! ... and then where each of a window's rows goes
+    head_tok : RailBuf                  //! ... and each of its drafting head's
+    z : RailBuf                         //! a window's alone: a deltanet's output gate
     conv : RailBuf                      //! ... its rows past their convolution
     att : VulX = VulX()                 //! what an attention's output weights read
     att_delta : VulX = VulX()           //! ... and a deltanet's
@@ -145,6 +149,8 @@ class Qwen35Vulkan : LlmModel {
     head_norm : RailBuf
     owed : array<int64>                 //! the slots of the last step where the head drafts: the model's row of each lies in `StepSpans.lasts` alone
     weights : VulWeights = VulWeights()
+    kept_as : KVDtype = KVDtype.f16     //! what the K/V rows are, the extra cache's too
+    signs : RailBuf                     //! tq4's: the signs of its rotation
     kv : array<uint64>                  //! a buffer for each attention's keys, then for each one's values: slot after slot
     states : uint64                     //! the slots' own states, in halves
     kept : array<uint64>                //! ... and their checkpoints', `kept_each` in a buffer
@@ -181,7 +187,7 @@ class Qwen35Vulkan : LlmModel {
             dim = shape.dim, chunk = WINDOW, chunk_idle = WINDOW, speculates = drafts > 0l, keep_inside = KEEP_INSIDE)
     def override const text : LlmText const? => said
     def override const stats : LlmStats => LlmStats(kv_bytes = int64(plan.streams_bytes + plan.extra_bytes), cache_pages = held_pages(book.extra), on_card = true,
-        kept = "f16 rows and states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
+        kept = "{kept_as} rows and f16 states, every stream's context and {plan.checkpoints} checkpoints, and {plan.extra_tokens} tokens and {plan.extra_checkpoints} states of extra cache set aside")
     def override const cached_len(prompt : array<int64>) : int64 => best_opening(book, prompt).rows
     def override const cache_list : array<CachedPrompt> => <- kept_prompts(book)
     def override cache_clear : CacheDropped => drop_kept(book)
@@ -382,17 +388,21 @@ class Qwen35Vulkan : LlmModel {
 
     //! `rows` rows of a slot in buffer `nth` of `kv`
     def const slot_rows(nth, slot, row, rows : int64) : RailBuf {
-        let bytes = int64(row_bytes(shape))
+        let bytes = int64(row_bytes(shape, kept_as))
         return RailBuf(dev = extra_kv[nth], bytes = rows * bytes, bit = ROWS_BIT, off = row * bytes) if (slot < 0l)
         return RailBuf(dev = kv[nth], bytes = rows * bytes, bit = ROWS_BIT, off = slot_row(plan, slot, row) * bytes)
     }
 
+    //! the streams' keys, or values, of one attention, and behind the last the zeros a prompt's attention may load rows of
+    def const plane_bytes : int64 => plan.streams * plan.ctx * int64(row_bytes(shape, kept_as)) + plane_slack()
+    def const plane_slack : int64 => RDEC_MIR_SLACK_ROWS * int64(row_bytes(shape, kept_as))
+
     //! the streams' rows of attention `nth`: their keys, or their values
-    def const keys_of(nth : int64) : RailBuf => RailBuf(dev = kv[nth], bytes = plan.streams * plan.ctx * int64(row_bytes(shape)), bit = ROWS_BIT)
+    def const keys_of(nth : int64) : RailBuf => RailBuf(dev = kv[nth], bytes = plane_bytes(), bit = ROWS_BIT)
     def const values_of(nth : int64) : RailBuf => keys_of(attentions + nth)
 
-    //! where a slot's rows start there, in values
-    def const region(slot : int64) : uint => uint(slot_row(plan, slot, 0l) * kv_dim(shape))
+    //! where a slot's rows start there, in what the kernels count them in: values, or blocks
+    def const region(slot : int64) : uint => uint(slot_row(plan, slot, 0l) * kv_row_units(kept_as, kv_dim(shape)))
 
     //! the streams' states of deltanet `nth`, each `state_bytes` past the one ahead
     def const states_of(nth : int64) : RailBuf {
@@ -425,9 +435,9 @@ class Qwen35Vulkan : LlmModel {
     //! the bytes of a state's history in a file: of its two images the one that stands
     def const standing_bytes : int64 => layers_of(file, true) * history_floats(shape) * 4l
 
-    def const context_cut : ContextCut => ContextCut(mark = context_weights_mark(f32_at(file.weights, file.out_norm), shape.dim) ^ int64(hash("qwen35 vulkan")),
+    def const context_cut : ContextCut => ContextCut(mark = context_weights_mark(f32_at(file.weights, file.out_norm), shape.dim) ^ int64(hash("qwen35 vulkan")), kept_as = kept_as,
         drafter = block_drafter != null ? context_weights_mark(f32_at(block_drafter.file.weights, block_drafter.file.join_norm), shape.dim) : head ? context_weights_mark(f32_at(file.weights, file.drafter.row_norm), shape.dim) : 0l,
-        planes = 2l * attentions, row_bytes = int64(row_bytes(shape)), state_bytes = int64(state_bytes(shape, file)) + standing_bytes() + (head ? shape.dim * 4l : 0l),
+        planes = 2l * attentions, row_bytes = int64(row_bytes(shape, kept_as)), state_bytes = int64(state_bytes(shape, file)) + standing_bytes() + (head ? shape.dim * 4l : 0l),
         ring_row_bytes = block_drafter == null ? 0l : block_drafter->ring_row_bytes(), ring_rows = block_drafter == null ? 0l : block_drafter.shape.window)
 
     //! where a conversation of slot `slot` lies on the card, in the order a file has it
@@ -648,6 +658,9 @@ class Qwen35Vulkan : LlmModel {
                 let skip = first_of(g)
                 rope_into(desk_in_bytes(shape), g.row0 + skip, g.slot, g.start + skip - 1l, g.rows - skip)
             }
+            if (kv_block_codec(kept_as)) {
+                window_tok_in(g)
+            }
         }
         vk_as(k.own) $ {
             var inscope runs <- start_runs()
@@ -658,6 +671,22 @@ class Qwen35Vulkan : LlmModel {
         for (g in segs) {
             if (g.ends) {
                 keep_logits(book.slots[g.slot], row++)
+            }
+        }
+    }
+
+    //! the byte of the desk where a window's rows are told their places, its drafting head's after all of them
+    def const window_tok_at : int64 => desk_in_bytes(shape) + (head ? head_desk_bytes() : TEAM * STEP_ROWS * 4l)
+
+    //! where the rows of `g` go in their stream. The head's row of a stream's first token is no one's: it goes where the head has none yet, the last token's
+    def window_tok_in(g : Segment) {
+        unsafe {
+            var to = reinterpret<TokMeta?>(reinterpret<uint8?>(desk_in.mapped) + window_tok_at()) + g.row0
+            for (j in range64(g.rows)) {
+                to[j] = TokMeta(pos = uint(g.start + j), mirbase = region(g.slot))
+                if (head) {
+                    to[WINDOW + j] = TokMeta(pos = uint(j < first_of(g) ? g.start + g.rows - 1l : g.start + j - 1l), mirbase = region(g.slot))
+                }
             }
         }
     }
@@ -758,6 +787,12 @@ class Qwen35Vulkan : LlmModel {
         if (head) {
             carry(desk(desk_in_bytes(shape), run.rows * shape.rope * 4l), w.head_cossin, run.rows * shape.rope * 4l)
         }
+        if (kv_block_codec(kept_as)) {
+            carry(desk(window_tok_at(), run.rows * TOK_META_BYTES), w.tok, run.rows * TOK_META_BYTES)
+            if (head) {
+                carry(desk(window_tok_at() + WINDOW * TOK_META_BYTES, run.rows * TOK_META_BYTES), w.head_tok, run.rows * TOK_META_BYTES)
+            }
+        }
         table_rows(s, k, table_in.fmt, plane_seats(weights, table_in), w.ids, w.x, run.rows, shape.dim)
         lay_pictures_over(w.x)
         norm_rows(s, w.x, VUL_NONE, layers[0].attn_norm, shape.dim, run, shape.eps, forms_in(0l, run), rows_for(0l, w))
@@ -821,9 +856,12 @@ class Qwen35Vulkan : LlmModel {
     def window_attention(l : int64; run : MulRun) {
         window_qkv(l, run)
         let forms = mul_forms(layers[l].out, run)
-        let half = forms == VulForms.half
+        let half = forms == VulForms.half && kept_as != KVDtype.tq4       // whose rows are turned back as floats
         for (g in segs) {
             window_attend(l, g, half)
+        }
+        if (kept_as == KVDtype.tq4) {
+            turn_back(w.att.floats, w.rows_in, 2l * q_dim(shape), run.rows)
         }
         if (!half) {
             convert_rows(s, w.att, forms, q_dim(shape), run)
@@ -870,6 +908,10 @@ class Qwen35Vulkan : LlmModel {
         head_input(w.ids, w, run, true)
         norm_rows(s, w.x, VUL_NONE, y.attn_norm, shape.dim, run, shape.eps, mul_forms(head_kv, run), w.normed)
         run_mul(s, k, head_kv, run, w.normed, [VulY(at = w.keys, stride = kvd), VulY(at = w.values, stride = kvd)], muls)
+        if (kv_block_codec(kept_as)) {
+            keep_blocks(w, y, run.rows, key_rope_args(shape, y.q_norm, y.k_norm, kvd), w.head_cossin, w.head_tok, w.keys, w.values)
+            return
+        }
         var at = seat_qkn_rope_f16_cls(fixed_array(w.rows_in, w.keys, keys_of(y.nth), values_of(y.nth), w.head_cossin, y.head_norms, e.head_tok, all_floats(), w.values))
         for (g in segs) {
             let skip = first_of(g)
@@ -903,6 +945,10 @@ class Qwen35Vulkan : LlmModel {
         let y & = unsafe(layers[l])
         let kvd = kv_dim(shape)
         run_mul(s, k, y.ins, run, w.normed, [VulY(at = w.rows_in, stride = 2l * q_dim(shape)), VulY(at = w.keys, stride = kvd), VulY(at = w.values, stride = kvd)], muls)
+        if (kv_block_codec(kept_as)) {
+            keep_blocks(w, y, run.rows, rope_args(shape, y.q_norm, y.k_norm, kvd, 2l * q_dim(shape)), w.cossin, w.tok, w.keys, w.values)
+            return
+        }
         var at = seat_qkn_rope_f16_cls(fixed_array(w.rows_in, w.keys, keys_of(y.nth), values_of(y.nth), w.cossin, y.head_norms, e.tok, all_floats(), w.values))
         for (g in segs) {
             var pc = rope_args(shape, y.q_norm, y.k_norm, kvd, 2l * q_dim(shape))
@@ -914,7 +960,41 @@ class Qwen35Vulkan : LlmModel {
         }
     }
 
-    //! the rows of `g` over the keys their stream has, under their gates, to `w.att` as halves or as floats
+    //! The first `rows` K and V rows of a pass normed and roped as `args` says, to `p.keys` and `p.values`, then into their streams' planes as blocks, each where `tok`
+    //! says; its Q rows too, where `args` counts their heads. `ks` and `vs` are where the K and V rows lie before
+    def keep_blocks(p : PassSpans; y : LayerMuls; rows : int64; args : GkQknRopeArgs; cossin_at, tok, ks, vs : RailBuf) {
+        var pc = args
+        pc.win = 1u             // to rows of their own, one after another
+        var rope_at = seat_qkn_rope_cls(fixed_array(p.rows_in, ks, p.keys, p.values, cossin_at, y.head_norms, tok, all_floats(), vs))
+        enc_qkn_rope_cls(s.raw, s.h, rope_at, pc, int64(pc.rowwg) * rows)
+        let keys = keys_of(y.nth)
+        let values = values_of(y.nth)
+        if (kept_as == KVDtype.tq4) {           // the Q rows are turned with them
+            var at = seat_kv_tq4_store_cls(fixed_array(p.rows_in, p.keys, p.values, keys, values, signs, tok))
+            var how = turn_args(shape, pc.nh, int64(pc.qrow))
+            enc_kv_tq4_store_cls(s.raw, s.h, at, how, rows * (int64(pc.nh) + 2l * shape.kv_heads))
+            return
+        }
+        let planes = fixed_array(p.keys, p.values, keys, values, tok)
+        var how = KvQStoreArgs(kvd = uint(kv_dim(shape)), rows = uint(rows))
+        let groups = (rows * kv_dim(shape) + 255l) / 256l
+        if (kept_as == KVDtype.nvfp4) {
+            var at = seat_kv_nv4_store_cls(planes)
+            enc_kv_nv4_store_cls(s.raw, s.h, at, how, groups)
+        } else {
+            var at = seat_kv_q8_store_cls(planes)
+            enc_kv_q8_store_cls(s.raw, s.h, at, how, groups)
+        }
+    }
+
+    //! tq4's attention rows, floats at `out`, turned back and under their gates, which the turned Q rows at `qs` still have, `qrow` floats from one to the next
+    def turn_back(out, qs : RailBuf; qrow, rows : int64) {
+        var at = seat_kv_tq4_unrot_cls(fixed_array(out, qs, signs))
+        var pc = unturn_args(shape, qrow)
+        enc_kv_tq4_unrot_cls(s.raw, s.h, at, pc, shape.heads * rows)
+    }
+
+    //! the rows of `g` over the keys their stream has, to `w.att` as halves or as floats, under their gates but for tq4's: `turn_back` puts those under theirs
     def window_attend(l : int64; g : Segment; half : bool) {
         let y & = unsafe(layers[l])
         let qd = uint(q_dim(shape))
@@ -922,7 +1002,8 @@ class Qwen35Vulkan : LlmModel {
             scale = 1.0 / sqrt(float(HEAD)), qstride = uint(2l * q_dim(shape)), qhs = uint(2l * HEAD), row0 = uint(g.row0))
         let wide = !khr && fa_stamp_wide(khr, HEAD, false, pc)
         var at = fa_stamp_seat(khr, fixed_array(w.rows_in, keys_of(y.nth), values_of(y.nth), half ? w.att.half : w.att.floats))
-        fa_stamp_enc(khr, HEAD, true, false, false, half, s.raw, s.h, at, pc, fa_stamp_wgs(khr, shape.heads, g.rows, wide), false, wide)
+        let blocks = kv_block_codec(kept_as)
+        fa_stamp_enc(khr, HEAD, kept_as != KVDtype.tq4, false, false, half, s.raw, s.h, at, pc, fa_stamp_wgs(khr, shape.heads, g.rows, wide, blocks ? HEAD : 0l), false, wide, blocks)
     }
 
     //! deltanet `l` over a window: each segment's rows take its stream's state on from row to row, the gated rows go to `w.att_delta`
@@ -1021,17 +1102,24 @@ class Qwen35Vulkan : LlmModel {
     //! the last layer, an attention, on the rows that end a prompt alone: they finish as a decode step's rows do
     def window_last(l : int64) {
         let qd = q_dim(shape)
+        let turned = kept_as == KVDtype.tq4
         var ends = 0l
         for (g in segs) {
             continue if (!g.ends)
             let row = g.row0 + g.rows - 1l
             window_attend(l, Segment(slot = g.slot, row0 = row, rows = 1l, start = g.start + g.rows - 1l), false)
             carry(rows_at(w.att.floats, row, 1l, qd * 4l), rows_at(d.att.floats, ends, 1l, qd * 4l), qd * 4l)
+            if (turned) {           // the turn back finds a row's gates beside it
+                carry(rows_at(w.rows_in, row, 1l, qd * 8l), rows_at(d.rows_in, ends, 1l, qd * 8l), qd * 8l)
+            }
             carry(rows_at(w.x, row, 1l, shape.dim * 4l), rows_at(d.x, ends, 1l, shape.dim * 4l), shape.dim * 4l)
             ends++
         }
         if (ends > 0l) {
             let run = step_rows(ends)
+            if (turned) {
+                turn_back(d.att.floats, d.rows_in, 2l * qd, ends)
+            }
             convert_rows(s, d.att, mul_forms(layers[l].out, run), qd, run)
             rest(l, d, run, out_norm, mul_forms(table_out, run), d.normed)
             step_head(run, Draws.row)
@@ -1375,9 +1463,7 @@ class Qwen35Vulkan : LlmModel {
         head_input(ids, d, run)
         norm_rows(s, d.x, VUL_NONE, y.attn_norm, shape.dim, run, shape.eps, mul_forms(head_kv, run), d.normed)
         run_mul(s, k, head_kv, run, d.normed, [VulY(at = d.rows_in, from = 2l * q_dim(shape), stride = row), VulY(at = d.rows_in, from = 2l * q_dim(shape) + kv_dim(shape), stride = row)], muls)
-        var at = seat_qkn_rope_f16_cls(fixed_array(d.rows_in, d.rows_in, keys_of(y.nth), values_of(y.nth), cossin_at, y.head_norms, tok, all_floats(), d.rows_in))
-        var pc = key_rope_args(shape, y.q_norm, y.k_norm, row)
-        enc_qkn_rope_f16_cls(s.raw, s.h, at, pc, shape.kv_heads * run.rows)
+        keep_step(y, run.rows, key_rope_args(shape, y.q_norm, y.k_norm, row), tok, cossin_at)
     }
 
     //! the bytes of the desk past a step's own and a window's: where the drafting head's rows of a step stand, then their rope; or a window's rope
@@ -1603,6 +1689,19 @@ class Qwen35Vulkan : LlmModel {
     //! the floats of a step's row of an attention's gated queries, keys and values
     def const step_row : int64 => 2l * q_dim(shape) + 2l * kv_dim(shape)
 
+    //! `rows` K and V rows of a step, normed and roped as `args` says, into the planes of their streams, each where `tok` says; their Q rows too, where `args` counts their heads
+    def keep_step(y : LayerMuls; rows : int64; args : GkQknRopeArgs; tok, cossin_at : RailBuf) {
+        var pc = args
+        if (kv_block_codec(kept_as)) {
+            pc.kbase = pc.qd        // past a row's gated queries
+            pc.vbase = pc.qd + pc.kvd
+            keep_blocks(d, y, rows, pc, cossin_at, tok, d.rows_in, d.rows_in)
+            return
+        }
+        var at = seat_qkn_rope_f16_cls(fixed_array(d.rows_in, d.rows_in, keys_of(y.nth), values_of(y.nth), cossin_at, y.head_norms, tok, all_floats(), d.rows_in))
+        enc_qkn_rope_f16_cls(s.raw, s.h, at, pc, int64(pc.rowwg) * rows)
+    }
+
     //! The step's rows through attention `l`, each where `tok` says and under its rope at `cossin_at`: the K and V rows into the streams'
     //! planes, Q over all the keys there, in `pieces`
     def step_attention(l : int64; run : MulRun; pieces : KeyPieces; tok, cossin_at : RailBuf; team : array<Drafting>) {
@@ -1614,14 +1713,13 @@ class Qwen35Vulkan : LlmModel {
         let keys = keys_of(y.nth)
         let values = values_of(y.nth)
         run_mul(s, k, y.ins, run, d.normed, [VulY(at = d.rows_in, stride = row), VulY(at = d.rows_in, from = 2l * qd, stride = row), VulY(at = d.rows_in, from = 2l * qd + kvd, stride = row)], muls)
-        var rope_at = seat_qkn_rope_f16_cls(fixed_array(d.rows_in, d.rows_in, keys, values, cossin_at, y.head_norms, tok, all_floats(), d.rows_in))
-        var rope_pc = rope_args(shape, y.q_norm, y.k_norm, row, row)
-        enc_qkn_rope_f16_cls(s.raw, s.h, rope_at, rope_pc, (shape.heads + shape.kv_heads) * run.rows)
+        keep_step(y, run.rows, rope_args(shape, y.q_norm, y.k_norm, row, row), tok, cossin_at)
         let forms = mul_forms(y.out, run)
         let q8k = forms == VulForms.q8k
-        let whole = q8k || forms == VulForms.q8    // the attention writes these rows itself
+        let turned = kept_as == KVDtype.tq4
+        let whole = !turned && (q8k || forms == VulForms.q8)    // the attention writes these rows itself
         var groups = da_attn_row_wgs(shape.heads, kv_mul, pieces.count)
-        var pc = DaAttnArgs(kvd = uint(kvd), hs = uint(HEAD), kv_mul = uint(kv_mul), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(2l * HEAD), gated = 1u, nsplit = uint(pieces.count),
+        var pc = DaAttnArgs(kvd = uint(kvd), hs = uint(HEAD), kv_mul = uint(kv_mul), scale = 1.0 / sqrt(float(HEAD)), qstride = uint(2l * HEAD), gated = turned ? 0u : 1u, nsplit = uint(pieces.count),
             rqk = !whole ? DA_RQ_NONE : q8k ? DA_RQ_Q8K : DA_RQ_Q8, rowwg = uint(groups), qrow = uint(row), cntoff = uint(part_floats(shape, TILE_PIECES_MOST)))
         if (pieces.tile) {              // the tile leaves each piece's sums: the row form then only adds them up
             if (empty(team)) {
@@ -1635,17 +1733,20 @@ class Qwen35Vulkan : LlmModel {
             pc.rowwg = uint(groups)
             pc.comb = 1u
         }
-        var at = seat_da_attn_f16_cls(fixed_array(d.rows_in, keys, values, d.att.floats, tok, e.parts, !whole ? d.att.floats : q8k ? d.att.q8k : d.att.q8,
+        var at = attn_seat(fixed_array(d.rows_in, keys, values, d.att.floats, tok, e.parts, !whole ? d.att.floats : q8k ? d.att.q8k : d.att.q8,
             !whole ? d.att.floats : q8k ? d.att.q8k_scales : d.att.q8_scales))
-        if (da_slab_is_g2(kv_mul)) {
-            enc_da_attn_f16_g2_cls(s.raw, s.h, at, pc, groups * run.rows)
-        } else {
-            enc_da_attn_f16_cls(s.raw, s.h, at, pc, groups * run.rows)
+        da_attn_stamp_enc(kept_as, slab_of(shape), s.raw, s.h, at, pc, groups * run.rows)
+        if (turned) {
+            turn_back(d.att.floats, d.rows_in, row, run.rows)
         }
         if (!whole) {
             convert_rows(s, d.att, forms, qd, run)
         }
     }
+
+    //! the planes of the rows walk over keys and values as they are kept
+    def const attn_seat(planes : RailBuf[8]) : VkDescriptorSet =>
+        kept_as == KVDtype.q8_0 ? seat_da_attn_q8_cls(planes) : kept_as == KVDtype.tq4 ? seat_da_attn_tq4_cls(planes) : kept_as == KVDtype.nvfp4 ? seat_da_attn_nv4_cls(planes) : seat_da_attn_f16_cls(planes)
 
     //! what is left of a place past its first `bytes`
     def static past(r : RailBuf; bytes : int64) : RailBuf => RailBuf(dev = r.dev, bytes = r.bytes - bytes, bit = r.bit, off = r.off + bytes)
@@ -1708,6 +1809,7 @@ class Qwen35Vulkan : LlmModel {
     //! the weights and the commands go here, and with the kit whatever else the model had on the card
     def finalize {
         if (k.own != null) {
+            vkd_drop_kv_codec(intptr(k.own))
             vk_as(k.own) $ {
                 if (!empty(spent)) {
                     open_cmd()
@@ -1812,6 +1914,15 @@ def private lay_pass(var b : VulBump; m : Qwen35Vulkan; most : MulRun) : PassSpa
         p.z = take_floats(b, n, value_dim(s))
         p.conv = take_floats(b, n, conv_dim(s))
     }
+    if (kv_block_codec(m.kept_as)) {
+        if (most.step) {
+            p.keys = take_floats(b, n, kv_dim(s))
+            p.values = take_floats(b, n, kv_dim(s))
+        } else {
+            p.tok = take(b, n * TOK_META_BYTES)
+            p.head_tok = take(b, n * TOK_META_BYTES)
+        }
+    }
     p.gate = take_floats(b, n, max(s.ffn, s.dim))
     p.up = take_floats(b, n, max(s.ffn, s.dim))
     p.hidden = take_x(b, n, s.ffn, downs)
@@ -1881,6 +1992,9 @@ def private lay_scratch(var m : Qwen35Vulkan; var b : VulBump) {
     }
     m.d = lay_pass(b, m, step_rows(STEP_ROWS))
     m.e = lay_step(b, m.shape, m.head)
+    if (m.kept_as == KVDtype.tq4) {
+        m.signs = take_floats(b, 1l, KV_TQ4_SIGNS)
+    }
     var most = 0l
     each_mul(m) $(what) {
         most = max(most, mul_scratch(m.k, what))
@@ -1955,7 +2069,8 @@ def private lay_layers(var m : Qwen35Vulkan) {
     }
 }
 
-//! the deltanets' own numbers to where their kernels read them, and the attention's counters at zero
+//! the deltanets' own numbers to where their kernels read them; the attention's counters at zero, and the streams' rows: it weighs one nobody wrote
+//! at nothing, and a NaN there would stay one
 def private put_numbers(var m : Qwen35Vulkan) {
     m->open_cmd()
     for (y, l in m.file.layers, m.layers) {
@@ -1966,22 +2081,53 @@ def private put_numbers(var m : Qwen35Vulkan) {
         }
     }
     cmd_fill_zero(m.s.raw, m.e.parts.dev, m.e.parts.off, m.e.parts.bytes)
+    for (plane in m.kv) {
+        cmd_fill_zero(m.s.raw, plane, 0l, m->plane_bytes())
+    }
     m->send_cmd(true)
     m->await_card()
+}
+
+//! the signs of tq4's rotation to where its kernels read them
+def private put_signs(m : Qwen35Vulkan) {
+    return if (m.kept_as != KVDtype.tq4)
+    var inscope signs : array<float>
+    tq4_fill_signs(signs, KV_TQ4_SIGNS)
+    upload_region_at(m.signs.dev, m.signs.off, unsafe(addr<uint8 const?>(signs[0])), KV_TQ4_SIGNS * 4l)
+}
+
+//! the row walk's form for the model's heads
+def private slab_of(s : Qwen35Shape) : DaSlab => da_slab_of(false, s.heads / s.kv_heads)
+
+//! the kernels that put rows into a cache kept as `kv`
+def private store_kernels_there(kv : KVDtype) : bool {
+    return ensure_qkn_rope_f16_cls() if (!kv_block_codec(kv))
+    return false if (!ensure_qkn_rope_cls())
+    return ensure_kv_tq4_store_cls() && ensure_kv_tq4_unrot_cls() if (kv == KVDtype.tq4)
+    return kv == KVDtype.nvfp4 ? ensure_kv_nv4_store_cls() : ensure_kv_q8_store_cls()
+}
+
+//! ... and those that read a prompt's from it: tq4's rows come out as floats, not yet under their gates
+def private read_kernels_there(khr : bool; kv : KVDtype) : bool {
+    let blocks = kv_block_codec(kv)
+    let gated = kv != KVDtype.tq4
+    return khr_kq_tile_on() && fa_stamp_pair_ensure(true, HEAD, gated, false, false, gated, blocks) if (khr)
+    return fa_stamp_pair_ensure(false, HEAD, gated, false, false, gated, blocks) && fa_stamp_wide_ensure(gated, gated, blocks)
 }
 
 //! every kernel the driver launches itself, "" = the card took them all
 def private missing_kernels(var m : Qwen35Vulkan) : string {
     var inscope gone : array<string>
-    let kv_mul = m.shape.heads / m.shape.kv_heads
+    if (kv_block_codec(m.kept_as) && !vkd_take_kv_codec(intptr(m.k.own), fa_codec_of(m.kept_as))) {        // the kernels asked for below are built for it
+        return "another model on this card keeps its cache in another format of blocks than {m.kept_as}: they need one format, or f16"
+    }
     m.khr = !cm2_fa_on()
     m.scan = (vk_dn_chunk_wanted() && ensure_dn_scan_chunk_st16_cls()) ? Scan.chunks : (khr_kq_tile_on() && ensure_dn_scan32_st16_cls()) ? Scan.lanes : Scan.rows
-    m.far_ok = khr_kq_tile_on() && ensure_fa_khr_dec_h256_cls()
+    m.far_ok = m.kept_as == KVDtype.f16 && khr_kq_tile_on() && ensure_fa_khr_dec_h256_cls()       // it reads halves
     m.few_scan = khr_kq_tile_on() && ensure_dn_scan32_st16_cls() ? Scan.lanes : Scan.rows
     m.top_ok = g_gpu.max_wg_invocations >= int64(CLS_SELECT_WG) && ensure_cls_select()
     for (what, there in ["a prompt's attention", "the rope", "a step's attention", "a deltanet's convolution", "its window", "its gate", "its tail", "its step", "its float gates", "the best token", "the drafting head's rows", "a picture's rows", "the block drafter"],
-        [m.khr ? khr_kq_tile_on() && fa_stamp_pair_ensure(true, HEAD, true, false, false, true) : fa_stamp_pair_ensure(false, HEAD, true, false, false, true) && fa_stamp_wide_ensure(true, true),
-            ensure_qkn_rope_f16_cls(), da_slab_is_g2(kv_mul) ? ensure_da_attn_f16_g2_cls() : ensure_da_attn_f16_cls(), ensure_dn_conv_cls(), m.scan != Scan.rows && (m.drafts == 0l || m.few_scan != Scan.rows) || ensure_dn_scan_st16_cls(),
+        [read_kernels_there(m.khr, m.kept_as), store_kernels_there(m.kept_as), da_attn_stamp_ensure(m.kept_as, slab_of(m.shape)), ensure_dn_conv_cls(), m.scan != Scan.rows && (m.drafts == 0l || m.few_scan != Scan.rows) || ensure_dn_scan_st16_cls(),
             ensure_dn_scan_p3_cls(), ensure_dn_tail_cls(), ensure_dn_step_st16_cls(), ensure_dn_ba_cls() && ensure_router_gemv_cls(), ensure_cls_argmax_part() && ensure_cls_argmax_fin(), !m.head || ensure_cat2_cls(),
             m.tower == null || tower_kernels_there(*m.tower),
             m.block_drafter == null || dflash_kernels_there()]) {
@@ -2092,7 +2238,7 @@ def private take_streams(var m : Qwen35Vulkan) : string {
     let s & = unsafe(m.shape)
     let p & = unsafe(m.plan)
     let places = m->own_places()
-    let rows = p.streams * p.ctx * int64(row_bytes(s))
+    let rows = m->plane_bytes()
     let state = int64(state_bytes(s, m.file))
     m.floats_bytes = history_start(s, m.file) * 4l + places * int64(history_bytes(s, m.file))
     for (what, bytes in ["a layer's keys", "the streams' states", "the convolutions' rows"], [rows, p.streams * state, m.floats_bytes]) {
@@ -2115,7 +2261,7 @@ def private take_streams(var m : Qwen35Vulkan) : string {
     if (p.extra_tokens > 0l) {
         let each = m->extra_bytes()
         m.extra_each = max(int64(VUL_SLAB) / each, 1l)
-        m.extra_kv <- [for (_ in m.kv); extra_buf(p, p.extra_tokens * int64(row_bytes(s)))]
+        m.extra_kv <- [for (_ in m.kv); extra_buf(p, p.extra_tokens * int64(row_bytes(s, m.kept_as)))]
         m.extra_kept <- [for (i in range64((p.extra_checkpoints + m.extra_each - 1l) / m.extra_each)); extra_buf(p, min(p.extra_checkpoints - i * m.extra_each, m.extra_each) * each)]
         if (has_value(m.extra_kv, 0ul) || has_value(m.extra_kept, 0ul)) return "the {int64(p.extra_bytes >> 20ul)} MB of the extra cache were refused {p.extra_place == ExtraPlace.host ? "in main memory" : "on the card"}"
     }
@@ -2159,7 +2305,7 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     if (!empty(why)) return why
     var counted = VulBump()
     lay_scratch(m, counted)
-    m.plan = plan_card(m.file, how, free, image + uint64(counted.bytes) + uint64(history_start(m.shape, m.file)) * 4ul, m.head,
+    m.plan = plan_card(m.file, how, free, image + uint64(counted.bytes) + uint64(history_start(m.shape, m.file)) * 4ul + 2ul * uint64(m.attentions * m->plane_slack()), m.head,
         m.block_drafter == null ? 0ul : dflash_ring_bytes(m.block_drafter.shape))
     if (!empty(m.plan.why)) return m.plan.why
     if (m.drafts > 0l) {
@@ -2169,7 +2315,7 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     why = take_streams(m)
     if (!empty(why)) return why
     m.scratch = make_device_buf(counted.bytes, [soft = true])
-    m.desk_in = make_host_buf(desk_in_bytes(m.shape) + (m.head ? m->head_desk_bytes() : TEAM * STEP_ROWS * 4l), false, [soft = true])
+    m.desk_in = make_host_buf(m->window_tok_at() + (kv_block_codec(m.kept_as) ? 2l * WINDOW * TOK_META_BYTES : 0l), false, [soft = true])
     m.desk_out = make_host_buf(desk_out_bytes(m.shape) + m->desk_guess_words() * 4l, false, [cached = true, soft = true])
     if (m.scratch == 0ul || m.desk_in.buf == 0ul || m.desk_out.buf == 0ul) return "the card refused the {counted.bytes >> 20l} MB of a pass's scratch"
     if (m.tower != null) {
@@ -2190,6 +2336,7 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     if (m.tower != null) {
         land_vul_image(m.tower.file.weights, m.tower.weights)
     }
+    put_signs(m)
     put_numbers(m)
     return ""
 }
@@ -2311,7 +2458,7 @@ def load_qwen35_vulkan(path : string; how : LlmSettings; var why : string&) : Qw
     var file <- open_file(path, how, true)
     why = refuse_opened(file, how)
     let drafts = drafts_of(file.shape, how)
-    var m = new Qwen35Vulkan(shape = file.shape, drafts = drafts, head = drafts > 0l)
+    var m = new Qwen35Vulkan(shape = file.shape, kept_as = kept_as(how), drafts = drafts, head = drafts > 0l)
     m.file <- file
     if (empty(why)) {
         why = open_block_drafter(*m, how)
