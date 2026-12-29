@@ -284,10 +284,7 @@ struct template TFlatHashTable {
                 }
                 key_data[index] := key  // nolint:LINT016,LINT019 - generic clone-assign (deep keys need it); a string key stays a same-context pointer copy by design
                 hashes[index] = hash
-                unsafe {    // nolint:STYLE024,LINT019
-                    var fresh : ValueType
-                    value_data[index] <- fresh
-                }
+                value_data[index] := default<ValueType>
                 data_length ++
                 unsafe {
                     return value_data[index]
