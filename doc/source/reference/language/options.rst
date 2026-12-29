@@ -192,7 +192,7 @@ Optimization
      - Makes ``mad`` of a float, a double and a float vector of any width, ``sin``, ``cos`` and
        ``tan`` of ``float`` through ``float4``, and ``tanh`` of ``float2`` through ``float4`` give
        the same bits on every box, in the interpreter and both JITs. They round every product and
-       sum apart instead of fusing them where the CPU can. None of the rewrites of ``fast_math``
+       sum apart instead of fusing them where the runtime was built to. None of the rewrites of ``fast_math``
        applies. These keep the bits of the box: ``sincos``; ``sin``, ``cos``, ``tan`` and ``tanh``
        of a wide vector (``vfloat8``, ``vfloat16``); ``asin``, ``acos``, ``atan`` and ``atan2`` of
        a vector; the matrix and quaternion functions; the functions the C library computes;

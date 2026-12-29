@@ -1,41 +1,53 @@
 # Simulate headers architecture - the multiply-adds the runtime rounds once
 
-Companion of `ARCHITECTURE.md`. What the interpreter's float math fuses, how a build that cannot
-assume FMA picks it by the CPU, and what keeps the interpreter, the two JITs and AOT at the same
-bits on one box.
+Companion of `ARCHITECTURE.md`. Which builds of the runtime fuse their float math, how strict math
+rounds twice inside a build that fuses, and what keeps the interpreter, the two JITs and AOT at the
+same bits on one box.
 
-## The CPU says whether the runtime fuses {#fused-by-cpu}
+## The build says whether the runtime fuses {#build-fuses}
 
 A fused multiply-add rounds `a * b + c` once; a multiply and an add round it twice. The two differ
 in the last bit, and by far more where the sum cancels: the range reduction of `sin(1e6)` is 0.03
-off without the fused step. Both JITs build for the CPU they run on, so they fuse on every x86-64
-box with FMA. The runtime's own compile often cannot: a gcc or clang build targets plain x86-64,
-which has no FMA. `fused_math.h` closes that gap. The functions of `math` that the JITs write in
-place and whose vecmath body has a `v_madd` or a `v_nmsub` step - `mad`, `sin`, `cos`, `tan` and the
-vector `tanh` - go through a `math_*` wrapper, and so does `sincos`, which answers what `sin` and
-`cos` do. The other functions with such a step have no wrapper: `asin`, `acos`, `atan`, `atan2`,
-their `_est` forms, and the matrix and quaternion functions fuse as the runtime was compiled. Every
-tier calls the runtime for them, so one box gives one answer and two builds may give two.
-`smoothstep` of a vector needs no wrapper: the product in its step is by two, which never rounds.
+off without the fused step. vecmath fuses its `v_madd`, `v_msub` and `v_nmsub` steps where the
+compiler's target has the instruction (`VECMATH_FUSED_MADD`), and the runtime fuses there and
+nowhere else: a node inlines the vecmath body, with no test of the CPU, no pointer and no call
+between them.
 
-| Build | What a wrapper does |
+| Build | Fuses |
 |---|---|
-| vecmath compiled with FMA (`VECMATH_FUSED_MADD`: aarch64, MSVC with `/arch:AVX2`, `-mfma`) | calls vecmath; `das_math_is_fused()` is true |
-| x86-64 compiled without FMA (`DAS_FUSED_BY_CPU` is 1) | tests `g_fusedMath`, set at startup from `das_cpu_supports("fma")`, and calls the second vecmath or the build's own |
-| everything else: wasm, 32-bit x86, scalar vecmath, `VECMATH_NO_FMA` | calls vecmath unfused; `das_math_is_fused()` is false |
+| aarch64 | yes, always |
+| x86-64 with `DAS_AVX2_FMA` on, the default | yes: gcc and clang compile with `-mavx2 -mfma -mf16c`, MSVC and clang-cl with `/arch:AVX2` |
+| x86-64 with `DAS_AVX2_FMA` off | no: the target is plain x86-64, which is SSE2 |
+| 32-bit x86, wasm, scalar vecmath, `VECMATH_NO_FMA` | no |
 
-A wasm build with `DAS_WASM_RELAXED_SIMD` (off by default) stands outside the table: its `v_madd`
+`DAS_AVX2_FMA` (`CMakeLists.txt`, repo root) is one option for the whole tree; `SETUP_COMPILER`
+(`CMakeCommon.txt`, repo root) sets its flags for every target, so the runtime, the modules and the
+AOT code of one build agree. The three compilers target the same level, so a program gives the same
+bits whichever of them built the runtime. A default x86-64 binary runs only on a CPU with AVX2 and
+FMA. `-mf16c` is there because vecmath takes a target with AVX2 to have the half-float conversions,
+as `/arch:AVX2` does; every CPU with AVX2 has them. A `DAS_VECMATH_SCALAR` build gets no such flags:
+under clang the scalar backend's `v_madd` contracts on a target with FMA, while
+`das_math_is_fused()` answers false; an aarch64 one, where every target has FMA, does contract it. A
+wasm build with `DAS_WASM_RELAXED_SIMD` (off by default) stands outside the table: its `v_madd`
 fuses where the engine likes to, and `das_math_is_fused()` answers false.
 
-`mad` is one instruction, so its fused form is written in place: an intrinsic under MSVC, an inline
-`vfmadd213` under gcc and clang, which refuse the intrinsic in a function not compiled for FMA. The
-`sin` family is a call through `g_fusedMath`. Its cost over the inlined vecmath body is the call;
-the fused body is the shorter one.
+`mad` of a vector is `v_madd`. `plain_mad` (`fused_math.h`) is `mad` of a `float` and of a
+`double`: `fmaf` and `fma`, which gcc and clang compile to the one instruction; the instruction's
+intrinsic under MSVC, which calls the C library for the two; and a product and a sum in a build
+that does not fuse.
 
-`das_math_is_fused()` is the one answer everything else reads. It is `math_is_fused()` of the `jit`
-module: dasAsm and dasLLVM fuse what the runtime fuses and nothing more, and the key of dasLLVM's
-DLL cache folds it. AOT code calls the same wrappers. So one box gives one answer in every tier. Two
-boxes may give two: a box without FMA, or a build with `VECMATH_NO_FMA`, answers unfused.
+`das_math_is_fused()` (`src/simulate/fused_math.cpp`, repo root) is the answer of the build the
+runtime came from. It is `math_is_fused()` of the `jit` module: dasAsm and dasLLVM fuse what the
+runtime fuses and nothing more, and the key of dasLLVM's DLL cache folds it. Both JITs write `mad`,
+`sin`, `cos`, `tan` and the vector `tanh` in place, with the same steps fused; for the other
+functions with such a step - `sincos`, `asin`, `acos`, `atan`, `atan2`, their `_est` forms, the
+matrix and quaternion functions - every tier calls the runtime. So one box gives one answer in the
+interpreter and in both JITs, and two boxes that run one build give the same one. A product by two,
+as in `smoothstep` of a vector, never rounds, so it is the same fused or not.
+
+AOT code follows the flags it is compiled with. AOT code that CMake builds in this tree takes the
+tree's flags and gives the interpreter's bits; a host that builds AOT code with its own CMake sets
+the flags of its runtime itself.
 
 A program dasLLVM compiles for a named CPU class (`DAS_JIT_BASELINE`, `-exe`) fuses as its class
 does. A class without FMA answers unfused on a box whose interpreter fuses. dasAsm code for such a
@@ -44,52 +56,59 @@ class calls the runtime instead, so it keeps the interpreter's bits.
 `exp`, `exp2`, `log`, `log2`, `pow` and `lerp` of a vector fuse nowhere, so their bits are the same
 on every x86-64 box. The reciprocal estimates are not: AMD and Intel tables give them apart.
 
-## Strict math rounds twice on every box {#strict-unfused}
+## Strict math rounds twice in every build {#strict-unfused}
 
 In a module with `options strict_math` (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo
-root) the interpreter calls a `strict_*` twin of the wrapper for `mad`, `sin`, `cos`, `tan` and the
-vector `tanh`. `strict_mad` is a product and a sum; in a 32-bit x86 build the float one multiplies
-and adds in SSE, because the x87 unit keeps the product wider than a float. The other four call
-vecmath with every `v_madd` and `v_nmsub` step rounded twice, the same body on every box but a wasm build with
-`DAS_WASM_RELAXED_SIMD`, whose `v_madd` fuses where the engine likes to (`#fused-by-cpu`):
-
-| Build | What `strict_sin`, `strict_cos`, `strict_tan`, `strict_tanh` call |
-|---|---|
-| vecmath compiled with FMA (`VECMATH_FUSED_MADD`) | the second vecmath, which does not fuse there, through `g_secondVecmath` (`#second-vecmath`) |
-| every other build | vecmath itself, which rounds twice there |
+root) the interpreter's node for `mad`, `sin`, `cos`, `tan` and the vector `tanh` calls a `strict_*`
+function of `fused_math.h`. `strict_mad` is a product and a sum, of a vector through
+`v_madd_unfused`; in a 32-bit x86 build the float one multiplies and adds in SSE, because the x87
+unit keeps the product wider than a float. The other four are the unfused bodies
+(`#unfused-bodies`). All of them are inlined into the node as the plain ones are: which node runs
+was settled at simulation, and a strict call carries no test, no pointer and no call that a plain
+one does not.
 
 Both JITs write the same steps in place, as a product and a sum. `sincos` has no strict twin: both
 JITs call the runtime for it, and so they do for `sin`, `cos`, `tan` and `tanh` of a wide vector,
 whose interpreter nodes therefore stay the plain ones.
 
-## A second vecmath inside one build {#second-vecmath}
+## The unfused bodies {#unfused-bodies}
 
-`src/simulate/fused_math_kernels.cpp` includes vecmath again, inside the namespace
-`das_second_vecmath`, rounding the other way than the build's own vecmath does, and
-`g_secondVecmath` (`fused_math.cpp`) holds its kernels. The functions come from the same source, so
-a change to `v_sin` changes both. The system headers come first and outside the namespace.
+vecmath picks the fused or the unfused form of a function by a define when its header is included,
+so one build holds one of the two. `vecmath_unfused.h` holds the other one for the functions strict
+math needs: `v_sincos_unfused`, `v_sin_unfused`, `v_cos_unfused`, `v_tan_unfused` and
+`v_tanh_unfused` are `v_sincos`, `v_tan` and `v_tanh` of `include/vecmath/dag_vecMath_trig.h` (repo
+root) as a build without FMA compiles them, written out by hand with every `v_madd` and `v_nmsub`
+step as `v_madd_unfused` and `v_nmsub_unfused`. The header is this tree's own and edits no file of
+vecmath.
 
-| Build | The second vecmath | Who calls it |
-|---|---|---|
-| x86-64 compiled without FMA (`DAS_FUSED_BY_CPU` is 1) | fuses: the compiler's target is raised to `avx,fma` for that one file (`#pragma clang attribute`, `#pragma GCC target`; MSVC needs no switch) | the `math_*` wrappers, on a CPU with FMA |
-| vecmath compiled with FMA (`VECMATH_FUSED_MADD`) | does not fuse: `VECMATH_NO_FMA` is set, so `v_madd` and `v_nmsub` are a product and a sum | the `strict_*` functions |
-| `VECMATH_NO_FMA`, wasm, a scalar build | none, the file is empty | |
+- The sine and the cosine take `q * pi/2` off the angle in three steps (`_SINCOS_DP1`,
+  `_SINCOS_DP2`, `_SINCOS_KC2`), where the fused `v_sincos` takes two.
+- They cut the quadrant as the JITs of the target do: as an int on x86, as a float elsewhere.
+  `v_sincos` cuts it as an int only in an SSE build without AVX. The two agree below 2^31.
+- `v_madd_unfused` and `v_nmsub_unfused` are the `add`, `sub` and `mul` of `vecmath_ieee`, which
+  fast math does not reorder. Every product whose sum follows goes through them, also where
+  vecmath writes `v_add(v_mul(a, b), c)`. gcc holds a product and its sum apart with an empty asm
+  statement, MSVC with `float_control(precise)`. clang joins them where contraction is `fast`, as
+  a bare `-ffast-math` sets it: that mode disregards the pragma `vecmath_ieee` relies on, so a
+  clang host keeps `-ffp-contract=off` (`#no-contraction`).
 
-Where it fuses, the macros `__AVX__` and `__FMA__` are set by hand where the pragma leaves them
-unset (clang), because vecmath picks its paths by them. The kernels take and return `vec4f` and
-carry no inline function out of the file: an inline function compiled for AVX that the linker
-merged with its plain twin would crash a box without AVX.
+`test_vecmath_unfused` (`tests-cpp/big/vecmath_backend`, repo root) compiles vecmath with
+`VECMATH_NO_FMA` beside the header, both with contraction off, since gcc in a fast-math build would
+fuse the reference, and compares the two bit for bit on the native backend: a change to `v_sincos`,
+`v_tan` or `v_tanh` that the header does not follow fails there. The scalar backend is no reference
+for it: its header sets `float_control(precise, on)`, which under clang turns contraction on, so on
+a target with FMA clang fuses the scalar `v_madd` whatever `VECMATH_NO_FMA` and `-ffp-contract=off`
+say. `test_vecmath_fast_math` runs the four bodies under fast math.
+`tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give.
 
 ## No build contracts a product and a sum on its own {#no-contraction}
 
 gcc by default fuses any product with the sum that uses it, across statements; clang does it inside
-one expression. On a target with FMA either one changes the bits of an expression whose source
-rounds twice: the interpreter's answers in a gcc build for aarch64, and `a * b + c` of AOT code
-under clang. `SETUP_COMPILER` (`CMakeCommon.txt`) turns that off (`-ffp-contract=off`) in every
-build but a fast-math one, and the kernels file turns it off for itself, since a host may compile
-it with its own flags; it does so above its includes, because `vmlaq_f32` of `arm_neon.h` is a
-product and a sum in the header. MSVC does not contract under `/fp:precise`. A
-host that builds AOT code with its own CMake sets the flag itself.
+one expression. On a target with FMA, which every default build has, either one changes the bits
+of an expression whose source rounds twice: `strict_mad`, the interpreter's own `a * b + c`, and
+`a * b + c` of AOT code under clang. `SETUP_COMPILER` (`CMakeCommon.txt`) turns that off
+(`-ffp-contract=off`) in every build but a fast-math one. MSVC does not contract under
+`/fp:precise`. A host that builds AOT code with its own CMake sets the flag itself.
 
 ## The sine and the cosine of a double are two calls {#sine-cosine-apart}
 
@@ -102,8 +121,8 @@ linker symbols, and clang does not know them.
 
 ## The CPU query {#cpu-query}
 
-`das_cpu_supports(name)` (`src/simulate/cpu_supports.cpp`) answers `cpu_supports` of das, the fused
-kernels, the kernel variants of `[tune]`, and the features both JITs emit for. Names are LLVM's
+`das_cpu_supports(name)` (`src/simulate/cpu_supports.cpp`) answers `cpu_supports` of das, the kernel
+variants of `[tune]`, and the features both JITs emit for. Names are LLVM's
 target-feature spellings, which the force-features knobs of dasLLVM pass on as they are. It fails
 closed: an unknown name, and a name of another architecture, answer false, so code gated on it never
 runs where its instructions trap.

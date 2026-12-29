@@ -437,9 +437,10 @@ add_custom_target(run_web_tests
     COMMAND ${DAS_WEB_NODE} --experimental-wasm-exnref test/dastest_wasm.js ../ ${DAS_WEB_OUTPUT_DIR}
     COMMAND ${DAS_WEB_NODE} --experimental-wasm-exnref ${DAS_WEB_OUTPUT_DIR}/tests/test_vecmath_native.js
     COMMAND ${DAS_WEB_NODE} --experimental-wasm-exnref ${DAS_WEB_OUTPUT_DIR}/tests/test_vecmath_scalar.js
+    COMMAND ${DAS_WEB_NODE} --experimental-wasm-exnref ${DAS_WEB_OUTPUT_DIR}/tests/test_vecmath_unfused.js
     WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
     COMMENT "Running tests/language and the vecmath battery under node")
-foreach(_t daslang_static test_vecmath_native test_vecmath_scalar)
+foreach(_t daslang_static test_vecmath_native test_vecmath_scalar test_vecmath_unfused)
     if(TARGET ${_t})
         add_dependencies(run_web_tests ${_t})
     endif()

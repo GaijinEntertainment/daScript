@@ -13,6 +13,7 @@
 
 #include <vecmath/dag_vecMath.h>
 #include <vecmath/dag_vecMath_trig.h>
+#include <daScript/simulate/vecmath_unfused.h>
 #include <stdio.h>
 #include <math.h>
 
@@ -36,6 +37,8 @@ int main()
   float in[4] = {0.25f * one, 0.5f * one, 1.0f * one, 3.0f * one}, out[4];
   v_stu(out, v_tanh(v_ldu(in)));
   check_near("tanh", out, 0.244918662f, 0.462117157f, 0.761594156f, 0.995054754f, 4e-7f);
+  v_stu(out, v_tanh_unfused(v_ldu(in)));
+  check_near("tanh_unfused", out, 0.244918662f, 0.462117157f, 0.761594156f, 0.995054754f, 4e-7f);
 
   float neg[4] = {-0.3f * one, -0.75f * one, -2.0f * one, -20.0f * one};
   v_stu(out, v_tanh(v_ldu(neg)));
@@ -48,6 +51,12 @@ int main()
   check_near("cos", out, 0.862318872f, 0.562379076f, 0.154668406f, -0.952155368f, 4e-7f);
   v_stu(out, v_tan(v_ldu(far_x)));
   check_near("tan", out, -0.587213915f, 1.470324156f, 6.387642203f, 0.320971135f, 8e-6f);
+  v_stu(out, v_sin_unfused(v_ldu(far_x)));
+  check_near("sin_unfused", out, -0.506365641f, 0.826879541f, 0.987966439f, -0.305614389f, 4e-7f);
+  v_stu(out, v_cos_unfused(v_ldu(far_x)));
+  check_near("cos_unfused", out, 0.862318872f, 0.562379076f, 0.154668406f, -0.952155368f, 4e-7f);
+  v_stu(out, v_tan_unfused(v_ldu(far_x)));
+  check_near("tan_unfused", out, -0.587213915f, 1.470324156f, 6.387642203f, 0.320971135f, 8e-6f);
 
   if (g_failed) { printf("%d fast-math vecmath checks FAILED\n", g_failed); return 1; }
   printf("all fast-math vecmath checks passed\n");

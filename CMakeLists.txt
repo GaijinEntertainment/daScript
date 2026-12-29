@@ -78,6 +78,7 @@ option(DAS_VECMATH_SCALAR "Force the scalar (non-SIMD) vecmath backend" OFF)
 if(DAS_VECMATH_SCALAR)
     add_compile_definitions(_TARGET_SIMD_SCALAR=1)
 endif()
+option(DAS_AVX2_FMA "x86-64: compile for AVX2 and FMA, so the runtime and both JITs fuse multiply-adds; OFF compiles for plain x86-64 (SSE2), where none of them fuses" ON)
 # Upper bound on JobQue worker threads (caps get_total_hw_threads / get_total_hw_jobs and the
 # persistent job pool). Empty = platform.h default: 8 on wasm (keeps a web build from spawning one
 # Web Worker per logical core), effectively uncapped elsewhere (the cores-1 rule governs).
@@ -192,7 +193,7 @@ if(DAS_PGO_INSTRUMENT)
     add_link_options(-fprofile-generate=${CMAKE_BINARY_DIR}/raw)
 elseif(DAS_PGO OR DAS_PREBUILT_DASLIB)
     get_cmake_property(_vars CACHE_VARIABLES)
-    list(FILTER _vars INCLUDE REGEX "^(DAS_.*_DISABLED|CMAKE_BUILD_TYPE|CMAKE_C_COMPILER|CMAKE_CXX_COMPILER|CMAKE_OSX_ARCHITECTURES)$")
+    list(FILTER _vars INCLUDE REGEX "^(DAS_.*_DISABLED|DAS_AVX2_FMA|DAS_VECMATH_SCALAR|CMAKE_BUILD_TYPE|CMAKE_C_COMPILER|CMAKE_CXX_COMPILER|CMAKE_OSX_ARCHITECTURES)$")
     foreach(_v IN LISTS _vars)
         list(APPEND _args "-D${_v}=$CACHE{${_v}}")
     endforeach()
@@ -1199,7 +1200,6 @@ src/simulate/runtime_profile.cpp
 src/simulate/standalone_ctx_utils.cpp
 src/simulate/cpu_supports.cpp
 src/simulate/fused_math.cpp
-src/simulate/fused_math_kernels.cpp
 src/simulate/simulate_exceptions.cpp
 src/simulate/simulate_gc.cpp
 src/simulate/simulate_gc_pod.cpp
@@ -2090,6 +2090,7 @@ SET(DAS_SIMULATE_INCLUDES
     include/daScript/simulate/for_loop_hooks.h
     include/daScript/simulate/fs_file_info.h
     include/daScript/simulate/fused_math.h
+    include/daScript/simulate/vecmath_unfused.h
     include/daScript/simulate/hash.h
     include/daScript/simulate/heap.h
     include/daScript/simulate/interop.h
@@ -2196,7 +2197,6 @@ install(FILES
     ${PROJECT_SOURCE_DIR}/src/simulate/debug_info.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/escape_string.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/fused_math.cpp
-    ${PROJECT_SOURCE_DIR}/src/simulate/fused_math_kernels.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/heap.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/name_lookup.cpp
     ${PROJECT_SOURCE_DIR}/src/simulate/runtime_array.cpp

@@ -88,7 +88,7 @@ it. A runtime built for fast math (`HOST_FAST_MATH`) is outside for the same rea
 ## What strict math covers {#strict-covers}
 
 Under strict math these compute with every product and sum rounded apart, in the interpreter and
-both JITs, on every box but a wasm build with `DAS_WASM_RELAXED_SIMD`
+both JITs, on every box
 (`include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#strict-unfused`, repo root):
 
 - `mad` of a `float`, a `double`, `float2`, `float3`, `float4` and the wide float vectors;
@@ -102,7 +102,7 @@ vector `exp`, `exp2`, `log` and `log2`, whose bodies have no fused step.
 repo root). These do not:
 
 - `sincos`, and `sin`, `cos`, `tan` and `tanh` of a wide vector: both JITs call the runtime, which
-  fuses as the box does;
+  fuses as it was built;
 - `asin`, `acos`, `atan` and `atan2` of a vector, their `_est` forms, and the matrix and
   quaternion functions: they fuse as the runtime was compiled;
 - the sums over lanes - `dot`, `length`, `distance`, `normalize`, `reflect`, `refract` and their
@@ -112,6 +112,6 @@ repo root). These do not:
   of them of a `double`;
 - `rcp_est` and `rsqrt_est`, which start from the CPU's own table;
 - a float converted to an integer it does not fit;
-- `sin` and `cos` of an angle of 2^31 and above; there the interpreter and a JIT can differ on one
-  x86-64 box too;
+- `sin` and `cos` of an angle of 2^31 and above: x86 cuts the quadrant as an int, aarch64 as a
+  float;
 - `cross` on aarch64 where a lane multiplies a zero by an infinity.
