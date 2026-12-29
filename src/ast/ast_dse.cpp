@@ -102,14 +102,14 @@ namespace das {
             }
             virtual void preVisit ( ExprOp2 * expr ) override {
                 Visitor::preVisit(expr);
-                if ( expr==curStmt && isOpAssign(expr->op) ) {
+                if ( expr==curStmt && isOpAssign(expr->op) && isLanguageOperator(expr) ) {
                     AliasChain ch;
                     aliasChainOf(expr->left, ch, &storeSpines);
                 }
             }
             virtual void preVisit ( ExprOp1 * expr ) override {
                 Visitor::preVisit(expr);
-                if ( expr==curStmt && (expr->op=="++" || expr->op=="--"
+                if ( expr==curStmt && isLanguageOperator(expr) && (expr->op=="++" || expr->op=="--"
                     || expr->op=="+++" || expr->op=="---") ) {
                     AliasChain ch;
                     aliasChainOf(expr->subexpr, ch, &storeSpines);

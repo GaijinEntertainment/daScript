@@ -852,3 +852,34 @@ def test_splice_right_of_host_and_on_an_enumeration(t : T?) {
     t |> equal(g_mark && splice_mark(SomeEnum98.SomeEnum98_two), false)
     t |> equal(g_marks_made, 3)
 }
+
+struct Cell {
+    x : int
+}
+
+var g_kept_int : int?
+var g_kept_cell : Cell?
+
+[never_inline]
+def operator +=(var a : int&; _b : string) {
+    g_kept_int = unsafe(addr(a))
+}
+
+[never_inline]
+def ++ operator(var c : Cell) {
+    g_kept_cell = unsafe(addr(c))
+}
+
+[test(description = "a store that follows a program's own += or ++ stays: the operator may have kept the variable's address")]
+def test_own_assignment_operator_keeps_the_next_store(t : T?) {
+    var v = 1
+    v += "keep"
+    v = 42
+    t |> equal(*g_kept_int, 42)
+    var c = Cell(x = 1)
+    ++c
+    c.x = 43
+    t |> equal(g_kept_cell.x, 43)
+    g_kept_int = null
+    g_kept_cell = null
+}
