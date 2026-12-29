@@ -122,7 +122,7 @@ struct ServerArgs {
     @clarg_doc = "DFlash / DFlash2 block drafter for the default model - its GGUF, or its checkpoint folder (config.json beside model.safetensors): the model speculates through it (the drafter proposes a block of tokens, the model's own verify accepts a run of them) at any stream count, on the Metal home. The drafter is its own ask: it attaches whatever --mtp says, and a model that names one loads with no NextN head, since nothing drafts through the head beside a drafter. Unset, a model loaded from a checkpoint folder takes the `dflash2` folder inside it; `none` turns that off. A [[models]] entry names its own with `drafter`. One block drafter serves a process. A qwen35 --family model on Metal, CUDA or Vulkan takes an MTP head's GGUF here, in place of the one beside its file, or a DFlash2 drafter's, for up to four chats at once (on CUDA eight, or where a weight format has no kernel for many rows, as Q3_K and Q2_K, four with a head and two with a DFlash2 drafter); one it cannot run fails the start unless --mtp=false, which leaves it unused; each such model has a drafter of its own."
     drafter : string
 
-    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures through --image-mmproj, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for up to four chats at once (eight on CUDA where every weight format has a kernel for many rows, as Q3_K and Q2_K do not), unless --mtp=false. Unset: the engine of dasLLAMA. A model or a setting the family refuses fails the start"
+    @clarg_doc = "The dasLLAMA_LLM family that serves the default model (config key family; family = on a [[models]] entry names that entry's): llama, on Metal, or qwen35 (dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures through --image-mmproj, from a quantized file of any format, baked into an image beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a qwen35 file with an MTP head, its own or mtp-<name>.gguf beside it, drafts for up to four chats at once (eight on CUDA where every weight format has a kernel for many rows, as Q3_K and Q2_K do not), unless --mtp=false. Unset: qwen35 for a dense Qwen3.5 that is all the start serves, or, where the family refuses it or a setting only the engine of dasLLAMA goes by is given, that engine with a warning; that engine for every other model. none: that engine. A model or a setting the family refuses fails the start where the family is named or a key only a family reads is set. A family's model makes no embeddings"
     family : string
 
     @clarg_doc = "Long-lived asynchronous ASR worker threads (default 1; 2 permits two parallel transcriptions; with several ASR models, the first one's)"
@@ -976,12 +976,14 @@ def private apply_models_roster(root : JsonValue?) {
     g_cfg_sources["models"] = "toml"
 }
 
+let private NO_FAMILY = "none"      //! the name that keeps a model on the engine of dasLLAMA
+
 //! "" for no family or one this build has. Non-private: test_server_flags.das gates it.
 def family_refusal(name : string) : string =>
-    empty(name) || find_llm_family(name) != null ? "" : "unknown family '{name}' (this build has: {join(llm_family_names(), " | ")})"
+    empty(name) || name == NO_FAMILY || find_llm_family(name) != null ? "" : "unknown family '{name}' (this build has: {join(llm_family_names(), " | ")} | {NO_FAMILY})"
 
-def private family_home(gpu : string) : string {
-    return "cpu" if (takes_cpu_home(gpu))
+def family_home(gpu : string; mode : MetalMode) : string {
+    return "cpu" if (!gpu_home_picked(gpu, mode))
     return gpu_is_discrete(gpu) ? gpu : "metal"
 }
 
@@ -1001,6 +1003,24 @@ def family_setting_refusal(ent : ModelEntry; cfg : ServerArgs; env_rope : RopeSc
     let roped = (!empty(ent.rope_scaling) || !empty(cfg.rope_scaling) || !empty(env_rope.kind) || ent.rope_scale > 0.0 || cfg.rope_scale > 0.0
         || env_rope.scale > 0.0 || ent.yarn_orig_ctx > 0 || cfg.yarn_orig_ctx > 0 || env_rope.orig_ctx > 0l)
     return roped ? "rope_scaling, rope_scale or yarn_orig_ctx is set: a family runs the rope its file names" : ""
+}
+
+//! What was asked of a model that names no family and the engine of dasLLAMA alone goes by on `home`, "" with nothing: the model is that
+//! engine's. Non-private: test_server_flags.das gates it.
+def engine_setting(ent : ModelEntry; is_default : bool; home : string; cfg : ServerArgs) : string {
+    let its_own = "the engine of dasLLAMA alone goes by it"
+    return "" if (names_family(ent, is_default, cfg))
+    return "its folder ships a block drafter: {its_own}" if (empty(named_drafter(ent, is_default, cfg.drafter)) && !empty(pack_block_drafter(ent.path)))
+    return "drafter is set with mtp off: {its_own}" if (entry_mtp(ent, cfg) == 0 && !empty(family_drafter(ent, is_default, cfg.drafter)))
+    return "draft_confidence = {cfg.draft_confidence}: {its_own}" if (cfg.draft_confidence != 0.0)
+    return "slot_save_path is set: on the CPU {its_own}" if (home == "cpu" && !empty(cfg.slot_save_path))
+    return "gpu_vram_mb = {cfg.gpu_vram_mb}: {its_own}" if (cfg.gpu_vram_mb > 0)
+    return "kv_fixed is off: {its_own}" if (cfg_sourced("kv_fixed") && !cfg.kv_fixed)
+    for (key, said, same in ["mtp_accept", "recurrent_state", "token_table"], [cfg.mtp_accept, cfg.recurrent_state, cfg.token_table], ["exact", "auto", "card"]) {
+        let word = to_lower(said)
+        return "{key} = {said}: {its_own}" if (!empty(word) && word != "auto" && word != same)
+    }
+    return ""
 }
 
 //! an entry's `mtp` over the flat one: 0 off, 1 on, -1 = nobody said
@@ -1023,8 +1043,8 @@ def family_settings(ent : ModelEntry; cfg : ServerArgs; home : string; ctx, stre
         checkpoints = int64(ent.checkpoints >= 0 ? ent.checkpoints : cfg.checkpoints),
         tower = tower, picture_cap = int64(ent.image_tokens >= 0 ? ent.image_tokens : max(cfg.image_tokens, 0)))
 
-//! Loads `ent` through its family and adds the slot it serves on; a refusal fails the start with the family's reason
-def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : LlmSettings; unserved : string) {
+//! Loads `ent` through its family and adds the slot it serves on; "" = it is served, else why not
+def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : LlmSettings; unserved : string) : string {
     print("loading {ent.path} on the {family->name()} family ...\n")
     var why = !empty(unserved) ? unserved : family->refuses(ent.path, how)
     var served : LlmModel?
@@ -1038,9 +1058,7 @@ def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : Ll
             served = family->load(ent.path, how, why)
         }
     }
-    if (served == null) {
-        panic("dasllama-server: {ent.path}: {why}")
-    }
+    return why if (served == null)
     let info = served->info()
     if (info.speculates && !empty(g_cfg.mtp_accept) && g_cfg.mtp_accept != "exact") {
         to_log(LOG_WARNING, "dasllama-server: {ent.name}: mtp_accept = {g_cfg.mtp_accept} is not for the {info.family} family, whose drafts stand where they are its own draws\n")
@@ -1054,6 +1072,7 @@ def private add_family_model(var family : LlmFamily?; ent : ModelEntry; how : Ll
     var opts = boot_slot_opts(ent)
     opts.drafter = how.drafter
     add_model(shell, ent.name, opts, ent.path, served)
+    return ""
 }
 
 //! The boot's refusal of a spelling it does not know, before any model opens: the five serving flags (or their config
@@ -1125,25 +1144,44 @@ def config_mtp_resolved(cfg : ServerArgs; gpu : string) : bool {
 //! what a roster entry names itself, else the command line's, which is the default model's alone
 def private own_or_flag(own, flag : string; is_default : bool) : string => !empty(own) || !is_default ? own : flag
 
-//! The family a roster entry's slot is served by at boot, "" for the engine of dasLLAMA
-def private boot_slot_family(ent : ModelEntry; is_default : bool; flag_family : string) : string => own_or_flag(ent.family, flag_family, is_default)
+//! The family a roster entry's slot is served by at boot, "" for the engine of dasLLAMA: the one named for it, else, where the start serves
+//! the model `alone`, the one its file picks. Beside other models no file picks one: a family's plan leaves them no memory.
+//! Non-private: test_server_flags.das gates it.
+def boot_slot_family(ent : ModelEntry; is_default, alone : bool; flag_family : string) : string {
+    let named = own_or_flag(ent.family, flag_family, is_default)
+    return named == NO_FAMILY ? "" : named if (!empty(named))
+    return alone ? default_llm_family(ent.path) : ""
+}
+
+//! one model, and no speech or translation beside it
+def private serves_alone(models : array<ModelEntry>; cfg : ServerArgs) : bool => length(models) == 1 && !any_speech_present(cfg)
+
+def private names_family(ent : ModelEntry; is_default : bool; cfg : ServerArgs) : bool => !empty(own_or_flag(ent.family, cfg.family, is_default))
+
+def private sets_family_key(ent : ModelEntry) : bool => max(max(ent.extra_cache, ent.extra_checkpoints), max(ent.extra_host, max(ent.checkpoints, ent.image_tokens))) >= 0
+
+//! Somebody named the family, or set a key only a family reads: its refusal fails the start, and the engine of dasLLAMA does not step in.
+//! Non-private: test_server_flags.das gates it.
+def family_must_serve(ent : ModelEntry; is_default : bool; cfg : ServerArgs) : bool =>
+    names_family(ent, is_default, cfg) || sets_family_key(ent) || !empty([for (key in FAMILY_KEYS); key; where cfg_sourced(key)])
 
 //! A family's setting nothing would read, "" with none: an entry's own where no family serves that entry or, of a picture's, where no
 //! tower comes with it; a flat key's where none does for any. Non-private: test_server_flags.das gates it.
 def family_key_refusal(models : array<ModelEntry>; embedder : array<bool>; def_idx : int; cfg : ServerArgs) : string {
     let own = "extra_cache, extra_checkpoints, extra_host, checkpoints and image_tokens are a --family model's; the engine's cache is set by prefix and prefix_states"
     let blind = "image_tokens is of the pictures a model sees through its image_mmproj, and there is none"
+    let alone = serves_alone(models, cfg)
     var families = 0
     var towers = 0
     for (ent, embeds, i in models, embedder, count()) {
-        if (!embeds && !empty(boot_slot_family(ent, i == def_idx, cfg.family))) {
+        if (!embeds && !empty(boot_slot_family(ent, i == def_idx, alone, cfg.family))) {
             families++
             if (!empty(own_or_flag(ent.image_mmproj, cfg.image_mmproj, i == def_idx))) {
                 towers++
             } elif (ent.image_tokens >= 0) {
                 return "[[models]] '{base_name(ent.path)}': {blind}"
             }
-        } elif (max(max(ent.extra_cache, ent.extra_checkpoints), max(ent.extra_host, max(ent.checkpoints, ent.image_tokens))) >= 0) {
+        } elif (sets_family_key(ent)) {
             return "[[models]] '{base_name(ent.path)}': {own}"
         }
     }
@@ -1640,6 +1678,8 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         if (!empty(g_cfg.recurrent_state) && !set_recurrent_state(to_lower(g_cfg.recurrent_state))) {
             panic("dasllama-server: recurrent_state = \"{g_cfg.recurrent_state}\" names no precision of the recurrent state - auto, f32 or f16")
         }
+        let alone = serves_alone(g_models, g_cfg)
+        var on_family <- [for (_ in g_models); false]
         for (i in range(length(g_models))) {
             var ent & = unsafe(g_models[i])
             if (empty(ent.name)) {
@@ -1653,14 +1693,23 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
                 continue
             }
             let slot_drafter = boot_slot_drafter(ent, i == def_idx, g_cfg.drafter)
-            let family = boot_slot_family(ent, i == def_idx, g_cfg.family)
+            let family = boot_slot_family(ent, i == def_idx, alone, g_cfg.family)
             if (!empty(family)) {
-                let home = ent.backend == "cpu" ? "cpu" : family_home(gpu)
+                let home = ent.backend == "cpu" ? "cpu" : family_home(gpu, resolved_metal_mode(metal_mode_of(g_cfg.metal).mode, gpu))
                 let tower = own_or_flag(ent.image_mmproj, g_cfg.image_mmproj, i == def_idx)
                 let audio = own_or_flag(ent.audio_mmproj, g_cfg.audio_mmproj, i == def_idx)
-                add_family_model(find_llm_family(family), ent, family_settings(ent, g_cfg, home, ectx, streams, family_drafter(ent, i == def_idx, g_cfg.drafter), tower),
-                    empty(audio) ? family_setting_refusal(ent, g_cfg, env_rope) : "audio_mmproj = {audio}: no family takes audio")
-                continue
+                let must = family_must_serve(ent, i == def_idx, g_cfg)
+                let unserved = engine_setting(ent, i == def_idx, home, g_cfg)
+                let why = add_family_model(find_llm_family(family), ent, family_settings(ent, g_cfg, home, ectx, streams, family_drafter(ent, i == def_idx, g_cfg.drafter), tower),
+                    !empty(audio) ? "audio_mmproj = {audio}: no family takes audio" : !empty(unserved) ? unserved : family_setting_refusal(ent, g_cfg, env_rope))
+                if (empty(why)) {
+                    on_family[i] = true
+                    continue
+                }
+                if (must) {
+                    panic("dasllama-server: {ent.path}: the {family} family does not take it: {why}")
+                }
+                to_log(LOG_WARNING, "dasllama-server: {ent.name}: served on the engine of dasLLAMA, since the {family} family does not take it: {why}\n")
             }
             let slot_mtp = entry_mtp(ent, g_cfg)
             if (gpu_is_discrete(gpu)) {
@@ -1701,7 +1750,7 @@ def init() {   // nolint:STYLE037,STYLE038 — boot sequence: the knobs are orde
         set_default_max_tokens(g_cfg.max_tokens > 0 ? int64(g_cfg.max_tokens) : 16384l)
         set_stream_interval(int64(g_cfg.stream_interval))
         for (i in range(length(g_models))) {
-            continue if (embedder[i] || !empty(boot_slot_family(g_models[i], i == def_idx, g_cfg.family)))    // a family's tower came with its load
+            continue if (embedder[i] || on_family[i])   // a family's tower came with its load
             let path = own_or_flag(g_models[i].image_mmproj, g_cfg.image_mmproj, i == def_idx)
             let audio = own_or_flag(g_models[i].audio_mmproj, g_cfg.audio_mmproj, i == def_idx)
             if (!empty(path)) {

@@ -39,9 +39,10 @@ options _dasllama_internal = true
 // `--load` adds the load pass: a server start under the entry's `load_server`, and `load_bench.das` against it with the entry's `load`
 // agents (rows `load-pp@8`, `load-tg@8`), some of them sending pictures where the server sees them.
 // `--full-card` is the whole card of a model in one run: its family, every arm, the wide pass and the load pass.
-// `--family` runs our server on the entry's `family`, with the entry's projector and its picture rows; without it our server is the
-// shared engine, which gets no projector. `--as-reference` writes the run in the reference's place (files `.ref`). `--family-check` runs
-// the shared engine there and the family beside it, with the load pass, and exits 1 where a row of the family's is more than a tenth slower.
+// `--family` runs our server on the entry's `family`, with the entry's projector and its picture rows; without it our server is held to
+// the shared engine (`--family none`), which gets no projector. `--as-reference` writes the run in the reference's place (files `.ref`).
+// `--family-check` runs the shared engine there and the family beside it, with the load pass, and exits 1 where a row of the family's is
+// more than a tenth slower.
 // Exit 1 when a model's server did not serve, its bench reported a refusal, or its card could not be written.
 
 require ../../modules/dasLLAMA/performance/bench_cards.das   // write_bench_card: the card's copy in the bench history folder
@@ -200,6 +201,9 @@ def tree_binary(tree : string) : string {
     return ""
 }
 
+//! whether the tree's server puts a model on a family of its own accord, and so takes `--family none`: one older than that refuses the word
+def picks_families(tree : string) : bool => find(fread(path_join(tree, "modules/dasLLAMA_LLM/dasllama_llm/dasllama_llm.das")), "def default_llm_family") >= 0
+
 //! the server's model list as it answers it; empty when nothing answers on `port`. The connect is bounded: a
 //! closed local port refuses at once on Linux and macOS, and on Windows only when the client's own timeout ends
 def server_models(port : int) : string {
@@ -242,11 +246,12 @@ struct CardServer {
     line : string
 }
 
-//! ours for one model, from a daslang tree with that tree's own binary
+//! ours for one model, from a daslang tree with that tree's own binary, on the model's `family` under `args.family` and on the shared engine else
 def our_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; extra : array<string>; family : string) : Server {
     let tree = empty(args.server_tree) ? get_das_root() : args.server_tree
     let binary = tree_binary(tree)
-    var s <- Server(engine = empty(family) ? "das" : "das {family}", flavor = "tuned", tree = tree, sha = git_commit_at(tree), asks_stop = true, versioned = true)
+    let served_family = args.family ? family : ""
+    var s <- Server(engine = empty(served_family) ? "das" : "das {served_family}", flavor = "tuned", tree = tree, sha = git_commit_at(tree), asks_stop = true, versioned = true)
     return <- s if (empty(binary))
     s.argv <- [binary, "-jit"]
     if (args.compile_threads > 0) {
@@ -259,8 +264,10 @@ def our_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; 
     if (plan.streams > 0) {
         s.argv |> push_from(["--streams", "{plan.streams}"])
     }
-    if (!empty(family)) {
-        s.argv |> push_from(["--family", family])
+    if (!empty(served_family)) {
+        s.argv |> push_from(["--family", served_family])
+    } elif (picks_families(tree)) {
+        s.argv |> push_from(["--family", "none"])
     }
     s.argv |> push_from(plan.flags, extra)
     s.env |> push("DAS_LOG_LEVEL=info")
@@ -299,7 +306,7 @@ def named_server(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan
 def server_of(args : RunnerArgs; gguf : string; port : int; plan : ServerPlan; extra : array<string>; family : string) : Server {
     return <- named_server(args, gguf, port, plan, extra) if (!empty(args.server_arg))
     return <- reference_server(args, gguf, port, plan, extra) if (!empty(args.llama_server))
-    return <- our_server(args, gguf, port, plan, extra, args.family ? family : "")
+    return <- our_server(args, gguf, port, plan, extra, family)
 }
 
 //! which `ArmPlan` side the flags' server reads

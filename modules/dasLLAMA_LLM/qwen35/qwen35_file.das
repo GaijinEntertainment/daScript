@@ -303,6 +303,9 @@ def open_qwen35(path : string; words : bool = true; drafter : bool = false; besi
 //! the file at `path`, its deltanets' two gates apart
 def open_split(path : string; words : bool) : Qwen35File => open_qwen35(path, words, false, "", true)
 
+//! a dense Qwen3.5 or later: the routed ones name another architecture
+def is_qwen35(path : string) : bool => weights_arch(path) == "qwen35"
+
 //! a small model that drafts a block of tokens at once, in a file of its own: no drafting head
 def is_dflash(path : string) : bool => !empty(path) && weights_arch(path) == "dflash"
 

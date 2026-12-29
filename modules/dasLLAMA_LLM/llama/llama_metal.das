@@ -1157,6 +1157,7 @@ def load_llama_metal(path : string; how : LlmSettings; var why : string&) : Llam
 
 class LlamaFamily : LlmFamily {
     def override name : string => "llama"
+    def override takes_by_default(path : string) : bool => false
 
     def override refuses(path : string; how : LlmSettings) : string {
         let why = refuse_settings(how)

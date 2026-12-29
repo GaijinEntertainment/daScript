@@ -380,7 +380,7 @@ no default stands in for it. An argument no flag claims - a flag and its value p
    * - ``--family``
      -
      - ---
-     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures through ``--image-mmproj`` - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for up to four chats at once (eight on CUDA where every weight format has a kernel for many rows, as Q3_K and Q2_K do not), unless ``--mtp=false``. Unset, the dasLLAMA engine serves it. A model or a setting the family refuses fails the start with the reason.
+     - The ``dasLLAMA_LLM`` family that serves the default model (``family = "<name>"`` on a ``[[models]]`` entry names that entry's; config key ``family``): ``llama``, on Metal, or ``qwen35`` (the dense Qwen3.5), on Metal, CUDA, Vulkan and the CPU, pictures through ``--image-mmproj`` - from a quantized file of any format, baked into a ``.dlim`` beside it on the first start (on Metal, all but Q8_0). On Metal, CUDA and Vulkan a ``qwen35`` file with an MTP head, its own or ``mtp-<name>.gguf`` beside it, drafts for up to four chats at once (eight on CUDA where every weight format has a kernel for many rows, as Q3_K and Q2_K do not), unless ``--mtp=false``. Unset, a dense Qwen3.5 that is all the start serves (no other model, no speech, no translation) runs on ``qwen35``. It runs on the dasLLAMA engine instead, with the reason as a warning, where the family refuses the file or a setting (``--prefix-states`` is one), and where a setting that only the dasLLAMA engine goes by is given: ``--gpu-vram-mb``, ``--draft-confidence``, ``--kv-fixed=false``, ``--token-table host``, a ``--mtp-accept`` other than ``exact``, a ``--recurrent-state`` other than ``auto``, ``--slot-save-path`` on the CPU, ``--drafter`` with ``--mtp=false``, or a ``dflash2`` folder in the model's own with no ``--drafter``. Every other model runs on the dasLLAMA engine, and ``none`` keeps any model there. The start fails with the reason where a family named here refuses, and where the unnamed one does while a key that only a family reads is set: ``--extra-cache``, ``--extra-checkpoints``, ``--extra-host``, ``--checkpoints``, ``--image-tokens``. A family's model makes no embeddings.
    * - ``--mtp``
      -
      - *off*
@@ -720,7 +720,8 @@ Endpoints
        last token for Qwen3-Embedding, mean for a chat model); ``pooling`` (``mean`` | ``cls`` |
        ``last``) overrides, ``dimensions`` keeps the leading components and renormalizes. An
        embedding model (its GGUF names its pooling) answers from its own worker thread, off the
-       engine loop; a chat model answers on the engine. A request naming no ``model`` goes to
+       engine loop; a chat model answers on the engine, and one a family serves (``--family``, a
+       dense Qwen3.5 served alone included) is a ``400``. A request naming no ``model`` goes to
        the default chat model, or to the first embedding model on a server with no chat model.
        ``503`` while the embeddings queue (32) is full, and on a chat model whose trimmed image
        has no CPU planes while every device region holds a live stream; ``500`` when the
@@ -960,7 +961,8 @@ and into further windows past it, while a chat stream on the same server decodes
 context is the entry's ``ctx``; unset, the file's trained context capped at 8192 tokens. It
 is listed on ``/v1/models`` under its roster name and reported in the ``embed`` block
 of ``/v1/stats``; a worker that cannot load it is logged and the model serves nothing.
-A chat model named in the request computes its vectors on the engine, in-handler.
+A chat model named in the request computes its vectors on the engine, in-handler; one a family
+serves makes none, and ``--family none`` keeps it on the engine.
 
 .. code-block:: sh
 

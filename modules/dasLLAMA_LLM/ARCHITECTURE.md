@@ -131,7 +131,8 @@ below know no family; they stand beside the families, not in the platform, while
   window leaves up to four of a stream's checkpoints on its way. A last layer that is an attention stores every row's K and
   V, and goes on with only the rows whose logits are wanted. The plan may use three quarters of the memory that is free at
   the load.
-- **`qwen35/qwen35.das`** - the family the server finds by name: each call goes to the driver of the home the settings name.
+- **`qwen35/qwen35.das`** - the family the server finds by name, or by the file where a start names none and serves that model alone:
+  an automatic plan takes the memory there is, so a second model finds none. Each call goes to the driver of the home the settings name.
 - **`tests/<home>/`** - the tests that serve a model, a file for each family: `cpu`, `cuda`, `vulkan` or `metal`. A file compiles its home's
   driver alone, and `run_<family>.das` beside it is the batch: that file and the family's tests of its files and its tower,
   `bin/daslang modules/dasLLAMA_LLM/tests/<home>/run_<family>.das`. Each file has a process

@@ -436,7 +436,7 @@ def test_compare_script(t : T?) {
     runner_test_done(dir, config)
 }
 
-[test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side")]
+[test(description = "The runner's lines for an entry with a family, a projector and a load pass: our server takes the family and the projector under --family alone, at the starts that send pictures; without it a tree whose server picks a family by the file, as this one's does, is held to the shared engine; the load bench gets the entry's agents and pictures only where the server sees them; --as-reference names the files of the reference's side", timeout = 1200)]
 def test_runner_family_lines(t : T?) {
     let dir = runner_test_dir("runner_family_lines")
     mkdir_rec(path_join(dir, "bin"))
@@ -448,11 +448,20 @@ def test_runner_family_lines(t : T?) {
     var shared_engine <- server_of(tree, "g.gguf", 9, plan, none, "fam")
     var no_eyes <- projector_flags(tree, entry, "off")
     t |> success(find(line_of(shared_engine.argv), "--family") < 0 && shared_engine.engine == "das" && empty(no_eyes), "without --family the entry's family is not used: the shared engine, and no projector")
+    let picks = path_join(dir, "modules/dasLLAMA_LLM/dasllama_llm")
+    mkdir_rec(picks)
+    fwrite(path_join(picks, "dasllama_llm.das"), "def default_llm_family(path : string)")
+    for (named in ["fam", ""]) {
+        var held <- server_of(tree, "g.gguf", 9, plan, none, named)
+        t |> success(find(line_of(held.argv), " --family none") >= 0 && held.engine == "das", "a tree whose server picks a family by the file is held to the shared engine, the entry's family '{named}'")
+        delete held
+    }
+    t |> success(picks_families(get_das_root()), "this tree's server is such a one")
     tree.family = true
     var own <- server_of(tree, "g.gguf", 9, plan, none, "fam")
     t |> success(find(line_of(own.argv), " --family fam") >= 0 && own.engine == "das fam", "ours on the family's code, which its card names: {line_of(own.argv)}")
     var bare <- server_of(tree, "g.gguf", 9, plan, none, "")
-    t |> success(find(line_of(bare.argv), "--family") < 0 && bare.engine == "das", "control: an entry with none runs on the shared engine")
+    t |> success(find(line_of(bare.argv), " --family none") >= 0 && bare.engine == "das", "control: an entry with none runs on the shared engine")
     var no_file <- projector_flags(tree, entry, "off")
     t |> success(empty(no_file), "a projector that is not there: no flag")
     fwrite(path_join(dir, "p.gguf"), "x")

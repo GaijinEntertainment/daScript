@@ -217,6 +217,7 @@ struct LlmSettings {
 //! A family, before any weights are loaded. One instance a family, registered at init.
 class LlmFamily {
     def abstract name : string
+    def abstract takes_by_default(path : string) : bool     //! it is this file's default, for a caller that names no family
     def abstract refuses(path : string; how : LlmSettings) : string      //! "" = it serves this file this way
     def abstract image_name(path : string; how : LlmSettings) : string   //! blah.cuda.dlim, blah.cuda.hybrid.dlim; a drafter's still to bake too, for the log
     def abstract image_ready(path : string; how : LlmSettings) : bool    //! it stands, and was baked for this box and settings
@@ -239,6 +240,14 @@ def llm_family_names : array<string> {
     var names <- [for (n in keys(g_families)); n]
     sort(names)
     return <- names
+}
+
+//! the family that serves the file at `path` where nobody names one, "" = none of them
+def default_llm_family(path : string) : string {
+    for (name in llm_family_names()) {
+        return name if (g_families[name]->takes_by_default(path))
+    }
+    return ""
 }
 
 //! A model may be slow, never quietly: a driver says at load what it goes the slow way for. `who` is the family and its home,
