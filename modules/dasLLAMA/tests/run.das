@@ -538,7 +538,7 @@ let METAL_WITNESSES = ("test_gpu_resident_llama.das,test_gpu_resident_hybrid.das
 //! MODULE_AREAS (or no row there) is core. Its other areas still come from MODULE_AREAS. Non-private:
 //! test_run_suites.das pins every row to the census
 let MODULE_WITNESSES <- {
-    "dasllama_cuda_common" => CUDA_WITNESSES, "dasllama_cuda_dispatch" => CUDA_WITNESSES, "dasllama_cuda_classes" => CUDA_WITNESSES,
+    "dasllama_cuda_common" => CUDA_WITNESSES, "dasllama_cuda_dispatch" => CUDA_WITNESSES, "dasllama_cuda_classes" => "{CUDA_WITNESSES},test_cuda_mul.das",
     "dasllama_cuda_decode" => CUDA_WITNESSES, "dasllama_cuda_stream" => CUDA_WITNESSES, "dasllama_math_cuda" => CUDA_WITNESSES,
     "dasllama_cuda_classes_rows" => CUDA_WITNESSES,
     "dasllama_arch_llama" => "test_gpu_resident_llama.das,test_forward.das,test_prefill.das,test_arch_registry.das",

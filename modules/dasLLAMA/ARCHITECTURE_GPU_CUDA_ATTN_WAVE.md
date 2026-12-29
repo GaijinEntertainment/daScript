@@ -29,7 +29,8 @@ stamp reads twice the f16 stamp's time under NVRTC 12.8 on an RTX PRO 6000 Black
 apart under 13.4. So the mint
 records the NVRTC beside the picks (`cud_raced_nvrtc`), the CUDA home names the one it compiles with once its device is
 up, and under another compiler the knee, both waves, the masked tile's form and the MMQ split's grid read as unraced (`cud_picks_hold`) until
-the knees are minted again. A section with no compiler on record holds under any.
+the knees are minted again. A section with no compiler on record holds under any. A model of `dasLLAMA_LLM` that loads
+with no pick that holds (`cud_picks_unraced`) races them itself (`cud_race_picks`), once a process, and no file keeps them.
 
 **The race times the row stamps themselves.** `cud_attn_wave_race` runs the f16 stamp, then the q8_0 stamp for the block
 codecs, over zeroed planes at a row of 32 query heads on 8 K/V heads of 64 - eight workgroups unsplit, so the splits it

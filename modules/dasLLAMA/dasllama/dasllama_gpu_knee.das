@@ -416,5 +416,9 @@ def set_cud_mmq_split_tgs(v : int64) {
 
 def cud_mmq_split_tgs : int64 => cud_picks_hold() ? g_cud_mmq_split_tgs : 0l
 
+//! no pick that holds is there, by those every race sets, the two waves, and the MMQ split's grid
+[arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
+def cud_picks_unraced : bool => cud_attn_wave() == 0l && cud_attn_wave_blk() == 0l && cud_mmq_split_tgs() == 0l
+
 //! the key pieces a row of `row_wgs` workgroups takes under `wave`: the most whose workgroups stay inside it, `cap` at most
 def attn_wave_nsplit(wave, row_wgs, cap : int64) : int64 => clamp(wave / max(row_wgs, 1l), 1l, cap)

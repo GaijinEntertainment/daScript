@@ -20,7 +20,7 @@ require ?vulkan dasllama/dasllama_vulkan_classes  // vk_split_knee_race: the Vul
 require ?vulkan dasllama/dasllama_vulkan_common  // vk_moe_init: the race brings the device up where the GPU tier is asked for
 require dasllama/dasllama_gpu_tier   // gpu_want_arms_tier
 require dasllama/dasllama_gpu_knee   // vk_split_k_tgs, cud_split_k_tgs: the snapshot's discrete-home knees
-require ?cuda dasllama/dasllama_cuda_classes   // cud_split_knee_race: the CUDA short window's knee
+require ?cuda dasllama/dasllama_cuda_classes   // cud_race_picks: the CUDA home's races
 
 //! The runtime section of the app sidecar, and the races that fill it without a tuner: the mint
 //! writes it at the end of the kernel half, and a fat exe - which ships no tuner and no policy
@@ -152,21 +152,12 @@ def public dasllama_vulkan_alt_race() : bool {
     return ran
 }
 
-//! The CUDA short window's knee (`cud_split_knee_race`) where the CUDA home is asked for and its device comes up; false = no race
+//! The CUDA home's picks (`cud_race_picks`) where the home is asked for and its device comes up; false = no race
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
 def public dasllama_cuda_knee_race() : bool {
     static_if (typeinfo builtin_module_exists(cuda)) {
         return false if (!gpu_want_arms_tier() || !gpu_want_cuda() || !cud_init())
-        set_cud_raced_nvrtc(int64(cuda_nvrtc_version()))
-        let tgs = cud_split_knee_race()
-        to_log(LOG_INFO, "dasLLAMA cuda: short-window knee cud_split_k_tgs={tgs}\n")
-        cud_attn_wave_race()
-        to_log(LOG_INFO, "dasLLAMA cuda: decode attention waves cud_attn_wave={cud_attn_wave()} cud_attn_wave_blk={cud_attn_wave_blk()}\n")
-        cud_fa_masked_race()
-        to_log(LOG_INFO, "dasLLAMA cuda: masked wide tile form cud_fa_masked_fp4={cud_fa_masked_fp4()}\n")
-        let mmq_tgs = cud_mmq_split_race()
-        to_log(LOG_INFO, "dasLLAMA cuda: the MMQ leaf's split grid cud_mmq_split_tgs={mmq_tgs}\n")
-        return true
+        return cud_race_picks()
     } else {
         return false
     }

@@ -311,15 +311,15 @@ def test_cuda_picks_hold_for_their_compiler(t : T?) {
         apply_box_profile_runtime(path)
         t |> success(cud_picks_hold() && cud_attn_wave() == 40l && cud_fa_masked_fp4() == CUD_FA_MASKED_PRODUCT, "no device up: the picks read as written")
         set_cud_live_nvrtc(13040l)
-        t |> success(!cud_picks_hold(), "a process compiling with 13.4: the picks do not hold")
+        t |> success(!cud_picks_hold() && cud_picks_unraced(), "a process compiling with 13.4: the picks do not hold")
         t |> success(cud_attn_wave() == 0l && cud_attn_wave_blk() == 0l && cud_fa_masked_fp4() == 0l, "... the waves and the masked tile's form read unraced")
         t |> equal(cud_split_k_tgs(), 64l, "... and the knee reads its unraced value")
         set_cud_live_nvrtc(12080l)
-        t |> success(cud_picks_hold() && cud_attn_wave() == 40l && cud_attn_wave_blk() == 80l && cud_split_k_tgs() == 16l
+        t |> success(cud_picks_hold() && !cud_picks_unraced() && cud_attn_wave() == 40l && cud_attn_wave_blk() == 80l && cud_split_k_tgs() == 16l
             && cud_fa_masked_fp4() == CUD_FA_MASKED_PRODUCT, "a process compiling with 12.8: every pick as written")
         set_cud_raced_nvrtc(0l)
         set_cud_live_nvrtc(13040l)
-        t |> success(cud_picks_hold() && cud_attn_wave() == 40l, "no compiler on record: the picks hold under any")
+        t |> success(cud_picks_hold() && !cud_picks_unraced() && cud_attn_wave() == 40l, "no compiler on record: the picks hold under any")
         set_cud_live_nvrtc(0l)
         set_cud_attn_wave(prior.wave)
         set_cud_attn_wave_blk(prior.blk)

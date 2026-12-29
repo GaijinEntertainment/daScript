@@ -97,7 +97,7 @@ since the one stream co-runs no roles), the partial planes within the split scra
 `vk_split_knee_race` does - the shared rung loop (`knee_rungs`) over the same q8 rung table at 31 rows, the weights from the
 same ring of copies past the cache, the s column whole against its split at two, four and eight ways, one role a step on the
 one stream, host wall over a synced run of launches (`knee_best_us`) - and the
-fat start and the mint run it under the CUDA ask (`dasllama_cuda_knee_race`), the knob landing in the runtime section as
+fat start, the mint (`dasllama_cuda_knee_race`) and a `dasLLAMA_LLM` load run it through `cud_race_picks`, the knob landing in the runtime section as
 `cud_split_k_tgs`. The cells are `test_cud_q8_cm2s_split`, `test_cud_cm2s_short_split_family` (every per-format tile row's s
 column split at 31 rows) and `test_cud_short_window_pick` in `tests/test_cuda_kernels.das`.
 

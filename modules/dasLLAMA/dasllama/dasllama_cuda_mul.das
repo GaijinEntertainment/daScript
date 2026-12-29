@@ -74,7 +74,7 @@ def card_picks : CudPicks =>
     CudPicks(cores = int64(g_cud.sm_count), fp4 = g_cud.sm >= FP4_RUNG_SM, split_tiles = cud_split_k_tgs(), split_bytes = cud_mmq_split_tgs(),
         use_bytes = g_env_vulkan.cuda_mmq, cores_narrow = cud_alt(CUD_ALT_ROWS_MMA_NARROW), cores32 = cud_alt(CUD_ALT_ROWS_MMA32))
 
-//! every kernel compiled and loaded: a captured graph loads none
+//! every kernel compiled and loaded: a captured graph loads none. Where no pick holds the card's are raced first, and set for the process
 def make_cud_kit(window : int64) : CudKit {
     var k = CudKit(window = padded_rows(window))
     if (!cud_init()) {
@@ -82,8 +82,11 @@ def make_cud_kit(window : int64) : CudKit {
         return <- k
     }
     k.stream = g_cud.stream
-    k.box = card_picks()
     let failed <- cud_ensure_all()
+    if (cud_picks_unraced()) {
+        cud_race_picks()
+    }
+    k.box = card_picks()
     if (!empty(failed)) {
         k.err = "{length(failed)} kernels did not compile, {failed[0]} the first"
     } elif (cud_kq_grid() == 0ul) {
