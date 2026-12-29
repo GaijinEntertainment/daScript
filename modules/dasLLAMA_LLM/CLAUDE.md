@@ -21,4 +21,5 @@ other's.** From the root of the tree, on a box with the hardware and the models 
 One test file: `bin/daslang -jit dastest/dastest.das -- --test <file>`.
 
 A batch runs each file in a process that leaves out the device modules the file has no use for, and skips a file that passed and has not
-changed since. A card or a model file that is not there makes it red. It does not see a new GPU driver or another card: `--rerun` after either.
+changed since. A model file that is not there makes it red, and so does a card, unless the file is on record as passed. It does not see a
+new GPU driver, another card or none: `--rerun` after such a change.
