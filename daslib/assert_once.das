@@ -31,8 +31,8 @@ class AssertOnceMacro : AstFunctionAnnotation {
             return null
         }
         var qb = qmacro_block() {
-            if ($i(once_name) && !$e(call.arguments[0])) {
-                $i(once_name) = false
+            if ($i("_::{once_name}") && !$e(call.arguments[0])) {
+                $i("_::{once_name}") = false
                 assert(false, $e(call.arguments[1]))
             }
         }
