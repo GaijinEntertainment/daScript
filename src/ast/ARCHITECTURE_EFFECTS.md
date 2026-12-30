@@ -45,9 +45,9 @@ Every consumer below needs the whole mask; none of them is safe with any one of 
   `modifyArgument` builtin with no writable argument (`ast_module.cpp`), and the `[nosideeffects]`
   marker of the AST printer (`ast_print.cpp`).
 
-The inliner (`isReorderSafe`, `calleeWriteFree`) reads the whole mask too. CSE reads it minus
-`CSE_TRANSPARENT_CALL_EFFECTS`: an argument write is stamped at the call, and a captured string
-writes no memory CSE tracks.
+The inliner (`isReorderSafe`, `calleeWriteFree`) reads the whole mask too. CSE and the bound check
+elision read it minus `CSE_TRANSPARENT_CALL_EFFECTS` (`mayWriteUnseenMemory`): each stamps an
+argument write at the call, and a captured string writes no memory they track.
 
 `SideEffects::mayRaise` is outside the mask: a call that can raise is still pure for folding,
 rewriting, escape analysis and the lint, and `10 / 2` still folds at compile time while `10 / 0` is
