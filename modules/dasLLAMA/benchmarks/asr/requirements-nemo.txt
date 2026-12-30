@@ -80,7 +80,7 @@ portalocker==3.2.0
 propcache==0.5.2
 protobuf==7.35.1
 psutil==7.2.2
-pyarrow==24.0.0
+pyarrow==26.0.1
 pycparser==3.0
 pydantic==2.13.4
 pydantic_core==2.46.4
