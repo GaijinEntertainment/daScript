@@ -182,7 +182,7 @@ def private ps_quoted(s : string) : string => "'{replace(s, "'", "''")}'"
 //! cut file to its cut silently - its script holds the unpacked size
 //! to the trailer's, as gzip does
 def private gunzip_argv(packed, unpacked : string) : array<string> {
-    return <- ["gzip", "-d", "-f", "-n", packed] if (gunzip_tool() != "powershell")
+    return <- ["gzip", "-d", "-n", packed] if (gunzip_tool() != "powershell")
     let script = ("$r = 0; $i = [IO.File]::OpenRead({ps_quoted(packed)}); "
         + "$o = [IO.File]::Create({ps_quoted(unpacked)}); "
         + "try \{ (New-Object IO.Compression.GZipStream($i, "
