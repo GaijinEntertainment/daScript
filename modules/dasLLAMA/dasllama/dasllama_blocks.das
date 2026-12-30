@@ -3701,7 +3701,7 @@ def private chain_plane(t : Model; fmt : KqFmt; woff, d, n : int64) : CpuPlane {
 
 //! layer `l`'s feed-forward step can run in one fork; a post-norm or an output scale then follows in a serial tail
 def fused_ffn_ok(t : Model; l : int64) : bool {
-    return false if (!g_fused_decode || t.quant != QuantMode.q8)
+    return false if (t.quant != QuantMode.q8)
     let dim = t.config.dim
     let hidden = layer_hidden(t, l)
     return one_fork_ffn_ok(chain_plane(t, fmt_at(t.w1_fmt, l), t.w1_offs[l], hidden, dim), chain_plane(t, fmt_at(t.w3_fmt, l), t.w3_offs[l], hidden, dim),

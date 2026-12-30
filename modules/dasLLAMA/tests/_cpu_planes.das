@@ -40,19 +40,21 @@ def with_cpu_box(blk : block<(box : CpuBox) : void>) {
 
 //! `blk` with every loop of the CPU drivers' platform on the job threads, or on the caller's alone
 def with_threads(on : bool; blk : block<void>) {
-    let was = (g_attn_par_threshold, g_requant_par_threshold, g_kv_store_par_threshold, g_norm_par_threshold, g_act_par_threshold)
+    let was = (g_attn_par_threshold, g_requant_par_threshold, g_kv_store_par_threshold, g_norm_par_threshold, g_act_par_threshold, g_embed_par_threshold)
     let bar = on ? 1l : 1l << 60l
     set_attn_par_threshold(bar)
     set_requant_par_threshold(bar)
     set_kv_store_par_threshold(bar)
     set_norm_par_threshold(bar)
     set_act_par_threshold(bar)
+    set_embed_par_threshold(bar)
     invoke(blk)
     set_attn_par_threshold(was._0)
     set_requant_par_threshold(was._1)
     set_kv_store_par_threshold(was._2)
     set_norm_par_threshold(was._3)
     set_act_par_threshold(was._4)
+    set_embed_par_threshold(was._5)
 }
 
 //! bit for bit; the control: against the value beside, many are not

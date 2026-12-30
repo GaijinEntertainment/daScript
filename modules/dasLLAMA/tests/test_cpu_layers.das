@@ -89,6 +89,10 @@ def test_cpu_ffn(t : T?) {
         set_jobque_team_mode(false)
         t |> success(one_fork_ffn_takes(odd.w, odd.w, back.w) && !one_fork_ffn_ok(odd.w, odd.w, back.w), "not while the job threads take jobs one by one")
         set_jobque_team_mode(true)
+        let fused = get_fused_decode()
+        set_fused_decode(false)
+        t |> success(!one_fork_ffn_ok(odd.w, odd.w, back.w), "not where the box's settings keep a step's multiplies apart")
+        set_fused_decode(fused)
         back.w.fmt = KqFmt.k4
         t |> success(!one_fork_ffn_ok(odd.w, odd.w, back.w), "the down plane reads whole superblocks")
     }

@@ -626,7 +626,8 @@ def private head_rows(shape : Qwen35Shape; var at : HeadRows; rows : int64) {
     unsafe {
         let sp = addr(shape)
         var ap = addr(at)
-        maybe_parallel_for(rows * q_dim(shape) >= g_norm_par_threshold, 0, int(rows), get_dispatch_lanes()) $(r0, r1) {
+        let par = rows * q_dim(shape) >= g_norm_par_threshold || rows * (q_dim(shape) + kv_dim(shape)) >= g_rope_par_threshold
+        maybe_parallel_for(par, 0, int(rows), get_dispatch_lanes()) $(r0, r1) {
             unsafe {
                 let w = sp.head
                 let qd = q_dim(*sp)
@@ -875,7 +876,7 @@ def private image_kind : ImageKind => cpu_image_kind("qwen35moe", IMAGE_VERSION)
 def refuses_qwen35moe_cpu(path : string; how : LlmSettings) : string {
     var inscope file <- open_split_moe(path, false)
     var why = refuse_file(file, how)
-    why = empty(why) ? refuse_experts(cpu_box(), file) : why
+    why = empty(why) ? refuse_experts(profiled_cpu_box(), file) : why
     return why if (!empty(why))
     var inscope tower <- open_tower_cpu(how, file.shape)
     return tower.why
@@ -885,7 +886,7 @@ def refuses_qwen35moe_cpu(path : string; how : LlmSettings) : string {
 def qwen35moe_cpu_image(path : string; how : LlmSettings) : string {
     var inscope file <- open_split_moe(path, false)
     return "" if (!empty(file.why))
-    let box = cpu_box()
+    let box = profiled_cpu_box()
     let own = image_path(path, image_kind())
     var inscope tower <- open_tower_cpu(how, file.shape)
     var missing : array<string>
@@ -900,7 +901,7 @@ def qwen35moe_cpu_image(path : string; how : LlmSettings) : string {
 
 def qwen35moe_cpu_image_ready(path : string; how : LlmSettings) : bool {
     var inscope file <- open_split_moe(path, false)
-    let box = cpu_box()
+    let box = profiled_cpu_box()
     return false if (!empty(file.why) || !cpu_image_stands(box, file.weights, path, image_kind()))
     var inscope tower <- open_tower_cpu(how, file.shape)
     return empty(tower.why) && tower_image_ready(box, tower)
@@ -912,7 +913,7 @@ def bake_qwen35moe_cpu(path : string; how : LlmSettings) : string {
     return why if (!empty(why))
     var inscope tower <- open_tower_cpu(how, file.shape)
     return tower.why if (!empty(tower.why))
-    let box = cpu_box()
+    let box = profiled_cpu_box()
     let refused = refuse_experts(box, file)
     return refused if (!empty(refused))
     if (!cpu_image_stands(box, file.weights, path, image_kind())) {
@@ -926,8 +927,7 @@ def bake_qwen35moe_cpu(path : string; how : LlmSettings) : string {
 def load_qwen35moe_cpu(path : string; how : LlmSettings; var why : string&) : Qwen35MoeCpu? {
     var file <- open_split_moe(path, true)
     why = refuse_file(file, how)
-    apply_box_profile_runtime()
-    let box = cpu_box()
+    let box = profiled_cpu_box()
     if (empty(why)) {
         why = refuse_experts(box, file)
     }

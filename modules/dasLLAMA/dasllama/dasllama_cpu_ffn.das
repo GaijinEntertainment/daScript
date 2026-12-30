@@ -100,9 +100,9 @@ def one_fork_ffn_takes(gate, up, down : CpuPlane) : bool {
         && down.d % (sb ? KQ_SB_ELEMS : KQ_B32_ELEMS) == 0l && gate.d % (kq_sb(down.fmt) ? KQ_SB_ELEMS : KQ_B32_ELEMS) == 0l)
 }
 
-//! ... and it can run now: the job threads are in team mode, and the work is worth a fork. Asked ahead of each row
+//! ... and it can run now: the box's settings allow it, the job threads are in team mode, and the work is worth a fork. Asked ahead of each row
 def one_fork_ffn_ok(gate, up, down : CpuPlane) : bool =>
-    one_fork_ffn_takes(gate, up, down) && get_jobque_team_mode() && lanes_for_work(down.d * gate.d, g_gemv_lane_cap) > 1
+    g_fused_decode && one_fork_ffn_takes(gate, up, down) && get_jobque_team_mode() && lanes_for_work(down.d * gate.d, g_gemv_lane_cap) > 1
 
 //! The row in `gate_x` and `up_x`, the forms those planes read it in, through the block: into `out`, and added to `onto` unless that is null.
 //! `stages` is room for two

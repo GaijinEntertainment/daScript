@@ -7,8 +7,12 @@ require dastest/testing_boost public
 require dasllama/dasllama_core   // with_dasllama_jobque
 require dasllama/dasllama_cpu_mul
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_lever   // with_put_back
 require _cpu_planes
 require _cpu_image_cells
+require daslib/fio
+require daslib/json_boost
+require daslib/tune   // tune_sidecar_merge
 require math
 
 // A CPU driver's planes and multiply over random blocks of every format, on the kernels this box picks and on the plain ones. No model.
@@ -41,6 +45,19 @@ def private times(p : CpuPlane; var x : CpuRows; values : array<float>; rows : i
     return <- y
 }
 
+//! the sums of `c`'s plane and `rows` rows are those of the file's own weights. The control: against the row beside they are not, the next one
+//! of the weights for a single row, else of x
+def private sums_hold(t : T?; c : CpuMade; var x : CpuRows; rows : int64; what : string) {
+    let d = c.w.d
+    var inscope values <- make_rows(rows, N, uint(rows))
+    var inscope y <- times(c.w, x, values, rows)
+    let far = worst(c.file.w, d, N, values, rows, d, unsafe(addr<float const?>(y[0])))
+    t |> success(far < FAR, "{what}: {c.w.fmt}, {d} by {N} times {rows} rows is out by {far}")
+    let one = rows == 1l
+    let beside = worst(c.file.w, one ? d - 1l : d, N, values, 1l, d, unsafe(addr<float const?>(y[one ? 1l : d])))
+    t |> success(beside > 10.0 * FAR && beside < INFINITE_DIFF, "{what}, the control: {c.w.fmt}, {rows} rows, against the row beside is out by {beside}")
+}
+
 [test(description = "every format's plane times a step's row, a few rows and a window's gives the sums of the file's own weights, and not those of the row beside")]
 def test_cpu_mul_formats(t : T?) {
     each_box() $(box, what) {
@@ -49,13 +66,7 @@ def test_cpu_mul_formats(t : T?) {
                 let c <- cpu_made(box, f, d, N)
                 var x <- cpu_rows(N, 37l, [c.w])
                 for (rows in [1l, 3l, 37l]) {
-                    var inscope values <- make_rows(rows, N, uint(rows))
-                    var inscope y <- times(c.w, x, values, rows)
-                    let far = worst(c.file.w, d, N, values, rows, d, unsafe(addr<float const?>(y[0])))
-                    t |> success(far < FAR, "{what}: {f}, {d} by {N} times {rows} rows is out by {far}")
-                    let one = rows == 1l        // the next row of weights, or the next row of x
-                    let beside = worst(c.file.w, one ? d - 1l : d, N, values, 1l, d, unsafe(addr<float const?>(y[one ? 1l : d])))
-                    t |> success(beside > 10.0 * FAR && beside < INFINITE_DIFF, "the control: {f}, {rows} rows, against the row beside is out by {beside}")
+                    sums_hold(t, c, x, rows, what)
                 }
             }
         }
@@ -204,6 +215,50 @@ def test_cpu_pass(t : T?) {
         }
     }
     set_phase_decode_workers(was)
+}
+
+[test(description = "a box whose settings keep a scale in four bytes lays planes out so, another image than the two-byte one, and its sums are those of the file's own weights")]
+def test_cpu_scale_width(t : T?) {
+    let had = get_wscale_f16()
+    let seat = kernel_backend_seat()
+    with_put_back($ {
+        set_wscale_f16(had)
+        restore_kernel_backend(seat)
+    }) {
+        with_dasllama_jobque() {
+            var stamps : array<uint64>
+            for (halves in [true, false]) {
+                set_wscale_f16(halves)
+                let box = cpu_box()
+                t |> equal(box.halves, halves && kernel_backend_has_wscale16())
+                stamps |> push(layout_stamp(box))
+                let c <- cpu_made(box, KqFmt.q8, 77l, N)
+                var x <- cpu_rows(N, 37l, [c.w])
+                for (rows in [1l, 37l]) {
+                    sums_hold(t, c, x, rows, "a scale in {box.halves ? 2 : 4} bytes")
+                }
+            }
+            t |> equal(stamps[0] != stamps[1], kernel_backend_has_wscale16(), "{stamps}")
+        }
+    }
+}
+
+[test(description = "a driver's pick of the kernels goes by the box's file: one that keeps a scale in four bytes is a box of four-byte scales")]
+def test_cpu_box_profiled(t : T?) {
+    let had = get_wscale_f16()
+    let seat = kernel_backend_seat()
+    with_put_back($ {
+        set_tune_manifest_runtime_path("")
+        set_wscale_f16(had)
+        restore_kernel_backend(seat)
+    }) {
+        set_tune_manifest_runtime_path(path_join(test_temp_dir(), "box.tune.json"))
+        let none : table<string; string>
+        t |> success(tune_sidecar_merge(none, JV((wscale_f16 = 0))), "the box's file is written")
+        set_wscale_f16(true)
+        let box = profiled_cpu_box()
+        t |> success(!box.halves && !get_wscale_f16(), "two-byte scales: the box {box.halves}, the switch {get_wscale_f16()}")
+    }
 }
 
 [test(description = "the plain kernels say they are slow and lay planes out another way than the generated ones, and formats with no kernel are not in the list")]
