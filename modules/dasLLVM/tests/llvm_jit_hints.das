@@ -1,6 +1,7 @@
 options gen2
 require dastest/testing_boost public
 require strings
+require jit
 require daslib/strings_boost
 require daslib/rtti
 require daslib/ast
@@ -190,7 +191,7 @@ def test_math_in_a_loop_vectorizes(t : T?) {
         "a number past the range of int is cut to INT_MIN:\n{cut}")
 }
 
-[test(description = "on an x86-avx2 compile a loop that sums through mad runs eight lanes under fast math and under each loop hint that asks for the vectorizer, a loop inside included, and stays scalar in a [never_fast_math] function without a hint; the mad that gives a hinted loop its count of rounds stays llvm.fma; a sum of dots adds one number a step", timeout = 1200)]
+[test(description = "on an x86-avx2 compile a loop that sums through mad runs eight lanes under fast math and under each loop hint that asks for the vectorizer, a loop inside included, and stays scalar in a [never_fast_math] function without a hint; the mad that gives a hinted loop its count of rounds stays llvm.fma, or a plain product and sum beside a runtime that does not fuse; a sum of dots adds one number a step", timeout = 1200)]
 def test_sums_in_a_loop_vectorize(t : T?) {
     let root = "modules/dasLLVM/tests/_vectorized_math_root.das"
     let out = jit_dump(t, root, x86_avx2_compile_only())
@@ -205,10 +206,12 @@ def test_sums_in_a_loop_vectorize(t : T?) {
         t |> equal(-1, find(ir, " x float>"), "{name} stays scalar:\n{ir}")
         t |> equal(-1, find(ir, "llvm.fmuladd"), "{name} has no llvm.fmuladd:\n{ir}")
     }
+    let fused = math_is_fused() || !cpu_supports("fma")
+    let step = fused ? "llvm.fma.f32" : "= fmul float %a, %b"
     for (name in ["`hinted_bound", "`hinted_condition"]) {
         let ir = function_ir(out, "{name} Cf Cf Cf implementation")
-        t |> success(find(ir, "llvm.fma.f32") >= 0,
-            "{name}: a hint leaves the count of rounds alone:\n{ir}")
+        t |> success(find(ir, step) >= 0,
+            "{name}: a hint leaves the count of rounds alone, {step}:\n{ir}")
         t |> equal(-1, find(ir, "llvm.fmuladd"), "{name} has no llvm.fmuladd:\n{ir}")
     }
     let dots = function_ir(out, "`dot_sum C1`Lt`f4`Gt`A C1`Lt`f4`Gt`A implementation")
