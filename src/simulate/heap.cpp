@@ -245,11 +245,11 @@ namespace das {
     }
 
     void StringHeapAllocator::recognize ( char * str ) {
-        if ( !str ) return;
+        if ( !str || !needIntern ) return;
         uint32_t length = uint32_t(strlen(str));
         uint64_t size = uint64_t(length) + 1;
         size = (size + 15) & ~15;
-        if ( needIntern && isOwnPtr(str, size) ) {
+        if ( isOwnPtr(str, size) ) {
             internMap.insert(StrHashEntry(str,length));
         }
     }
