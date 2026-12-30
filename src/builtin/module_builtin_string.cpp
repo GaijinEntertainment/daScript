@@ -1143,7 +1143,7 @@ namespace das
 
     class Module_Strings : public Module {
     public:
-        Module_Strings() : Module("strings") {
+        DAS_COLD Module_Strings() : Module("strings") {
             DAS_PROFILE_SECTION("Module_Strings");
             ModuleLibrary lib(this);
             lib.addBuiltInModule();
