@@ -1097,6 +1097,7 @@ namespace das {
             : breakGoto(bg), continueGoto(cg), breakFlag(bf),
               returnGoto(rg), returnFlag(rf), returnValueName(rvn) {
         }
+        virtual bool canVisitMakeBlockBody ( ExprMakeBlock * ) override { return false; }
         virtual void preVisit ( ExprWhile * expr ) override {
             Visitor::preVisit(expr);
             depth ++;
@@ -1178,6 +1179,7 @@ namespace das {
 
     class HasTopLevelReturnVisitor : public Visitor {
     public:
+        virtual bool canVisitMakeBlockBody ( ExprMakeBlock * ) override { return false; }
         virtual void preVisit ( ExprWhile * ) override { depth ++; }
         virtual ExpressionPtr visit ( ExprWhile * expr ) override { depth --; return Visitor::visit(expr); }
         virtual void preVisit ( ExprFor * ) override { depth ++; }
