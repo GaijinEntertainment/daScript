@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x124ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x125ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -1167,7 +1167,7 @@ class public DllExternResolver : AstVisitor {
                 elemT = elemT.firstType
             }
             if (elemT.baseType == Type.tHandle) {
-                let slot = uid.get_new(expr.typeexpr)
+                let slot = uid.get_new(elemT)
                 return if (folded(slot))
                 set_slot(slot, get_jit_new(elemT.annotation)) {
                     return "new`handle function pointer for {describe(expr.typeexpr)}"
@@ -1239,7 +1239,7 @@ class public DllExternResolver : AstVisitor {
     def override preVisitExprAscend(expr : ExprAscend?) : void {
         if (expr.subexpr._type.isHandle) {
             assume firstT = expr.subexpr._type
-            let slot = uid.get_ascend_new(expr)
+            let slot = uid.get_new(firstT)
             return if (folded(slot))
             set_slot(slot, get_jit_new(firstT.annotation)) {
                 return "new`handle function pointer for {describe(firstT)}"
@@ -1356,8 +1356,7 @@ class public DllExternResolver : AstVisitor {
 //! the name of every extern slot a load of `funcs` could bind, folded into `seed`
 [arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#extern-slot-names-key")]
 def public fold_extern_slot_names(prog : Program?; funcs : array<FunctionPtr>; seed : uint64) : uint64 {
-    var no_ids : table<void?, uint64>
-    var uids = new UidNodes(prog, no_ids)
+    var uids = new UidNodes(prog)
     uids.hints_only = true
     var resolver = new DllExternResolver(prog, null, null, uids)
     resolver.fold_only = true

@@ -28,160 +28,84 @@ struct public DllName {
 
 let public JIT_FN_TABLE = "das_jit_fn_table"
 
-// We need unique ids for dll names. Visitor generates this ids.
-class UidGen : AstVisitor {
+class BlockNumberer : AstVisitor {
     uid : uint64
     id_map : table<void?, uint64>?
-    @do_not_delete thisFunc : Function?
-
-    def private add(ptr : void?) {
-        *id_map |> insert(ptr, uid)
-        uid++
-    }
 
     def override canVisitWithAliasSubexpression(_expr : ExprAssume?) : bool => false
 
     [unused_argument(expr)] def override preVisitFunction(expr : FunctionPtr) {
-        uid = 0 |> uint64()
-    }
-
-    def override preVisitExprAddr(expr : ExprAddr?) {
-        add(expr)
-    }
-
-    def override preVisitExprNew(expr : ExprNew?) {
-        add(expr)
-        add(expr.typeexpr)
-    }
-
-    def override preVisitExprAscend(expr : ExprAscend?) {
-        add(expr)
-        add(expr.subexpr._type)
-    }
-
-    def override preVisitExprDelete(expr : ExprDelete?) {
-        add(expr)
-        add(expr.subexpr._type.firstType)
-    }
-
-    def override preVisitExprClone(expr : ExprClone?) {
-        add(expr.left._type)
-    }
-
-    def override preVisitExprAt(expr : ExprAt?) {
-        if (expr.subexpr._type.isHandle) {
-            add(expr.subexpr._type)
-        }
-    }
-
-    def override preVisitExprForSource(var expr : ExprFor?, var source : ExpressionPtr, last : bool) {
-        if (source._type.isHandle) {
-            add(source._type)
-        }
-    }
-
-    def override preVisitExprTypeInfo(expr : ExprTypeInfo?) {
-        add(expr)
+        uid = 0ul
     }
 
     def override preVisitExprBlock(expr : ExprBlock?) {
-        add(expr)
+        *id_map |> insert(expr, uid)
+        uid++
     }
-
-    def override preVisitExprMakeStruct(expr : ExprMakeStruct?) {
-        add(expr)
-    }
-
-    def override preVisitExprCall(expr : ExprCall?) {
-        add(expr)
-    }
-
-    def override preVisitExprOp2(var expr : ExprOp2?) {
-        add(expr)
-    }
-
-    def override preVisitExprOp1(var expr : ExprOp1?) {
-        add(expr)
-    }
-
-    def override preVisitExprStringBuilder(expr : ExprStringBuilder?) {
-        add(expr)
-    }
-
-    def override preVisitExprMakeBlock(expr : ExprMakeBlock?) {
-        add(expr)
-    }
-
 }
 
 class public UidNodes {
     id_map : table<void?, uint64>
     namesp : string
     @do_not_delete thisFunc : Function?
-    hints_only : bool   //! get_base and get_dll_fn_name_ptr return the raw hint alone - the cache key's view, which assigns no ids
+    hints_only : bool   //! a slot's name is the raw hint alone - the cache key's view
     //! set for a second walk of one initializer, so that
     //! walk's blocks get names of their own
     block_name_salt : string
     block_light : table<Function?>
     strict_math : bool  //! the code being named is of a module with `options strict_math`
 
-    def UidNodes(prog : Program?; var tab : table<void?, uint64>) {
+    def UidNodes(prog : Program?) {
+        //! for a caller that names functions and slots, never a block
         namesp = prog.thisNamespace |> string()
-        id_map <- tab
     }
 
     def const get_namesp_prefix() => namesp
 
-    def private get_base(ptr : void?; hint : string) {
+    [arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#extern-slot-names-key")]
+    def private const get_slot(hint : string) : DllName {
         return DllName(name = hint) if (hints_only)
-        if (!(id_map |> key_exists(ptr))) {
+        return DllName("{get_namesp_prefix()}`{hint}")
+    }
+
+    def const get_addr(expr : ExprAddr?) : DllName =>
+        get_slot("`addr`{get_mangled_name(expr.func)}")
+
+    def const get_new(expr : TypeDeclPtr) : DllName =>
+        get_slot("`new`handle`{get_mangled_name(expr)}")
+
+    def const get_delete_type(t : TypeDeclPtr) : DllName =>
+        get_slot("`delete`handle`{get_mangled_name(t)}")
+
+    def const get_clone_type(t : TypeDeclPtr) : DllName =>
+        get_slot("`clone`handle`{get_mangled_name(t)}")
+
+    def const get_each_type(t : TypeDeclPtr) : DllName =>
+        get_slot("`each`handle`{get_mangled_name(t)}")
+
+    def const get_at_type(t : TypeDeclPtr; ixT : TypeDeclPtr) : DllName =>
+        get_slot("`at`handle`{get_mangled_name(t)}`{get_mangled_name(ixT)}")
+
+    def const get_ctor(expr : ExprMakeStruct?) : DllName =>
+        get_slot("`ctor`{get_mangled_name(expr.constructor)}")
+
+    def public get_block_name(blk : ExprBlock?) : DllName {
+        if (!(id_map |> key_exists(blk))) {
             let who = thisFunc != null ? "{describe(thisFunc.at)}: {thisFunc.name}" : "a global initializer"
             panic("LLVM: {who} is outside the JIT function set - it fell back to the interpreter, " +
-                "so its `{hint}` has no id and cannot be emitted")
+                "so its block at {describe(blk.at)} cannot be emitted")
         }
-        let id = unsafe(id_map[ptr])
-        // nolint:STYLE014 — the sentinel contract below is load-bearing
-        // Nodes inside global-variable initializers have no Function context (thisFunc == null):
-        // the exe path codegens them as a synthetic init_globals fn. Both the define pass
-        // (generate_globals_initialization_fn) and the store pass (collect_external_functions)
-        // reach them with thisFunc == null, so a leading-backtick sentinel (never a mangled
-        // name) keeps the addr-global name in agreement. get_mangled_name(null) would otherwise
-        // throw ("expecting function"), which the macro adapter reports as error[31206].
+        let id = unsafe(id_map[blk])
+        // a global's initializer has no function: the exe path emits
+        // them all in one init_globals, and get_mangled_name(null)
+        // throws
         var fnPart = "`globals"
         if (thisFunc != null) {
             fnPart = get_mangled_name(thisFunc)
         }
-        return DllName("{get_namesp_prefix()}`{fnPart}_{id}_{hint}")
+        let blockPart = "block_{block_name_salt}{get_mangled_name(blk)}"
+        return DllName("{get_namesp_prefix()}`{fnPart}_{id}_{blockPart}")
     }
-
-    def get_addr(expr : ExprAddr?) : DllName => get_base(expr, "addr_{get_mangled_name(expr.func)}")
-
-    def get_new(expr : TypeDeclPtr) : DllName =>
-        get_base(expr, "new`handle`{get_mangled_name(expr)}")
-
-    def get_ascend_new(expr : ExprAscend?) =>
-        get_base(expr, "ascend_new`handle`{get_mangled_name(expr.subexpr._type)}")
-
-    def get_delete_type(t : TypeDeclPtr) : DllName =>
-        get_base(t, "delete`handle`{get_mangled_name(t)}")
-
-    def get_clone_type(t : TypeDeclPtr) : DllName =>
-        get_base(t, "clone`handle`{get_mangled_name(t)}")
-
-    def get_each_type(t : TypeDeclPtr) : DllName => get_base(t, "each`handle`{get_mangled_name(t)}")
-
-    def get_at_type(t : TypeDeclPtr; ixT : TypeDeclPtr) : DllName =>
-        get_base(t, "at`handle`{get_mangled_name(t)}`{get_mangled_name(ixT)}")
-
-    def get_tinfo(expr : ExprTypeInfo?) => get_base(expr, "tinfo_{expr.typeexpr.get_mnh}")
-
-    def get_ctor(expr : ExprMakeStruct?) => get_base(expr, "ctor_{get_mangled_name(expr.constructor)}")
-
-    def get_call(expr : ExprCallFunc?) : DllName =>
-        get_base(expr, "call_{get_mangled_name(expr.func)}")
-
-    def public get_block_name(blk : ExprBlock?) : DllName =>
-        get_base(blk, "block_{block_name_salt}{get_mangled_name(blk)}")
 
     def reset(var func : Function?) {
         thisFunc = func
@@ -211,8 +135,7 @@ class public UidNodes {
 
     def const get_dll_fn_name_ptr(fn : Function?) : DllName {
         let strict = calls_strict_body(fn) ? "`strict" : ""
-        return DllName(name = "{fn |> get_mangled_name()}{strict}") if (hints_only)
-        return DllName("{get_namesp_prefix()}`{fn |> get_mangled_name()}{strict}")
+        return get_slot("{fn |> get_mangled_name()}{strict}")
     }
 
     def const get_dll_fn_name(fn : FunctionPtr) : DllName =>
@@ -222,18 +145,14 @@ class public UidNodes {
 
 def public create_uid_nodes(prog : Program?; funcs : array<FunctionPtr>; gen_exe : bool = false) {
     var res = new table<void?, uint64>()
-    var uids = new UidGen(id_map = res)
+    var uids = new BlockNumberer(id_map = res)
     make_visitor(*uids) $(adapter) {
         for (fun in funcs) {
             visit(fun, adapter)
         }
-        // nolint:STYLE014 — the exact-mirror requirement below is load-bearing
-        // Exe codegens global-var initializers as a synthetic init_globals fn, so a UID-bearing
-        // node in a global init (e.g. an @@fn -> ExprAddr, common for kernel dispatch globals in
-        // builtin modules) needs an id too, or get_base panics. JIT skips this: the interpreter
-        // runs global inits, never codegen. This must mirror generate_globals_initialization_fn's
-        // enumeration EXACTLY — every module including builtin ones (do NOT skip builtIn the way
-        // collect_external_functions does; those globals are still init-codegenned in the exe).
+        // the exe path emits the initializers of globals: walk the
+        // ones generate_globals_initialization_fn does, those of
+        // builtin modules included
         if (gen_exe) {
             prog |> for_each_module() $(m) {
                 m |> for_each_global() $(var glob) {
@@ -247,7 +166,9 @@ def public create_uid_nodes(prog : Program?; funcs : array<FunctionPtr>; gen_exe
     unsafe {
         delete uids
     }
-    return new UidNodes(prog, *res)
+    var nodes = new UidNodes(prog)
+    nodes.id_map <- *res
+    return nodes
 }
 
 

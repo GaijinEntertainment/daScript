@@ -7,6 +7,7 @@ require daslib/fio
 require daslib/ast_boost
 require daslib/rtti
 require daslib/strings_boost
+require llvm/daslib/llvm_dll_utils
 require llvm/daslib/llvm_jit_plan
 require daslib/cpu_class
 require llvm/daslib/llvm_jit_sweep
@@ -204,6 +205,36 @@ struct private FixtureKeys {
     twin_b_key : string
     var_fold_selected : uint64
     other_fold : uint64
+    let_at_slot : string
+    let_after_a_call_at_slot : string
+    addr_slot : string
+    addr_named_function_slot : string
+}
+
+class private SlotNames : AstVisitor {
+    uids : UidNodes?
+    names : array<string>
+    def override preVisitExprAt(expr : ExprAt?) : void {
+        if (expr.subexpr._type.isHandle && handle_at_is_jitable(expr)) {
+            names |> push(uids.get_at_type(expr.subexpr._type, expr.index._type).glob())
+        }
+    }
+    def override preVisitExprAddr(expr : ExprAddr?) : void {
+        names |> push(uids.get_addr(expr).glob())
+    }
+}
+
+//! numbers blocks as the emitter does, so an id that leaks into a
+//! slot's name shows here
+def private slot_names(prog : Program?; funcs : array<FunctionPtr>;
+                       var fn : FunctionPtr) : string {
+    var uids = create_uid_nodes(prog, funcs)
+    uids.reset(fn)
+    let slots = new SlotNames(uids = uids)
+    make_visitor(*slots) $(adapter) {
+        visit(fn, adapter)
+    }
+    return slots.names |> join(" ")
 }
 
 def private named(mod : Module?; name : string) : array<FunctionPtr> {
@@ -233,11 +264,13 @@ def private fixture_keys(strict_math : bool = false) : FixtureKeys {
                     let prog = get_ptr(program)
                     let mod = get_this_module(program)
                     let by_var <- named(mod, "by_var")
-                    let by_let <- named(mod, "by_let")
+                    var by_let <- named(mod, "by_let")
+                    var by_let_after_a_call <- named(mod, "by_let_after_a_call")
                     let other <- named(mod, "other_slots")
                     let twin_a <- named(mod, "twin_a")
                     let twin_b <- named(mod, "twin_b")
                     return if (length(by_var) != 1 || length(by_let) != 1 || length(other) != 1
+                        || length(by_let_after_a_call) != 1
                         || length(twin_a) != 1 || length(twin_b) != 1)
                     res.compiled = true
                     res.var_aot = get_function_aot_hash(prog, by_var[0])
@@ -254,6 +287,15 @@ def private fixture_keys(strict_math : bool = false) : FixtureKeys {
                     program_for_each_module(program) $(m) {
                         everything |> push_from(named(m, ""))
                     }
+                    let fixture_funcs <- named(mod, "")
+                    res.let_at_slot = slot_names(prog, fixture_funcs, by_let[0])
+                    res.let_after_a_call_at_slot = slot_names(prog, fixture_funcs,
+                        by_let_after_a_call[0])
+                    res.addr_slot = slot_names(prog, fixture_funcs,
+                        named(mod, "takes_an_address")[0])
+                    let uids = new UidNodes(prog)
+                    res.addr_named_function_slot = uids.get_dll_fn_name_ptr(
+                        named(mod, "addr_twin_a")[0]).glob()
                     mark_jit_selection(prog, everything)
                     res.var_fold_selected = fold_extern_slot_names(prog, by_var, 0ul)
                     clear_jit_selection(prog)
@@ -264,7 +306,7 @@ def private fixture_keys(strict_math : bool = false) : FixtureKeys {
     return res
 }
 
-[test(description = "a local turning let moves the JIT DLL key but not the AOT hash, two functions with one body and two names key two DLLs, the extern-slot fold ignores the jit selection and names a builtin's strict body apart, and another process folds the same slot names", timeout = 1200)]
+[test(description = "a local turning let moves the JIT DLL key but not the AOT hash, two functions with one body and two names key two DLLs, an extern slot has one name in every function and never the name of another kind's, the extern-slot fold ignores the jit selection and names a builtin's strict body apart, and another process folds the same slot names", timeout = 1200)]
 def test_slot_names_key(t : T?) {
     let keys = fixture_keys()
     if (!keys.compiled) {
@@ -282,6 +324,15 @@ def test_slot_names_key(t : T?) {
     t |> run("the fold does not read the jit selection, so every plan of one program keys the same") @(t : T?) {
         t |> success(keys.var_fold != 0ul, "the walk folded by_var's slots")
         t |> equal(keys.var_fold, keys.var_fold_selected)
+    }
+    t |> run("two functions that index one handled type name one slot") @(t : T?) {
+        t |> success(keys.let_at_slot |> contains("at`handle`"),
+            "by_let names no handled at slot, only '{keys.let_at_slot}'")
+        t |> equal(keys.let_after_a_call_at_slot, keys.let_at_slot)
+    }
+    t |> run("the slot of @@twin_a is not the slot of a function named addr_twin_a") @(t : T?) {
+        t |> success(keys.addr_slot |> contains("twin_a"), "no slot for @@twin_a")
+        t |> success(keys.addr_slot != keys.addr_named_function_slot, keys.addr_slot)
     }
     t |> run("a strict compile names the slot of a builtin's strict body apart") @(t : T?) {
         let strict = fixture_keys(true)

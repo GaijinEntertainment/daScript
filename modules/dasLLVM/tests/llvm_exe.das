@@ -277,7 +277,7 @@ def private expect_no_partition_files(t : T?; dir : string; tag : string) {
     t |> equal(0, length(left), "the split build ({tag}) removed its partition files and exported nothing: {join(left, ", ")}")
 }
 
-[test(description = "a split -exe (one partition per das module) runs the fixture like the one-unit exe and leaves no partition files beside it; two partitions that each call rcp_est link", timeout = 1200)]
+[test(description = "a split -exe (one partition per das module) runs the fixture like the one-unit exe and leaves no partition files beside it; two partitions that each call rcp_est link, and a global's initializer shares the slot of a handled clone with a body", timeout = 1200)]
 def test_exe_split(t : T?) {
     let dir_r = create_temp_directory_result("llvm_exe_split")
     if (!(dir_r is value)) {
@@ -293,6 +293,13 @@ def test_exe_split(t : T?) {
             ["split codegen (--jit-split-modules)", "obj cache off - all"])
         expect_split_lines(t, split, "split")
         expect_no_partition_files(t, dir, "split")
+    }
+    t |> run("a body and a global's initializer clone one handled type") @(t : T?) {
+        let out = build_and_run(t, dir, "handles",
+            "modules/dasLLVM/tests/_exe_handle_slots_root.das",
+            ["--jit-split-modules=-1", "--jit-obj-cache=0"],
+            ["split codegen (--jit-split-modules)"])
+        t |> success(out |> contains("CLONED 12"), tail(out))
     }
     t |> run("two partitions that each call rcp_est link and answer") @(t : T?) {
         let out = build_and_run(t, dir, "lanes",
