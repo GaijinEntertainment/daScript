@@ -1569,6 +1569,41 @@ def test_bit_counts_and_wide_products(t : T?) {
 }
 
 [export, sideeffects, no_jit]
+def bit_scans(a : uint; b : uint64) : uint64 =>
+    uint64(ctz(a)) + uint64(clz(a)) * 100ul + ctz(b) * 10000ul + clz(b) * 1000000ul
+
+def private bit_scans_size(t : T?; features : CpuFeatures) : int {
+    let prog <- compiled(t, ["bit_scans"], features)
+    return length(prog.a.code)
+}
+
+[test(description = "ctz and clz of 32- and 64-bit numbers compile in place and give what the runtime's functions give - for the lowest bit alone, the highest bit alone, a run of bits in the middle, and zero, where both give the width - built for the host's features and for none above SSE4.2, where the code scans for the bit; a build for BMI1 is shorter than one that scans, one for LZCNT shorter still, and one for both the shortest")]
+def test_bit_scans(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let narrow = fixed_array(1u, 0x80000000u, 0x00f0u, 0u)
+    let wide = fixed_array(1ul, 0x8000000000000000ul, 0x0000ff0000000000ul, 0ul)
+    let want <- [for (a, b in narrow, wide); bit_scans(a, b)]
+    t |> equal(want[3], 64643232ul, "of zero: clz and ctz of 64 bits, clz and ctz of 32")
+    for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+        jit_in_place(t, ["bit_scans"], ["ctz", "clz"], features)
+        for (a, b, w in narrow, wide, want) {
+            t |> equal(bit_scans(a, b), w, "{a} {b}")
+        }
+        unsafe(remove_jit(@@bit_scans))
+    }
+    let scans = bit_scans_size(t, CpuFeatures.sse4_2)
+    let with_tzcnt = bit_scans_size(t, CpuFeatures.sse4_2 | CpuFeatures.bmi)
+    let with_lzcnt = bit_scans_size(t, CpuFeatures.sse4_2 | CpuFeatures.lzcnt)
+    let with_both = bit_scans_size(t, CpuFeatures.sse4_2 | CpuFeatures.lzcnt | CpuFeatures.bmi)
+    t |> success(with_both < with_lzcnt && with_lzcnt < with_tzcnt && with_tzcnt < scans,
+                 "{scans} bytes of scans, {with_tzcnt} with tzcnt, {with_lzcnt} with lzcnt, "
+                 + "{with_both} with both")
+}
+
+[export, sideeffects, no_jit]
 def hashes_of(s : string; i8 : int8; u8 : uint8; i16 : int16; u16 : uint16; i : int; u : uint;
               i64 : int64; u64 : uint64; f : float; d : double; p : void?) : array<uint64> {
     return <- [hash(s), hash(i8), hash(u8), hash(i16), hash(u16), hash(i), hash(u), hash(i64),

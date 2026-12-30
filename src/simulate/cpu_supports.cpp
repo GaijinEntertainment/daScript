@@ -147,12 +147,18 @@ namespace das {
         if ( leaf0[0] >= 7 ) das_cpuidex(7, 0, leaf7);
         int leaf7_sub1[4] = {0,0,0,0};
         if ( leaf0[0] >= 7 && leaf7[0] >= 1 ) das_cpuidex(7, 1, leaf7_sub1);
+        int ext_leaf0[4] = {0,0,0,0};
+        das_cpuidex(int(0x80000000u), 0, ext_leaf0);
+        int ext_leaf1[4] = {0,0,0,0};
+        if ( uint32_t(ext_leaf0[0]) >= 0x80000001u ) das_cpuidex(int(0x80000001u), 0, ext_leaf1);
         const bool osxsave = (leaf1[2] & (1<<27)) != 0;
         const uint64_t xcr0 = osxsave ? das_xgetbv0() : 0;
         const bool os_ymm = (xcr0 & 0x6) == 0x6;
         const bool os_zmm = (xcr0 & 0xE6) == 0xE6;
         const bool os_amx = (xcr0 & 0x60000) == 0x60000;
         if ( strcmp(feature, "sse4.2")==0 )     return (leaf1[2] & (1<<20)) != 0;
+        if ( strcmp(feature, "lzcnt")==0 )      return (ext_leaf1[2] & (1<<5)) != 0;
+        if ( strcmp(feature, "bmi")==0 )        return (leaf7[1] & (1<<3)) != 0;
         if ( strcmp(feature, "fma")==0 )        return os_ymm && (leaf1[2] & (1<<12)) != 0;
         if ( strcmp(feature, "f16c")==0 )       return os_ymm && (leaf1[2] & (1<<29)) != 0;
         if ( strcmp(feature, "avx")==0 )        return os_ymm && (leaf1[2] & (1<<28)) != 0;

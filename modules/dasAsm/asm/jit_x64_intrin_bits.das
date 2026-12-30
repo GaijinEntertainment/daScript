@@ -13,9 +13,16 @@ require daslib/rtti
 //! bit, the count of set bits, the full product of two 64-bit
 //! numbers, and the runtime's hashes of strings and numbers
 
-//! `ctz`, `clz` and `popcnt` of a 32- or 64-bit number: the bit scans
-//! and the count of set bits the runtime's functions are. The scans
-//! leave zero undefined, and so does this
+//! goes right after `bsf` or `bsr`: a scan of zero sets ZF and leaves
+//! `r` undefined
+def private scan_of_zero_gives(var f : JitFrame; r : Reg; bits, value : int) {
+    let if_zero = gp(bits, index_of(Reg.rcx))
+    f.prog.a |> mov(if_zero, value)
+    f.prog.a |> cmov(Cond.e, r, if_zero)
+}
+
+//! `ctz`, `clz` and `popcnt` of a 32- or 64-bit number; of zero,
+//! `ctz` and `clz` give the width
 def bit_scan(var f : JitFrame; expr : ExprCall const?) : bool {
     return false if (length(expr.arguments) != 1)
     let bits = scalar_bits(expr.arguments[0]._type)
@@ -23,10 +30,20 @@ def bit_scan(var f : JitFrame; expr : ExprCall const?) : bool {
     let d = f->own_reg(f->take(expr.arguments[0]))
     let r = gp(bits, index_of(d))
     if (expr.func.name == "ctz") {
-        f.prog.a |> bsf(r, r)
+        if (f.prog.features.bmi) {
+            f.prog.a |> tzcnt(r, r)
+        } else {
+            f.prog.a |> bsf(r, r)
+            f |> scan_of_zero_gives(r, bits, bits)
+        }
     } elif (expr.func.name == "clz") {
-        f.prog.a |> bsr(r, r)
-        f.prog.a |> alu(Alu.xor, r, bits - 1)
+        if (f.prog.features.lzcnt) {
+            f.prog.a |> lzcnt(r, r)
+        } else {
+            f.prog.a |> bsr(r, r)
+            f |> scan_of_zero_gives(r, bits, bits ^ (bits - 1))
+            f.prog.a |> alu(Alu.xor, r, bits - 1)
+        }
     } else {
         f.prog.a |> popcnt(r, r)
     }

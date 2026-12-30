@@ -18,7 +18,7 @@ var g_fy = 2.25
 //! of the host's C convention
 let ARGUMENTS = host_is_win64() ? Reg.rdx : Reg.rsi
 
-//! the three stubs below get their bodies from the tests. A JIT
+//! the stubs below get their bodies from the tests. A JIT
 //! leaves them alone, so a call of one always goes through the
 //! function's record, where the test installs the code
 [export, sideeffects, no_jit, unused_argument(a, b)]
@@ -32,6 +32,9 @@ def native_fadd(a, b : float) : float => 0.
 
 [export, sideeffects, no_jit, unused_argument(a, b)]
 def native_data(a, b : int) : int => 0
+
+[export, sideeffects, no_jit, unused_argument(a)]
+def native_bit_counts(a : int) : int => 0
 
 [test(description = "an assembled function installed as a das function's body returns the sum of its two int arguments")]
 def test_native_add(t : T?) {
@@ -94,6 +97,29 @@ def test_native_fadd(t : T?) {
     unsafe(instrument_jit(code.code, @@native_fadd, get_line_info(), this_context()))
     t |> equal(native_fadd(g_fx, g_fy), 3.75)
     unsafe(remove_jit(@@native_fadd))
+}
+
+[test(description = "cpu_supports answers for LZCNT and BMI1 what the CPU does with the two instructions, on an operand of one, where every result is defined: lzcnt gives 31 where bsr gives 0, and tzcnt sets the zero flag where bsf clears it")]
+def test_bit_count_features_are_the_cpus(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    var a : Asm
+    a |> mov(Reg.ecx, mem(ARGUMENTS))
+    a |> lzcnt(Reg.eax, Reg.ecx)
+    a |> alu(Alu.add, Reg.eax, Reg.eax)
+    a |> tzcnt(Reg.edx, Reg.ecx)
+    a |> setcc(Cond.e, Reg.dl)
+    a |> alu(Alu.add, Reg.eax, Reg.edx)
+    a |> movd(Reg.xmm0, Reg.eax)
+    a |> ret()
+    let code = make_native(a, this_context())
+    unsafe(instrument_jit(code.code, @@native_bit_counts, get_line_info(), this_context()))
+    let got = native_bit_counts(1)
+    unsafe(remove_jit(@@native_bit_counts))
+    t |> equal(got / 2 == 31, cpu_supports("lzcnt"), "lzcnt of one gave {got / 2}")
+    t |> equal(got % 2 == 1, cpu_supports("bmi"), "tzcnt of one left the zero flag at {got % 2}")
 }
 
 [test(description = "code reads and writes the data area after its pages by labels: a store and an add of an immediate, an operand off a label, a word holding a label's address, a call through memory - and the data stays writable")]
@@ -194,8 +220,8 @@ def test_sweep_matches_llvm_mc(t : T?) {
         h = (h ^ hash(text) ^ (hash(code) << 1ul)) * 1099511628211ul
         count ++
     }
-    t |> equal(count, 331958)
-    t |> equal(h, 0x6612ee904d8949c5ul)
+    t |> equal(count, 332442)
+    t |> equal(h, 0xec70a4e219cd48d9ul)
 }
 
 [test(description = "the old floating point stack's remainder loop and the packed comparison assemble to their bytes")]

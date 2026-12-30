@@ -5787,23 +5787,6 @@ def test_pointer_home_is_kept(t : T?) {
 }
 
 [export, sideeffects]
-def bit_scans(a : uint; b : uint64) : uint64 =>
-    uint64(ctz(a)) + uint64(clz(a)) * 100ul + ctz(b) * 10000ul + clz(b) * 1000000ul
-
-[test(description = "ctz and clz of 32- and 64-bit numbers compile in place and give what the runtime's functions give: the lowest bit alone, the highest bit alone, and a run of bits in the middle")]
-def test_bit_scans(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
-        return
-    }
-    jit_these(t, ["bit_scans"])
-    t |> equal(bit_scans(1u, 1ul), 0x3c159dcul)
-    t |> equal(bit_scans(0x80000000u, 0x8000000000000000ul), 0x99d0ful)
-    t |> equal(bit_scans(0x00f0u, 0x0000ff0000000000ul), 0xfa47e4ul)
-    unsafe(remove_jit(@@bit_scans))
-}
-
-[export, sideeffects]
 def bound_objects(value : int) : int {
     let made = new ExprConstInt(at = LineInfo(line = uint(value)), value = value)
     var bare = new ExprConstInt

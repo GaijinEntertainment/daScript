@@ -663,15 +663,33 @@ def bsr(var a : Asm; dst, src : Reg) {
     gp_reg(a, 1u, 0xbd, c, idx_of(dst), src)
 }
 
+def private cnt_reg(var a : Asm; name : string; opcode : uint; dst, src : Reg) {
+    let c = pair_class(dst, src)
+    if (c < 2u) {
+        panic("asm_x64: {name} is of 32 or 64 bits")
+    }
+    head(a, 0xf3, c == 3u, idx_of(dst), 0u, idx_of(src), false, 1u, opcode)
+    modrm_reg(a, idx_of(dst), idx_of(src))
+}
+
 //! the number of set bits of `src` into `dst`, both 32 or both 64
 //! bits
 def popcnt(var a : Asm; dst, src : Reg) {
-    let c = pair_class(dst, src)
-    if (c < 2u) {
-        panic("asm_x64: popcnt is of 32 or 64 bits")
-    }
-    head(a, 0xf3, c == 3u, idx_of(dst), 0u, idx_of(src), false, 1u, 0xb8)
-    modrm_reg(a, idx_of(dst), idx_of(src))
+    cnt_reg(a, "popcnt", 0xb8, dst, src)
+}
+
+//! the number of zero bits below the lowest set bit of `src` into
+//! `dst`, both 32 or both 64 bits; the width for zero. A CPU without
+//! BMI1 runs it as `bsf`
+def tzcnt(var a : Asm; dst, src : Reg) {
+    cnt_reg(a, "tzcnt", 0xbc, dst, src)
+}
+
+//! the number of zero bits above the highest set bit of `src` into
+//! `dst`, both 32 or both 64 bits; the width for zero. A CPU without
+//! LZCNT runs it as `bsr`
+def lzcnt(var a : Asm; dst, src : Reg) {
+    cnt_reg(a, "lzcnt", 0xbd, dst, src)
 }
 
 //! three-operand signed multiply, `dst = src * imm`
