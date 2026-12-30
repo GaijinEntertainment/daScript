@@ -133,8 +133,9 @@ the string's storage is swapped away, and the throw runs with nothing owning hea
 `Context::throw_owned_error` (`src/runtime/context.cpp`, repo root) is that sequence, and every
 such builtin calls it: the pinvoke family - `pinvoke_named`, `pinvoke_impl2_core` and
 `pinvoke_impl3` in `module_builtin_debugger.cpp` -, the `[extern]` binder's refusal
-(`crash_and_burn` in `module_builtin_dasbind.cpp`, thrown at the first call) and the JITs' late
-bind (`jit_bind_late_extern` in `jit_runtime.cpp`). The same discipline is the `FMT_THROW` stash
+(`crash_and_burn` in `module_builtin_dasbind.cpp`, thrown at the first call), the JITs' late
+bind (`jit_bind_late_extern` in `jit_runtime.cpp`) and a collection's report of dangling pointers
+(`Context::tryCollectHeap` in `src/simulate/simulate_gc.cpp`, repo root). The same discipline is the `FMT_THROW` stash
 in `include/daScript/das_config.h`, where the temporary dies when the stash statement ends.
 
 ## A spawned child's stdout pipe {#spawned-child-stdout-pipe}
