@@ -255,14 +255,31 @@ keeps the longer of the two times, so a dragged slider does not click. With no s
 the value lands at once: a volume set before the first sound holds from its first sample.
 
 The `set_volume` fade of a channel that is not mixed waits for the resume; bus and master
-fades go on, as other sounds may be playing through them.
+fades go on, as other sounds may be playing through them. A channel that is not mixed - paused,
+in the global pause, or at global pitch 0 - takes a bus or master change at once: a ramp left in
+its mixer would wait too, and replay on resume. A 3D channel does the same in `update_hrtf`,
+which runs in the global pause too.
+
+A fade whose step over a callback is below the float precision of its value lands on the target
+at once, or it would never arrive.
 
 A channel is silent while its own pause or its bus's is set, and each is lifted alone. A
-sound that starts on a paused bus starts paused, with no fade to hear.
+sound that starts on a paused bus starts paused, with no fade to hear. A pause that lands
+before a resume has faded in pauses the channel at once: there is no fade for `mix` to end.
+
+The `gain` in a channel's status is -1 until its first mix.
 
 The bus of a new sound travels as its own `sound_bus` command, in one batch with the command
 that creates it. The creation commands' archive layout then stays as it is, and the mixer
 never renders the sound on bus 0 first.
+
+## A volume ramp counts frames {#volume-ramp}
+
+`ma_volume_mixer` holds the frames left in a ramp, `rampFrames`, 0 when none runs, and computes
+the volume as the target minus the frames left times the step. A running sum of steps stalls
+short of the target when the step is below half an ULP of the volume, and nothing corrects it
+later. From the frames left, the volume moves however small the step is, and the last frame
+lands exactly on the target. All channels of a frame get the same volume.
 
 ## Pause-exempt PCM {#pause-exempt-pcm}
 

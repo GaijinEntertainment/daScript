@@ -236,10 +236,15 @@ def private advance(var fade : GainFade; frames : uint64) {
     if (fade.step > 0.) {
         fade.frames = min(uint64(ceil(left / fade.step)), frames)
     }
+    let next = fade.value + (fade.value < fade.target ? reach : -reach)
     if (fade.step == 0. || reach >= left) {
         fade.value = fade.target
+    } elif (next == fade.value) {
+        // the step is below the float precision and would never arrive
+        fade.value = fade.target
+        fade.frames = 0ul
     } else {
-        fade.value += fade.value < fade.target ? reach : -reach
+        fade.value = next
     }
 }
 
@@ -253,6 +258,7 @@ class AudioChannel {
     ignoreGlobalVolume : bool = false  // no master volume, no bus gain
     bus : int = 0
     want_paused : bool = false      // its own pause, apart from its bus's
+    mixed : bool = false            // false until the first mix; the published gain is then -1
     stop   : bool = false
     pitch  : float = 1.
     volume : GainFade = GainFade()
@@ -361,7 +367,7 @@ class AudioChannel {
         // here can block, allocate, or run code belonging to whoever is reading.
         return if (status == null)
         var snapshot = AudioChannelStatus(state = state, playback_position = playback_position,
-                                          gain = volume_mixer.volume)
+                                          gain = mixed ? volume_mixer.volume : -1.)
         source->update_status(snapshot)
         status |> publish(snapshot)
     }
@@ -477,6 +483,7 @@ class AudioChannel {
             unsafe(addr(channel_data[0])),
             unsafe(addr(data[0])),
             outputFrames)
+        mixed = true
         delete channel_data
         // update position
         playback_position += inputFrames
@@ -528,11 +535,19 @@ def private apply_pause(var ch : AudioChannel?; time : float) {
     ch.pause_fade_step = 1.0 / max(1.0, time * float(MA_SAMPLE_RATE))
     if (ch.want_paused || g_buses[ch.bus].paused) {
         ch.pause_fade_target = 0.0
+        // a resume that has not faded in leaves mix() no fade to end
+        if (ch.pause_fade <= 0.) {
+            ch.paused = true
+        }
     } else {
         ch.paused = false
         ch.pause_fade_target = 1.0
     }
 }
+
+// mix() renders nothing for a channel this rejects
+def private channel_mixes(ch : AudioChannel?) : bool
+    => !ch.paused && g_pitch != 0. && (!g_pause || ch.ignoreGlobalPause)
 
 def private assign_bus(var ch : AudioChannel?; bus : int) {
     ch.bus = valid_bus(bus)
@@ -552,7 +567,7 @@ def private update_gains(frames : uint64) {
     }
     for (ch in g_channels) {
         continue if (ch.stop)
-        let mixes = !ch.paused && (!g_pause || ch.ignoreGlobalPause)
+        let mixes = channel_mixes(ch)
         if (mixes || ch.volume.step == 0.) {
             advance(ch.volume, frames)
         } else {
@@ -568,7 +583,7 @@ def private update_gains(frames : uint64) {
             ramp = max(ramp, max(g_master.moved ? g_master.frames : 0ul,
                                  bus.moved ? bus.frames : 0ul))
         }
-        if (moved && ramp > 0ul) {
+        if (moved && ramp > 0ul && mixes) {
             ma_volume_mixer_set_volume_over_time(unsafe(addr(ch.volume_mixer)),
                                                  ch.volume.value * mix_gain(ch), ramp)
         } elif (moved) {
@@ -911,7 +926,7 @@ def update_hrtf(dt : float; nFrames : uint64) {
             let attn = compute_attenuation(ch.attenuation, distance)
             let modeGain = ch.is_hrtf ? 1.0 : g_hrtf_frontal_gain
             let target = ch.volume.value * attn * mix_gain(ch) * modeGain
-            if (ch.setup3D) {
+            if (ch.setup3D || !channel_mixes(ch)) {
                 ma_volume_mixer_set_volume(unsafe(addr(ch.volume_mixer)), target)
                 ch.setup3D = false
             } else {
@@ -1086,6 +1101,9 @@ def command_processor {  // nolint:STYLE038 - one arm per AudioCommand variant
                 delete g_channels
             }
             g_sid_2_channel |> clear()
+            for (b in g_buses) {
+                b = SoundBus()
+            }
             if (g_stats_box != null) {
                 g_stats_box |> seq_box_release
             }
@@ -1358,10 +1376,10 @@ def mixer(var data : array<float>#; channels, rate : int; dt : float) {
     let t0 = ref_time_ticks()
     command_processor()
     update_gains(uint64(length(data) / channels))
+    update_hrtf(dt, uint64(length(data) / channels))
     if (g_pause) {
         unsafe { memset32(addr(data[0]), 0u, length(data)) }
     } else {
-        update_hrtf(dt, uint64(length(data) / channels))
         mix_bus(data, channels, rate, dt, g_limiter, g_mix_buffer, false)
     }
     resize(g_unpaused_output, length(data))
