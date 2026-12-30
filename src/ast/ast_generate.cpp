@@ -1557,6 +1557,17 @@ namespace das {
         return deref;
     }
 
+    static void pushIteratorsClose ( ExprBlock * blk, ExprFor * expr, const vector<string> & srcNames, const vector<string> & pVarNames ) {
+        for ( size_t si=expr->sources.size(); si--!=0; ) {
+            if ( expr->sources[si]->type->isRange() ) continue;
+            auto close = new ExprCall(expr->at, "_builtin_iterator_close");
+            close->generated = true;
+            close->arguments.push_back(new ExprVar(expr->at, srcNames[si]));
+            close->arguments.push_back(new ExprVar(expr->at, pVarNames[si]));
+            blk->list.push_back(close);
+        }
+    }
+
     ExpressionPtr replaceGeneratorFor ( ExprFor * expr, const FunctionPtr & func ) {
         auto begin_loop_label = func->totalGenLabel ++;
         auto mid_loop_label = func->totalGenLabel ++;
@@ -1803,15 +1814,7 @@ namespace das {
                 auto rblk = new ExprBlock();
                 rblk->at = expr->at;
                 rblk->isCollapseable = true;
-                // close iterators before returning (mirrors normal end_loop path)
-                for ( size_t si=0, sis=expr->sources.size(); si!=sis; ++si ) {
-                    if ( expr->sources[si]->type->isRange() ) continue;
-                    auto cbif = new ExprCall(expr->at, "_builtin_iterator_close");
-                    cbif->generated = true;
-                    cbif->arguments.push_back(new ExprVar(expr->at, srcNames[si]));
-                    cbif->arguments.push_back(new ExprVar(expr->at, pVarNames[si]));
-                    rblk->list.push_back(cbif);
-                }
+                pushIteratorsClose(rblk, expr, srcNames, pVarNames);
                 pushReturnCheck(blk, rblk, expr->at, func, returnFlag, returnValueName);
             }
             blk->list.push_back(new ExprIfThenElse(expr->at, new ExprVar(expr->at, breakFlag), makeGotoBlock(expr->at, end_loop_label), nullptr));
@@ -1850,17 +1853,7 @@ namespace das {
         auto ell = new ExprLabel(expr->at, end_loop_label,
                                           "end for at line " + to_string(expr->at.line));
         blk->list.push_back(ell);
-        // loop &= _builtin_iterator_close(it0,pvar0)
-        for ( size_t si=0, sis=expr->sources.size(); si!=sis; ++si ) {
-            if ( expr->sources[si]->type->isRange() ) continue;
-            const string & srcName = srcNames[si];
-            const string & pVarName = pVarNames[si];
-            auto cbif = new ExprCall(expr->at, "_builtin_iterator_close");
-            cbif->generated = true;
-            cbif->arguments.push_back(new ExprVar(expr->at, srcName));
-            cbif->arguments.push_back(new ExprVar(expr->at, pVarName));
-            blk->list.push_back(cbif);
-        }
+        pushIteratorsClose(blk, expr, srcNames, pVarNames);
         return blk;
     }
 
