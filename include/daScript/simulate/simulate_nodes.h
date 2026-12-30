@@ -4559,7 +4559,7 @@ SIM_NODE_AT_WIDE(Float, float)
                     }
                 loopend_fin:;
                     this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
+                    if ( context.stopFlags ) goto loopend;
                     for ( int t=0; t!=totalCount; ++t ){
                         if ( !sources[t]->next(context, pi[t]) ) goto loopend;
                         if ( context.stopFlags ) goto loopend;
@@ -4636,7 +4636,7 @@ SIM_NODE_AT_WIDE(Float, float)
                     }
                 loopend_fin:;
                     this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
+                    if ( context.stopFlags ) goto loopend;
                     if ( !sources->next(context, pi) ) goto loopend;
                     if ( context.stopFlags ) goto loopend;
                 }
