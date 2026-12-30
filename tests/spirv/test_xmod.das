@@ -235,3 +235,27 @@ def test_xmod_array_store(t : T?) {
         delete xmod
     }
 }
+
+var @ssbo @set = 0 @binding = 0 xm_own_images : array<XmOwnImage2D>
+
+[compute_shader(local_size_x=1, name="xm_own_image_spv"), marker(no_coverage)]
+def xm_own_image {
+    let i = gl_GlobalInvocationID.x
+    xm_own_images[i].scale = xm_own_images[i].img.height
+}
+
+[test(description = "A struct of the program named image2D is ordinary data in a buffer: only the shader vocabulary's own image2D is refused there.")]
+def test_own_struct_with_a_resource_name(t : T?) {
+    var words := xm_own_image_spv
+    t |> success(words[1] == SPV_VERSION_1_3, "xm_own_image: SPIR-V header version is 1.3")
+    t |> success(op_has_operand_pair(words, SpvOp.MemberDecorate, uint(SpvDecoration.Offset), 4u),
+        "xm_own_image: img at offset 4")
+    t |> success(op_has_operand_pair(words, SpvOp.Decorate, uint(SpvDecoration.ArrayStride), 12u),
+        "xm_own_image: element ArrayStride 12")
+    let r = validate_spirv(words)
+    if (r.ran) {
+        t |> success(r.ok, "spirv-val: {r.msg}")
+    } else {
+        feint("spirv-val not found locally; skipping (CI enforces)\n")
+    }
+}

@@ -110,18 +110,6 @@ def private generate_bind_uniform_dummy(fnMain : FunctionPtr) {
     }
 }
 
-// Opaque resource markers (samplers, images, subpass input) bind via descriptor-set writes, not mapped-memory
-// UBO uploads, so the @uniform / @push_constant walks MUST skip them. Keyed by NAME, not "zero fields" — shared
-// sampler2D/image2D carry a GL-superset texture2D field. Keep in sync with dasSpirv's sampler_info/classify_global.
-[macro_function]
-def private is_opaque_resource_struct(st : Structure?) : bool {
-    if (st == null) return false
-    let n = "{st.name}"
-    return (n == "sampler2D" || n == "sampler3D" || n == "samplerCube" || n == "sampler2DArray" ||
-            n == "sampler2DShadow" || n == "image2D" || n == "image3D" ||
-            n == "texture2D" || n == "sampler" || n == "subpassInput")
-}
-
 // Fill the dummy bind_uniform body: one write_field per std140 field of the FIRST @uniform block
 // reachable from fnMain, wrapped in `with_mapped_memory(device, memory) <| $(ptr : void?)` — one
 // map/unmap per call, host-visible memory ONLY. Samplers/images bind via descriptor writes, not here.
@@ -143,10 +131,10 @@ def private generate_bind_uniform(fnMain : FunctionPtr; var fn : FunctionPtr) {
     var ubo_globals : array<Variable?>
     collect_dependencies(fnMain) $(_vfun, vvar) {
         for (vv in vvar) {
-            // Sampler/image markers are tStructure too but bind via descriptors; skip by name (empty() = belt-and-braces).
+            // samplers and images are structs, bound by descriptor
             if (!(vv.annotation |> find_arg("uniform") is tBool) ||
                 vv._type == null || vv._type.baseType != Type.tStructure || vv._type.structType == null ||
-                is_opaque_resource_struct(vv._type.structType) ||
+                is_opaque_resource(vv._type.structType) ||
                 empty(vv._type.structType.fields)) continue
             ubo_globals |> push(vv)
         }
@@ -249,7 +237,7 @@ def private generate_push_constants(fnMain : FunctionPtr; var fn : FunctionPtr; 
             // Same shape filter as the @uniform walk; the marker-name + empty() checks are defence-in-depth here.
             if (!(vv.annotation |> find_arg("push_constant") is tBool) ||
                 vv._type == null || vv._type.baseType != Type.tStructure || vv._type.structType == null ||
-                is_opaque_resource_struct(vv._type.structType) ||
+                is_opaque_resource(vv._type.structType) ||
                 empty(vv._type.structType.fields)) continue
             pc_globals |> push(vv)
         }

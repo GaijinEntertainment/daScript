@@ -40,15 +40,24 @@ struct SvPhys {
     radius : float
 }
 
-def xm_sv_seed(s : float) : SvDraws {
-    return SvDraws(scat_r = s * 2.0, scat_temp = s + 1.0, giant_r = s * s)
+// a struct of the program that shares a shader resource's name
+struct private image2D {
+    width : float
+    height : float
 }
+
+struct XmOwnImage2D {
+    scale : float
+    img : image2D
+}
+
+def xm_sv_seed(s : float) : SvDraws =>
+    SvDraws(scat_r = s * 2.0, scat_temp = s + 1.0, giant_r = s * s)
 
 // A struct-typed PARAMETER. das passes a struct by reference and `let`/no-`var` appends const, so `d`
 // arrives as a const ref -- a read-only view, which lowers to a by-value OpFunctionParameter.
-def xm_sv_phys(m : float; d : SvDraws) : SvPhys {
-    return SvPhys(temp = m * d.scat_temp, radius = d.scat_r + d.giant_r)
-}
+def xm_sv_phys(m : float; d : SvDraws) : SvPhys =>
+    SvPhys(temp = m * d.scat_temp, radius = d.scat_r + d.giant_r)
 
 // The optimizer DROPS an initializer it proves dead -- every path assigns `l` before it is read, so
 // `= 0.0` never reaches the emitter and the local arrives with init == null. Same required-module
