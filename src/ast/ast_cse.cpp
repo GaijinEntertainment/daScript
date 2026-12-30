@@ -6,6 +6,7 @@
 #include "daScript/ast/ast_const_visitor.h"
 #include "daScript/ast/ast_expressions.h"
 #include "ast_cfg.h"
+#include "ast_effects.h"
 #include "ast_generate_typed.h"
 #include "daScript/misc/anyhash.h"
 
@@ -56,19 +57,6 @@ namespace das {
     //    finally - same rule as DSE (ast_dse.cpp).
 
     namespace {
-
-        // observable call-side effects that still do not write memory invisibly at the call
-        // site: modifyArgument is visible (argument chains are write-stamped at the call by
-        // propagateModifiedArguments); captureString retains string data but writes no
-        // tracked memory. accessExternal shares the modifyExternal bit, so pointer READS pay
-        // the conservative price
-        constexpr uint32_t CSE_TRANSPARENT_CALL_EFFECTS =
-              uint32_t(SideEffects::modifyArgument)
-            | uint32_t(SideEffects::captureString);
-
-        bool cseIsMove ( const Expression * e ) {
-            return e->__rtti && strcmp(e->__rtti,"ExprMove")==0;
-        }
 
         struct CseAnchor {
             ExprBlock * block = nullptr;
@@ -462,13 +450,7 @@ namespace das {
             }
             virtual void preVisitExpression ( Expression * expr ) override {
                 Visitor::preVisitExpression(expr);
-                if ( !expr->rtti_isCallLikeExpr() || expr->noSideEffects ) return;
-                if ( expr->rtti_isCopy() || expr->rtti_isClone() || cseIsMove(expr) ) return;  // classified above
-                if ( expr->rtti_isCallFunc() ) {
-                    auto func = static_cast<ExprCallFunc *>(expr)->func;
-                    if ( func && !(func->observableEffects() & ~CSE_TRANSPARENT_CALL_EFFECTS) ) return;
-                }
-                opaque = true;  // invoke, unresolved, or a callee that may write unseen memory
+                if ( mayWriteUnseenMemory(expr) ) opaque = true;
             }
         };
 

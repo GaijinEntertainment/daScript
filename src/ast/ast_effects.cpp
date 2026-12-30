@@ -72,8 +72,29 @@ namespace das {
         return isLanguageFunction(expr->func) && !isHandledOperand(expr->left) && !isHandledOperand(expr->right);
     }
 
+    static bool isMove ( const Expression * expr ) {
+        return expr->__rtti && strcmp(expr->__rtti, "ExprMove")==0;
+    }
+
+    bool mayWriteUnseenMemory ( Expression * expr ) {
+        constexpr uint32_t CSE_TRANSPARENT_CALL_EFFECTS =
+              uint32_t(SideEffects::modifyArgument)
+            | uint32_t(SideEffects::captureString);
+        if ( !expr->rtti_isCallLikeExpr() || expr->noSideEffects ) return false;
+        if ( expr->rtti_isCopy() || expr->rtti_isClone() || isMove(expr) ) return false;
+        if ( expr->rtti_isCallFunc() ) {
+            auto func = static_cast<ExprCallFunc *>(expr)->func;
+            if ( func && !(func->observableEffects() & ~CSE_TRANSPARENT_CALL_EFFECTS) ) return false;
+        }
+        return true;
+    }
+
     bool callRaises ( Function * fn ) {
         return fn && (fn->mayRaise() || (!fn->builtIn && !fn->knownSideEffects));
+    }
+
+    bool isCountedSource ( const Expression * src ) {
+        return src->type && (src->type->isRange() || src->type->isGoodArrayType() || src->type->isArray());
     }
 
     static bool walksTable ( Expression * src ) {
@@ -87,9 +108,7 @@ namespace das {
         if ( expr->rtti_isWhile() || expr->rtti_isGoto() ) return true;
         if ( !expr->rtti_isFor() ) return false;
         for ( auto & src : static_cast<ExprFor *>(expr)->sources ) {
-            if ( !src->type ) return true;
-            bool counted = src->type->isRange() || src->type->isGoodArrayType() || src->type->isArray() || walksTable(src);
-            if ( !counted ) return true;
+            if ( !isCountedSource(src) && !walksTable(src) ) return true;
         }
         return false;
     }

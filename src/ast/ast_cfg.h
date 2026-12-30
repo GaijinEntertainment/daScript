@@ -31,6 +31,7 @@ namespace das {
         ExprBlock *             astHead = nullptr;
         ExprBlock *             contOwner = nullptr;   // owner AST block for a continuation
         Expression *            contBefore = nullptr;  // first continuation statement (insert before it)
+        ExprFor *               loopStep = nullptr;   // on a for-loop HEADER block, where its iterators step
         // ===== loop induction anchor =====
         // set on a for-loop BODY block: the ExprFor whose iteration variables are live in this block.
         // lets a range analysis gen the induction facts (i in [0,bound)) at the loop body's entry -

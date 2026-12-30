@@ -8,6 +8,8 @@ namespace das {
     struct ExprOp2;
     bool nodeRaises ( Expression * expr );
     bool callRaises ( Function * fn );
+    bool mayWriteUnseenMemory ( Expression * expr );
+    bool isCountedSource ( const Expression * src );
     bool isCheckedAccess ( const Expression * expr );
     bool isCheckedDivision ( const Expression * expr );
     bool isVec3InMemory ( const Expression * expr );

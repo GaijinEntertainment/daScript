@@ -135,3 +135,50 @@ def test_own_comparison_does_not_prove_an_index(t : T?) {
     t |> equal(under_own_comparison(a, 3u), 4)
     t |> success(panics() $ { let _x = under_own_comparison(a, 7u); }, "index past the end")
 }
+
+var private g_index = 1u
+
+[never_inline]
+def private move_index {
+    g_index = 9u
+}
+
+def private read_after_the_move : int {
+    let a : int[5]
+    if (g_index >= 5u) return -1
+    move_index()
+    return a[g_index]
+}
+
+[never_inline]
+def private read_behind_a_cast(u : uint) : int {
+    let a : int[5]
+    if (int(u) < 5) return a[u]
+    return -1
+}
+
+[never_inline]
+def private read_below_the_largest(i : int64) : int {
+    let a : int[5]
+    if (i >= 0l) {
+        if (i <= 9223372036854775807l) return a[i]
+    }
+    return -1
+}
+
+[never_inline]
+def private read_above_the_largest(i : int64) : int {
+    let a : int[5]
+    if (i >= 0l) {
+        if (9223372036854775807l >= i) return a[i]
+    }
+    return -1
+}
+
+[test(description = "an index a call moved out of range, or behind a guard a huge value passes - on int(u), or against the largest int64 - still panics")]
+def test_changed_or_cast_index_checked(t : T?) {
+    t |> success(panics() $ { let _x = read_after_the_move(); }, "a call moved the index")
+    t |> success(panics() $ { let _x = read_behind_a_cast(0xffffffffu); }, "int(u) is -1")
+    t |> success(panics() $ { let _x = read_below_the_largest(1l << 40l); }, "i <= INT64_MAX")
+    t |> success(panics() $ { let _x = read_above_the_largest(1l << 40l); }, "INT64_MAX >= i")
+}

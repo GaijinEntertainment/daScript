@@ -71,6 +71,7 @@ namespace das {
                 auto header = cfg.newBlock();
                 auto bodyB  = cfg.newBlock();
                 auto exitB  = cfg.newBlock();
+                header->loopStep = forSource;
                 bodyB->loopSource = forSource;            // for-loop induction anchor (null for while)
                 cfg.addEdge(cur, header);
                 if ( cond ) header->stmts.push_back(cond);

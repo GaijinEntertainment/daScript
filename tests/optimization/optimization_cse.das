@@ -442,3 +442,29 @@ def test_const_global_folds_on_the_right_of_a_copy(t : T?) {
     t |> equal(a, 7)
     t |> equal(target_copy_to_local(), 7)
 }
+
+struct private CseBox {
+    x : float
+    y : float
+}
+
+var private g_box = CseBox(x = 1.0, y = 2.0)
+
+[never_inline]
+def private grow_box {
+    g_box.x += 10.0
+    g_box.y ++
+}
+
+[never_inline]
+def private area_before_and_after(box : CseBox) : float {
+    let before = box.x * box.y + 3.0
+    grow_box()
+    let after = box.x * box.y + 3.0
+    return before * 1000.0 + after
+}
+
+[test(description = "a call that writes a global makes the fields of an argument that is that global read again")]
+def test_call_writes_the_global_behind_an_argument(t : T?) {
+    t |> equal(area_before_and_after(g_box), 5036.0)
+}

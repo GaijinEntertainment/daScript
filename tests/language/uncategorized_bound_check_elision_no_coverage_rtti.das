@@ -84,6 +84,37 @@ let ELISION_GLOBAL_COUNT = 8
     a[x] = int(x) * 10
 }
 
+var g_index = 1u
+
+[never_inline]
+def move_index {
+    g_index = 9u
+}
+
+[export] def target_local_across_a_call(x : uint) : int {
+    let a : int[5]
+    if (x >= 5u) return -1
+    move_index()
+    return a[x]
+}
+
+[export, never_inline] def target_widening_cast(x : uint) : int {
+    let a : int[5]
+    if (uint64(x) < 5ul) return a[x]
+    return -1
+}
+
+[export, never_inline] def target_local_array_across_a_call : int {
+    var x : array<int>
+    x |> resize(4)
+    var s = 0
+    for (i in range(length(x))) {   // nolint:PERF018 -- the index is the point
+        move_index()
+        s += x[i]
+    }
+    return s
+}
+
 // manual override: not provable, but [hint(unsafe_range_check)] forces the mark (as the JIT does)
 [export, hint(unsafe_range_check)] def target_hint(a : array<int>; i : int) : int => a[i]
 
@@ -113,13 +144,234 @@ def range(_from : int8; to : int8) : range => range(0, int(to) + 100)
     return s
 }
 
-[test(description = "bound-check elision marks every index access proven in range - constant, induction, length-bounded, guarded, hinted - as unchecked, and none it cannot prove, a user function named range included")]
+var g_items : array<int>
+
+[never_inline]
+def drop_items {
+    g_items |> clear()
+}
+
+[export, never_inline] def target_sign_changing_cast(u : uint) : int {
+    let a : int[5]
+    if (int(u) < 5) return a[u]
+    return -1
+}
+
+[sideeffects]
+def range(_from : int64; to : int) : range => range(0, to + 100)
+
+[export] def target_user_range_to_a_length(x : array<int>) : int {
+    var s = 0
+    for (i in range(0l, length(x))) { s += x[i] }
+    return s
+}
+
+struct Item {
+    v : int
+}
+
+[sideeffects, never_inline]
+def length(var _a : array<Item>) : int => 100
+
+[export, never_inline] def target_user_length(var x : array<Item>) : int {
+    var s = 0
+    for (i in range(length(x))) { s += x[i].v }   // nolint:PERF018 -- the program's own length
+    return s
+}
+
+[export, never_inline] def target_narrowing_cast(x : uint64) : int {
+    let a : int[5]
+    if (uint(x) < 5u) return a[x]
+    return -1
+}
+
+[export, never_inline] def target_local_array_popped_in_the_loop : int {
+    var x : array<int>
+    x |> resize(4)
+    var s = 0
+    for (i in range(length(x))) {   // nolint:PERF018 -- the index is the point
+        s += x[i]
+        x |> pop()
+    }
+    return s
+}
+
+[export, never_inline] def target_local_array_cleared_under_the_guard(i : uint) : int {
+    var x : array<int>
+    x |> resize(4)
+    if (i < uint(length(x))) {
+        x |> clear()
+        return x[i]
+    }
+    return -1
+}
+
+[export, never_inline] def target_global_array_changed_after_the_read : int {
+    var s = 0
+    for (i in range(length(g_items))) {   // nolint:PERF018 -- the index is the point
+        s += g_items[i]
+        drop_items()
+    }
+    return s
+}
+
+[export, never_inline] def target_argument_a_call_may_change(x : array<int>; i : uint) : int {
+    if (i >= uint(length(x))) return -1
+    drop_items()
+    return x[i]
+}
+
+[export] def target_global_changed_by_a_call : int {
+    let a : int[5]
+    if (g_index >= 5u) return -1
+    move_index()
+    return a[g_index]
+}
+
+[export] def target_global_array_changed_by_a_call : int {
+    var s = 0
+    for (i in range(length(g_items))) {   // nolint:PERF018 -- the index is the point
+        drop_items()
+        s += g_items[i]
+    }
+    return s
+}
+
+[never_inline]
+def run_it(step : block<() : void>) {
+    invoke(step)
+}
+
+[export, never_inline] def target_captured_by_a_block : int {
+    let a : int[5]
+    var i = g_index
+    var seen = -1
+    let step <- $ { i = 9u; }
+    if (i < 5u) {
+        run_it(step)
+        seen = a[i]
+    }
+    return seen
+}
+
+[export] def target_changed_by_a_block_argument(i : uint &; step : block<() : void>) : int {
+    let a : int[5]
+    if (i >= 5u) return -1
+    invoke(step)
+    return a[i]
+}
+
+[unsafe_operation, never_inline]
+def same_variable(var x : uint&) : uint& {
+    unsafe {
+        return x
+    }
+}
+
+[export, never_inline] def target_changed_through_a_reference : int {
+    let a : int[5]
+    var i = g_index
+    var seen = -1
+    var r & = unsafe(same_variable(i))
+    if (i < 5u) {
+        r = 9u
+        seen = a[i]
+    }
+    return seen
+}
+
+[export, never_inline] def target_changed_through_a_pointer(first : bool) : int {
+    let a : int[5]
+    var i = g_index
+    var other = g_index
+    var seen = -1
+    var p = first ? unsafe(addr(i)) : unsafe(addr(other))
+    if (i < 5u) {
+        *p = 9u
+        seen = a[i]
+    }
+    return seen
+}
+
+[export] def target_two_reference_arguments(i : uint &; var j : uint &) : int {
+    let a : int[5]
+    if (i >= 5u) return -1
+    j = 9u
+    return a[i]
+}
+
+[export] def target_changed_by_an_iterator(var steps : iterator<int>) : int {
+    let a : int[5]
+    var s = 0
+    if (g_index >= 5u) return -1
+    for (_ in steps) { s += a[g_index] }
+    return s
+}
+
+[export] def target_changed_by_the_last_step(var steps : iterator<int>) : int {
+    let a : int[5]
+    if (g_index >= 5u) return -1
+    for (step in steps) {
+        return step
+    }
+    return a[g_index]
+}
+
+[never_inline]
+def drop_and_count : range {
+    drop_items()
+    return range(5)
+}
+
+[never_inline]
+def pop_and_count(var x : array<int>) : range {
+    x |> pop()
+    return range(5)
+}
+
+[export] def target_global_array_changed_by_a_later_source : int {
+    var s = 0
+    for (i, j in range(length(g_items)), drop_and_count()) { s += g_items[i] * j }
+    return s
+}
+
+[export] def target_array_changed_by_a_later_source(var x : array<int>) : int {
+    var s = 0
+    for (_, i, j in range(5), range(length(x)), pop_and_count(x)) { s += x[i] * j }
+    return s
+}
+
+[export] def target_array_changed_by_an_earlier_source(var x : array<int>) : int {
+    var s = 0
+    for (j, i in pop_and_count(x), range(length(x))) { s += x[i] * j }
+    return s
+}
+
+[never_inline]
+def move_past_the_end(var x : uint&) : bool {
+    x = 9u
+    return true
+}
+
+[export] def target_changed_in_the_same_statement : int {
+    let a : int[5]
+    var i = g_index
+    var seen = -1
+    if (i < 5u) {
+        seen = move_past_the_end(i) ? a[i] : -1
+    }
+    return seen
+}
+
+[test(description = "bound-check elision marks every index access proven in range - constant, induction, length-bounded, guarded, hinted - as unchecked, and none it cannot prove - by a program's own range, by a cast that changes the value, or after code that may change the index or the array")]
 def test_elision_fired(t : T?) {
     ast_gc_guard() {
         // all-elided cases: elided == total, and there is at least one access
         for (nm in ["target_const_fixed", "target_induction_fixed", "target_vector_const",
-                    "target_induction_global_count",
-                    "target_dyn_length", "target_guard_then", "target_guard_early", "target_hint"]) {
+                    "target_induction_global_count", "target_dyn_length", "target_guard_then",
+                    "target_guard_early", "target_hint", "target_local_across_a_call",
+                    "target_local_array_across_a_call", "target_widening_cast",
+                    "target_array_changed_by_an_earlier_source"]) {
             t |> run("all accesses elided: {nm}") <| @(t : T?) {
                 let r = count_at(nm)
                 t |> success(r.y > 0, "{nm} has accesses ({r.y})")
@@ -127,8 +379,21 @@ def test_elision_fired(t : T?) {
             }
         }
         // not-provable cases: no access elided
-        for (nm in ["target_const_dyn", "target_unprovable", "target_mutated",
-                    "target_user_range"]) {
+        for (nm in ["target_const_dyn", "target_unprovable", "target_mutated", "target_user_range",
+                    "target_user_range_to_a_length", "target_user_length",
+                    "target_narrowing_cast", "target_local_array_popped_in_the_loop",
+                    "target_local_array_cleared_under_the_guard",
+                    "target_global_array_changed_after_the_read",
+                    "target_argument_a_call_may_change", "target_sign_changing_cast",
+                    "target_global_changed_by_a_call",
+                    "target_global_array_changed_by_a_call", "target_captured_by_a_block",
+                    "target_changed_by_a_block_argument",
+                    "target_changed_through_a_reference", "target_changed_through_a_pointer",
+                    "target_two_reference_arguments", "target_changed_by_an_iterator",
+                    "target_changed_by_the_last_step",
+                    "target_global_array_changed_by_a_later_source",
+                    "target_array_changed_by_a_later_source",
+                    "target_changed_in_the_same_statement"]) {
             t |> run("no access elided: {nm}") <| @(t : T?) {
                 let r = count_at(nm)
                 t |> success(r.y > 0, "{nm} has accesses ({r.y})")

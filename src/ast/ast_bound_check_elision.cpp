@@ -13,14 +13,12 @@
 
 namespace das {
 
-    // ===== bound-check elision: CFG-based range facts =====
-    // For each function we run a forward "must" dataflow over its CFG. A fact is `0 <= idx < BOUND`
-    // where BOUND is a compile-time constant or length(arrayVar). Facts are genned by loop induction
-    // (for i in range(..)) at the loop-body block and by branch guards (if (i<length(a)) ...) on the
-    // taken edge; merged by INTERSECTION at joins; killed by any array mutation (any resize/rebind -
-    // we assume everything may alias everything) or by reassigning the index. An ExprAt whose
-    // (index, array) matches a live fact - plus a constant index provably in a fixed dim - is marked
-    // noBoundCheck. Conservative and provable-only: when unsure, no fact, so the runtime check stays.
+    // Forward "must" dataflow over a function's CFG. A fact is `0 <= idx < BOUND`, where BOUND is a
+    // constant or length(arrayVar). A loop over a range and a branch guard make facts; a join keeps
+    // only the facts every predecessor holds. Writing any array variable drops every length fact,
+    // writing idx drops its facts, and code that may reach a shared variable (a global, a reference,
+    // one whose address is taken or that a block uses) drops the facts that name it. An ExprAt with a
+    // live fact, or a constant index inside a fixed dim, gets noBoundCheck; otherwise the check stays.
     std::optional<int64_t> constIntValue ( const Expression * e ) {
         if ( e->rtti_isR2V() ) e = ((ExprRef2Value *)e)->subexpr;
         if ( e->rtti_isVar() ) {
@@ -85,7 +83,7 @@ namespace das {
         static Variable * lengthOfVar ( const Expression * e ) {
             if ( !e->rtti_isCall() ) return nullptr;
             auto call = (ExprCall *) e;
-            if ( call->name!="length" || call->arguments.size()!=1 ) return nullptr;
+            if ( call->name!="length" || call->arguments.size()!=1 || !isLanguageFunction(call->func) ) return nullptr;
             auto a = call->arguments[0];
             if ( !a->rtti_isVar() ) return nullptr;
             return ((ExprVar *)a)->variable;
@@ -94,7 +92,7 @@ namespace das {
         static std::optional<std::pair<int64_t,Variable*>> symbolicLenRange ( const Expression * src ) {
             if ( !src->rtti_isCall() ) return std::nullopt;
             auto call = (ExprCall *) src;
-            if ( call->name!="range" && call->name!="urange" ) return std::nullopt;
+            if ( (call->name!="range" && call->name!="urange") || !isLanguageFunction(call->func) ) return std::nullopt;
             if ( call->arguments.size()==1 ) {
                 if ( auto lenOf = lengthOfVar(call->arguments[0]) ) return std::pair<int64_t,Variable*>{0, lenOf};
             } else if ( call->arguments.size()==2 ) {
@@ -111,31 +109,42 @@ namespace das {
             default: return false;
             }
         }
-        static Expression * unwrap ( Expression * e ) {
+        static Expression * castOperand ( Expression * e ) {
+            if ( e->rtti_isCast() ) return ((ExprCast *)e)->subexpr;
+            if ( !e->rtti_isCall() ) return nullptr;
+            auto c = (ExprCall *)e;
+            if ( c->arguments.size()!=1 || !isLanguageFunction(c->func) ) return nullptr;
+            const bool isIntOrWider = c->name=="int" || c->name=="uint" || c->name=="int64" || c->name=="uint64";
+            return isIntOrWider ? c->arguments[0] : nullptr;
+        }
+        static bool keepsEveryValue ( const TypeDecl * from, const TypeDecl * to ) {
+            if ( !from || !to ) return false;
+            if ( from->baseType==to->baseType ) return true;
+            if ( !from->isInteger() || !to->isInteger() ) return false;
+            const bool wasSigned = from->isSignedInteger(), isSigned = to->isSignedInteger();
+            if ( wasSigned==isSigned ) return to->getSizeOf()>=from->getSizeOf();
+            return isSigned && to->getSizeOf()>from->getSizeOf();
+        }
+        enum class Casts { keepNonNegativeInt, keepEveryValue };
+        static Expression * unwrap ( Expression * e, Casts casts ) {
             while (e) {
                 if ( e->rtti_isR2V() ) { e = ((ExprRef2Value *)e)->subexpr; continue; }
-                if ( e->rtti_isCast() ) { e = ((ExprCast *)e)->subexpr; continue; }
-                if ( e->rtti_isCall() ) {
-                    auto c = (ExprCall *)e;
-                    // non-truncating numeric casts preserve a non-negative value (int8/int16 would truncate)
-                    if ( c->arguments.size()==1 && (c->name=="int"||c->name=="uint"||c->name=="int64"||c->name=="uint64") ) {
-                        e = c->arguments[0]; continue;
-                    }
-                }
-                return e;
+                auto operand = castOperand(e);
+                if ( !operand ) return e;
+                if ( casts==Casts::keepEveryValue && !keepsEveryValue(operand->type, e->type) ) return e;
+                e = operand;
             }
             return e;
         }
-        static Variable * asVar ( Expression * e ) {
-            e = unwrap(e);
+        static Variable * asVar ( Expression * e, Casts casts ) {
+            e = unwrap(e, casts);
             return (e && e->rtti_isVar()) ? ((ExprVar *)e)->variable : nullptr;
         }
         // a comparison bound: either length(lv), or the constant cv
         struct Bound { bool isLen; Variable * lv; int64_t cv; };
         static std::optional<Bound> boundOf ( Expression * e ) {
-            e = unwrap(e);
-            if ( auto lv = lengthOfVar(e) ) return Bound{true, lv, 0};
-            if ( auto cv = constIntValue(e) ) return Bound{false, nullptr, *cv};
+            if ( auto lv = lengthOfVar(unwrap(e, Casts::keepNonNegativeInt)) ) return Bound{true, lv, 0};
+            if ( auto cv = constIntValue(unwrap(e, Casts::keepEveryValue)) ) return Bound{false, nullptr, *cv};
             return std::nullopt;
         }
 
@@ -173,39 +182,102 @@ namespace das {
             return r;
         }
 
-        // vars written (rebound / mutable-ref passed) in a straight-line stmt; element containers
-        // (v[i]=...) are excused - they don't change v.
+        static bool isPlainValue ( const TypeDecl * t ) {
+            return t && !t->isPointer() && (t->isWorkhorseType() || t->isVectorType());
+        }
+
+        struct Writes {
+            das_set<Variable *> vars;
+            bool mayChangeAnyLength = false;
+            bool mayChangeSharedValues = false;
+            bool mayChangeAnythingShared = false;
+        };
+        static bool stepRunsCode ( const ExprFor * fr ) {
+            return !all_of(fr->sources.begin(), fr->sources.end(), isCountedSource);
+        }
         struct WriteScan : Visitor {
-            das_set<Variable *> * out = nullptr;
-            das_set<Expression *> excused;
+            Writes & w;
+            das_set<Expression *> elementContainers;
+            explicit WriteScan ( Writes & out ) : w(out) {}
+            void wrote ( const TypeDecl * t ) { (isPlainValue(t) ? w.mayChangeSharedValues : w.mayChangeAnythingShared) = true; }
             virtual void preVisit ( ExprAt * e ) override {
-                if ( e->subexpr && e->subexpr->rtti_isVar() ) excused.insert(e->subexpr);
+                Visitor::preVisit(e);
+                if ( e->subexpr && e->subexpr->rtti_isVar() ) elementContainers.insert(e->subexpr);
+                if ( e->write ) wrote(e->type);
             }
             virtual void preVisit ( ExprVar * e ) override {
-                if ( e->write && e->variable && excused.find(e)==excused.end() ) out->insert(e->variable);
+                Visitor::preVisit(e);
+                if ( !e->write || !e->variable || elementContainers.find(e)!=elementContainers.end() ) return;
+                w.vars.insert(e->variable);
+                wrote(e->variable->type);
+                if ( e->variable->type && e->variable->type->isGoodArrayType() ) w.mayChangeAnyLength = true;
             }
-            static void writtenVars ( Expression * e, das_set<Variable *> & out ) {
-                if ( !e ) return;
-                WriteScan s; s.out = &out; e->visit(s);
+            virtual void preVisit ( ExprDelete * e ) override { Visitor::preVisit(e); w.mayChangeAnythingShared = true; }
+            virtual void preVisit ( ExprYield * e ) override { Visitor::preVisit(e); w.mayChangeAnythingShared = true; }
+            virtual void preVisit ( ExprFor * e ) override { Visitor::preVisit(e); if ( stepRunsCode(e) ) w.mayChangeAnythingShared = true; }
+            virtual void preVisitExpression ( Expression * e ) override {
+                Visitor::preVisitExpression(e);
+                if ( mayWriteUnseenMemory(e) ) w.mayChangeAnythingShared = true;
             }
         };
-        static bool arrayMutatedIn ( Expression * e ) {
-            das_set<Variable *> w; WriteScan::writtenVars(e, w);
-            for ( auto v : w ) if ( v->type && v->type->isGoodArrayType() ) return true;
-            return false;
+        static Writes writesOf ( Expression * e ) {
+            Writes w;
+            WriteScan s(w);
+            if ( e ) e->visit(s);
+            return w;
+        }
+
+        struct SharedScan : Visitor {
+            das_set<Variable *> shared;
+            int escapeDepth = 0;
+            virtual void preVisit ( ExprMakeBlock * e ) override { Visitor::preVisit(e); escapeDepth++; }
+            virtual ExpressionPtr visit ( ExprMakeBlock * e ) override { escapeDepth--; return Visitor::visit(e); }
+            virtual void preVisit ( ExprRef2Ptr * e ) override { Visitor::preVisit(e); escapeDepth++; }
+            virtual ExpressionPtr visit ( ExprRef2Ptr * e ) override { escapeDepth--; return Visitor::visit(e); }
+            virtual void preVisitLetInit ( ExprLet * let, const VariablePtr & var, Expression * init ) override {
+                Visitor::preVisitLetInit(let, var, init);
+                if ( var->type->ref ) escapeDepth++;
+            }
+            virtual ExpressionPtr visitLetInit ( ExprLet * let, const VariablePtr & var, Expression * init ) override {
+                if ( var->type->ref ) escapeDepth--;
+                return Visitor::visitLetInit(let, var, init);
+            }
+            virtual void preVisit ( ExprVar * e ) override {
+                Visitor::preVisit(e);
+                auto v = e->variable;
+                if ( v && (escapeDepth || v->global || v->type->ref) ) shared.insert(v);
+            }
+            static das_set<Variable *> of ( Function * fn ) {
+                SharedScan s;
+                for ( auto & arg : fn->arguments ) if ( arg->type->isRef() ) s.shared.insert(arg);
+                fn->body->visit(s);
+                return das::move(s.shared);
+            }
+        };
+
+        static bool mayChangeLengthOf ( Variable * arr, const Writes & w, const das_set<Variable *> & shared ) {
+            return w.mayChangeAnyLength || (w.mayChangeAnythingShared && shared.count(arr));
         }
 
         // facts genned by a for-loop's induction variables (valid throughout the loop body block)
-        static void loopGen ( ExprFor * fr, FactSet & out ) {
+        static void loopGen ( ExprFor * fr, const das_set<Variable *> & shared, FactSet & out ) {
             if ( !fr ) return;
-            bool bodyMut = arrayMutatedIn(fr->body);   // a length bound is loop-carried: needs a mutation-free body
+            Writes earlierIterations = writesOf(fr->body);
+            if ( stepRunsCode(fr) ) earlierIterations.mayChangeAnythingShared = true;
+            auto lengthHolds = [&]( Variable * arr, size_t source ) {
+                if ( mayChangeLengthOf(arr, earlierIterations, shared) ) return false;
+                for ( size_t later=source+1; later<fr->sources.size(); ++later ) {
+                    if ( mayChangeLengthOf(arr, writesOf(fr->sources[later]), shared) ) return false;
+                }
+                return true;
+            };
             auto n = fr->iteratorVariables.size()<fr->sources.size() ? fr->iteratorVariables.size() : fr->sources.size();
             for ( size_t i=0; i<n; ++i ) {
                 auto v = fr->iteratorVariables[i];
                 if ( !v ) continue;
                 if ( auto r = constRange(fr->sources[i]); r && r->first>=0 ) {
                     out.ub.insert(UB{v, nullptr, r->second}); out.nn.insert(v);
-                } else if ( auto s = symbolicLenRange(fr->sources[i]); s && s->first>=0 && !bodyMut ) {
+                } else if ( auto s = symbolicLenRange(fr->sources[i]); s && s->first>=0 && lengthHolds(s->second, i) ) {
                     out.ub.insert(UB{v, s->second, 0}); out.nn.insert(v);
                 }
             }
@@ -222,13 +294,13 @@ namespace das {
             if ( !pred ) return;
             if ( !isTrue ) pred = (pred==1)?4 : (pred==2)?3 : (pred==3)?2 : 1;   // negate on the false edge
             Expression * L = op2->left; Expression * R = op2->right;
-            Variable * vL = asVar(L); Variable * vR = asVar(R);
+            Variable * vL = asVar(L, Casts::keepEveryValue); Variable * vR = asVar(R, Casts::keepEveryValue);
             auto bL = boundOf(L); auto bR = boundOf(R);
             // upper bound  idx < UPPER
             if ( pred==1 && vL && bR ) out.ub.insert(UB{vL, bR->isLen?bR->lv:nullptr, bR->isLen?0:bR->cv});              // v < R
             if ( pred==3 && vR && bL ) out.ub.insert(UB{vR, bL->isLen?bL->lv:nullptr, bL->isLen?0:bL->cv});              // L > v => v < L
-            if ( pred==2 && vL && bR && !bR->isLen ) out.ub.insert(UB{vL, nullptr, bR->cv+1});                          // v <= c => v < c+1
-            if ( pred==4 && vR && bL && !bL->isLen ) out.ub.insert(UB{vR, nullptr, bL->cv+1});                          // c >= v => v < c+1
+            if ( pred==2 && vL && bR && !bR->isLen && bR->cv!=INT64_MAX ) out.ub.insert(UB{vL, nullptr, bR->cv+1});                          // v <= c => v < c+1
+            if ( pred==4 && vR && bL && !bL->isLen && bL->cv!=INT64_MAX ) out.ub.insert(UB{vR, nullptr, bL->cv+1});                          // c >= v => v < c+1
             // lower bound  idx >= 0
             if ( pred==4 && vL && bR && !bR->isLen && bR->cv>=0 )  out.nn.insert(vL);                                   // v >= c>=0
             if ( pred==2 && vR && bL && !bL->isLen && bL->cv>=0 )  out.nn.insert(vR);                                   // c<=v, c>=0
@@ -236,17 +308,15 @@ namespace das {
             if ( pred==1 && vR && bL && !bL->isLen && bL->cv>=-1 ) out.nn.insert(vR);                                   // c<v, c>=-1
         }
 
-        static void applyKill ( Expression * stmt, FactSet & f ) {
-            das_set<Variable *> w; WriteScan::writtenVars(stmt, w);
-            bool mutArr = false;
-            for ( auto v : w ) if ( v->type && v->type->isGoodArrayType() ) { mutArr = true; break; }
-            if ( mutArr ) {   // any array may alias any length bound
-                for ( auto it=f.ub.begin(); it!=f.ub.end(); ) { if ( it->lenOf ) it=f.ub.erase(it); else ++it; }
+        static void applyKill ( const Writes & w, const das_set<Variable *> & shared, FactSet & f ) {
+            auto changed = [&]( Variable * v ) {
+                return w.vars.count(v) || ((w.mayChangeSharedValues || w.mayChangeAnythingShared) && shared.count(v));
+            };
+            for ( auto it=f.ub.begin(); it!=f.ub.end(); ) {
+                const bool lengthChanged = it->lenOf && mayChangeLengthOf(it->lenOf, w, shared);
+                if ( lengthChanged || changed(it->idx) ) it=f.ub.erase(it); else ++it;
             }
-            for ( auto v : w ) {
-                for ( auto it=f.ub.begin(); it!=f.ub.end(); ) { if ( it->idx==v ) it=f.ub.erase(it); else ++it; }
-                f.nn.erase(v);
-            }
+            for ( auto it=f.nn.begin(); it!=f.nn.end(); ) { if ( changed(*it) ) it=f.nn.erase(it); else ++it; }
         }
 
         // mark ExprAt nodes in a straight-line stmt against the facts holding at that point.
@@ -267,11 +337,11 @@ namespace das {
                 if ( lam || e->noBoundCheck ) return;
                 if ( auto dim = fixedDim(e->subexpr->type) ) {
                     if ( auto c = constIntValue(e->index) ) { if ( *c>=0 && *c<*dim ) { e->noBoundCheck = true; report(e,"const index"); } return; }
-                    auto v = asVar(e->index);
+                    auto v = asVar(e->index, Casts::keepNonNegativeInt);
                     if ( v && (isUnsignedVar(v) || f->nn.count(v)) )
                         for ( const auto & u : f->ub ) if ( u.idx==v && !u.lenOf && u.hi<=*dim ) { e->noBoundCheck = true; report(e,"induction/guard in fixed dim"); break; }
                 } else if ( e->subexpr->type && e->subexpr->type->isGoodArrayType() ) {
-                    auto v = asVar(e->index); auto a = asVar(e->subexpr);
+                    auto v = asVar(e->index, Casts::keepNonNegativeInt); auto a = asVar(e->subexpr, Casts::keepNonNegativeInt);
                     if ( v && a && (isUnsignedVar(v) || f->nn.count(v)) )
                         for ( const auto & u : f->ub ) if ( u.idx==v && u.lenOf==a ) { e->noBoundCheck = true; report(e,"index bounded by length"); break; }
                 }
@@ -284,14 +354,24 @@ namespace das {
         struct AbcAnalysis {
             const Cfg & cfg;
             TextWriter * logs = nullptr;   // when set, report each elided access
+            das_set<Variable *> shared;
             explicit AbcAnalysis ( const Cfg & c ) : cfg(c) {}
+
+            void enterBlock ( CfgBlock * b, FactSet & f ) const {
+                if ( b->loopStep && stepRunsCode(b->loopStep) ) {
+                    Writes step;
+                    step.mayChangeAnythingShared = true;
+                    applyKill(step, shared, f);
+                }
+                loopGen(b->loopSource, shared, f);
+            }
 
             static bool isBranch ( CfgBlock * b ) { return b->succ.size()==2 && !b->stmts.empty(); }
 
             FactSet transfer ( const FactSet & in, CfgBlock * b ) const {
                 FactSet f = in;
-                loopGen(b->loopSource, f);
-                for ( auto s : b->stmts ) applyKill(s, f);
+                enterBlock(b, f);
+                for ( auto s : b->stmts ) applyKill(writesOf(s), shared, f);
                 return f;
             }
             FactSet edgeOut ( CfgBlock * from, CfgBlock * to, const FactSet & out ) const {
@@ -306,11 +386,12 @@ namespace das {
 
             void run () {
                 size_t n = cfg.blocks.size();
-                if ( !n ) return;
+                if ( !n || !cfg.func ) return;
+                shared = SharedScan::of(cfg.func);
                 // universe of all facts that could ever be genned - the optimistic top for intersection.
                 FactSet U;
                 for ( auto b : cfg.blocks ) {
-                    loopGen(b->loopSource, U);
+                    loopGen(b->loopSource, shared, U);
                     if ( isBranch(b) ) { condFacts(b->stmts.back(), true, U); condFacts(b->stmts.back(), false, U); }
                 }
                 vector<FactSet> OUT(n, U);
@@ -334,9 +415,9 @@ namespace das {
                 // mark: replay the transfer per block, marking accesses against the facts at each stmt.
                 for ( auto b : cfg.blocks ) {
                     FactSet cur = inOf(b);
-                    loopGen(b->loopSource, cur);
+                    enterBlock(b, cur);
                     for ( auto s : b->stmts ) {
-                        applyKill(s, cur);          // kill first, then mark: an access in a mutating stmt is not elided
+                        applyKill(writesOf(s), shared, cur);          // kill first, then mark: an access in a mutating stmt is not elided
                         MarkScan::mark(s, cur, logs, cfg.func ? cfg.func->name.c_str() : "?");
                     }
                 }
