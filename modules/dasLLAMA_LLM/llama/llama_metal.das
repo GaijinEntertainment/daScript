@@ -32,7 +32,6 @@ let private IMAGE = ImageKind(family = "llama", home = "metal", version = 1ul)  
 let private WINDOW = 4096l              //! the rows of one prefill pass
 let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
-let private TILE_KEYS = 16l             //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
 let private OPENER = 8l                //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
 //! one stream's rows in a prefill pass
@@ -41,7 +40,7 @@ struct private Segment {
     row0 : int64
     rows : int64
     start : int64                       //! the position of its first row
-    route : int64                       //! its first row's route, where its keys are under `TILE_KEYS`
+    route : int64                       //! its first row's route, where its keys are under `tile_keys`
     ends : bool                         //! its last row ends the prompt: that row's logits are the answer
 }
 
@@ -173,12 +172,13 @@ def private mul_scratch_most(s : LlamaShape; kinds : array<LayerFormats>; head :
     return most
 }
 
-def private lay_window(var b : MetalBump; s : LlamaShape; ctx : int64) : WindowSpans {
+def private lay_window(var b : MetalBump; s : LlamaShape; ctx : int64; back : AttnSplitBackEnd) : WindowSpans {
+    let tile_keys = attn_flash_step(back)
     var w : WindowSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(WINDOW) * 4ul)
     w.cosines = take_floats(b, WINDOW, s.head / 2l)
     w.sines = take_floats(b, WINDOW, s.head / 2l)
-    w.route = take(b, uint64(SEGMENTS * TILE_KEYS) * ROUTE_ROW_BYTES)
+    w.route = take(b, uint64(SEGMENTS * tile_keys) * ROUTE_ROW_BYTES)
     w.x = take_floats(b, WINDOW, s.dim)
     w.normed = take_rows(b, WINDOW, s.dim, false)
     w.out = take_floats(b, WINDOW, s.dim)
@@ -188,8 +188,8 @@ def private lay_window(var b : MetalBump; s : LlamaShape; ctx : int64) : WindowS
     w.q_half = take(b, uint64(WINDOW * q_dim(s)) * 2ul)
     w.k = take_floats(b, WINDOW, kv_dim(s))
     w.v = take_floats(b, WINDOW, kv_dim(s))
-    w.part_bytes = max(attn_flash_split_bytes_max(AttnSplitBackEnd.matrix_unit, KVDtype.f16, s.head, s.heads, WINDOW, ctx),
-        uint64(attn_d_part_floats(TILE_KEYS, s.heads, s.head, 1l)) * 4ul) + 255ul & ~255ul
+    w.part_bytes = max(attn_flash_split_bytes_max(back, KVDtype.f16, s.head, s.heads, WINDOW, ctx),
+        uint64(attn_d_part_floats(tile_keys, s.heads, s.head, 1l)) * 4ul) + 255ul & ~255ul
     w.parts = take(b, w.part_bytes * uint64(SEGMENTS))
     w.att = take_rows(b, WINDOW, q_dim(s), false)
     b.at = fork
@@ -241,7 +241,7 @@ class LlamaText : LlmText {
 class LlamaMetal : LlmModel {
     file : LlamaFile = LlamaFile()
     shape : LlamaShape
-    k : MetalKit
+    k : MetalKit = MetalKit()
     plan : MemPlan
     said : LlamaText?
     book : SlotBook = SlotBook()
@@ -263,6 +263,7 @@ class LlamaMetal : LlmModel {
     steps_ahead : int64                         //! the steps sent ahead that were then asked for
     muls : MetalSpan                            //! the multiplies' own scratch
     box : BoxPicks = BoxPicks()
+    back : AttnSplitBackEnd                 //! whose kernel a window's attention runs, by the box's race of the two
     cosines : array<float>                      //! the rope's rows, a position each
     sines : array<float>
     segs : array<Segment>
@@ -385,7 +386,7 @@ class LlamaMetal : LlmModel {
                 let n = min(left, WINDOW - used)
                 let start = long_length(st.rows)
                 feed_prompt(st, n, a.keep_at)
-                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, route = long_length(segs) * TILE_KEYS, ends = start + n == long_length(st.ask.prompt)))
+                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, route = long_length(segs) * tile_keys(), ends = start + n == long_length(st.ask.prompt)))
                 left -= n
                 used += n
                 if (used == WINDOW || long_length(segs) == SEGMENTS) {
@@ -409,7 +410,7 @@ class LlamaMetal : LlmModel {
                 unsafe(toks[g.row0 + i]) = uint(prompt[g.start + i])
             }
             rope_into(w.cosines, w.sines, g.row0, g.start, g.rows)
-            if (g.start + g.rows < TILE_KEYS) {
+            if (g.start + g.rows < tile_keys()) {
                 for (i in range64(g.rows)) {
                     route_into(w.route, g.route + i, g.slot, g.start + i + 1l)
                 }
@@ -488,7 +489,7 @@ class LlamaMetal : LlmModel {
     def window_attend(l : int64; at : array<Segment>) {
         for (g, i in at, count()) {
             let part = w.parts + uint64(i) * w.part_bytes
-            if (g.start + g.rows < TILE_KEYS) {
+            if (g.start + g.rows < tile_keys()) {
                 routed_attention(l, w.q + uint64(g.row0 * q_dim(shape)) * 4ul, q_dim(shape), part, w.route + uint64(g.route) * ROUTE_ROW_BYTES, g.rows, 1l)
             } else {
                 tiled_attention(l, g, part)
@@ -498,7 +499,7 @@ class LlamaMetal : LlmModel {
         for (g, i in at, count()) {
             let part = w.parts + uint64(i) * w.part_bytes
             let rows_at = w.att.f32 + uint64(g.row0 * q_dim(shape)) * 4ul
-            if (g.start + g.rows < TILE_KEYS) {
+            if (g.start + g.rows < tile_keys()) {
                 use_kernel(enc, k, "metal_sq_attn_comb_d")
                 bind_merge(part, rows_at, w.route + uint64(g.route) * ROUTE_ROW_BYTES, 1l)
                 go(enc, 128l, shape.heads, 1l, g.rows)
@@ -531,10 +532,13 @@ class LlamaMetal : LlmModel {
         go(enc, 128l, shape.heads, 1l, (slices + 3l) / 4l, rows)
     }
 
-    def split_of(g : Segment) : AttnFlashSplitPlan =>
-        attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, KVDtype.f16, shape.head, shape.heads, g.rows, g.start + g.rows, 0l)
+    //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
+    def const tile_keys : int64 => attn_flash_step(back)
 
-    //! ... on the matrix unit: into the rows where one piece takes the keys, else into partial sums
+    def split_of(g : Segment) : AttnFlashSplitPlan =>
+        attn_flash_split_plan(back, KVDtype.f16, shape.head, shape.heads, g.rows, g.start + g.rows, 0l)
+
+    //! ... in tiles of rows by keys: into the rows where one piece takes the keys, else into partial sums
     def tiled_attention(l : int64; g : Segment; part : MetalSpan) {
         let qd = q_dim(shape)
         let sp = split_of(g)
@@ -542,11 +546,12 @@ class LlamaMetal : LlmModel {
         let ka = AttnArgs(qd = uint(qd), kv_dim = uint(kv_dim(shape)), head_size = uint(shape.head), kv_mul = uint(shape.heads / shape.kv_heads),
             npos = nk, np32 = (nk + 31u) / 32u * 32u, scale = 1.0 / sqrt(float(shape.head)), qoff = uint(g.start), qrows = uint(g.rows))
         let at = MetalSpan(buf = arena, off = k_at(g.slot, l))
-        use_kernel(enc, k, shape.head == 64l ? "metal_attn_flash_split64" : "metal_attn_flash_split128")
+        let unit = back == AttnSplitBackEnd.matrix_unit
+        use_kernel(enc, k, "metal_attn_flash_{unit ? "split" : "sg"}{shape.head}")
         bind(enc, 0, (w.q_half + uint64(g.row0 * qd) * 2ul, at, at + plane_bytes(),
             sp.nsplit == 1l ? w.att.f32 + uint64(g.row0 * qd) * 4ul : part,
             attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))))
-        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(64u, 1u, 1u))
+        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(unit ? 64u : 128u, 1u, 1u))
     }
 
     def add_norm_half(x, add, norm : MetalSpan; to : MulX; rows : int64; threads : int64 = 256l) {
@@ -989,7 +994,7 @@ class LlamaMetal : LlmModel {
     }
 }
 
-def private add_kernels(var k : MetalKit; f : LlamaFile) {
+def private add_kernels(var k : MetalKit; f : LlamaFile; back : AttnSplitBackEnd) {
     for (x in formats_of(f.weights)) {
         kit_add_format(k, x)
     }
@@ -998,8 +1003,13 @@ def private add_kernels(var k : MetalKit; f : LlamaFile) {
     race_stems(kit_add, k, MetalRmsNorm_metal_rmsnorm_msl)
     race_stems(kit_add, k, metal_pf_qkn_rope_hx_msl)
     race_stems(kit_add, k, MetalPfKvStoreF16_metal_pf_kv_store_msl)
-    race_stems(kit_add, k, metal_attn_flash_split64_msl)
-    race_stems(kit_add, k, metal_attn_flash_split128_msl)
+    if (back == AttnSplitBackEnd.matrix_unit) {
+        race_stems(kit_add, k, metal_attn_flash_split64_msl)
+        race_stems(kit_add, k, metal_attn_flash_split128_msl)
+    } else {
+        race_stems(kit_add, k, metal_attn_flash_sg64_msl)
+        race_stems(kit_add, k, metal_attn_flash_sg128_msl)
+    }
     race_stems(kit_add, k, metal_attn_flash_comb_msl)
     race_stems(kit_add, k, metal_add_rms_msl)
     race_stems(kit_add, k, metal_add_rms_hx_msl)
@@ -1048,7 +1058,7 @@ def private lay_weights(var m : LlamaMetal) : string {
         m.layers |> push(y)
     }
     let formats <- formats_of(m.file.weights)
-    m.halves = any(formats) $(f) => mul_has(f).two_half
+    m.halves = any(formats) $(f) => reads_halves(f, mul_has(f), m.box)
     m.fused = all(formats) $(f) => metal_fuses(f)
     m.fused &&= all(m.kinds) $(y) => y.gate == y.up
     m.fused &&= widest(m.shape) <= KQ_FAT_MAX_N
@@ -1065,7 +1075,7 @@ def private kind_of(var m : LlamaMetal; y : LayerSpans) : int {
 
 //! the scratch's bytes, or the spans themselves once `b` has a buffer
 def private lay_scratch(var m : LlamaMetal; var b : MetalBump; ctx : int64; muls : uint64) {
-    m.w = lay_window(b, m.shape, ctx)
+    m.w = lay_window(b, m.shape, ctx, m.back)
     m.d = lay_step(b, m.shape)
     for (desk in m.desks) {
         desk = lay_desk(b, m.shape)
@@ -1122,14 +1132,17 @@ def private slow_paths(m : LlamaMetal) : array<string> {
 def load_llama_metal(path : string; how : LlmSettings; var why : string&) : LlamaMetal? {
     var file <- open_llama(path)
     why = refuse_file(file)
-    var m = new LlamaMetal(shape = file.shape, box = box_picks())
+    var m = new LlamaMetal(shape = file.shape)
     m.file <- file
     if (empty(why) && needs_image(m.file.weights)) {
         why = serve_image(m.file.weights, path, IMAGE)
     }
     if (empty(why)) {
         m.k <- make_kit()
-        add_kernels(m.k, m.file)
+        m.box = box_picks(m.k)
+        settle_few_tiles(m.box, formats_of(m.file.weights))
+        m.back = attn_back_end(m.k, KVDtype.f16, m.shape.head)
+        add_kernels(m.k, m.file, m.back)
         why = m.k.err
     }
     if (empty(why)) {

@@ -567,7 +567,7 @@ class Qwen35DflashMetal {
     def const all_served(n : int64) : bool {
         for (y in layers) {
             for (f in [y.attn_mix.fmt, y.q.fmt, y.k.fmt, y.v.fmt, y.o.fmt, y.ffn_mix.fmt, y.gate.fmt, y.up.fmt, y.down.fmt, select.fmt]) {
-                return false if (n * shape.rows > decode_rows(mul_has(f)))
+                return false if (n * shape.rows > decode_rows(mul_has(f), box))
             }
         }
         return true

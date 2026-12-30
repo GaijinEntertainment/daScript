@@ -84,6 +84,12 @@ tile count, one tile the eight-row site), and
 the step's recurrent projections, rows sites of their own tier, follow under the same scope (`g_rows_tiled`): on the
 M5 Max the 27B's plain batch of twelve streams runs 161 tok/s on tiles against 66 off them.
 
+**The families of `modules/dasLLAMA_LLM` race the K-quant tile of eight against the row forms** (`race_few_tiles`, crowns
+`kq_tile4_<fmt>` for three and four rows, `kq_tile8_<fmt>` for five to eight), where no rows8 kernel takes the format, whether its
+32-row tensor tile won or lost. Both sides are what `pick_mul` names under the box's other races and knees, so these races run last. An arm multiplies two
+planes at once, as a step's gate and up go, and walks more weights than the GPU's last-level cache keeps. On an M5 Max the tile
+takes 0.36-0.92 of the row forms' time at eight rows, and at four rows loses in every format but the one- and two-bit `q10` and `q20`.
+
 ### The rows8 matrix-unit form {#rows8-matrix-unit}
 
 **A k4, k6, iq4xs or q8 plane - or an affine member's (`#rows8-affine`) - at three to eight rows runs on the matrix unit with the

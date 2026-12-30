@@ -40,7 +40,7 @@ heads of 256 values, with a gate on the output.
 
 **There, and not called.** Metal's kernel that reads the keys once for a round (`metal_sq_attn_all` and its twins) runs where
 one stream drafts. In a round of several streams the rows go eight queries at a time over f16, and one by one over the other
-formats.
+formats. It is a kernel of the matrix unit: on a GPU without one the rows of every round go that way.
 
 # Deltanets in a round of several streams
 
@@ -56,7 +56,13 @@ The names are `KqFmt` members.
 | CUDA, a step of five rows and more on the tensor cores (`CudHas.cores`) | `q51` `k3` `iq3s` `iq3xxs` `k2` `iq2s` `iq2xs` `iq2xxs` `iq4nl32` `q4032` `q5032` `q20` `q10` `iq1s` `iq1m` `tq2` `tq1` | every eight rows read all the weights again; nothing is drafted past four streams, or past two behind a block drafter |
 | CUDA, a prompt's window on the int8 tensor cores (`CudHas.bytes`) | `k5` `k6` `k3` `iq3s` `iq3s4` `iq3xxs` `k2` `iq2s` `iq2xs` `iq2xxs` `q20` `q10` `iq1s` `iq1m` `tq2` `tq1` | the weights are unpacked to halves |
 | Metal, a step of three to eight rows on the matrix unit (`KernelRole.matrix8`) | every format but `q8` `k4` `k6` `iq4xs` and the MLX ones | walks of the weights and eight-row tiles |
+| Metal with no matrix unit, a step of three to eight rows for well under as many steps (`KernelRole.plain8`) | every format but `q8` | walks that read the weights once, or a pass a row where the box's race has it so. Each row costs near a step, one stream alone drafts, and three tokens at most - but where the race crowned the walk over halves (`kq_rows_half_<fmt>`), as it did for K4 on an M1 Max, whose eight rows cost 2.8 steps |
+| Metal below macOS 26 with no matrix unit, any multiply by half floats (`BoxPicks.half_tiles`) | all: a picture tower's half floats, and any weights behind a block drafter's join | nothing: a tower and a block drafter are refused at load. A prompt's weights are decoded as they are read, not unpacked first |
 | Metal, the fused kernels of one stream's step (`metal_fuses`) | `q51` `iq3s` `iq3xxs` `iq2s` `iq2xs` `iq2xxs` `iq4nl32` `q4032` `q5032` `mlx6b` `q20` `q10` `iq1s` `iq1m` `tq2` `tq1` | norm, multiply and sum are a launch each |
+
+**There, and not called.** `MetalRows8Q8P`, `MetalRows8K4P` and `MetalRows8K6P` multiply eight rows on a matrix unit that holds pairs of
+values where the M5's holds fours. The engine of `modules/dasLLAMA` finds such a unit by a probe; the drivers under
+`modules/dasLLAMA_LLM` do not ask. `DASLLAMA_METAL_TENSOR=0` on an M5 does not show them: the probe turns them down there.
 
 # Pictures
 

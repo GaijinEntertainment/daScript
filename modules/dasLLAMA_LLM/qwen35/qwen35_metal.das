@@ -432,7 +432,7 @@ let private ARGMAX_SLICES = 64l
 class Qwen35Metal : LlmModel {
     file : Qwen35File = Qwen35File()
     shape : Qwen35Shape
-    k : MetalKit
+    k : MetalKit = MetalKit()
     plan : MemPlan
     sizes : SlotSizes
     kept_as : KVDtype = KVDtype.f16             //! what the K/V rows are, the extra cache's too
@@ -2445,7 +2445,7 @@ def private lay_weights(var m : Qwen35Metal) : string {
         m.head_norm = norm_at(m.weights, own.out_norm)
     }
     let formats <- formats_of(m.file.weights)
-    m.halves = any(formats) $(f) => mul_has(f).two_half
+    m.halves = any(formats) $(f) => reads_halves(f, mul_has(f), m.box)
     m.fused = metal_fuses(m.table_out.fmt) && widest(m.shape) <= KQ_FAT_MAX_N
     m.fused &&= all(m.kinds) $(y) => y.gate == y.up && all(formats_of(y)) $(f) => metal_fuses(f)
     return ""
@@ -2688,11 +2688,17 @@ def private open_tower(var m : Qwen35Metal; how : LlmSettings) : string {
 def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwen35Metal? {
     var file <- open_file(path, how, true)
     why = refuse_file(file, how)
-    var m = new Qwen35Metal(shape = file.shape, box = box_picks(), kept_as = kept_as(how), turned = kept_as(how) == KVDtype.tq4, kernels = row_kernels(kept_as(how)))
+    var m = new Qwen35Metal(shape = file.shape, kept_as = kept_as(how), turned = kept_as(how) == KVDtype.tq4, kernels = row_kernels(kept_as(how)))
     m.drafts = file.shape.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, ROWS_A_PASS - 1l) : 0l
     m.worth = WORTH
     m.likely = draft_ids(m.shape)
     m.file <- file
+    if (empty(why)) {
+        m.k <- make_kit()
+        m.box = box_picks(m.k)
+        settle_few_tiles(m.box, formats_of(m.file.weights))
+        why = m.k.err
+    }
     if (empty(why)) {
         why = open_block_drafter(*m, how)
     }
@@ -2706,7 +2712,6 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
         drop_head(m.file)
     }
     if (empty(why)) {
-        m.k <- make_kit()
         add_kernels(m.k, m.file, m.drafts > 0l)
         add_row_kernels(m.k, m.kept_as)
         if (m.block_drafter != null) {

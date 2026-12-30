@@ -54,6 +54,7 @@ A kernel A/B race times two spellings of one compute on a synthetic fixture. Its
 minted as a crown - the family's name in the box sidecar's `runtime.metal_tensor` set, which
 makes every later run on that box serve the twin in place of the base kernel; a family whose twin
 lost stands there behind a minus, `-<family>`, so a list older than a race reads as not raced, never as lost
+(`metal_tensor_raced`; a family of `modules/dasLLAMA_LLM` runs such a race as it loads, for its process alone)
 (`metal_tensor_crowned`, `dasllama/dasllama_common.das`; `DASLLAMA_METAL_TENSOR=0` leaves the set
 unapplied, so a run reads as a GPU without the tensor lane would). Three conditions decide whether its
 winner is the winner the served graph would pick, and a race missing any of them mints a wrong

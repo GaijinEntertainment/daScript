@@ -39,7 +39,9 @@ def mul_has(f : KqFmt) : MulHas {
     h.matrix8_half = matrix8_reads_halves(f)
     h.tiles8 = has_kernel(f, KernelRole.tile8) && has_kernel(f, KernelRole.split8)
     h.two_half = has_kernel(f, KernelRole.two_half)
+    h.two_tile = has_kernel(f, KernelRole.two_tile)
     h.walk_half = has_kernel(f, KernelRole.four_half) && has_kernel(f, KernelRole.eight_half)
+    h.plain8 = has_kernel(f, KernelRole.plain8)
     return h
 }
 
@@ -49,10 +51,21 @@ def mul_ask(f : KqFmt; d, n, rows : int64; decode : bool = false; x_free : bool 
 //! every multiply of a format can be done, one way or another
 def metal_serves(f : KqFmt) : bool {
     for (r in [KernelRole.row, KernelRole.two, KernelRole.tile, KernelRole.tile_half, KernelRole.split, KernelRole.split_half,
-               KernelRole.split16, KernelRole.split16_half, KernelRole.embed]) {
+               KernelRole.split16, KernelRole.split16_half, KernelRole.plain_tile, KernelRole.plain_split, KernelRole.embed]) {
         return false if (!has_kernel(f, r))
     }
-    return has_kernel(f, KernelRole.matrix8) || (has_kernel(f, KernelRole.four) && has_kernel(f, KernelRole.eight))
+    return (has_kernel(f, KernelRole.matrix8) && has_kernel(f, KernelRole.plain8)) || (has_kernel(f, KernelRole.four) && has_kernel(f, KernelRole.eight))
+}
+
+//! a box has a use for a role's kernels: `tiles` = the format's race crowned the matrix unit's tiles, `few_tiles` = another its tile of eight for a few rows,
+//! `rows8` = those of eight rows passed their probe
+def role_runs(r : KernelRole; tiles, few_tiles, rows8 : bool) : bool {
+    let at = int(r)
+    return rows8 if (r == KernelRole.matrix8)
+    return !tiles || !rows8 if (r == KernelRole.plain8)
+    return tiles || few_tiles if (r == KernelRole.tile8 || r == KernelRole.split8)
+    return !tiles if (r == KernelRole.plain_tile || r == KernelRole.plain_split)
+    return tiles || at < int(KernelRole.tile) || at > int(KernelRole.split8)
 }
 
 def metal_formats : array<KqFmt> => <- [for (f in type<KqFmt>); f; where metal_serves(f)]
@@ -72,6 +85,9 @@ def missing_words(m : MulHas) : array<string> {
     }
     if (m.matrix8) {
         out |> push("no matrix-unit kernel for a step of three to eight rows: walks of the weights and eight-row tiles multiply it")
+    }
+    if (m.plain8) {
+        out |> push("no kernel for a step of three to eight rows on 8x8 simdgroup matrices: walks of the weights multiply it")
     }
     return <- out
 }

@@ -160,7 +160,7 @@ DSL's register-left forms (`tmm2d_rxp_begin`, `tmm2d_rxp_run`).
   stamps run about 0.8 to 1.2 of it and the matrix unit's 0.8 to 1.3 at heads of 64 to 128 and 1.1 to 1.6 at 256 and
   512 - the codecs are a memory saving, not a speed one; the forms they beat are in `refuted_ideas.md`.
 - **The lane layout is the device's.** Which lane holds which element of a product's operands is the rows8 matrix unit's
-  geometry (`rows8_m0`, `rows8_kq`); `pf_attn_flash_probe` runs the stamp on one head against a double reference at init, and
+  geometry (`rows8_m0`, `rows8_kq`); `attn_flash_probe` runs the stamp on one head against a double reference at init, and
   a box where it misses takes the simdgroup stamps below (`metal_prefill_attn_back_end`).
 - **A box without the matrix unit's flash runs the same key split on 8x8 simdgroup matrices.** Every Apple GPU has them, and
   `MetalAttnFlashSgT` serves where the unit's stamps do not - no `attn_dev` crown (a box without the unit, the M5 under
@@ -180,6 +180,7 @@ DSL's register-left forms (`tmm2d_rxp_begin`, `tmm2d_rxp_run`).
   `attn_flash_<cache format>_<head>`): a pair per head and cache format those families run, heads of 64 and 96 over a picture's rows,
   wider ones over a prompt's window at the end of a conversation whose keys no cache of the GPU's holds (`race_long_keys`); the race
   times one segment, where a window sends all of its own at once. The drivers here still go by `attn_dev`.
+  `attn_back_end` reads a pair's own crown.
 
 ### The region-fed window {#prefill-kv-region}
 

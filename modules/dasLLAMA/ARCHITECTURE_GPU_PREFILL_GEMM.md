@@ -175,6 +175,27 @@ next one unpacks into the other buffer, and the multiply is encoded first. Its f
 the start and the unpack fills in behind them; the other order leaves them to finish alone, 159 ms against 128 for a
 1000-row window over eight layers of a 27B IQ3_S (M5 Max).
 
+### The families' multiply off the matrix unit {#prefill-gemm-plain}
+
+**Each kernel of the matrix unit answers to its own race or probe, and nothing asks what GPU the box has**: `mulmm_q8` crowns the
+unit's Q8_0 tiles, `kq_mulmm_<fmt>` a format's, `attn_flash_<cache format>_<head>` the attention of a window's or a picture's rows
+(`race_attn_flash`), and `rows8_probe`, `attn_flash_probe` and `attn_all_probe` run the kernels written for one layout of the unit's
+lanes, which is the GPU's own choice. An M1 Max's race crowned the staged attention `attn_dev` and no tiles, so one result does not
+stand for another. `make_kit` runs the eight-row probe, `attn_back_end` the attention's race where the tune file has none and its
+probe where the race was won, `kit_add_all_queries` the all-queries one; `box_picks` reads the crowns and knees, and
+`settle_few_tiles` runs the races of few rows the tune file has none of.
+
+**A format whose tiles lost goes by the simdgroup ones** (`FormatRace.plain_tiles`, `pick_plain_window`): over x in floats, split
+along K under `metal_split_k_tgs_base` and `metal_split_k_tgs_kq_base`, and from 64 rows on (`DEVW_SCRATCH_ROWS`) the tiles over
+unpacked weights where the system's compiler has them and x is there in halves or worth a conversion (`metal_cvt_min_rows`). A window of up to eight rows goes by the decode's row forms, and so do up to eight rows past whole tiles in
+Q8_0, two in the other formats. Where a probe fails, a `SLOW PATH` line says so: a decode's rows go by the other row forms, a window's
+attention by simdgroup matrices.
+
+**Three groups of races decide nothing for a family, which never makes their choice**: `attn_qkmm`, `attn_avmm` and
+`metal_attn_tile_tgs` are of the staged attention and the f16 tile form, and a family's window attends in one pass, its rows in the
+packed tile or the fused form; `gemmb_*` and `gemm64b_*` are of the old batched decode's GEMM, whose rows a family sends in
+tiles of eight; `mulmm_bf16` is of BF16 weights, which a family bakes to Q8_0.
+
 ### The k6 dequant's one spelling {#k6-dequant-sign}
 
 The k6 dequant writes its value as `dsc * (q - 32)` at every site - the runtime kernel and its double-buffered twin. The

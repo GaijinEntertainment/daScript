@@ -14,6 +14,7 @@ require daslib/module_path   // get_this_module_dir, is_standalone_exe - the eng
 require daslib/tune
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_tensor_race (Apple static_if half)
 require ?das_metal dasllama/dasllama_metal_kernels  // metal_tensor_race_decode (Apple static_if half)
+require ?das_metal dasllama/dasllama_metal_mul      // metal_few_tiles_race (Apple static_if half)
 
 //! What a program with no tune sidecar of its own knows of its box: the per-box file of the Metal twin crowns and knees, raced
 //! into where none valid for these kernels stands. A Metal driver that serves by the crowns requires this module for its
@@ -63,6 +64,13 @@ def public dasllama_metal_crown_race() : CrownRace {
         for (r in metal_tensor_race_decode()) {
             absorb_twin(race, r)
         }
+        // under the crowns won above, and the knees `dasllama_metal_knee_race` set: a caller runs that one first
+        let own = get_metal_tensor_crowns()
+        set_metal_tensor_crowns(crown_list(race))
+        for (r in metal_few_tiles_race()) {
+            absorb_twin(race, r)
+        }
+        set_metal_tensor_crowns(own)
     }
     return <- race
 }
@@ -234,11 +242,12 @@ def public dasllama_box_runtime_race(path, digest : string) : bool {
         to_log(LOG_INFO, "dasLLAMA: first run on this box with these kernels - racing the Metal twin crowns, kept in {path} for every run on it\n")
         tune_progress_plan("dasllama_box_start", 1)
         tune_progress_kernel_begin("metal_crowns", 0)
+        let knees = dasllama_metal_knee_race()
         var race <- dasllama_metal_crown_race()
         let crowns = crown_list(race)
         tune_progress_kernel_end("metal_crowns", join(race.wins, ","), !race.ran ? "skipped" : (empty(race.wins) ? "holds" : "beats"))
         tune_progress_finish()
-        let wrote = dasllama_box_runtime_write(path, digest, crowns, dasllama_metal_knee_race())
+        let wrote = dasllama_box_runtime_write(path, digest, crowns, knees)
         let secs = get_clock() - t0
         if (wrote) {
             to_log(LOG_WARNING, "dasLLAMA: metal crowns raced for this box ({secs} s) -> {path}\n")

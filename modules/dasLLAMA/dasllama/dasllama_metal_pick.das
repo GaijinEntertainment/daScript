@@ -6,10 +6,11 @@ module dasllama_metal_pick shared public
 
 require dasllama/dasllama_lint public
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_metal_shapes   // DEVW_SCRATCH_ROWS
 require daslib/math_boost   // round_up
 
-//! Which kernel form multiplies a weight plane by some rows on a Metal box with a matrix unit: y = W * x. Arithmetic alone - no
-//! device, no model. A driver asks before it encodes, since the answer says which form of x the dispatch ahead has to write.
+//! Which kernel form multiplies a weight plane by some rows on a Metal box, by what its races and probes said: y = W * x. Arithmetic
+//! alone - no device, no model. A driver asks before it encodes, since the answer says which form of x the dispatch ahead has to write.
 
 //! what the multiply reads x as; the f32 rows are there beside any other form of a window
 enum XForm {
@@ -21,7 +22,8 @@ enum XForm {
 enum MulForm {
     none        //!< nothing serves the ask
     gemv        //!< one row
-    rows2       //!< two rows, one walk of the weights; past a window's tiles it reads x's f32 rows, as `gemv` does anywhere
+    rows2       //!< two rows, one walk of the weights
+    rows2_tile  //!< ... a format's other walk, over f32 rows, where the box's race crowned it
     rows8       //!< three rows and up on the matrix unit, in tiles of eight
     walk        //!< three to eight rows, one walk of the weights
     tile8       //!< eight-row tiles
@@ -30,23 +32,42 @@ enum MulForm {
     tile128     //!< 128-row tiles
     split       //!< 32-row tiles, the sum cut into `ways`, a reduce after them past one way
     split16     //!< ... for a window of at most 16 rows
+    plain8      //!< off the matrix unit: three to eight rows on 8x8 simdgroup matrices
+    plain       //!< ... 32-row tiles
+    plain_split //!< ... the sum cut into `ways`
     unpack      //!< the weights to f16 first, 32-row tiles
     unpack128   //!< ... 128-row tiles
     unpack_split
 }
 
-//! what this box measured (the tune profile's `metal_*` rows)
+//! what this box's races of one format's kernels crowned
+bitfield FormatRace {
+    few_half        //!< two to eight rows are read as f16 where they are there so
+    few_alone       //!< ... else each row is multiplied by itself, `MulForm.gemv`
+    two_tile        //!< ... else two by two, `MulForm.rows2_tile`
+    plain_tiles     //!< the tiles of 8x8 simdgroup matrices, `MulForm.plain`, over the matrix unit's, `tile8` to `split16`
+    tile_four       //!< three or four rows go in a tile of eight, not in the walks above
+    tile_eight      //!< ... five to eight
+}
+
+//! what this box measured (the tune profile's `metal_*` rows, and the probes of `make_kit`)
 struct BoxPicks {
+    rows8 : bool = true             //!< its probe passed `MulForm.rows8`
+    half_tiles : bool = true        //!< the tiles that read unpacked weights build here
+    few_tiles : bool = true         //!< a step's few rows may go in the matrix unit's tiles of eight
     tall : bool = true              //!< the box's race crowned the 128-row tiles
     split_q8 : int64 = 256l         //!< metal_split_k_tgs
     split_kq : int64 = 2048l        //!< metal_split_k_tgs_kq
     split_unpack : int64 = 64l      //!< metal_split_k_tgs_hmm
+    split_q8_plain : int64 = 256l   //!< metal_split_k_tgs_base
+    split_kq_plain : int64 = 2048l  //!< metal_split_k_tgs_kq_base
     q8_narrow_rows : int64 = 64l    //!< metal_q8_n32_rows
     tall_floor : int64 = 64l        //!< metal_tall_floor
     unpack_min_grid : int64 = 64l   //!< metal_devw_min_tgs
     half_min_rows : int64 = 256l    //!< metal_cvt_min_rows
     unpack_bytes : uint64 = 33554432ul      //!< metal_devw_small_panel_mb: the most one unpacked piece of the weights takes
     tall_kq_bytes : uint64 = 100663296ul    //!< a k plane whose f16 form takes this many goes in 128-row tiles as it lies
+    raced : FormatRace[KQ_FMT_COUNT]
 }
 
 //! the special forms some formats have a kernel for
@@ -54,9 +75,11 @@ bitfield MulHas {
     unpack          //!< the weights to f16
     matrix8         //!< `MulForm.rows8`
     matrix8_half    //!< ... over f16 rows, not the eight-row table
-    tiles8          //!< `MulForm.tile8` and `split8`, where they pass the walk
+    tiles8          //!< `MulForm.tile8` and `split8`
     two_half        //!< two rows over f16 rows
+    two_tile        //!< `MulForm.rows2_tile`
     walk_half       //!< `MulForm.walk` over f16 rows
+    plain8          //!< `MulForm.plain8`, where it passes the walk
 }
 
 struct MulAsk {
@@ -67,6 +90,7 @@ struct MulAsk {
     rows : int64
     decode : bool               //!< the rows are streams, one each; false = a prefill window
     x_free : bool = true        //!< the dispatch ahead writes any form at no cost; false = x is f32 and a conversion is a dispatch
+    halves : bool               //!< a window's x is there in half floats alone
 }
 
 struct MulPart {
@@ -74,6 +98,7 @@ struct MulPart {
     row0 : int64
     rows : int64                //!< padded to the form's tile
     ways : int64 = 1l
+    half : bool                 //!< `rows2` and `walk`: over x's f16 rows
 }
 
 struct MulPlan {
@@ -87,10 +112,13 @@ struct MulPlan {
     missing : MulHas            //!< the kernels this plan would have named, and the format has none of: the parts are a slower way
 }
 
-let TILES8_MIN_ROWS = 5l        //!< fewer rows are one walk's: it reads the weights once for four
+let Q8_TILE8_MIN_D = 256l       //!< a smaller q8 plane's few rows go to `MulForm.plain8`
 let ROWS_A_PASS = 8l            //!< the decode rows every format multiplies in one pass
 let TILED_ROWS = 32l            //!< ... and those of a format with `MulHas.matrix8`: tiles of `ROWS_A_PASS` in one reading of the weights
 let MOST_SLICES = 32l            //!< the most pieces a plane is unpacked in
+
+//! the box's race of the format's tiles crowned the matrix unit's
+def unit_tiles(f : KqFmt; box : BoxPicks) : bool => !box.raced[int(f)].plain_tiles
 
 def private split_on(tiles, tgs : int64) : bool => tiles * 2l <= tgs
 
@@ -106,7 +134,9 @@ def private split_ways(tiles, n, tgs, min_k : int64) : int64 {
 [arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#devw-panel-knees")]
 def private unpack_slices(a : MulAsk; mp : int64; box : BoxPicks) : int64 {
     let q8 = a.fmt == KqFmt.q8
-    return 0l if (mp < (q8 ? 2048l : 384l))
+    let unit = unit_tiles(a.fmt, box)
+    let must = a.halves && !unit        // the plain tiles read floats
+    return 0l if (!must && mp < (!unit ? DEVW_SCRATCH_ROWS : q8 ? 2048l : 384l))
     let bytes = uint64(a.d) * uint64(a.n) * 2ul
     let whole_fits = bytes <= box.unpack_bytes + (mp >= 2048l ? box.unpack_bytes / 2ul : 0ul)
     var slices = bytes <= box.unpack_bytes || (q8 && whole_fits) ? 1l : 0l
@@ -119,11 +149,11 @@ def private unpack_slices(a : MulAsk; mp : int64; box : BoxPicks) : int64 {
     if (slices == 0l && whole_fits) {
         slices = 1l
     }
-    return slices > 0l && mp / 32l * (a.d / slices / 64l) >= box.unpack_min_grid ? slices : 0l
+    return must || (slices > 0l && mp / 32l * (a.d / slices / 64l) >= box.unpack_min_grid) ? slices : 0l
 }
 
-def private put(var p : MulPlan; form : MulForm; row0, rows, d : int64; ways : int64 = 1l) {
-    p.parts |> push(MulPart(form = form, row0 = row0, rows = rows, ways = ways))
+def private put(var p : MulPlan; form : MulForm; row0, rows, d : int64; ways : int64 = 1l; half : bool = false) {
+    p.parts |> push(MulPart(form = form, row0 = row0, rows = rows, ways = ways, half = half))
     if (ways > 1l) {
         p.partial += uint64(ways * rows) * uint64(d) * 4ul
     }
@@ -153,12 +183,18 @@ def private pick_unpacked(a : MulAsk; mp, slices : int64; box : BoxPicks; var p 
     }
 }
 
+//! the box's raced threadgroup count for the format's tiles: a window's sums are cut into ways while twice its tiles fit under it
+def private split_knee(a : MulAsk; box : BoxPicks) : int64 {
+    return a.fmt == KqFmt.q8 ? box.split_q8 : box.split_kq if (unit_tiles(a.fmt, box))
+    return a.fmt == KqFmt.q8 ? box.split_q8_plain : box.split_kq_plain
+}
+
 //! the rows past whole tiles that go by themselves, where a tile of padding would cost more; 0 = they fill up a tile
 [arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#gemv-tail-peel")]
 def private left_over(a : MulAsk; box : BoxPicks) : int64 {
     let rest = a.rows % 32l
     let grid = (a.rows + 31l) / 32l * (a.d / 64l)
-    let most = split_on(grid, a.fmt == KqFmt.q8 ? box.split_q8 : box.split_kq) ? 1l : 2l
+    let most = !unit_tiles(a.fmt, box) ? (a.has.plain8 ? ROWS_A_PASS : 2l) : split_on(grid, split_knee(a, box)) ? 1l : 2l
     return a.rows > 32l && rest <= most ? rest : 0l
 }
 
@@ -195,19 +231,126 @@ def private pick_tiles(a : MulAsk; rows : int64; half : bool; box : BoxPicks; va
     put(p, MulForm.tile, 0l, mp, a.d)
 }
 
-def private pick_window(a : MulAsk; half : bool; box : BoxPicks; var p : MulPlan) {
+//! this box multiplies two rows of `f` as halves
+def reads_halves(f : KqFmt; has : MulHas; box : BoxPicks) : bool => has.two_half && box.raced[int(f)].few_half
+
+//! two to eight rows from `row0` on by walks of the weights, as the box's races of the format have them; `half` = x is there in f16
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown")]
+def private put_few(a : MulAsk; row0, rows : int64; half : bool; box : BoxPicks; var p : MulPlan) {
+    let raced = box.raced[int(a.fmt)]
+    let whole = rows == 2l ? MulForm.rows2 : MulForm.walk
+    if (half) {
+        put(p, whole, row0, rows, a.d, 1l, true)
+    } elif (!raced.few_alone && !(raced.two_tile && a.has.two_tile)) {
+        put(p, whole, row0, rows, a.d)
+    } else {
+        var at = 0l
+        while (at < rows) {
+            let n = raced.few_alone ? 1l : min(rows - at, 2l)
+            put(p, n == 2l ? MulForm.rows2_tile : MulForm.gemv, row0 + at, n, a.d)
+            at += n
+        }
+    }
+}
+
+//! three to eight rows that no kernel of the eight-row table takes go in one tile of eight on the matrix unit
+def private few_take_a_tile(a : MulAsk; box : BoxPicks) : bool {
+    return false if (!box.few_tiles || !a.has.tiles8)
+    return a.d >= Q8_TILE8_MIN_D && unit_tiles(a.fmt, box) if (a.fmt == KqFmt.q8)     // no race of its own: `metal_few_tiles_race`
+    let raced = box.raced[int(a.fmt)]
+    return a.rows <= 4l ? raced.tile_four : raced.tile_eight
+}
+
+//! two rows and up, each a stream's or a short window's
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown")]
+def private pick_few(a : MulAsk; box : BoxPicks; var p : MulPlan) {
+    let walk_half = a.x_free && box.raced[int(a.fmt)].few_half
+    if (a.rows == 2l) {
+        let half = walk_half && a.has.two_half
+        p.x = half ? XForm.half : XForm.f32
+        put_few(a, 0l, 2l, half, box, p)
+        return
+    }
+    if (box.rows8 && a.has.matrix8) {
+        p.x = a.has.matrix8_half ? XForm.half : XForm.grouped8
+        p.convert = !a.x_free
+        put(p, MulForm.rows8, 0l, round_up(a.rows, ROWS_A_PASS), a.d)
+        return
+    }
+    p.missing.matrix8 = box.rows8
+    if (few_take_a_tile(a, box)) {
+        let ways = split_ways(a.d / (a.fmt == KqFmt.q8 ? 32l : 64l), a.n, box.split_kq, 256l)
+        put(p, ways > 1l ? MulForm.split8 : MulForm.tile8, 0l, ROWS_A_PASS, a.d, ways)
+    } elif (!box.rows8 && a.has.plain8) {
+        put(p, MulForm.plain8, 0l, a.rows, a.d)
+    } else {
+        p.missing.plain8 = !box.rows8
+        let half = walk_half && a.has.walk_half
+        p.x = half ? XForm.half : XForm.f32
+        put_few(a, 0l, a.rows, half, box, p)
+    }
+}
+
+//! the rows past a window's tiles
+def private put_rest(a : MulAsk; rest : int64; box : BoxPicks; var p : MulPlan) {
+    if (rest == 1l) {
+        put(p, MulForm.gemv, a.rows - rest, rest, a.d)
+    } elif (rest == 2l) {
+        put_few(a, a.rows - rest, rest, p.x == XForm.half && reads_halves(a.fmt, a.has, box), box, p)
+    } elif (rest > 2l) {
+        put(p, MulForm.plain8, a.rows - rest, rest, a.d)
+    }
+}
+
+def private pick_window(a : MulAsk; box : BoxPicks; var p : MulPlan) {
+    let half = a.x_free || (a.rows + 31l) / 32l * 32l >= box.half_min_rows
+    p.x = half ? XForm.half : XForm.f32
+    p.convert = half && !a.x_free
     let rest = left_over(a, box)
     pick_tiles(a, a.rows - rest, half, box, p)
-    if (rest > 0l) {
-        put(p, rest == 1l ? MulForm.gemv : MulForm.rows2, a.rows - rest, rest, a.d)
+    put_rest(a, rest, box, p)
+}
+
+//! ... by the tiles off the matrix unit: they read floats, those over unpacked weights halves
+[arch(at="../ARCHITECTURE_GPU_PREFILL_GEMM.md#gemv-tail-peel")]
+def private pick_plain_window(a : MulAsk; box : BoxPicks; var p : MulPlan) {
+    if (!a.halves && a.rows <= ROWS_A_PASS) {
+        var walks = box
+        walks.rows8 = false         // a window's x is never laid out in the eight-row table
+        pick_few(a, walks, p)
+        return
     }
+    let rest = left_over(a, box)
+    let mp = round_up(a.rows - rest, 32l)
+    let free = a.halves || a.x_free || mp >= box.half_min_rows      // a conversion of its own pays from so many rows
+    let slices = box.half_tiles && free ? unpack_slices(a, mp, box) : 0l
+    if (slices > 0l && a.has.unpack) {
+        p.x = XForm.half
+        p.convert = !a.x_free
+        pick_unpacked(a, mp, slices, box, p)
+    } else {
+        p.missing.unpack = slices > 0l
+        let knee = split_knee(a, box)
+        let grid = mp / 32l * (a.d / 64l)
+        let ways = split_on(grid, knee) ? split_ways(grid, a.n, knee, a.fmt == KqFmt.q8 ? 128l : 256l) : 1l
+        put(p, ways > 1l ? MulForm.plain_split : MulForm.plain, 0l, mp, a.d, ways)
+    }
+    put_rest(a, rest, box, p)
 }
 
 //! some kernel multiplies `d` rows of `n` weights: whole 64s of rows, whole 256s in a row
 def metal_takes(d, n : int64) : bool => d > 0l && d % 64l == 0l && n > 0l && n % 256l == 0l
 
 //! the most rows of a decode one multiply takes
-def decode_rows(has : MulHas) : int64 => has.matrix8 ? TILED_ROWS : ROWS_A_PASS
+def decode_rows(has : MulHas; box : BoxPicks) : int64 => box.rows8 && has.matrix8 ? TILED_ROWS : ROWS_A_PASS
+
+//! `ROWS_A_PASS` rows of a decode cost well under as many steps: where the matrix unit's tiles lost, a k row costs near a step unless the tile of eight or
+//! a walk over halves won its race
+def rows_share(f : KqFmt; has : MulHas; box : BoxPicks) : bool {
+    let raced = box.raced[int(f)]
+    return (unit_tiles(f, box) || (box.rows8 && has.matrix8) || has.plain8 || (has.walk_half && raced.few_half)
+        || (box.few_tiles && has.tiles8 && raced.tile_eight))
+}
 
 //! the plan of one multiply; no part = nothing serves it
 def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
@@ -216,28 +359,12 @@ def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
     if (a.rows == 1l) {
         put(p, MulForm.gemv, 0l, 1l, a.d)
     } elif (a.decode) {
-        return <- p if (a.rows > decode_rows(a.has))
-        if (a.rows == 2l) {
-            p.x = a.has.two_half && a.x_free ? XForm.half : XForm.f32
-            put(p, MulForm.rows2, 0l, 2l, a.d)
-        } elif (a.has.matrix8) {
-            p.x = a.has.matrix8_half ? XForm.half : XForm.grouped8
-            p.convert = !a.x_free
-            put(p, MulForm.rows8, 0l, round_up(a.rows, ROWS_A_PASS), a.d)
-        } elif (a.has.tiles8 && a.rows >= TILES8_MIN_ROWS) {
-            p.missing.matrix8 = true
-            let ways = split_ways(a.d / 64l, a.n, box.split_kq, 256l)
-            put(p, ways > 1l ? MulForm.split8 : MulForm.tile8, 0l, ROWS_A_PASS, a.d, ways)
-        } else {
-            p.x = a.has.walk_half && a.x_free ? XForm.half : XForm.f32
-            p.missing.matrix8 = true
-            put(p, MulForm.walk, 0l, a.rows, a.d)
-        }
+        return <- p if (a.rows > decode_rows(a.has, box))
+        pick_few(a, box, p)
+    } elif (unit_tiles(a.fmt, box)) {
+        pick_window(a, box, p)
     } else {
-        let half = a.x_free || (a.rows + 31l) / 32l * 32l >= box.half_min_rows
-        p.x = half ? XForm.half : XForm.f32
-        p.convert = half && !a.x_free
-        pick_window(a, half, box, p)
+        pick_plain_window(a, box, p)
     }
     return <- p
 }
@@ -245,10 +372,15 @@ def pick_mul(a : MulAsk; box : BoxPicks) : MulPlan {
 //! ... over a plane that is half floats already: `rows` rows of a window, `d` and `n` whole 64s
 def pick_half_mul(d, n, rows : int64; box : BoxPicks) : MulPlan {
     var p = MulPlan(x = XForm.half, convert = true)
+    return <- p if (!box.half_tiles)
     pick_unpacked(MulAsk(d = d, n = n, rows = rows), round_up(rows, 32l), 1l, box, p)
     p.unpacked = 0ul
     return <- p
 }
+
+//! why nothing here multiplies by half floats, for a refusal to say; "" = something does
+def refuse_halves(box : BoxPicks) : string =>
+    box.half_tiles ? "" : "half floats are multiplied by Metal's tensor operations, which this system has not: macOS 26 brings them"
 
 //! the bytes a piece of a scratch takes: the next one starts 256 apart
 def scratch_aligned(bytes : uint64) : uint64 => round_up(bytes, 256ul)
