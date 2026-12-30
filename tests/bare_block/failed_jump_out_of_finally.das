@@ -1,7 +1,7 @@
 //! a finally section can't hold a jump that leaves it,
 //! in a loop that yields as in a plain one
 options gen2
-expect 30127:7
+expect 30127:8
 
 def plain_break() {
     for (i in range(3)) {
@@ -72,6 +72,18 @@ def while_goto() {
             yield 1
         } finally {
             goto label 77
+        }
+        label 77:
+        return false
+    }
+}
+
+def for_computed_goto(target : int) {
+    return <- generator<int> capture(= target) {
+        for (i in range(3)) {
+            yield i
+        } finally {
+            goto target
         }
         label 77:
         return false

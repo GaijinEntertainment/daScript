@@ -77,3 +77,15 @@ def generator_with_a_label() : iterator<int> {
         return false
     }
 }
+
+def generator_with_a_computed_goto(target : int) : iterator<int> {
+    return <- generator<int> capture(= target) {
+        yield 1
+        goto target
+        label 77:
+        yield 2
+        label 78:
+        yield 3
+        return false
+    }
+}

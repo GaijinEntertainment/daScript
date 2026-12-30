@@ -1312,9 +1312,7 @@ namespace das {
         auto it = blockLabels.find(blk);
         if (it == blockLabels.end()) {
             it = blockLabels.emplace(blk, das_hash_set<int32_t>()).first;
-            for (const auto &ex : blk->list) {
-                if (ex->rtti_isLabel()) it->second.insert(static_cast<ExprLabel*>(ex)->label);
-            }
+            for (auto label : labelsInBlock(blk)) it->second.insert(label);
         }
         return it->second;
     }

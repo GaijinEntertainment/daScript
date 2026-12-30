@@ -345,6 +345,8 @@ namespace das {
     struct ExprIfThenElse;
     ExpressionPtr replaceGeneratorIfThenElse ( ExprIfThenElse * expr, const FunctionPtr & func );
 
+    vector<int32_t> labelsInBlock ( const ExprBlock * block );
+
     // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
     struct ExprWhile;
     ExpressionPtr replaceGeneratorWhile ( ExprWhile * expr, const FunctionPtr & func, const vector<int32_t> & outerLabels );
