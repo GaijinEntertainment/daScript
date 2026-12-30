@@ -9,10 +9,13 @@ require _metal4_probe
 require _compares   // nan_wide_diff
 require _mul_planes
 require dasllama/dasllama_common   // set_metal_tensor_crowns
+require dasllama/dasllama_env   // g_env_metal
+require _metal_boxes
 require dasllama/dasllama_metal_mul
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_convert
 require dasllama/dasllama_gguf
+require daslib/enum_trait   // a loop over the kernels' roles
 require daslib/f16_cvt
 require daslib/math_bits
 require daslib/math_boost
@@ -87,8 +90,9 @@ def private in_pass(k : MetalKit; blk : block<(enc : MetalComputeEncoder?) : voi
 }
 
 def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode, x_free : bool; box : BoxPicks; want : array<MulForm>;
-             slices : int64 = 1l) {
-    let a = mul_ask(f, d, n, rows, decode, x_free)
+             slices : int64 = 1l; halves : bool = false) {
+    var a = mul_ask(f, d, n, rows, decode, x_free)
+    a.halves = halves
     let plans <- [for (_ in range(2)); pick_mul(a, box)]
     let say = "{f}: {rows} rows of {n} by {d}{decode ? ", decode" : ""}{x_free ? "" : ", x held as f32"}"
     t |> equal(join([for (q in plans[0].parts); "{q.form}"], " "), join([for (w in want); "{w}"], " "), say)
@@ -133,20 +137,28 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
     metal_release(scratch.buf)
 }
 
-def private with_kit(t : T?; f : KqFmt; blk : block<(k : MetalKit) : void>) {
-    var inscope k <- make_kit()
-    if (k.dev == null || !metal4_tensor_available(k.dev)) {
-        t->skip("no device that compiles the matrix unit's kernels")
-        return
+//! a kit for planes of `f`: `unit` = every race and probe went for the matrix unit, else against it
+def private with_kit(t : T?; f : KqFmt; unit : bool; blk : block<(var k : MetalKit) : void>) {
+    with_crowns(unit ? "mulmm_q8,kq_mulmm_{f}" : "") {
+        var inscope k <- make_kit()
+        if (k.dev == null) {
+            t->skip("no Metal device")
+        } elif (unit && !metal4_tensor_available(k.dev)) {
+            t->skip("no device that compiles the matrix unit's kernels")
+        } elif (unit && mul_has(f).matrix8 && !k.rows8) {
+            t->skip("the eight-row kernels are off (DASLLAMA_METAL_ROWS_MT=0), or this unit lays its lanes another way than they take them")
+        } else {
+            k.rows8 &&= unit
+            kit_add_format(k, f)
+            t |> equal(k.err, "")
+            invoke(blk, k)
+        }
     }
-    kit_add_format(k, f)
-    t |> equal(k.err, "")
-    invoke(blk, k)
 }
 
 //! rows copied by a pass that is sent, not waited for, are there for the pass sent behind it; a wait takes both out
 def run_passes(t : T?) {
-    with_kit(t, KqFmt.q8) $(k) {
+    with_kit(t, KqFmt.q8, true) $(k) {
         let n = 1000l
         var x <- make_rows(1l, n + 1l, 5u)
         let spans <- [for (_ in range(3)); span_of(k, uint64(n + 1l) * 4ul)]
@@ -175,7 +187,7 @@ def run_passes(t : T?) {
 
 //! every q8 form the picker names, two planes side by side over one x, against the CPU's sums
 def run_q8_forms(t : T?) {
-    with_kit(t, KqFmt.q8) $(k) {
+    with_kit(t, KqFmt.q8, true) $(k) {
         let f = KqFmt.q8
         let box = BoxPicks()
         run_cell(t, k, f, 1l, 512l, 1024l, true, true, box, [MulForm.gemv])
@@ -319,9 +331,28 @@ def private run_half_cell(t : T?; k : MetalKit; rows, d, n : int64; box : BoxPic
     }
 }
 
+//! two to `most` rows of a format that is raced, under each end of its races; a longer step is another kernel's on this box
+def private run_few(t : T?; k : MetalKit; f : KqFmt; box : BoxPicks; most : int64) {
+    return if (!mul_has(f).two_half)
+    for (rows in [2l, 3l, 4l, 7l, 8l]) {
+        break if (rows > most)
+        let whole = rows == 2l ? MulForm.rows2 : MulForm.walk
+        run_cell(t, k, f, rows, 576l, 768l, true, true, raced_box(box, f, FormatRace.few_half | FormatRace.few_alone), [whole])
+        run_cell(t, k, f, rows, 576l, 768l, true, false, raced_box(box, f, FormatRace.few_half), [whole])
+        run_cell(t, k, f, rows, 512l, 1024l, true, true, raced_box(box, f, FormatRace.few_alone), [for (_ in range64(rows)); MulForm.gemv])
+        if (f == KqFmt.k4) {
+            var inscope pairs <- [for (_ in range64(rows / 2l)); MulForm.rows2_tile]
+            if (rows % 2l != 0l) {
+                pairs |> push(MulForm.gemv)
+            }
+            run_cell(t, k, f, rows, 576l, 768l, true, true, raced_box(box, f, FormatRace.two_tile), pairs)
+        }
+    }
+}
+
 //! every form the picker names for any other format, its slower ways where a kernel is missing
 def run_forms(t : T?; f : KqFmt) {
-    with_kit(t, f) $(k) {
+    with_kit(t, f, true) $(k) {
         let has = mul_has(f)
         let box = BoxPicks()
         let few = has.matrix8 ? MulForm.rows8 : MulForm.walk
@@ -339,12 +370,20 @@ def run_forms(t : T?; f : KqFmt) {
             run_cell(t, k, f, 2l, 2048l, 256l, true, free, box, [MulForm.rows2])
             run_cell(t, k, f, 3l, 512l, 1024l, true, free, box, [few])
             run_cell(t, k, f, 4l, 2048l, 256l, true, free, box, [few])
-            run_cell(t, k, f, 7l, 2048l, 256l, true, free, box, [has.matrix8 ? few : MulForm.tile8])
-            run_cell(t, k, f, 8l, 576l, 768l, true, free, box, [has.matrix8 ? few : MulForm.split8])
-            run_cell(t, k, f, 8l, 512l, 2048l, true, free, box, [has.matrix8 ? few : MulForm.split8])
+            run_cell(t, k, f, 7l, 2048l, 256l, true, free, box, [few])
+            run_cell(t, k, f, 8l, 576l, 768l, true, free, box, [few])
             if (has.matrix8) {
                 run_cell(t, k, f, 13l, 2048l, 256l, true, free, box, [few])
                 run_cell(t, k, f, TILED_ROWS, 512l, 1024l, true, free, box, [few])
+            } else {
+                let four = raced_box(box, f, FormatRace.tile_four)
+                let eight = raced_box(box, f, FormatRace.tile_eight)
+                run_cell(t, k, f, 3l, 2048l, 256l, true, free, four, [MulForm.tile8])
+                run_cell(t, k, f, 4l, 576l, 768l, true, free, four, [MulForm.split8])
+                run_cell(t, k, f, 5l, 576l, 768l, true, free, four, [few])
+                run_cell(t, k, f, 4l, 576l, 768l, true, free, eight, [few])
+                run_cell(t, k, f, 5l, 2048l, 256l, true, free, eight, [MulForm.tile8])
+                run_cell(t, k, f, 8l, 512l, 2048l, true, free, eight, [MulForm.split8])
             }
             run_cell(t, k, f, 5l, 512l, 2048l, false, free, box, [MulForm.split16])
             run_cell(t, k, f, 40l, 512l, 1024l, false, free, box, [MulForm.split])
@@ -372,10 +411,179 @@ def run_forms(t : T?; f : KqFmt) {
             run_cell(t, k, f, 65l, 512l, 1024l, false, free, box, [MulForm.split, MulForm.gemv])
             run_cell(t, k, f, 66l, 512l, 256l, false, free, grid, [MulForm.tile, MulForm.rows2])
         }
+        run_few(t, k, f, box, has.matrix8 ? 2l : 8l)
+        run_cell(t, k, f, 66l, 512l, 256l, false, true, raced_box(grid, f, FormatRace.few_half), [MulForm.tile, MulForm.rows2])
         set_metal_tensor_crowns(crowns)
         run_table_rows(t, k, f)
         if (metal_fuses(f)) {
             run_fused(t, k, f)
+        }
+    }
+}
+
+//! every form the picker names for a GPU with no matrix unit
+def run_plain_forms(t : T?; f : KqFmt) {
+    with_kit(t, f, false) $(var k) {
+        let box = off_the_unit(BoxPicks(half_tiles = false, tall = false))
+        let few = mul_has(f).plain8 ? MulForm.plain8 : MulForm.walk
+        for (free in [true, false]) {
+            run_cell(t, k, f, 1l, 512l, 1024l, true, free, box, [MulForm.gemv])
+            run_cell(t, k, f, 2l, 512l, 1024l, true, free, box, [MulForm.rows2])
+            for (rows in [3l, 5l, 8l]) {
+                run_cell(t, k, f, rows, 576l, 768l, true, free, box, [few])
+            }
+            run_cell(t, k, f, 8l, 512l, 1024l, false, free, box, [few])
+            run_cell(t, k, f, 9l, 512l, 1024l, false, free, box, [MulForm.plain_split])
+            run_cell(t, k, f, 65l, 512l, 2048l, false, free, box, [MulForm.plain_split, MulForm.gemv])
+            if (mul_has(f).plain8) {
+                run_cell(t, k, f, 72l, 512l, 1024l, false, free, box, [MulForm.plain_split, MulForm.plain8])
+            } else {
+                run_cell(t, k, f, 67l, 512l, 1024l, false, free, box, [MulForm.plain_split])
+            }
+        }
+        run_few(t, k, f, box, 8l)
+        let whole = off_the_unit(BoxPicks(half_tiles = false, tall = false, split_q8_plain = 0l, split_kq_plain = 0l))
+        run_cell(t, k, f, 90l, 576l, 768l, false, true, whole, [MulForm.plain])
+        run_cell(t, k, f, 66l, 512l, 256l, false, false, whole, [MulForm.plain, MulForm.rows2])
+        if (!metal4_tensor_available(k.dev)) {
+            t->skip("this system's compiler has no tiles over half floats")
+        } else {
+            t |> success(k.half_tiles, "the tiles over half floats compile")
+            let unpacks = off_the_unit(BoxPicks(tall = false, unpack_min_grid = 1l))
+            run_cell(t, k, f, 41l, 512l, 512l, false, true, unpacks, [MulForm.unpack_split])
+            run_cell(t, k, f, 32l, 512l, 512l, false, true, unpacks, [MulForm.plain_split])
+            run_cell(t, k, f, 5l, 512l, 512l, false, false, unpacks, [MulForm.unpack_split], 1l, true)
+            let cut = off_the_unit(BoxPicks(tall = false, unpack_min_grid = 1l, unpack_bytes = 200000ul, split_unpack = 0l))
+            run_cell(t, k, f, 96l, 512l, 512l, false, true, cut, [MulForm.unpack], 4l)
+        }
+        for (r in type<KernelRole>) {
+            let c = kernel_cell(f, r)
+            t |> success(!key_exists(k.kernels, c.entry) || find(c.source, "mpp::tensor_ops") < 0, "{r} is a kernel of the matrix unit")
+        }
+    }
+}
+
+//! a unit whose lanes lie another way than the eight-row kernels take them, on a box where the tiles of `f` lost to simdgroup matrices, or `won`; a k
+//! format's tile of eight has a race of its own, lost and won
+def run_unlike_unit(t : T?; f : KqFmt; won : bool) {
+    let tiles = won ? "kq_mulmm_{f}" : "mulmm_q8"
+    unlike_unit(t, f, won, false, tiles)
+    if (f != KqFmt.q8) {
+        unlike_unit(t, f, won, true, "{tiles},kq_tile8_{f}")
+    }
+}
+
+def private unlike_unit(t : T?; f : KqFmt; won, few : bool; crowns : string) {
+    with_crowns(crowns) {
+        var inscope k <- make_kit()
+        if (k.dev == null || !metal4_tensor_available(k.dev)) {
+            t->skip("no device that compiles the matrix unit's kernels")
+        } else {
+            k.rows8 = false
+            kit_add_format(k, f)
+            t |> equal(k.err, "")
+            let own = box_picks(k)
+            let box = BoxPicks(rows8 = own.rows8, half_tiles = own.half_tiles, raced = own.raced)       // the races as read, the knees as the forms below want them
+            let q8 = f == KqFmt.q8
+            let unit = won != q8        // the races are each a format's own
+            let plain = q8 ? MulForm.plain8 : MulForm.walk
+            run_cell(t, k, f, 3l, 576l, 768l, true, true, box, [q8 && unit ? MulForm.split8 : plain])
+            run_cell(t, k, f, 8l, 576l, 768l, true, true, box, [(q8 ? unit : few) ? MulForm.split8 : plain])
+            if (q8) {
+                run_cell(t, k, f, 8l, 512l, 256l, true, true, box, [unit ? MulForm.tile8 : plain])
+                run_cell(t, k, f, 8l, 192l, 768l, true, true, box, [plain])
+            }
+            if (q8 && !unit) {
+                run_cell(t, k, f, 40l, 512l, 1024l, false, true, box, [MulForm.plain_split, MulForm.plain8])
+            } else {
+                run_cell(t, k, f, 40l, 512l, 1024l, false, true, box, [unit ? MulForm.split : MulForm.plain_split])
+            }
+        }
+    }
+}
+
+//! a tune file with one of a format's two races has the other run at a load, and a race that could not be run is neither won nor lost
+def run_owed_races(t : T?) {
+    with_crowns("mulmm_q8,kq_mulmm_k3,-kq_tile4_k3") {
+        hold_race(MetalTensorRaceResult(family = "kq_tile8_k3", note = "a kernel that does not build"), "walks", "a tile")
+        t |> success(!metal_tensor_raced("kq_tile8_k3"), "a race that could not be run")
+        hold_race(untimed_race("kq_tile8_k5", "a walk that does not build", "a walk that does not build"), "walks", "a tile")
+        t |> success(!metal_tensor_raced("kq_tile8_k5"), "walks that do not build")
+        hold_race(untimed_race("kq_tile8_k5", "", "a tile that does not build"), "walks", "a tile")
+        t |> success(metal_tensor_raced("kq_tile8_k5") && !metal_tensor_crowned("kq_tile8_k5"), "a tile that does not build has lost")
+        var inscope k <- make_kit()
+        if (k.dev == null || !metal4_tensor_available(k.dev)) {
+            t->skip("no device that compiles the matrix unit's kernels")
+        } else {
+            var box = box_picks(k)
+            settle_few_tiles(box, [KqFmt.k3])
+            t |> success(metal_tensor_raced("kq_tile8_k3"), "the race the file lacks was run")
+            t |> success(!metal_tensor_crowned("kq_tile4_k3") && metal_tensor_raced("kq_tile4_k3"), "the one it has was not")
+            t |> equal(box.raced[int(KqFmt.k3)].tile_eight, metal_tensor_crowned("kq_tile8_k3"), "the box goes by it")
+        }
+    }
+}
+
+def private in_fours(var dev : MetalDevice?; var queue : MetalCommandQueue?; var pso : MetalComputePipeline?) : bool => rows8_probe(dev, queue, pso)
+
+//! a unit's lanes lie one way: of the probe for the kernels in use and the probe for the other layout one passes
+def run_probes(t : T?) {
+    if (!g_env_metal.rows_mt) {
+        t->skip("the eight-row kernels are off (DASLLAMA_METAL_ROWS_MT=0)")
+        return
+    }
+    with_crowns("attn_flash_f16_256,-attn_flash_f16_96,-attn_flash_q8_0_256") {
+        var inscope k <- make_kit()
+        if (k.dev == null || !metal4_tensor_available(k.dev)) {
+            t->skip("no device that compiles the matrix unit's kernels")
+        } else {
+            race_stems(kit_add, k, MetalRows8ProbeP_metal_rows8_probe_msl)
+            race_stems(kit_add, k, metal_attn_flash_comb_msl)
+            t |> equal(k.err, "")
+            var pairs = (k.kernels?["MetalRows8ProbeP_metal_rows8_probe"] ?? MetalKernel()).pso
+            t |> success(k.rows8 != rows8_probe(k.dev, k.queue, pairs, true), "in fours {k.rows8}")
+            t |> success(!passes(k, "MetalRows8ProbeP_metal_rows8_probe", "the other layout", @@in_fours), "rows laid out in fours, a kernel that reads them in pairs")
+            let won = attn_back_end(k, KVDtype.f16, 256l)
+            t |> equal(won, k.rows8 ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup)
+            t |> equal(attn_back_end(k, KVDtype.f16, 96l), AttnSplitBackEnd.simdgroup, "another head's race")
+            t |> equal(attn_back_end(k, KVDtype.q8_0, 256l), AttnSplitBackEnd.simdgroup, "another format's race")
+            t |> equal(k.rows8, k.flash, "the attention's kernels take the same lanes")
+            with_crowns("mulmm_q8,-attn_flash_f16_256") {
+                var inscope lost <- make_kit()
+                t |> success(attn_back_end(lost, KVDtype.f16, 256l) == AttnSplitBackEnd.simdgroup && !lost.flash_asked, "the attention lost its race")
+                t |> equal(lost.rows8, k.rows8, "the eight-row kernels have none")
+            }
+        }
+    }
+}
+
+//! the races as the tune profile names their winners, and the knees as it has them
+def run_race_names(t : T?) {
+    let knees = [metal_split_k_tgs_base(), metal_split_k_tgs_kq_base()]
+    set_metal_split_k_tgs_base(77l)
+    set_metal_split_k_tgs_kq_base(99l)
+    let own = box_picks()
+    t |> equal([own.split_q8_plain, own.split_kq_plain], [77l, 99l])
+    set_metal_split_k_tgs_base(knees[0])
+    set_metal_split_k_tgs_kq_base(knees[1])
+    with_crowns("mulmm_q8,kq_mulmm_k4,kq_mvb2_k4_r2,kq_rows_k6,kq_rows_half_iq3s,kq_tile4_k4,-kq_tile8_k4,kq_tile8_iq3s") {
+        let box = box_picks()
+        t |> equal(box.raced[int(KqFmt.k4)], FormatRace.two_tile | FormatRace.tile_four)
+        t |> equal(box.raced[int(KqFmt.k6)], FormatRace.few_alone | FormatRace.plain_tiles)
+        t |> equal(box.raced[int(KqFmt.iq3s)], FormatRace.few_half | FormatRace.plain_tiles | FormatRace.tile_eight)
+        t |> equal(box.raced[int(KqFmt.q8)], FormatRace())
+    }
+    with_crowns("kq_mulmm_k4") {
+        let box = box_picks()
+        t |> equal(box.raced[int(KqFmt.q8)], FormatRace.plain_tiles)
+        t |> equal(box.raced[int(KqFmt.k4)], FormatRace())
+    }
+}
+
+def run_every_plain_format(t : T?) {
+    for (f in metal_formats()) {
+        t |> run("{f}") @(t : T?) {
+            run_plain_forms(t, f)
         }
     }
 }
@@ -468,6 +676,10 @@ def check_table(t : T?) {
     t |> equal(formats_where() $(f) => !mul_has(f).unpack || !mul_has(f).tiles8, "")
     t |> equal(formats_where() $(f) => !mul_has(f).matrix8,
         "k5 q40 q51 k3 iq3s iq3xxs iq4nl k2 iq2s iq2xs iq2xxs iq4nl32 iq3s4 q4032 q5032 nv4 q20 q10 iq1s iq1m tq2 tq1")
+    t |> equal(formats_where() $(f) => mul_has(f).plain8, "q8")
+    t |> equal([for (m in [MulHas(), MulHas.unpack, MulHas.matrix8, MulHas.plain8]); length(missing_words(m))], [0, 1, 1, 1])
+    t |> equal(formats_where() $(f) => mul_has(f).two_tile, "k4")
+    t |> equal(formats_where() $(f) => mul_has(f).two_half && !mul_has(f).walk_half, "")
     t |> equal(formats_where() $(f) => !metal_fuses(f), "q51 iq3s iq3xxs iq2s iq2xs iq2xxs iq4nl32 q4032 q5032 mlx6b q20 q10 iq1s iq1m tq2 tq1")
     t |> equal(formats_where() $(f) => !mul_has(f).two_half, "q8 q51 iq4nl32 iq3s4 q4032 q5032 mlx4 mlx8 mlx4b mlx8b mlx6b q20 q10")
 }

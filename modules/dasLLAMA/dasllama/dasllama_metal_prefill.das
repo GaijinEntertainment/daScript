@@ -6891,7 +6891,7 @@ class MetalAttnAVDev128Tail : MetalAttnAVDevT {
 
 //! One-pass causal attention of a window's rows, no score slab: `RG` tiles of sixteen rows of one query head, a tile `SPD`
 //! simdgroups of `DS` dims; under `SPLIT` one `ka.split_keys`-key split, its partials for `MetalAttnFlashComb`. The lane layout is the
-//! rows8 matrix unit's, which `pf_attn_flash_probe` holds on the box.
+//! rows8 matrix unit's, which `attn_flash_probe` holds on the box.
 [ |> template_struct_instance]
 class template MetalAttnFlashT {
     @template_constant MASK : bool = false   //!< a row drops the keys of a block it sees whole whose mask bit is clear (`qmask`)
@@ -10605,9 +10605,9 @@ let private FLASH_PROBE_BAR = 2.0e-2   //! an f16 score and P against a double r
 
 //! The form on this box: one head of 256 over `FLASH_PROBE_ROWS` rows behind `FLASH_PROBE_QOFF` keys through the stamp against
 //! the causal attention in double over the same halves. The kernel assumes the matrix unit's lane layout, which is the
-//! device's; a box that lays the lanes out otherwise misses the bar here and keeps the three-pass pair.
+//! device's; a box that lays the lanes out otherwise misses the bar here, and the attention's other forms serve.
 [cold_path]
-def private pf_attn_flash_probe() : bool {
+def attn_flash_probe(var dev : MetalDevice?; var queue : MetalCommandQueue?; var pso : MetalComputePipeline?) : bool {
     let rows = FLASH_PROBE_ROWS
     let nk = FLASH_PROBE_QOFF + rows
     let nkp = (nk + 15) / 16 * 16
@@ -10618,16 +10618,16 @@ def private pf_attn_flash_probe() : bool {
         kh[i] = float16(1.0e30)
         vh[i] = float16(1.0e30)
     }
-    var bq = metal_buffer_from(g_dev, uint64(rows * 256 * 2), unsafe(addr<void?>(qh[0])))
-    var bk = metal_buffer_from(g_dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(kh[0])))
-    var bv = metal_buffer_from(g_dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(vh[0])))
-    var bo = metal_new_buffer(g_dev, uint64(rows * 256 * 4))
+    var bq = metal_buffer_from(dev, uint64(rows * 256 * 2), unsafe(addr<void?>(qh[0])))
+    var bk = metal_buffer_from(dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(kh[0])))
+    var bv = metal_buffer_from(dev, uint64(nkp * 256 * 2), unsafe(addr<void?>(vh[0])))
+    var bo = metal_new_buffer(dev, uint64(rows * 256 * 4))
     var ka = attn_flash_whole_args(AttnArgs(qd = 256u, kv_dim = 256u, head_size = 256u, kv_mul = 1u, npos = uint(nk), np32 = uint(nkp),
         scale = 1.0, qoff = uint(FLASH_PROBE_QOFF), qrows = uint(rows)))
     var err = ""
     var ms = 0.0lf
-    let ran = with_compute_encoder_timed(g_queue, err, ms) $(enc) {
-        enc_attn_flash_c(enc, bq, 0ul, bk, 0ul, bv, 0ul, bo, 0ul, ka, int64((rows + 31) / 32), 1l)
+    let ran = with_compute_encoder_timed(queue, err, ms) $(enc) {
+        enc_attn_flash_c_pso(enc, pso, bq, 0ul, bk, 0ul, bv, 0ul, bo, 0ul, ka, int64((rows + 31) / 32), 1l)
     }
     var worst = 0.0
     if (ran) {
@@ -10668,7 +10668,7 @@ def private pf_attn_flash_probe() : bool {
     delete kh
     delete vh
     let good = ran && worst <= FLASH_PROBE_BAR
-    to_log(good ? LOG_INFO : LOG_WARNING, "dasLLAMA metal prefill: the one-pass attention's probe {good ? "passed" : "FAILED - the three-pass pair serves"} (worst relative difference {worst}{ran ? "" : ", dispatch: " + err})\n")
+    to_log(good ? LOG_INFO : LOG_WARNING, "dasLLAMA metal prefill: the one-pass attention's probe {good ? "passed" : "FAILED - the attention's other forms serve"} (worst relative difference {worst}{ran ? "" : ", dispatch: " + err})\n")
     return good
 }
 
@@ -11524,7 +11524,7 @@ def private metal_prefill_init : bool {   // nolint:STYLE037,STYLE038 — flat o
         g_pf_pso_av_dev_t = compile_stamp(MetalAttnAVDevTail_metal_attn_av_dev_msl, ok)
         g_pf_pso_av_dev128_t = compile_stamp(MetalAttnAVDev128Tail_metal_attn_av_dev_msl, ok)
         g_pf_pso_attn_flash = compile_stamp(metal_attn_flash_msl, ok)
-        g_pf_attn_flash_ok = g_pf_pso_attn_flash != null && pf_attn_flash_probe()
+        g_pf_attn_flash_ok = g_pf_pso_attn_flash != null && attn_flash_probe(g_dev, g_queue, g_pf_pso_attn_flash)
         var mask_ok = true   //! its own flag: without it the window keeps the gather everywhere
         g_pf_pso_attn_flash_mask = compile_stamp(metal_attn_flash_mask_msl, mask_ok)
         g_pf_pso_attn_flash_split64 = compile_stamp(metal_attn_flash_split64_msl, ok)
@@ -13985,22 +13985,22 @@ def private rows8_release {
 }
 
 //! the probe on one one-hot table: every lane's verdict
-def private rows8_probe_once(k0 : array<uint>; pair : bool = false) : bool {
+def private rows8_probe_once(var dev : MetalDevice?; var queue : MetalCommandQueue?; var pso : MetalComputePipeline?; k0 : array<uint>; pair : bool) : bool {
     var xt : array<float16>
     xt |> resize(8 * 64)
     for (t in range(8)) {
         xt[t * 64 + int(k0[t])] = float16(1.0)
     }
-    var bxt = metal_buffer_from(g_dev, uint64(8 * 64 * 2), unsafe(addr<void?>(xt[0])))
-    var bk0 = metal_buffer_from(g_dev, 32ul, unsafe(addr<void?>(k0[0])))
-    var bok = metal_new_buffer(g_dev, 128ul)
+    var bxt = metal_buffer_from(dev, uint64(8 * 64 * 2), unsafe(addr<void?>(xt[0])))
+    var bk0 = metal_buffer_from(dev, 32ul, unsafe(addr<void?>(k0[0])))
+    var bok = metal_new_buffer(dev, 128ul)
     var err = ""
     var ms = 0.0lf
-    let ran = with_compute_encoder_timed(g_queue, err, ms) $(enc) {
+    let ran = with_compute_encoder_timed(queue, err, ms) $(enc) {
         if (pair) {
-            enc_rows8_probe_p_c(enc, bxt, bk0, bok)
+            enc_rows8_probe_p_c_pso(enc, pso, bxt, bk0, bok)
         } else {
-            enc_rows8_probe_c(enc, bxt, bk0, bok)
+            enc_rows8_probe_c_pso(enc, pso, bxt, bk0, bok)
         }
     }
     var good = ran
@@ -14016,6 +14016,15 @@ def private rows8_probe_once(k0 : array<uint>; pair : bool = false) : bool {
     metal_release(bk0)
     metal_release(bok)
     return good
+}
+
+//! the matrix unit of this device lays its lanes out as the `MetalRows8*` kernels take it, `pair` those of the pair layout: `pso` is
+//! `MetalRows8Probe`'s, or `MetalRows8ProbeP`'s
+[cold_path]
+def rows8_probe(var dev : MetalDevice?; var queue : MetalCommandQueue?; var pso : MetalComputePipeline?; pair : bool = false) : bool {
+    let up <- [for (t in range(8)); uint(7 * t + 3)]
+    let down <- [for (t in range(8)); uint(60 - 7 * t)]
+    return rows8_probe_once(dev, queue, pso, up, pair) && rows8_probe_once(dev, queue, pso, down, pair)
 }
 
 //! compiles the rows8 kernels and probes the matrix unit's layout; off (the stamps serve) where the knob, the toolchain or the
@@ -14068,8 +14077,6 @@ def private rows8_init(var ok : bool&) {
         rows8_release()
         return
     }
-    let a <- [for (t in range(8)); uint(7 * t + 3)]
-    let b <- [for (t in range(8)); uint(60 - 7 * t)]
     g_rows8_xt = metal_new_buffer(g_dev, uint64(8l * ROWS8_KDIM_CAP * 2l) * uint64(ROWS8_TILES_MAX))
     g_rows8_xs = metal_new_buffer(g_dev, uint64(ROWS8_KDIM_CAP / 32l * 8l * 4l) * uint64(ROWS8_TILES_MAX))
     g_rows8_u_tiles |> clear()
@@ -14080,14 +14087,14 @@ def private rows8_init(var ok : bool&) {
         g_rows8_u_tiles |> push(ubuf_u32(uint(i)))
         g_rows8_u_rows |> push(ubuf_u32(uint(8 * i)))
     }
-    g_pf_rows8_ok = g_rows8_xt != null && g_rows8_xs != null && rows8_probe_once(a) && rows8_probe_once(b)
+    g_pf_rows8_ok = g_rows8_xt != null && g_rows8_xs != null && rows8_probe(g_dev, g_queue, g_pf_pso_rows8_probe)
     if (!g_pf_rows8_ok) {   // the quad layout is not this box's: the pair layout's q8 arm where its own probe passes
         var pp = true
         g_pf_pso_rows8_q8p = compile_stamp(MetalRows8Q8P_metal_rows8_msl, pp)
         g_pf_pso_rows8_k4p = compile_stamp(MetalRows8K4P_metal_rows8_msl, pp)
         g_pf_pso_rows8_k6p = compile_stamp(MetalRows8K6P_metal_rows8_msl, pp)
         g_pf_pso_rows8_probe_p = compile_stamp(MetalRows8ProbeP_metal_rows8_probe_msl, pp)
-        let pair = pp && g_rows8_xt != null && g_rows8_xs != null && rows8_probe_once(a, true) && rows8_probe_once(b, true)
+        let pair = pp && g_rows8_xt != null && g_rows8_xs != null && rows8_probe(g_dev, g_queue, g_pf_pso_rows8_probe_p, true)
         if (!pair) {
             to_log(LOG_WARNING, "dasLLAMA metal prefill: the matrix unit's cooperative layout is not the rows8 kernels' - the eight-row stamps serve\n")
             rows8_release()
@@ -18013,7 +18020,6 @@ let DEVW_BIG_ROWS = 2048l
 let DEVW_LONG_K = 4096l
 let DEVW_LONG_K_ROWS = 1024l
 let DEVW_MAX_TILES = 32l
-let DEVW_SCRATCH_ROWS = 64l
 var private DEVW_MIN_TGS = 64l             //!< sidecar knob "metal_devw_min_tgs" — the dev-W GEMM's per-tile grid floor, cached at init
 let DEVW_KQ_TWIN_ROWS = 384l
 let DEVW_Q8_TWIN_ROWS = 2048l
@@ -18815,6 +18821,27 @@ def private race_attn_flash(dev : MetalDevice?; queue : MetalCommandQueue?; kdt 
     release_handles(bq, bk, bv, bsink, part_base, part_twin, by_base, by_twin)
     release_handles(p.base_pso, p.twin_pso, merge)
     return p.verdict
+}
+
+//! A race run at a load, for a tune file that lacks it: its result holds for this process alone, and one that could not be run leaves none. `base` and
+//! `twin` = its two sides, for the log
+def hold_race(r : MetalTensorRaceResult; base, twin : string) {
+    if (empty(r.winner)) {
+        to_log(LOG_WARNING, "dasLLAMA metal: this box's tune file has no race {r.family}, and it could not be run now ({r.note}): it goes by {base}\n")
+        return
+    }
+    hold_metal_tensor_race(r.family, r.winner == "tensor")
+    to_log(LOG_WARNING, "dasLLAMA metal: this box's tune file has no race {r.family} - raced now, for this process alone: {base} {r.base_ms} ms, {twin} {r.twin_ms} ms {r.note}\n")
+}
+
+//! Whether the matrix unit's kernel of the pair won its race on this box: raced now for this process where the box's tune file is older than the race
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+def attn_flash_won(dev : MetalDevice?; queue : MetalCommandQueue?; kdt : KVDtype; hs : int64) : bool {
+    let name = attn_flash_crown(kdt, hs)
+    if (!metal_tensor_raced(name) && g_env_metal.tensor && tune_policy_keeps_crowns(tune_policy_env())) {
+        hold_race(race_attn_flash(dev, queue, kdt, hs), "simdgroup matrices", "the matrix unit")
+    }
+    return metal_tensor_crowned(name)
 }
 
 //! a format's quant words a race superblock: its stride units of a 256-element superblock, kq_qsb bytes each, four bytes a word

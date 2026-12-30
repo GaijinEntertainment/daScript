@@ -4,9 +4,11 @@ options persistent_heap   // a model's memory goes before the next one loads
 options _dasllama_internal = true
 
 require dastest/testing_boost public
+require dasllama/dasllama_common   // pin_metal_tensor_crowns
 require dasllama/dasllama_chat_template   // ModelText, encode_, decode_
 require dasllama/dasllama_env   // models_dir_resolved
 require dasllama/dasllama_math   // with_dasllama_jobque_
+require dasllama/dasllama_metal_prefill   // AttnSplitBackEnd, attn_flash_crown
 require dasllama/dasllama_sampler   // sel_served
 require dasllama_llm/dasllama_llm
 require llama/llama_metal
@@ -329,6 +331,20 @@ def test_another_format(t : T?) {
     ask_model(t, MODEL_K, EIGHT, [("together they say what each says alone, whatever the prefill window and whoever picks the tokens, the GPU or the host, and the first names Paris", @@in_any_windows)])
 }
 
+def private by_simdgroups(t : T?; var m : LlmModel?; words : ModelText) {
+    t |> equal(unsafe(reinterpret<LlamaMetal?>(m)).back, AttnSplitBackEnd.simdgroup, "the attention whose race the matrix unit lost")
+    in_any_windows(t, m, words)
+}
+
+[test(description = "where the matrix unit's attention lost its race the family attends by simdgroups, and eight streams say what each says alone, whatever the windows", timeout = 120)]
+def test_lost_attention(t : T?) {
+    let crowns = get_metal_tensor_crowns()
+    pin_metal_tensor_crowns("mulmm_q8,-{attn_flash_crown(KVDtype.f16, 64l)}")
+    ask_model(t, MODEL, EIGHT, [("they say it by the simdgroups' attention", @@by_simdgroups)])
+    unpin_metal_tensor_crowns()
+    set_metal_tensor_crowns(crowns)
+}
+
 def private twenty_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope eight <- [for (p in PROMPTS); encode_(words, p)]
     var inscope twenty <- [for (i in range(20)); clone_to_move(eight[(i * 3) % 8])]
@@ -404,7 +420,7 @@ def test_extra_cache(t : T?) {
     ask_model(t, MODEL, LlmSettings(home = "metal", ctx = 1024l, streams = 1l, extra_tokens = 2048l), [("lost and back", @@lost_and_back)])
 }
 
-[test(description = "the family refuses, with a reason, a home, a mode, a drafter, a cache's format and a file it does not serve")]
+[test(description = "the family refuses, with a reason, a home, a mode, a drafter, a cache's format, a file and a GPU it does not serve")]
 def test_refusals(t : T?) {
     var family = find_llm_family("llama")
     t |> success(find(family->refuses(MODEL, LlmSettings(home = "cpu")), "cpu") >= 0, "a home")
@@ -418,6 +434,11 @@ def test_refusals(t : T?) {
         t |> success(find(family->refuses(MODEL, LlmSettings(home = "metal", kv = kv)), "not as {kv}") >= 0, "a cache of {kv}")
     }
     t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = "metal")), "no_such.gguf") >= 0, "a file")
+    let crowns = get_metal_tensor_crowns()
+    pin_metal_tensor_crowns("mulmm_bf16")
+    t |> success(find(family->refuses(MODEL, LlmSettings(home = "metal")), "no matrix unit") >= 0, "a GPU whose race of the Q8_0 tiles its simdgroup ones won")
+    unpin_metal_tensor_crowns()
+    set_metal_tensor_crowns(crowns)
 }
 
 [test(description = "a file whose heads are of a size the kernels do not have is refused, with the sizes they have")]

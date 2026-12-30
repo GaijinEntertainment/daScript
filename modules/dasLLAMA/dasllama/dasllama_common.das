@@ -4269,6 +4269,12 @@ def public metal_tensor_crowned(family : string) : bool => key_exists(g_tensor_c
 //! The crown list also names the families whose base form won, behind a minus: a family it names neither way was never raced
 def public metal_tensor_raced(family : string) : bool => metal_tensor_crowned(family) || key_exists(g_tensor_crowns, "-{family}")
 
+//! one race's result, for this process alone
+def public hold_metal_tensor_race(family : string; won : bool) {
+    g_tensor_crowns |> erase(won ? "-{family}" : family)
+    g_tensor_crowns |> insert(won ? family : "-{family}")
+}
+
 //! the crown list of a race's winners and of the families whose base form won
 def public metal_crown_list(wins, lost : array<string>) : string {
     var inscope all := wins

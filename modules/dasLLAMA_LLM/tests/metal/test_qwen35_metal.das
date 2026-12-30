@@ -372,7 +372,7 @@ def private run_metal_tower(t : T?; path : string; s : TowerShape; large : bool)
     }
     var w : MetalWeights
     t |> equal(map_weights(w, k.dev, f.weights), "")
-    var tower = new Qwen35TowerMetal(shape = f.shape, cap = cap_of(how), k = unsafe(addr(k)), box = box_picks())
+    var tower = new Qwen35TowerMetal(shape = f.shape, cap = cap_of(how), k = unsafe(addr(k)), box = box_picks(k))
     tower.file <- f
     tower.lay_weights(w, 0)
     var most = 0ul

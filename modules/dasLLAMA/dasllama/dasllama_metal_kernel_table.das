@@ -27,6 +27,7 @@ enum KernelRole {
     two             //!< MetalKqMvB2*, MetalB32MvB2*: two rows, one walk of the weights
     two_half        //!< ... H, or MetalKqMvW2*H: over f16 rows
     two_split       //!< ... Ks
+    two_tile        //!< MetalKqMvB2*R2: a thread takes two weight rows; its form where the box's race crowned it
     four            //!< MetalKqMvB4*, MetalB32MvB4*
     four_half
     four_split
@@ -44,6 +45,9 @@ enum KernelRole {
     split16_half    //!< ... THSk16
     tile8           //!< ... T8: eight rows
     split8          //!< ... TSk8
+    plain_tile      //!< MetalKqMulMm*: a window's 32-row tiles on 8x8 simdgroup matrices, which every GPU has
+    plain_split     //!< ... Sk: the sum cut into ways
+    plain8          //!< MetalRows8Mma*: up to eight rows on those matrices
     unpack          //!< MetalDequant*H: the weights to f16, for the f16 tiles
     unpack_tiles    //!< MetalKqDequant*: ... 64 rows by 64 columns a threadgroup
     embed           //!< MetalEmbed*, MetalEmbedB32*: rows of a token table
@@ -85,11 +89,12 @@ def private role_names(f : KqFmt; r : KernelRole) : array<string> {   // nolint:
     if (r == KernelRole.two) return <- ["{mv}2{mv_of}", "metal_{low}_mv_b2"]
     if (r == KernelRole.two_half) return <- ["MetalKqMvW2{up}H", "{mv}2{mv_of}H"]
     if (r == KernelRole.two_split) return <- ["{mv}2{mv_of}Ks"]
+    if (r == KernelRole.two_tile) return <- ["MetalKqMvB2{up}R2", "metal_kq_mv_{low}_r2"]
     if (r == KernelRole.four) return <- q8 ? array<string>() : ["{mv}4{mv_of}"]
-    if (r == KernelRole.four_half) return <- ["{mv}4{mv_of}H"]
+    if (r == KernelRole.four_half) return <- ["MetalKqMvW4{up}H", "{mv}4{mv_of}H"]
     if (r == KernelRole.four_split) return <- ["{mv}4{mv_of}Ks"]
     if (r == KernelRole.eight) return <- ["{mv}8{mv_of}"]
-    if (r == KernelRole.eight_half) return <- ["{mv}8{mv_of}H"]
+    if (r == KernelRole.eight_half) return <- ["MetalKqMvW8{up}H", "{mv}8{mv_of}H"]
     if (r == KernelRole.eight_split) return <- ["{mv}8{mv_of}Ks"]
     if (r == KernelRole.matrix8) return <- ["MetalRows8{up}"]
     if (r == KernelRole.tile) return <- ["{mm}T"]
@@ -102,6 +107,9 @@ def private role_names(f : KqFmt; r : KernelRole) : array<string> {   // nolint:
     if (r == KernelRole.split16_half) return <- ["{mm}THSk16"]
     if (r == KernelRole.tile8) return <- ["{mm}T8"]
     if (r == KernelRole.split8) return <- ["{mm}TSk8"]
+    if (r == KernelRole.plain_tile) return <- [mm]
+    if (r == KernelRole.plain_split) return <- ["{mm}Sk"]
+    if (r == KernelRole.plain8) return <- ["MetalRows8Mma{up}"]
     if (r == KernelRole.unpack) return <- ["MetalDequant{up}H", "metal_dequant_{low}h"]
     if (r == KernelRole.unpack_tiles) return <- ["MetalKqDequant{up}"]
     if (r == KernelRole.embed) return <- [kq_dense_b32(f) ? "MetalEmbedB32{up}" : "MetalEmbed{up}", "metal_embed_{low}"]
@@ -113,7 +121,8 @@ def private role_names(f : KqFmt; r : KernelRole) : array<string> {   // nolint:
 //! the source global of the kernel a class is in the table for: the classes of tiles carry kernels of other roles too
 def private class_kernel(all : array<string>; r : KernelRole) : string {
     return all[0] if (length(all) == 1)
-    let tail = r == KernelRole.unpack_tiles ? "_dequant_msl" : r == KernelRole.tile || r == KernelRole.tile8 ? "_t_msl" : "_db_msl"
+    let tail = (r == KernelRole.unpack_tiles ? "_dequant_msl" : r == KernelRole.tile || r == KernelRole.tile8 ? "_t_msl"
+        : r == KernelRole.plain_tile || r == KernelRole.plain_split ? "_mulmm_msl" : "_db_msl")
     let at = find_index_if(all) $(n) => n |> ends_with(tail)
     return at < 0 ? "" : all[at]
 }

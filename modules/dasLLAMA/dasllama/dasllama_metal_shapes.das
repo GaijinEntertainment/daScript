@@ -624,6 +624,9 @@ let DECODE_NEEDS_OK = (MetalNeed.neox | MetalNeed.qkv_bias | MetalNeed.qk_norm |
 //! the batch serves every feature the single row does - the hybrid's gated q and partial rope, the E-series PLE branch, all on the rows form
 let BATCH_NEEDS_OK = DECODE_NEEDS_OK
 
+//! the rows from which a window off the matrix unit unpacks its weights to f16: a base tile decodes them again for every 32 rows
+let DEVW_SCRATCH_ROWS = 64l
+
 //! a routed model with no dense lead and no dense shared branch dispatches none, so its file's dense width gates nothing
 def has_dense_ffn(t : Model) : bool => t.blocks.ffn_is_dense || t.config.n_layer_dense_lead > 0l || t.config.moe_dense_shexp
 
