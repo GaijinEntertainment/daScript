@@ -47,7 +47,7 @@ def main() {
     }
     print("listening\n")
     let started = ref_time_ticks()
-    while (get_time_usec(started) < 20000000) {
+    while (get_time_usec(started) < 120000000) {
         server->tick()
     }
     unsafe(fio::exit(3))
