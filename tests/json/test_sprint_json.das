@@ -1028,6 +1028,18 @@ def test_json_address_only(t : T?) {
     t |> equal(restored[0].level, 5)
 }
 
+struct private WideId {
+    id : uint64
+}
+
+[test(description = "a uint64 above the int64 range goes through sprint_json, read_json and from_JV without loss")]
+def test_wide_uint64_through_json_value(t : T?) {
+    let id = 14695981039346656037ul
+    var error : string
+    let parsed = read_json(sprint_json(WideId(id = id), false), error)
+    t |> equal(from_JV(parsed, type<WideId>).id, id)
+}
+
 struct private EmbeddedText {
     @embed raw : string
     id : int

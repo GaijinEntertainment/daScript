@@ -504,14 +504,23 @@ def private lex_number(var lx : JsonLexer; d : array<uint8> implicit) : LexResul
     var num = string(lx.str)
     if (!anyNumbers) return lex_error(lx, "number {num} is invalid")
     clear(lx.str)
-    if (is_integer && fits_int64(num)) {
-        let whole = to_int64(num)
-        unsafe(delete_string(num))
-        return LexResult(ok = TokenAt(value = Token(_longint = whole), line = lx.line,
-                                      row = lx.row))
-    }
     var conversion : ConversionResult
     var consumed = 0
+    if (is_integer) {
+        var whole = 0l
+        var fits = fits_int64(num)
+        if (fits) {
+            whole = to_int64(num)
+        } elif (!starts_with(num, "-")) {
+            whole = int64(uint64(num, conversion, consumed))
+            fits = conversion == ConversionResult.ok && consumed == length(num)
+        }
+        if (fits) {
+            unsafe(delete_string(num))
+            return LexResult(ok = TokenAt(value = Token(_longint = whole), line = lx.line,
+                                          row = lx.row))
+        }
+    }
     let wide = double(num, conversion, consumed)
     if (conversion != ConversionResult.ok || consumed != length(num)) {
         return number_error(lx, num, conversion)
