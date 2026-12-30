@@ -119,6 +119,14 @@
     #define DAS_NO_MERGE
 #endif
 
+#if defined(__clang__)
+    #define DAS_COLD __attribute__((cold, minsize))
+#elif defined(__GNUC__)
+    #define DAS_COLD __attribute__((cold))
+#else
+    #define DAS_COLD
+#endif
+
 #ifndef _MSC_VER
     // Only define if not already defined by the compiler/system headers
     #ifndef __forceinline

@@ -441,7 +441,7 @@ namespace das {
 
     class Module_Math : public Module {
     public:
-        Module_Math() : Module("math") {
+        DAS_COLD Module_Math() : Module("math") {
             DAS_PROFILE_SECTION("Module_Math");
             ModuleLibrary lib(this);
             lib.addBuiltInModule();

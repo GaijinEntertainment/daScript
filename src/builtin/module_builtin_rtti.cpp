@@ -1872,7 +1872,7 @@ namespace das {
             addAnnotation(rec);
             initRecAnnotation(rec, lib);
         }
-        Module_Rtti() : Module("rtti_core") {
+        DAS_COLD Module_Rtti() : Module("rtti_core") {
             DAS_PROFILE_SECTION("Module_Rtti");
             ModuleLibrary lib(this);
             lib.addBuiltInModule();
