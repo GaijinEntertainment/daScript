@@ -284,6 +284,9 @@ namespace das {
      */
     bool giveBlockVariablesUniqueNames  ( ExpressionPtr expr );
 
+    // the let keeps bare declarations; the initializers come back as assignments, in order
+    vector<ExpressionPtr> detachInits ( ExprLet * let );
+
     /*
         replace break and continue of a particular loop
         with 'goto label bg' and 'goto label cg' accordingly

@@ -363,3 +363,180 @@ def test_value_a_goto_skipped(t : T?) {
     value_kept_by_a_jump_back()
     t |> equal(g_seen_int, 8)
 }
+
+var g_passes : string
+
+def private note(what : string) {
+    g_passes += what
+}
+
+def private skipped_in_for() {
+    return <- generator<int> {
+        for (i in range(4)) {
+            if (i == 2) continue
+            let x, y = 50 + i
+            yield i
+        } finally {
+            note("{x}/{y} ")
+        }
+        return false
+    }
+}
+
+def private skipped_array_in_while() {
+    return <- generator<int> {
+        var i = -1
+        while (i < 3) {
+            i ++
+            if (i == 2) continue
+            var names <- [i, i]
+            yield i
+        } finally {
+            note("{length(names)} ")
+        }
+        return false
+    }
+}
+
+def private skipped_by_goto() {
+    return <- generator<int> {
+        for (i in range(4)) {
+            if (i == 2) {
+                goto label 77
+            }
+            var x = 60 + i
+            label 77:
+            yield i
+        } finally {
+            note("{x} ")
+        }
+        return false
+    }
+}
+
+def private skipped_beside_a_nested_name() {
+    return <- generator<int> {
+        for (i in range(4)) {
+            {
+                let x = 1000 + i
+                feint("{x}")
+            }
+            if (i == 2) continue
+            let x = "s{i}"
+            let (a, b) = (70 + i, x)
+            yield i
+        } finally {
+            note("{x}/{a}/{b} ")
+        }
+        return false
+    }
+}
+
+def private finally_log_of_yielding_loops() : string {
+    g_passes = ""
+    for (_ in skipped_in_for()) {
+        pass
+    }
+    note("| ")
+    for (_ in skipped_array_in_while()) {
+        pass
+    }
+    note("| ")
+    for (_ in skipped_by_goto()) {
+        pass
+    }
+    note("| ")
+    for (_ in skipped_beside_a_nested_name()) {
+        pass
+    }
+    return g_passes
+}
+
+[test(description = "the finally section of a loop body that yields sees zero, not the previous pass's value, in a local a continue or a goto skipped: two of one let, an array, a tuple taken apart, a name a nested block also declares")]
+def test_skipped_local_of_a_yielding_loop(t : T?) {
+    t |> equal(finally_log_of_yielding_loops(),
+        "50/50 51/51 0/0 53/53 | 2 2 0 2 | 60 61 0 63 | s0/70/s0 s1/71/s1 /0/ s3/73/s3 ")
+}
+
+def private nested_for_with_finally() {
+    return <- generator<int> {
+        for (i in range(1, 4)) {
+            if (i == 2) continue
+            let x = i * 10
+            for (j in range(3)) {
+                if (j == 1) continue
+                let y = x + j + 5
+                var bare : int
+                bare += j + 1
+                yield y
+            } finally {
+                note("{y},{bare} ")
+            }
+        } finally {
+            note("x{x} ")
+        }
+        return false
+    }
+}
+
+def private nested_while_with_finally(first : auto(TT)) {
+    return <- generator<TT> {
+        var i = 0
+        while (i < 2) {
+            i ++
+            let x := first + i
+            var j = 0
+            while (j < 3) {
+                j ++
+                if (j == 2) continue
+                let y := x + j * 10
+                yield y
+            } finally {
+                note("{y} ")
+            }
+        } finally {
+            note("x{x} ")
+        }
+        return false
+    }
+}
+
+[test(description = "a local skipped in the inner of two yielding loops is zero in the inner finally on every pass, when both loops have a finally")]
+def test_skipped_local_of_nested_yielding_loops(t : T?) {
+    g_passes = ""
+    for (_ in nested_for_with_finally()) {
+        pass
+    }
+    t |> equal(g_passes, "15,1 0,0 17,3 x10 x0 35,1 0,0 37,3 x30 ")
+    g_passes = ""
+    for (_ in nested_while_with_finally(100)) {
+        pass
+    }
+    t |> equal(g_passes, "111 0 131 x101 112 0 132 x102 ")
+}
+
+def private references_and_a_bare_local_in_a_yielding_loop() {
+    return <- generator<int> {
+        var numbers = fixed_array(10, 20, 30)
+        for (i in range(3)) {
+            var before & = numbers[i]
+            if (i == 1) continue
+            var after & = numbers[i]
+            var bare : int
+            bare = after + 1
+            yield bare
+        } finally {
+            note("{before} {bare} ")
+        }
+        return false
+    }
+}
+
+[test(description = "in a yielding loop with a finally, a reference declared before a continue or not used by the finally works, and a skipped local with no initializer is zero")]
+def test_references_in_a_yielding_loop(t : T?) {
+    g_passes = ""
+    for (_ in references_and_a_bare_local_in_a_yielding_loop()) {
+        pass
+    }
+    t |> equal(g_passes, "10 11 20 0 30 31 ")
+}
