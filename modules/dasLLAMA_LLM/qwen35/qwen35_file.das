@@ -403,7 +403,8 @@ def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse 
 def private head_beside(path : string; how : LlmSettings) : string {
     return how.drafter if (!empty(how.drafter) && !is_dflash(how.drafter))
     return "" if (hf_snapshot(path))
-    return gguf_file_int(path, "{ARCH_DENSE}.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
+    let first = gguf_head_part(path)
+    return gguf_file_int(first, "{gguf_file_arch(first)}.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(first)
 }
 
 let private DRAFT_IDS = 98304l

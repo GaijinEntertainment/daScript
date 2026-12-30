@@ -77,7 +77,7 @@ def test_model_tier_skip_reason(t : T?) {
     t |> equal(model_tier_skip_reason(whole, true, 9ul), "", "a full run takes the large tier")
 }
 
-[test(description = "`gguf_file_int` reads an integer key off a GGUF's header alone, and answers its default for a missing key, a string-typed key, a file that is not a GGUF, a missing file and a directory")]
+[test(description = "`gguf_file_int` reads an integer key off a GGUF's header alone, and answers its default for a missing key, a string-typed key, a file that is not a GGUF, a missing file and a directory; any part of a split model answers by its first")]
 def test_gguf_file_int(t : T?) {
     var b : array<uint8>
     gguf_header(b, 0ul, 2ul)
@@ -90,6 +90,11 @@ def test_gguf_file_int(t : T?) {
             fwrite(f, b)
         }
     }
+    let first = path_join(test_temp_dir(), "dasllama_file_int-00001-of-00002.gguf")
+    let second = path_join(test_temp_dir(), "dasllama_file_int-00002-of-00002.gguf")
+    var why = ""
+    t |> success(copy_file(path, first, true, why) && fwrite(second, "a part with no keys"), "a split model's parts")
+    t |> equal(gguf_file_int(second, "{gguf_file_arch(second)}.context_length", 0l), 4096l, "a later part answers by the first")
     delete b
     t |> success(stat(path).size > 0ul && fwrite(junk, "not a gguf header at all"), "the files are written")
     t |> equal(gguf_file_int(path, "{gguf_file_arch(path)}.context_length", 0l), 4096l, "the u32 key, widened")

@@ -971,13 +971,13 @@ def model_tier_skip_reason(path : string; full : bool; ceiling : uint64 = MODEL_
     return "{base_name(path)} is large-tier ({int64(total / (1024ul * 1024ul * 1024ul))} GB) - set DASLLAMA_PARITY_FULL=1 to run"
 }
 
-//! A header-only read of the GGUF at `path`: its parsed metadata and mapped bytes, handed to `blk`. A missing file, a directory
-//! (a safetensors snapshot), a file that is no GGUF or is cut short of its own metadata never reaches `blk`; a panic in the parse
-//! or in `blk` is recovered, so the read never panics. False when `blk` did not run to its end.
+//! A header-only read of the GGUF at `path`, of a split model its first part: the metadata and mapped bytes, handed to `blk`.
+//! A missing file, a directory (a safetensors snapshot), a file that is no GGUF or is cut short of its own metadata never reaches
+//! `blk`; a panic in the parse or in `blk` is recovered, so the read never panics. False when `blk` did not run to its end.
 def gguf_header_read(path : string; blk : block<(m : GGUFMeta; bytes : array<uint8>#) : void>) : bool {
     return false if (stat(path).is_dir)
     var done = false
-    fopen(path, "rb") $(f) {
+    fopen(gguf_head_part(path), "rb") $(f) {
         return if (f == null)
         fmap(f) $(var bytes : array<uint8>#) {
             return if (!gguf_has_header(bytes))
@@ -1055,6 +1055,12 @@ def gguf_parts(path : string) : GgufParts {
         }
     }
     return <- all
+}
+
+//! the file that has the header of the model `path` is of: the first part of a split one, whichever part `path` is
+def gguf_head_part(path : string) : string {
+    var inscope all <- gguf_parts(path)
+    return all.paths[0]
 }
 
 //! [[gguf_parts]] of a model that is all there; a missing part panics, or yields [] with `missing_ok`

@@ -1,8 +1,10 @@
 options gen2
+options stack = 1048576
 options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama_gpu_knee   // the draft cut's setting
+require dasllama/dasllama_chat_template
 require dasllama/dasllama_gguf
 require dasllama/dasllama_gpu_planes   // dev_image_bytes
 require dasllama/dasllama_kqformat
@@ -796,6 +798,48 @@ def test_qwen35_file_routed(t : T?) {
         t |> equal(drafts.why, "")
         t |> equal([drafts.shape.layers, long_length(drafts.layers)], [2l, 2l], "the layer of the drafting head is none of the model's")
         unmap(drafts.weights)
+    }
+}
+
+[test(description = "a model split in parts is known for what it is, and opens with its words and its own drafting head, by the path of a part that has no keys")]
+def test_qwen35_file_later_part(t : T?) {
+    with_a_made_path(t) $(path) {
+        let first = path_join(dir_name(path), "made-00001-of-00002.gguf")
+        let second = path_join(dir_name(path), "made-00002-of-00002.gguf")
+        var inscope bare : array<uint8>
+        gguf_header(bare, 0ul, 0ul)
+        gguf_pad_data(bare)
+        fopen(second, "wb") $(w) {
+            t |> equal(long_fwrite(w, bare), long_length(bare), "a part with neither keys nor tensors")
+        }
+        var inscope head <- made_head()
+        write_made(t, path_join(dir_name(path), "mtp-made-00002-of-00002.gguf"), head, 0l, 1l)
+        for (arch in [ARCH_DENSE, ARCH_ROUTED]) {
+            var inscope all <- arch == ARCH_ROUTED ? made_routed() : made_tensors()
+            write_made(t, first, all, [arch = arch, words = true])
+            t |> equal(weights_arch(second), arch)
+            var inscope f <- open_qwen35(second, true, false, "", false, arch)
+            t |> equal(f.why, "")
+            t |> equal(vocab_len(f.words), DIM)
+            unmap(f.weights)
+        }
+        var inscope whole <- made_tensors()
+        whole |> push_clone_from(head)
+        place(whole)
+        write_made(t, first, whole, [drafts = 1l])
+        var inscope drafts <- open_to_draft(second, LlmSettings(), false, false) $(_f) => ""
+        t |> equal(drafts.why, "")
+        t |> success(drafts.shape.drafts && empty(drafts.beside), "its own head is in the first part: '{drafts.headless}'")
+        unmap(drafts.weights)
+        let beside = path_join(dir_name(path), "mtp-made-00001-of-00002.gguf")
+        write_made(t, beside, head, 0l, 1l)
+        var inscope none <- made_tensors()
+        write_made(t, first, none)
+        var inscope apart <- open_to_draft(second, LlmSettings(), false, false) $(_f) => ""
+        t |> equal(apart.why, "")
+        t |> equal(apart.beside, beside, "a head of its own file goes by the first part's name")
+        t |> success(apart.shape.drafts, "'{apart.headless}'")
+        unmap(apart.weights)
     }
 }
 
