@@ -68,3 +68,12 @@ def make_and_delete_a_class() {
         delete made
     }
 }
+
+def generator_with_a_label() : iterator<int> {
+    return <- generator<int> {
+        yield 1
+        label 77:
+        yield 2
+        return false
+    }
+}

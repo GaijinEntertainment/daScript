@@ -601,6 +601,7 @@ def test_compiler_made_locals_skip_the_assign_operator(t : T?) {
     g_scalar_assigns = 0
     t |> equal([0, 1, 2, 10], values_without_assigns(t, generator_with_loops()))
     t |> equal([0, 1, 4], values_without_assigns(t, generator_with_a_goto_out_of_loops()))
+    t |> equal([1, 2], values_without_assigns(t, generator_with_a_label()))
     make_and_delete_a_class()
     t |> equal(g_scalar_assigns, 0, "calls of the operator")
 }

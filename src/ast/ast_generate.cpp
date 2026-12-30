@@ -699,6 +699,22 @@ namespace das {
         return var->capture_as_ref;
     }
 
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-labels
+    class GeneratorLabels : public Visitor {
+    public:
+        int32_t firstFreeLabel = 0;
+        virtual void preVisit ( ExprLabel * expr ) override {
+            Visitor::preVisit(expr);
+            reserveLabel(expr->label);
+        }
+        virtual void preVisit ( ExprGoto * expr ) override {
+            Visitor::preVisit(expr);
+            if ( !expr->subexpr ) reserveLabel(expr->label);
+        }
+    protected:
+        void reserveLabel ( int32_t label ) { firstFreeLabel = das::max(firstFreeLabel, label + 1); }
+    };
+
     FunctionPtr generateLambdaFunction ( const string & lambdaName, ExprBlock * block,
                                         const StructurePtr & ls, const safe_var_set & capt,
                                         const vector<CaptureEntry> & capture, uint32_t genFlags, Program * thisProgram ) {
@@ -722,13 +738,15 @@ namespace das {
         if ( genFlags & generator_needYield ) {
             pFunc->generator = true;
             auto bbl = static_cast<ExprBlock*>(with->body);
+            GeneratorLabels programLabels;
+            bbl->visit(programLabels);
+            pFunc->totalGenLabel = programLabels.firstFreeLabel;
             // goto __yeild
             auto gvar = new ExprVar(block->at, "__yield");
             auto gexpr = new ExprGoto(block->at, static_cast<Expression*>(gvar));
             bbl->list.insert(bbl->list.begin(), gexpr);
-            // label "0"
-            auto lzero = new ExprLabel(block->at, pFunc->totalGenLabel);
-            bbl->list.insert(bbl->list.begin() + 1, lzero);
+            auto entryLabel = new ExprLabel(block->at, pFunc->totalGenLabel);
+            bbl->list.insert(bbl->list.begin() + 1, entryLabel);
             pFunc->totalGenLabel ++;
         }
         auto wb = static_cast<ExprBlock*>(with->body);
@@ -866,6 +884,8 @@ namespace das {
         auto atTHISF = new ExprAddr(lff->at, "_::" + lff->name);
         auto mTHISF = new MakeFieldDecl(lf->at, "__finalize", atTHISF, false, false);
         ms->push_back(mTHISF);
+        const auto entryLabel = lf->generator ? lf->totalGenLabel - 1 : 0;
+        if ( entryLabel ) ms->push_back(new MakeFieldDecl(lf->at, "__yield", new ExprConstInt(lf->at, entryLabel), false, false));
         for ( auto cV : capt ) {
             CaptureMode mode = CaptureMode::capture_any;
             auto it = find_if ( capture.begin(), capture.end(), [&] ( const auto & entry ){
