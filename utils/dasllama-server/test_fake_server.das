@@ -23,17 +23,25 @@ require daslib/fio
 
 let TEST_PORT = 18250
 
-def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : int64; holds_all : bool; blk : block<(base_url : string) : void>; sees : bool = false) : bool {
+def private with_fake_server(port : int; recurrent : bool; depth : int64; ctx : int64; holds_all : bool; blk : block<(base_url : string) : void>; sees : bool = false; media_leave_ms : uint = 0u;
+                             daslang_bin : string = "") : bool {
     var ready = false
     with_job_status(1) $(finished) {
         new_thread() @() {
+            var seam_was = worker_seam()
+            set_worker_seam(WorkerSeam(media_leave_ms = media_leave_ms))
             var shell = Model()   // no words in it: the server renders with the served model's own
             shell.config.seq_len = ctx
             shell.config.dim = 8l
             set_model(shell, "fake", new FakeModel(words = new FakeText(sees), recurrent = recurrent, depth = depth, from = FAKE_WORDS, ctx = ctx, pause_ms = 2u, holds_all = holds_all, sees = sees), SlotOpts(chunk = 24l))
+            if (!empty(daslang_bin)) {
+                g_slots[0].path = "no-such-model.gguf"
+                set_daslang_bin(daslang_bin)
+            }
             set_default_max_tokens(4l)
             set_slot_save_path(".")     // with no folder the slot routes answer 501 and never ask the model; the fake writes nothing
             run_server(port)
+            set_worker_seam(seam_was)
             finished |> notify_and_release
         }
         ready = serve_clients(port, 300, "/v1/models", blk)
@@ -351,7 +359,36 @@ def test_fake_server_pictures(t : T?) {
         t |> success(again.cached >= 8l, "{again.cached} of it stood")
         t |> equal(media_rows(base_url), before, "and nobody read it again")
         t |> equal(ask(base_url, route, picture_chat(["data:image/bmp;base64,AAAA"])).status, 400)
-    }, true)
+    }, true, 300u)   // the media worker holds its channels past its last event: the teardown waits for it
+    t |> success(ready, "the server came up")
+}
+
+def private bake_state(base_url : string) : string {
+    var state = ""
+    GET("{base_url}/bake") $(resp) {
+        return if (resp == null)
+        var err = ""
+        var js = read_json(string(resp.body), err)
+        state = clone_string(js?["state"] ?? "")
+        unsafe {
+            delete js
+        }
+    }
+    return state
+}
+
+[test(description = "a bake that fails says so, a second one starts after it, and the server stops", timeout = 1200)]
+def test_fake_server_bakes(t : T?) {
+    let ready = with_fake_server(TEST_PORT + 4, false, 1l, 4096l, false, $(base_url) {
+        for (turn in range(2)) {
+            t |> equal(ask(base_url, "/bake", "\{}").status, 202, "bake {turn} starts")
+            for (_ in range(3000)) {
+                break if (bake_state(base_url) != "running")
+                sleep(1u)
+            }
+            t |> equal(bake_state(base_url), "failed", "bake {turn}: there is no such converter")
+        }
+    }, false, 0u, "no-such-daslang")
     t |> success(ready, "the server came up")
 }
 

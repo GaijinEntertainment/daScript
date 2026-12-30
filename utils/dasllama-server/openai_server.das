@@ -96,7 +96,7 @@ enum private FrontKind {
     request     //! a request for `route`
     gone        //! the client of wire `wid` disconnected
     ready       //! the front is listening: `status` its start rc, `port` the bound port
-    stopped     //! the front's server is down, its channels released
+    stopped     //! the front's server is down; it lets go of its channels after this
     drain       //! engine -> speech thread: the server is draining, admit no new work
     halt        //! engine -> speech thread: stop the workers and exit
     query       //! engine -> speech thread: publish the state now, answering `wid`
@@ -167,12 +167,27 @@ var private g_link = FrontLink()
 var private g_front_in : Channel?           //! front -> engine: FrontReq
 var private g_gone : table<int64>           //! wires whose client disconnected, until the engine drops them
 
-//! A channel a thread blocks on. A fresh channel counts nothing pending, and a timed pop on it returns at once -
-//! the waiter spins a core; one pending count makes the pop wait for a message or its timeout.
+//! A channel a thread blocks on, made with one pending count, the owner's: a timed pop on a channel that counts nothing
+//! returns at once, and the waiter spins a core. Every thread that takes the channel is counted in (``append``) before
+//! it starts, and drops its count and its reference in one step as it leaves (``notify_and_release``).
 def private worker_channel() : Channel? {
     var ch = unsafe(channel_create())
     ch |> append(1)
     return ch
+}
+
+let WORKER_LEAVE_WAIT_MS = 5000   // a thread that answered its stop is a few statements from its exit; a dead one never leaves
+
+//! Delete a ``worker_channel``, null for none, once every thread counted into it has left. `what` names those threads: one
+//! that does not leave in time is logged and keeps the channel.
+def private remove_worker_channel(var ch : Channel?; what : string) {
+    return if (ch == null)
+    ch |> notify
+    if (ch |> join(WORKER_LEAVE_WAIT_MS)) {
+        unsafe(ch |> channel_remove)
+    } else {
+        to_log(LOG_WARNING, "dasllama-server: the {what} thread did not leave within {WORKER_LEAVE_WAIT_MS} ms - its channel is left to it\n")
+    }
 }
 
 def private front_op(srv : FrontLink; o : FrontOut) {
@@ -1056,13 +1071,15 @@ def add_embedding_model(path, id : string; quant : QuantMode = QuantMode.q8; ctx
 
 //! The test fixture's worker seam, set before ``run_server`` on the server's thread: `hold` non-zero parks every embedding
 //! worker before its next job, `wakes` counts the worker wakes the engine takes off the front channel, `embed_fault` is
-//! an input text whose embedding job panics on its worker, and `media_fault` panics every media encode job outside the
-//! encode's own catch. The zero value is off.
+//! an input text whose embedding job panics on its worker, `media_fault` panics every media encode job outside the
+//! encode's own catch, and `media_leave_ms` is how long the media worker keeps its channels past its `stopped`. The zero
+//! value is off.
 struct WorkerSeam {
     hold : Atomic32?
     wakes : Atomic32?
     embed_fault : string
     media_fault : bool
+    media_leave_ms : uint
 }
 
 var private g_worker_seam : WorkerSeam
@@ -1177,7 +1194,7 @@ def private bake_emit(events : Channel?; kind : int; text : string) {
 def private bake_worker(daslang_bin, gguf_path, flavor, cfg_path : string; var events : Channel?&) {
     // a still-held channel at worker exit is std::terminate
     defer() {
-        events |> release
+        events |> notify_and_release
     }
     let t0 = ref_time_ticks()
     var args <- [daslang_bin, "-jit", path_join(get_das_root(), "utils/dasllama-convert/main.das"), "--",
@@ -1328,6 +1345,7 @@ def private handle_bake_start(req : FrontReq; var resp : Reply) : http_status {
     let flavor_c = flavor
     let cfg_path_c = cfg_path
     var events_capture = g_bake_events
+    events_capture |> append(1)
     new_thread() <| @capture(= daslang_bin, = gguf_path, = flavor_c, = cfg_path_c, = events_capture) {
         bake_worker(daslang_bin, gguf_path, flavor_c, cfg_path_c, events_capture)
     }
@@ -1833,23 +1851,26 @@ def private drain_completions(srv : FrontLink; events : Channel?; var wires : ta
 }
 
 //! Open a model's jobs channel, start its `workers` threads through `spawn` (each handed the channel and its number),
-//! and wait until each answered `ready_kind` - the event handed to `adopt` - or one answered `failed_kind`: that
-//! event's reason, "" when every worker loaded.
-def private start_workers(var jobs : Channel?&; events : Channel?; workers : int; ready_kind, failed_kind : auto(KindT);
+//! and wait until each answered `ready_kind` - the event handed to `adopt` - or `failed_kind`: the first failure's
+//! reason, "" when every worker loaded.
+def private start_workers(var jobs : Channel?&; var events : Channel?; workers : int; ready_kind, failed_kind : auto(KindT);
                           spawn : block<(var ch : Channel?; worker : int) : void>; adopt : block<(ev : auto(EventT)#) : void>) : string {
     jobs = worker_channel()
+    jobs |> append(workers)
+    events |> append(workers)
     for (w in range(workers)) {
         invoke(spawn, jobs, w)
     }
-    var ready = 0
+    var answered = 0
     var failure = ""
-    while (ready < workers && empty(failure)) {
+    while (answered < workers) {   // past a failure too: a worker still loading takes no stop
         events |> pop_with_timeout_clone(1000) $(ev : EventT#) {
             if (ev.kind == ready_kind) {
-                ready++
+                answered++
                 invoke(adopt, ev)
             } elif (ev.kind == failed_kind) {
-                failure = clone_string(ev.body)
+                answered++
+                failure = empty(failure) ? clone_string(ev.body) : failure
             }
         }
     }
@@ -1858,7 +1879,7 @@ def private start_workers(var jobs : Channel?&; events : Channel?; workers : int
 
 //! A worker thread's life past its setup: `load` under ``catch_worker_panic`` - a panic goes to `load_failed` and the
 //! thread leaves - then `ready`, then every job off `jobs` through `work` under ``catch_worker_panic`` (a panic to
-//! `job_failed` with its text) until one `is_stop` names, then `stopped`. Both channel references go with the thread.
+//! `job_failed`) until one `is_stop` names, then `stopped`. The thread then leaves both channels (``worker_channel``).
 def private serve_worker(var jobs : Channel?&; var events : Channel?&; load : block<() : void>; load_failed : block<(failure : string) : void>;
                          ready : block<() : void>; is_stop : block<(job : auto(JobT)#) : bool>; work : block<(job : JobT) : void>;
                          job_failed : block<(job : JobT; failure : string) : void>; stopped : block<() : void>) {
@@ -1868,8 +1889,8 @@ def private serve_worker(var jobs : Channel?&; var events : Channel?&; load : bl
     }
     if (not_loaded) {   // an escaping panic here would kill only this thread and hang the ready-wait
         invoke(load_failed, load_failure)
-        jobs |> release
-        events |> release
+        jobs |> notify_and_release
+        events |> notify_and_release
         return
     }
     invoke(ready)
@@ -1893,8 +1914,8 @@ def private serve_worker(var jobs : Channel?&; var events : Channel?&; load : bl
         }
     }
     invoke(stopped)
-    jobs |> release
-    events |> release
+    jobs |> notify_and_release
+    events |> notify_and_release
 }
 let ASR_WRITER_KEEPALIVE_MS = 3600000
 let LLM_WRITER_KEEPALIVE_MS = 3600000
@@ -6675,7 +6696,7 @@ def private embedder_worker_main(slot : int; model_path, model_id : string; quan
         delete model
         events |> push_clone(EmbEvent(kind = EmbEventKind.stopped, slot = slot))
     })
-    wake |> release
+    wake |> notify_and_release
 }
 
 //! the loaded embedding model a request's `model` names, -1 when none does; an empty `model` names the first loaded one
@@ -6772,6 +6793,7 @@ def private start_embedder_workers() {
             var events_capture = g_emb_events
             var seam = g_worker_seam
             var wake_capture = g_front_in
+            wake_capture |> append(1)
             new_thread() <| @capture(= slot, = model_path, = model_id, = quant, = ctx, = want, = team_dispatch, = metal, = cpu_home, = seam, = jobs_capture, = events_capture, = wake_capture) {
                 with_cpu_home(cpu_home) {
                     embedder_worker_main(slot, model_path, model_id, quant, ctx, want, team_dispatch, metal, seam, jobs_capture, events_capture, wake_capture)
@@ -6801,7 +6823,7 @@ def private stop_embedder_workers() {
 
 //! the embedding models' wires, channels and roster, once their workers are down
 def private release_embedder_state {
-    release_worker_family(g_emb_wires, g_emb_events, g_emb_jobs, g_emb_pending)
+    release_worker_family(g_emb_wires, g_emb_events, g_emb_jobs, g_emb_pending, "embedding")
     delete g_embedders
 }
 
@@ -6953,7 +6975,7 @@ def private media_encode_one(job : MediaJob; var embs : table<string; VisionEmbe
     return <- out
 }
 
-def private media_worker_main(slot_path_lines : string; fault : bool; var jobs : Channel?&; var events : Channel?&) {
+def private media_worker_main(slot_path_lines : string; fault : bool; leave_ms : uint; var jobs : Channel?&; var events : Channel?&) {
     this_context().name := "dasllama_media"
     configure_media_worker_dispatch(false)
     var embs : table<string; VisionEmbedder>
@@ -7021,6 +7043,9 @@ def private media_worker_main(slot_path_lines : string; fault : bool; var jobs :
         events |> push_clone(MediaEvent(id = job.id, is_audio = job.is_audio, why = "the {job.is_audio ? "audio" : "vision"} encode failed - see the server log"))
     }, $ {
         events |> push_clone(MediaEvent(kind = MediaEventKind.stopped))
+        if (leave_ms > 0u) {
+            sleep(leave_ms)
+        }
     })
     unsafe {
         delete embs
@@ -7056,8 +7081,11 @@ def private start_media_worker() {
     var events_capture = g_media_events
     to_log(LOG_INFO, "dasllama-server: starting the asynchronous media encode worker\n")
     let fault = g_worker_seam.media_fault
-    new_thread() <| @capture(= arms_spec, = fault, = jobs_capture, = events_capture) {
-        media_worker_main(arms_spec, fault, jobs_capture, events_capture)
+    let leave_ms = g_worker_seam.media_leave_ms
+    jobs_capture |> append(1)
+    events_capture |> append(1)
+    new_thread() <| @capture(= arms_spec, = fault, = leave_ms, = jobs_capture, = events_capture) {
+        media_worker_main(arms_spec, fault, leave_ms, jobs_capture, events_capture)
     }
     while (g_media_ready < 1) {
         g_media_events |> pop_with_timeout_clone(1000) $(event : MediaEvent#) {
@@ -7476,13 +7504,11 @@ def private front_main(port : int; host : string; var to_engine : Channel?&; var
     delete g_fcache
     g_fto_engine = null
     delete g_fspeech
-    if (to_speech != null) {   // let go before the answer below: the engine removes this channel once it has it
+    if (to_speech != null) {
         g_fto_speech = null
-        to_speech |> release
+        to_speech |> notify_and_release
     }
     to_engine |> push_clone(FrontReq(kind = FrontKind.stopped))
-    // the pending count each channel was created with is the front's life: dropping it with the reference, in one
-    // step, is what the engine's join waits for before it removes the channel
     from_engine |> notify_and_release
     to_engine |> notify_and_release
 }
@@ -7657,8 +7683,11 @@ def private start_front(port : int; host : string) : int {
     var to_engine = g_front_in
     var from_engine = g_link.out
     let bind_host = clone_string(host)   //! the capture crosses a context: the string travels as its own bytes
+    to_engine |> append(1)
+    from_engine |> append(1)
     if (g_speech_up) {
         var to_speech = g_speech_in
+        to_speech |> append(1)
         new_thread() <| @capture(= port, = bind_host, = to_engine, = from_engine, = to_speech) {
             front_main(port, bind_host, to_engine, from_engine, to_speech)
         }
@@ -7694,10 +7723,6 @@ def private stop_front() {
     g_link.out |> push_clone(FrontOut(op = FrontOp.stop))
     let stops = await_stopped(g_front_in, 1, int64(FRONT_STOP_WAIT_MS) * 1_000_000l) $(ev : FrontReq#) => ev.kind == FrontKind.stopped
     let stopped = stops == 1
-    if (stopped) {   // the front's references go with its last two statements: wait them out
-        g_link.out |> join
-        g_front_in |> join
-    }
     g_front_up = false
     g_front_stopped = stopped
     delete g_gone
@@ -7874,8 +7899,8 @@ def private speech_main(var boot : Channel?&; var inbox : Channel?&; var to_engi
     delete g_translators
     delete g_gone
     g_link.out = null
-    to_front |> release
-    inbox |> notify_and_release       // each with the channel's pending count, in one step: what the engine's join waits for
+    to_front |> notify_and_release
+    inbox |> notify_and_release
     to_engine |> notify_and_release
 }
 
@@ -7885,23 +7910,24 @@ def private release_speech_state {
         remove_result(served.path)
     }
     delete g_tts_served
-    release_worker_family(g_asr_wires, g_asr_events, g_asr_jobs, g_asr_pending)
-    release_worker_family(g_tts_wires, g_tts_events, g_tts_jobs, g_tts_pending)
-    release_worker_family(g_tr_wires, g_tr_events, g_tr_jobs, g_tr_pending)
+    release_worker_family(g_asr_wires, g_asr_events, g_asr_jobs, g_asr_pending, "ASR")
+    release_worker_family(g_tts_wires, g_tts_events, g_tts_jobs, g_tts_pending, "TTS")
+    release_worker_family(g_tr_wires, g_tr_events, g_tr_jobs, g_tr_pending, "translation")
     delete g_asr_recent
     g_asr_active = 0
 }
 
 //! one worker family's wires, its events channel and every model's jobs channel, and its pending count, once its workers
 //! are down
-def private release_worker_family(var wires : table<int64; auto(WireT)>; var events : Channel?&; var jobs : array<Channel?>; var pending : int&) {
+def private release_worker_family(var wires : table<int64; auto(WireT)>; var events : Channel?&; var jobs : array<Channel?>; var pending : int&;
+                                  what : string) {
     delete wires
     var family_events = events
     events = null
     for (ch in jobs) {
-        remove_worker_channels(ch, null)
+        remove_worker_channel(ch, what)
     }
-    remove_worker_channels(family_events, null)
+    remove_worker_channel(family_events, what)
     jobs |> clear()   // the channels are gone: only the buffer is left to free
     unsafe {
         delete jobs
@@ -7947,6 +7973,9 @@ def private start_speech_thread {
     var inbox = g_speech_in
     var to_engine = g_speech_out
     var to_front = g_link.out
+    inbox |> append(1)
+    to_engine |> append(1)
+    to_front |> append(1)
     new_thread() <| @capture(= boot, = inbox, = to_engine, = to_front) {
         speech_main(boot, inbox, to_engine, to_front)
     }
@@ -7959,11 +7988,10 @@ def private start_speech_thread {
             loaded = true
         }
     }
-    unsafe(channel_remove(boot))   // the thread released it after its pop, ahead of its first snapshot
+    unsafe(channel_remove(boot))   // no thread is counted into this one: the speech thread released it ahead of the snapshot that has arrived
     if (!empty(failure)) {   // the thread is leaving: wait it out, give its channels back, and fail the boot as it would have
-        g_speech_in |> join
-        g_speech_out |> join
-        remove_worker_channels(g_speech_in, g_speech_out)
+        remove_worker_channel(g_speech_in, "speech")
+        remove_worker_channel(g_speech_out, "speech")
         g_speech_in = null
         g_speech_out = null
         panic(failure)
@@ -8005,8 +8033,7 @@ def private refresh_speech_snapshot {
     }
 }
 
-//! Stop the speech thread: its workers go down and its last snapshot says so. The front is down already, so nothing
-//! else holds its two channels once it has let go of them.
+//! Stop the speech thread: its workers go down and its last snapshot says so.
 def private stop_speech_thread {
     return if (!g_speech_up)
     g_speech_in |> push_clone(FrontReq(kind = FrontKind.halt))
@@ -8014,9 +8041,8 @@ def private stop_speech_thread {
     let stopped = stops == 1
     g_speech_up = false
     if (stopped) {
-        g_speech_in |> join
-        g_speech_out |> join
-        remove_worker_channels(g_speech_in, g_speech_out)
+        remove_worker_channel(g_speech_in, "speech or HTTP front")
+        remove_worker_channel(g_speech_out, "speech")
     } else {
         to_log(LOG_WARNING, "dasllama-server: the speech thread did not stop - its channels are left to it\n")
     }
@@ -8038,7 +8064,6 @@ def private stop_speech_thread {
 //! slot, < 0 = unbounded). ``page_rows`` = 0 restores flat preallocated sessions (each the full
 //! ``--ctx`` slab). ``kv_dtype`` picks the KV-cache codec for every stream (pool-wide when paged;
 //! see ``KVDtype`` — ``tq4`` needs a power-of-two head_size).
-// created here, torn down together by shutdown_server's channel_remove block
 def private init_worker_rails {
     g_bake_events = worker_channel()
     g_bake_state = "idle"
@@ -8660,18 +8685,6 @@ def update_server() : bool {
     return true
 }
 
-// a stopped worker's channel pair: both released, either may already be null
-def private remove_worker_channels(var jobs : Channel?; var events : Channel?) {
-    unsafe {
-        if (jobs != null) {
-            jobs |> channel_remove
-        }
-        if (events != null) {
-            events |> channel_remove
-        }
-    }
-}
-
 //! Release every lifecycle-owned object in dependency order. Safe after a partially failed init.
 def shutdown_server() {   // nolint:STYLE038 — one ordered teardown: workers stop before their channels, VRAM drops before the slots, the jobque dies last
     stop_front()   // the sockets go first: no request arrives while the workers stop
@@ -8731,16 +8744,16 @@ def shutdown_server() {   // nolint:STYLE038 — one ordered teardown: workers s
     g_media_events = null
     g_bake_events = null
     catalog_events_shutdown()
-    remove_worker_channels(vision_jobs, vision_events)
-    remove_worker_channels(front_in, front_out)
-    // a still-running worker holds a channel ref, and channel_remove throws on outstanding
-    // refs — leave the channel to the worker (its exit release is safe on the live object;
-    // the worker can't be cancelled, its child process runs minutes) instead of aborting stop
+    remove_worker_channel(vision_jobs, "media")
+    remove_worker_channel(vision_events, "media")
+    remove_worker_channel(front_in, "HTTP front or embedding")
+    remove_worker_channel(front_out, "HTTP front or speech")
+    // a running bake cannot be cancelled and its child runs for minutes: its channel is left to it, without the wait
     if (bake_events != null) {
         if (g_bake_state == "running") {
             to_log(LOG_WARNING, "dasllama-server: shutdown with a bake still running — channel left to the worker\n")
         } else {
-            unsafe(channel_remove(bake_events))
+            remove_worker_channel(bake_events, "bake")
         }
     }
     if (g_mtp_spec_changed) {

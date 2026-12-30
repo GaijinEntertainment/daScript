@@ -238,6 +238,23 @@ def test_refused_bind_host_stops_the_start(t : T?) {
     }
 }
 
+[test(description = "a speech model neither of whose two workers can load stops the start with the load failure, and the same context starts after it", timeout = 1200)]
+def test_asr_load_failure_stops_the_start(t : T?) {
+    let broken = path_join(test_temp_dir(), "broken-asr.gguf")
+    t |> success(fwrite(broken, "not a speech model"), "planted the broken model")
+    configure_asr_workers(broken, "", 2)
+    let failure = panic_text() $ {
+        init_server(0, host = DEFAULT_BIND_HOST)
+    }
+    t |> success(find(failure, "an ASR worker failed to load") >= 0, "the start fails with the load failure: {failure}")
+    shutdown_server()
+    configure_asr_workers("", "")
+    set_setup_mode(true)
+    t |> success(init_server(0, host = DEFAULT_BIND_HOST), "... and the same context starts without the model")
+    shutdown_server()
+    set_setup_mode(false)
+}
+
 [test(description = "a slotless boot serves setup stats, fails inference closed and serves the catalog routes", timeout = 1200)]
 def test_setup_mode(t : T?) {
     t |> run("a slotless boot serves setup stats, fail-closed inference, and the catalog") @(t : T?) {
