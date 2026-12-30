@@ -59,17 +59,18 @@ on every x86-64 box. The reciprocal estimates are not: AMD and Intel tables give
 ## Strict math rounds twice in every build {#strict-unfused}
 
 In a module with `options strict_math` (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo
-root) the interpreter's node for `mad`, `sin`, `cos`, `tan` and the vector `tanh` calls a `strict_*`
-function of `fused_math.h`. `strict_mad` is a product and a sum, of a vector through
+root) the interpreter's node for `mad`, `sin`, `cos`, `tan`, `sincos` and the vector `tanh` calls
+a `strict_*` function of `fused_math.h`. `strict_mad` is a product and a sum, of a vector through
 `v_madd_unfused`; in a 32-bit x86 build the float one multiplies and adds in SSE, because the x87
-unit keeps the product wider than a float. The other four are the unfused bodies
+unit keeps the product wider than a float. The others are the unfused bodies
 (`#unfused-bodies`). All of them are inlined into the node as the plain ones are: which node runs
 was settled at simulation, and a strict call carries no test, no pointer and no call that a plain
 one does not.
 
-Both JITs write the same steps in place, as a product and a sum. `sincos` has no strict twin: both
-JITs call the runtime for it, and so they do for `sin`, `cos`, `tan` and `tanh` of a wide vector,
-whose interpreter nodes therefore stay the plain ones.
+Both JITs write the same steps in place, as a product and a sum. `sincos` of a float and `sin`,
+`cos`, `tan` and `tanh` of a wide vector are calls of the runtime in both JITs, and in a strict
+module the call goes to the function the strict node inlines
+(`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root).
 
 ## The unfused bodies {#unfused-bodies}
 

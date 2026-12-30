@@ -27,19 +27,23 @@ namespace das {
     __forceinline vec4f strict_cos ( vec4f x ) { return v_cos_unfused(x); }
     __forceinline vec4f strict_tan ( vec4f x ) { return v_tan_unfused(x); }
     __forceinline vec4f strict_tanh ( vec4f x ) { return v_tanh_unfused(x); }
+    __forceinline void strict_sincos ( float a, float & sv, float & cv ) {
+        vec4f s, c;
+        v_sincos_unfused(v_set_x(a), s, c);
+        sv = v_extract_x(s);
+        cv = v_extract_x(c);
+    }
 
     // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
     __forceinline float strict_dot3 ( vec4f a, vec4f b ) { return v_extract_x(v_dot3_x_strict(a, b)); }
     __forceinline float strict_lengthSq3 ( vec4f a ) { return v_extract_x(v_dot3_x_strict(a, a)); }
     __forceinline float strict_length3 ( vec4f a ) { return v_extract_x(v_sqrt_x(v_dot3_x_strict(a, a))); }
     __forceinline float strict_invlength3 ( vec4f a ) { return v_extract_x(v_rsqrt_x(v_dot3_x_strict(a, a))); }
+    __forceinline float strict_invlengthSq3 ( vec4f a ) { return v_extract_x(v_rcp_x(v_dot3_x_strict(a, a))); }
     __forceinline float strict_distanceSq3 ( vec4f a, vec4f b ) { return strict_lengthSq3(v_sub(a, b)); }
     __forceinline float strict_distance3 ( vec4f a, vec4f b ) { return strict_length3(v_sub(a, b)); }
     __forceinline float strict_invdistance3 ( vec4f a, vec4f b ) { return strict_invlength3(v_sub(a, b)); }
-    __forceinline float strict_invdistanceSq3 ( vec4f a, vec4f b ) {
-        vec4f d = v_sub(a, b);
-        return v_extract_x(v_rcp_x(v_dot3_x_strict(d, d)));
-    }
+    __forceinline float strict_invdistanceSq3 ( vec4f a, vec4f b ) { return strict_invlengthSq3(v_sub(a, b)); }
     __forceinline float strict_hadd4 ( vec4f a ) { return v_extract_x(v_hadd4_x_strict(a)); }
     __forceinline vec4f strict_normalize3 ( vec4f a ) {
         return v_div(a, v_splat_x(v_sqrt_x(v_dot3_x_strict(a, a))));

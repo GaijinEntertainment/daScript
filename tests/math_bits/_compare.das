@@ -161,7 +161,8 @@ def difference(base, other : Tier; row : string; expected, actual : array<auto(T
 
 //! the rows of the sine and the cosine
 let BY_ANGLE <- {
-    "sin", "cos", "sin_loop", "cos_loop", "sine_beside_cosine", "sine_beside_cosine_loop"
+    "sin", "cos", "sin_loop", "cos_loop", "sine_beside_cosine", "sine_beside_cosine_loop",
+    "sincos_sine", "sincos_cosine", "sincos_sine_loop", "sincos_cosine_loop"
 }
 
 //! by input, whether a row of `BY_ANGLE` goes unchecked at it

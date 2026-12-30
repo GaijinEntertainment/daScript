@@ -8,6 +8,7 @@ require asm/jit_x64
 require daslib/rtti
 require jit
 require math
+require daslib/math_bits
 require _jit_x64_common
 require _vector_forms
 require daslib/debugger
@@ -1409,22 +1410,22 @@ def test_every_form_as_the_interpreter(t : T?) {
     }
 }
 
-//! what `sums` of the strict program writes with the functions
+//! what `rows` of the strict program writes with the functions
 //! `names` native beside a runtime of the SSE level `vecmath_sse`
-def private strict_sums_of(t : T?; program : smart_ptr<Program>; names : array<string>;
+def private strict_rows_of(t : T?; program : smart_ptr<Program>; names : array<string>;
                            vecmath_sse : int = DAS_VECMATH_SSE) : array<float4> {
     var res : array<float4>
-    res |> resize(4)
+    res |> resize(6)
     with_native(t, program, names, CpuFeatures.sse4_2, vecmath_sse) $(ctx) {
         unsafe {
-            invoke_in_context(ctx, "sums", addr(res[0]))
+            invoke_in_context(ctx, "rows", addr(res[0]))
         }
     }
     return <- res
 }
 
-[test(description = "in a strict module dot, fast_normalize and normalize of a float3 and hadd and normalize of a float4 add the lanes x + y first and then z, or z + w, interpreted and native beside an SSE2 runtime and beside an SSE4 one, for vectors that give another float in every other order; the native code compiles for Windows too")]
-def test_strict_sums_have_one_order(t : T?) {
+[test(description = "in a strict module dot, fast_normalize and normalize of a float3 and hadd and normalize of a float4 add the lanes x + y first and then z, or z + w, interpreted and native beside an SSE2 runtime and beside an SSE4 one, for vectors that give another float in every other order; reflect, inv_length_sq and sincos, which the code calls in the runtime, give the bits of their strict bodies; the native code compiles for Windows too")]
+def test_strict_math_has_one_answer(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
@@ -1438,15 +1439,18 @@ def test_strict_sums_have_one_order(t : T?) {
     let root = sqrt(sum)
     let root4 = sqrt(sum4)
     let unit = float4(v.x / root, v.y / root, v.z / root, 0.0)
+    let sincos_bits = uint_bits_to_float(uint4(0x3f41bdd0, 0xbf275530, 0xbf167dcd, 0xbf4f1852))
     let want = fixed_array(float4(sum, sum4, 0.0, 0.0), unit, unit,
-        float4(q.x / root4, q.y / root4, q.z / root4, q.w / root4))
-    let names <- ["s_dot", "s_fast", "s_norm3", "s_norm4", "s_hadd"]
-    with_program(t, strict_sums_program()) $(program) {
-        for (g, w, i in strict_sums_of(t, program, array<string>()), want, count()) {
+        float4(q.x / root4, q.y / root4, q.z / root4, q.w / root4),
+        float4(v - (v * sum + v * sum), 1.0 / sum), sincos_bits)
+    let names <- ["s_dot", "s_fast", "s_norm3", "s_norm4", "s_hadd", "s_reflect",
+        "s_inv_length_sq", "s_sincos"]
+    with_program(t, strict_math_program()) $(program) {
+        for (g, w, i in strict_rows_of(t, program, array<string>()), want, count()) {
             t |> equal(g, w, "row {i}, interpreted")
         }
         for (sse in fixed_array(2, 4)) {
-            for (g, w, i in strict_sums_of(t, program, names, sse), want, count()) {
+            for (g, w, i in strict_rows_of(t, program, names, sse), want, count()) {
                 t |> equal(g, w, "row {i}, beside an SSE{sse} runtime")
             }
         }

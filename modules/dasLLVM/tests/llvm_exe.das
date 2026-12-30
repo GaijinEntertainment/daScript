@@ -212,6 +212,35 @@ def test_exe_wide_vectors(t : T?) {
     rmdir_rec_result(dir)
 }
 
+let private STRICT_CALLS_ROOT = "modules/dasLLVM/tests/_exe_strict_calls_root.das"
+
+[test(description = "a standalone exe of a strict_math root beside a module without the option prints what the interpreter prints, built as one unit, split by module and, off Windows, linked with the runtime (--jit-static): sincos in a function and inv_length_sq in a global's initializer take their strict bodies in the strict module and the runtime's own in the other, and a NaN argument gives a NaN in each of them", timeout = 1200)]
+def test_exe_strict_calls(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    with_temp_dir(t, "llvm_exe_strict_calls_") $(dir) {
+        var hout = ""
+        let hrc = run_and_capture([das_exe(), "-no-module-cache", STRICT_CALLS_ROOT], hout, 300.0)
+        t |> equal(0, hrc, "the fixture runs interpreted on the host: {tail(hout)}")
+        t |> success(find(hout, "strict sine 0x3f41bdd0 inverse 0x32362228") >= 0,
+                     "the interpreted run takes the strict bodies: {tail(hout)}")
+        t |> success(find(hout, "strict nan sine true cosine true inverse true") >= 0,
+                     "a NaN goes in and a NaN comes out: {tail(hout)}")
+        let one = build_and_run(t, dir, "one", STRICT_CALLS_ROOT, [], [])
+        t |> equal(hout, one, "the one-unit exe prints the interpreter's text")
+        let split = build_and_run(t, dir, "split", STRICT_CALLS_ROOT,
+            ["--jit-split-modules=-1", "--jit-obj-cache=0"],
+            ["split codegen (--jit-split-modules)"])
+        t |> equal(hout, split, "the split exe prints the interpreter's text")
+        if (get_platform_name() != "windows") {
+            let linked = build_and_run(t, dir, "static", STRICT_CALLS_ROOT, ["--jit-static"], [])
+            t |> equal(hout, linked, "the exe that links the runtime prints the interpreter's text")
+        }
+    }
+}
+
 // A standalone exe built split (`--jit-split-modules`: one partition a das module, the entry in a
 // partition of its own) and split-plus-LTO (`--jit-lto`: bitcode partitions, the link inlines across
 // them) runs the fixture the way the one-unit exe does, and leaves no partition object beside itself.

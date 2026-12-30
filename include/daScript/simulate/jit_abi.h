@@ -107,6 +107,7 @@ template <typename Ret, typename ... Args> struct NeedVectorWrap< Ret(*)(Args...
 #endif
 
 DAS_API bool is_linkable_symbol ( const char * name );
+inline const char * linkable_or_null ( const char * name ) { return name && is_linkable_symbol(name) ? name : nullptr; }
 
 // The symbol name the linker sees for F, or nullptr where it is not known.
 // The asm operand prints the symbol exactly as the assembler gets it, so a

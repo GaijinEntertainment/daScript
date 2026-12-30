@@ -13,6 +13,7 @@ module llvm_exe shared private
 
 require llvm/daslib/llvm_boost
 require llvm/daslib/llvm_dsl
+require llvm/daslib/ir_dsl
 require llvm/daslib/llvm_jit
 require llvm/daslib/llvm_jit_intrin
 require llvm/daslib/llvm_jit_common
@@ -80,9 +81,6 @@ class public CollectExternVisitor : AstVisitor {
     jit_target : JitTarget
     register_mod_type : LLVMOpaqueType?
     init_builder : LLVMBuilderRef
-
-    reg_extern_fn_type : LLVMOpaqueType?
-    reg_extern_fn : LLVMOpaqueValue?
 
     get_extern_ann_type : LLVMOpaqueType?
     get_extern_ann : LLVMOpaqueValue?
@@ -188,9 +186,6 @@ class public CollectExternVisitor : AstVisitor {
 
         // String insert-after-packed-miss global (inline packed find calls it on a miss); baked into the exe to survive ASLR.
         tab_at_apm_accessor = LLVMAddFunctionWithType(g_mod, "get_jit_string_table_at_after_packed_miss", reg_extern_tab_wh_type)
-
-        reg_extern_fn_type = g_fn_types[FN_JIT_INIT_EXTERN]
-        reg_extern_fn = LLVMGetNamedFunction(g_mod, FN_JIT_INIT_EXTERN)
 
         get_extern_ann_type = LLVMFunctionType(types.LLVMVoidPtrType(),
             fixed_array<LLVMTypeRef>(
@@ -362,7 +357,7 @@ class public CollectExternVisitor : AstVisitor {
     def make_call(expr : ExprCallFunc?) {
         if (expr.func == null || has_intrinsic(jit_target, expr)) return
         if (expr.func.flags.builtIn) {
-            let FUNC_PTR = get_builtin_function_address(expr.func)
+            let FUNC_PTR = uid.builtin_address(expr.func)
             if (FUNC_PTR == null) return
             let name = uid.get_dll_fn_name_ptr(expr.func)
             if (initialize(name)) {
@@ -373,12 +368,13 @@ class public CollectExternVisitor : AstVisitor {
                 let mod_name = string(expr.func._module.name)
                 extern_modules[mod_name] = true
                 ensure_module(expr.func._module)
-                var call_args = array<LLVMValueRef>(
-                    get_string_constant_ptr(builder, mod_name),
-                    get_string_constant_ptr(builder, get_mangled_name(expr.func)),
-                    LLVMBuildPointerCast(builder, global_var, types.LLVMVoidPtrType(), ""),
-                )
-                LLVMBuildCall2(builder, reg_extern_fn_type, reg_extern_fn, call_args, "")
+                let init_extern = (uid.calls_strict_body(expr.func)
+                    ? FN_JIT_INIT_STRICT_EXTERN : FN_JIT_INIT_EXTERN)
+                ir_at(builder, null, null) {
+                    call(init_extern, [ir(get_string_constant_ptr(builder, mod_name)),
+                        ir(get_string_constant_ptr(builder, get_mangled_name(expr.func))),
+                        ir(global_var)])
+                }
             }
         }
     }
@@ -676,7 +672,9 @@ def collect_external_functions(standalone_context : LLVMOpaqueValue?; ctx : LLVM
                 if (m.moduleFlags.builtIn && !m.moduleFlags.promoted) return ;
                 m |> for_each_global() $(var glob) {
                     if (glob.init != null && is_used(prog, glob)) {
+                        extern_resolver.uid.strict_math = m.moduleFlags.strictMath
                         visit_expression(glob.init, adapter_resolve)
+                        extern_resolver.uid.strict_math = false
                     }
                 }
             }

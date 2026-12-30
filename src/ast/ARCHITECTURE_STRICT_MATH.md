@@ -76,6 +76,13 @@ and every tier decides by the one flag of the module.
   stamp off the function, as for `[never_fast_math]`, leaves the hints `vectorize` and
   `vectorize_width` off its loops, under which LLVM reorders a sum, and in an `-exe` build emits
   the initializer of a global in the mode of the global's module.
+- **A builtin both JITs call.** `withStrictNode` also records the address of the strict body
+  (`BuiltInFunction::strictJit`), and `get_strict_builtin_function_address` answers it, and null
+  for a builtin with no strict body. A call compiled in a strict module goes
+  there. A strict module and a plain one of one program each hold a slot for the builtin: dasAsm
+  keeps the choice in the slot's identity (`ExternId.strict`), dasLLVM in the slot's name
+  (`UidNodes.calls_strict_body`), and an `-exe` build fills a strict slot at startup through
+  `jit_init_strict_extern_function`.
 - **The optimizer.** The folds `options fast_math` turns on stay off in a strict module. The
   other float folds give the same bits on every box and stay.
 
@@ -93,14 +100,16 @@ both JITs, on every box
 (`include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#strict-unfused`, repo root):
 
 - `mad` of a `float`, a `double`, `float2`, `float3`, `float4` and the wide float vectors;
-- `sin`, `cos` and `tan` of a `float`, `float2`, `float3` and `float4`;
-- `tanh` of `float2`, `float3` and `float4`.
+- `sin`, `cos` and `tan` of a `float`, `float2`, `float3`, `float4` and the wide float vectors;
+- `sincos` of a `float`;
+- `tanh` of `float2`, `float3`, `float4` and the wide float vectors.
 
 These add the lanes of a vector in one order on every box (`#strict-lane-sums`):
 
-- `dot`, `length`, `length_sq`, `inv_length`, `distance`, `distance_sq`, `inv_distance`,
-  `inv_distance_sq`, `fast_normalize` and `normalize` of `float3`;
-- `hadd` and `normalize` of `float4`.
+- `dot`, `length`, `length_sq`, `inv_length`, `inv_length_sq`, `distance`, `distance_sq`,
+  `inv_distance`, `inv_distance_sq`, `fast_normalize`, `normalize`, `reflect` and `refract` of
+  `float3`;
+- `hadd` and `normalize` of `float4`, and `hadd` of the wide float vectors.
 
 Every other call compiles as it does without the option. Many of those give the same bits on
 every box anyway: the arithmetic, `sqrt`, the roundings, `min`, `max`, `abs`, `lerp`, and the
@@ -108,19 +117,15 @@ vector `exp`, `exp2`, `log` and `log2`, whose bodies have no fused step.
 `tests/math_bits/_strict_bits.txt` names the rows that do (`tests/ARCHITECTURE.md#math-bits-strict`,
 repo root). These do not:
 
-- `sincos`, and `sin`, `cos`, `tan` and `tanh` of a wide vector: both JITs call the runtime, which
-  fuses as it was built;
 - `asin`, `acos`, `atan` and `atan2` of a vector, their `_est` forms, and the matrix and
   quaternion functions: they fuse as the runtime was compiled;
-- `inv_length_sq`, `reflect` and `refract` of `float3`, and `hadd` of a wide vector: both JITs
-  call the runtime, which adds the lanes in the order of its build;
 - the functions the C library computes: `exp`, `exp2`, `log2`, `pow`, `tanh`, `asin`, `acos`,
   `atan`, `atan2` of a `float`, the hyperbolic and the other elementary functions, and every one
   of them of a `double`;
 - `rcp_est` and `rsqrt_est`, which start from the CPU's own table;
 - a float converted to an integer it does not fit;
-- `sin` and `cos` of an angle of 2^31 and above: x86 cuts the quadrant as an int, aarch64 as a
-  float;
+- `sin`, `cos` and `sincos` of an angle of 2^31 and above: x86 cuts the quadrant as an int,
+  aarch64 as a float;
 - `cross` on aarch64 where a lane multiplies a zero by an infinity.
 
 ## One order for the lanes of a sum {#strict-lane-sums}
@@ -137,9 +142,11 @@ Strict math takes the order of aarch64 in every build: (x + y) + z for three lan
 (`include/daScript/simulate/vecmath_unfused.h`, repo root) are those two sums. Each is a function
 of vecmath where one has the order - `v_dot3_x` on aarch64 and `v_hadd3_x` of the products
 elsewhere, `v_hadd4_x` on aarch64 and in an x86-64 build for SSE4 - and is written out where none
-has. The `strict_*` functions of `fused_math.h` are the strict nodes of the builtins
+has. The `strict_*` functions of `fused_math.h` and `aot_builtin_math.h` are the strict nodes of the builtins
 `#strict-covers` lists, and both JITs emit the same order (`lane_order` of dasLLVM, `sum_lanes` of
-dasAsm). A sum of two lanes, `v_dot4_x` and `hadd` of three lanes have that order in every build,
+dasAsm). `inv_length_sq`, `reflect` and `refract` of `float3` and `hadd` of a wide vector are
+calls in both JITs, and in a strict module the call reaches the same `strict_*` body
+(`#strict-node`). A sum of two lanes, `v_dot4_x` and `hadd` of three lanes have that order in every build,
 so `dot`, `length` and their kin of `float4` have no strict node. `normalize` of `float4` has one,
 on `v_dot4_x`: the plain one sums through `v_dot4`, whose lanes an SSE2 build adds in orders of
 their own. The two sums multiply with `v_mul`, and a build keeps the product and the sum apart

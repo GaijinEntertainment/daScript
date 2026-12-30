@@ -190,19 +190,19 @@ Optimization
      - bool
      - false
      - Makes ``mad`` of a float, a double and a float vector of any width, ``sin``, ``cos`` and
-       ``tan`` of ``float`` through ``float4``, and ``tanh`` of ``float2`` through ``float4`` give
-       the same bits on every box, in the interpreter and both JITs. They round every product and
+       ``tan`` of a float and a float vector of any width, ``sincos`` of a float, and ``tanh``
+       of a float vector of any width give the same bits on every box, in the interpreter and
+       both JITs. They round every product and
        sum apart instead of fusing them where the runtime was built to. A sum over the lanes of a
        vector adds in one order on every box: (x + y) + z in ``dot``, ``length``, ``length_sq``,
-       ``inv_length``, ``distance``, ``distance_sq``, ``inv_distance``, ``inv_distance_sq``,
-       ``normalize`` and ``fast_normalize`` of ``float3``, and
-       (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4``. None of the rewrites of
-       ``fast_math`` applies. These keep the bits of the box: ``sincos``; ``sin``, ``cos``, ``tan`` and ``tanh``
-       of a wide vector (``vfloat8``, ``vfloat16``); ``asin``, ``acos``, ``atan`` and ``atan2`` of
-       a vector; the matrix and quaternion functions; the functions the C library computes;
-       ``inv_length_sq``, ``reflect`` and ``refract`` of ``float3`` and ``hadd`` of a wide
-       vector;
-       ``rcp_est`` and ``rsqrt_est``; ``sin`` and ``cos`` of an angle of 2^31 and above. Cannot
+       ``inv_length``, ``inv_length_sq``, ``distance``, ``distance_sq``, ``inv_distance``,
+       ``inv_distance_sq``, ``normalize``, ``fast_normalize``, ``reflect`` and ``refract`` of
+       ``float3``, and (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4`` and in
+       ``hadd`` of a wide vector (``vfloat8``, ``vfloat16``). None of the rewrites of
+       ``fast_math`` applies. These keep the bits of the box: ``asin``, ``acos``, ``atan`` and
+       ``atan2`` of a vector; the matrix and quaternion functions; the functions the C library
+       computes; ``rcp_est`` and ``rsqrt_est``; ``sin``, ``cos`` and ``sincos`` of an angle of
+       2^31 and above. Cannot
        be combined with ``fast_math``. The inline pass splices a function of a module with this
        option only into a module that has it too; elsewhere its call stays a call. AOT code is
        not covered. Also available as ``CodeOfPolicies::strict_math``, which makes every module

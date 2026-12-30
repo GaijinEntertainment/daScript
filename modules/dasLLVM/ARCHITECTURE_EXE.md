@@ -48,6 +48,11 @@ code `init_globals` emits like any other; only the C++ modules, which have no da
 walk, are skipped. A shared module's global that holds `@@fn` is the shape daslib's dispatch
 tables and icon catalogs take, and a walk that skips such a module leaves the Func null: nothing
 references the function, LLVM drops it, and the first invoke throws.
+
+A builtin with a strict body has a slot of its own for the calls of a strict module, named apart
+from the plain one, and the walk fills it through `jit_init_strict_extern_function`, which stores the address of the
+builtin's strict body (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root). The walk
+names a slot in the mode of the module it is walking, a global's initializer included.
 `tests/llvm_exe.das` holds the shape.
 
 ## A split exe's accessor slots {#split-exe-slots}

@@ -655,9 +655,8 @@ extern "C" {
         return exists;
     }
 
-    DAS_API void jit_init_extern_function ( const char * moduleName,
-                                            const char * funcMangledName,
-                                            void ** dllGlobal ) {
+    static void initExternFunction ( const char * moduleName, const char * funcMangledName, void ** dllGlobal,
+                                     bool strict ) {
         if ( !moduleName ) moduleName = "";
         Module::require(moduleName);
         bool found = false;
@@ -665,7 +664,8 @@ extern "C" {
             if ( module->name != moduleName ) return true;
             auto fn = module->findFunction(funcMangledName);
             if ( fn && fn->builtIn ) {
-                *dllGlobal = static_cast<BuiltInFunction *>(fn)->getBuiltinAddress();
+                auto builtin = static_cast<BuiltInFunction *>(fn);
+                *dllGlobal = strict ? builtin->strictJit.address : builtin->getBuiltinAddress();
                 found = *dllGlobal != nullptr;
                 return !found;
             }
@@ -684,6 +684,19 @@ extern "C" {
             DAS_FATAL_ERROR("Failed to find %s in module %s.%s%s\n", funcMangledName, moduleName,
                 pending.empty() ? "" : " Dynamic modules still pending: ", pending.c_str());
         }
+    }
+
+    DAS_API void jit_init_extern_function ( const char * moduleName,
+                                            const char * funcMangledName,
+                                            void ** dllGlobal ) {
+        initExternFunction(moduleName, funcMangledName, dllGlobal, false);
+    }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+    DAS_API void jit_init_strict_extern_function ( const char * moduleName,
+                                                   const char * funcMangledName,
+                                                   void ** dllGlobal ) {
+        initExternFunction(moduleName, funcMangledName, dllGlobal, true);
     }
 
     DAS_API void * jit_bind_late_extern ( const char * mangledName, void ** slot, Context * context, LineInfoArg * at ) {
@@ -720,6 +733,10 @@ extern "C" {
 
     DAS_API void *das_get_jit_init_extern_function() {
         return (void *) &jit_init_extern_function;
+    }
+
+    DAS_API void *das_get_jit_init_strict_extern_function() {
+        return (void *) &jit_init_strict_extern_function;
     }
 
     DAS_API void *das_get_jit_bind_late_extern() {

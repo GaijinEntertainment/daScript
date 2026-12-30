@@ -546,7 +546,7 @@ namespace das {
             ADD_MATH_STRICT_FN(float(float3), invlength3, strict_invlength3, "inv_length")->arg("x");
             addExternInlineEx<float(float4),DAS_BIND_FUN(invlength4)>(*this, lib, "inv_length", SideEffects::none,"invlength4")->arg("x");
             addExternInlineEx<float(float2),DAS_BIND_FUN(invlengthSq2)>(*this, lib, "inv_length_sq", SideEffects::none, "invlengthSq2")->arg("x");
-            addExternInlineEx<float(float3),DAS_BIND_FUN(invlengthSq3)>(*this, lib, "inv_length_sq", SideEffects::none, "invlengthSq3")->arg("x");
+            ADD_MATH_STRICT_FN(float(float3), invlengthSq3, strict_invlengthSq3, "inv_length_sq")->arg("x");
             addExternInlineEx<float(float4),DAS_BIND_FUN(invlengthSq4)>(*this, lib, "inv_length_sq", SideEffects::none, "invlengthSq4")->arg("x");
             addExternInlineEx<float(float2),DAS_BIND_FUN(lengthSq2)>(*this, lib, "length_sq", SideEffects::none, "lengthSq2")->arg("x");
             ADD_MATH_STRICT_FN(float(float3), lengthSq3, strict_lengthSq3, "length_sq")->arg("x");
@@ -619,7 +619,8 @@ namespace das {
             addExternInline<DAS_BIND_FUN(dhypot)>(*this, lib, "hypot", SideEffects::none, "dhypot")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(dfmod)>(*this, lib, "fmod", SideEffects::none, "dfmod")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(dremainder)>(*this, lib, "remainder", SideEffects::none, "dremainder")->args({"x","y"});
-            addExternInline<DAS_BIND_FUN(sincosF)>(*this, lib, "sincos", SideEffects::modifyArgument, "sincosF")->args({"x","s","c"});
+            withStrictNode<DAS_BIND_FUN(strict_sincos)>(addExternInline<DAS_BIND_FUN(sincosF)>(*this, lib, "sincos",
+                SideEffects::modifyArgument, "sincosF"))->args({"x","s","c"});
             addExternInline<DAS_BIND_FUN(sincosD)>(*this, lib, "sincos", SideEffects::modifyArgument, "sincosD")->args({"x","s","c"});
             addExternInline<DAS_BIND_FUN(fexp_std)>(*this, lib, "exp_std", SideEffects::none, "fexp_std")->arg("x");
             addExternInline<DAS_BIND_FUN(fexp_est)>(*this, lib, "exp_est", SideEffects::none, "fexp_est")->arg("x");
@@ -712,19 +713,17 @@ namespace das {
             addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
             addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
             addExternInlineEx<float4(float4,float4),DAS_BIND_FUN(vremainder)>(*this, lib, "remainder", SideEffects::none, "vremainder")->args({"x","y"});
-#define WIDE_BIND(WT, WRAPPER, FN, NAME) \
-            addExternInline<decltype(&WRAPPER<WT,FN>), WRAPPER<WT,FN>>(*this, lib, NAME, SideEffects::none, \
-                #WRAPPER "<" #WT "," #FN ">")
-#define ADD_WIDE_FN(WT, WRAPPER, FN, NAME, ...) WIDE_BIND(WT, WRAPPER, FN, NAME)->args({__VA_ARGS__});
+#define WIDE_BIND(NAME, ...) \
+            addExternInline<decltype(&__VA_ARGS__), __VA_ARGS__>(*this, lib, NAME, SideEffects::none, #__VA_ARGS__)
+#define ADD_WIDE_FN(WT, WRAPPER, FN, NAME, ...) WIDE_BIND(NAME, WRAPPER<WT,FN>)->args({__VA_ARGS__});
 #define ADD_WIDE_STRICT_FN(WT, WRAPPER, FN, STRICT, NAME, ...) \
             withStrictNode<decltype(&WRAPPER<WT,STRICT>), WRAPPER<WT,STRICT>>( \
-                WIDE_BIND(WT, WRAPPER, FN, NAME))->args({__VA_ARGS__});
-#define ADD_WIDE_FN1(WTO, WFROM, WRAPPER, FN, NAME, ...) \
-            addExternInline<decltype(&WRAPPER<WTO,WFROM,FN>), WRAPPER<WTO,WFROM,FN>>(*this, lib, NAME, \
-                SideEffects::none, #WRAPPER "<" #WTO "," #WFROM "," #FN ">")->args({__VA_ARGS__});
-#define ADD_WIDE_PLAIN(WT, FN, NAME, ...) \
-            addExternInline<decltype(&FN<WT>), FN<WT>>(*this, lib, NAME, SideEffects::none, \
-                #FN "<" #WT ">")->args({__VA_ARGS__});
+                WIDE_BIND(NAME, WRAPPER<WT,FN>))->args({__VA_ARGS__});
+#define ADD_WIDE_FN1(WTO, WFROM, WRAPPER, FN, NAME, ...) WIDE_BIND(NAME, WRAPPER<WTO,WFROM,FN>)->args({__VA_ARGS__});
+#define ADD_WIDE_STRICT_FN1(WT, FN, STRICT, NAME, ...) \
+            withStrictNode<decltype(&wide_map1<WT,WT,STRICT>), wide_map1<WT,WT,STRICT>>( \
+                WIDE_BIND(NAME, wide_map1<WT,WT,FN>))->args({__VA_ARGS__});
+#define ADD_WIDE_PLAIN(WT, FN, NAME, ...) WIDE_BIND(NAME, FN<WT>)->args({__VA_ARGS__});
 #define ADD_WIDE_COMMON(WT, QT) \
             ADD_WIDE_FN(WT, wide_map2, SimPolicy<QT>::Min,   "min",   "x", "y") \
             ADD_WIDE_FN(WT, wide_map2, SimPolicy<QT>::Max,   "max",   "x", "y") \
@@ -741,9 +740,9 @@ namespace das {
                 "mad", "a", "b", "c") \
             ADD_WIDE_STRICT_FN(WT, wide_map_scalar_b, SimPolicy<float4>::MadS, SimPolicy<float4>::StrictMadS, \
                 "mad", "a", "b", "c") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Sin,      "sin",       "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Cos,      "cos",       "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Tan,      "tan",       "x") \
+            ADD_WIDE_STRICT_FN1(WT, SimPolicy<float4>::Sin, SimPolicy<float4>::StrictSin, "sin", "x") \
+            ADD_WIDE_STRICT_FN1(WT, SimPolicy<float4>::Cos, SimPolicy<float4>::StrictCos, "cos", "x") \
+            ADD_WIDE_STRICT_FN1(WT, SimPolicy<float4>::Tan, SimPolicy<float4>::StrictTan, "tan", "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Exp,      "exp",       "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Log,      "log",       "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, SimPolicy<float4>::Exp2,     "exp2",      "x") \
@@ -775,7 +774,7 @@ namespace das {
             ADD_WIDE_FN(WT, wide_map2, vatan2_est,     "atan2_est",  "y", "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vsinh,          "sinh",       "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vcosh,          "cosh",       "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, vtanh,          "tanh",       "x") \
+            ADD_WIDE_STRICT_FN1(WT, vtanh, strict_tanh, "tanh", "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vasinh,         "asinh",      "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vacosh,         "acosh",      "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vatanh,         "atanh",      "x") \
@@ -789,7 +788,8 @@ namespace das {
             ADD_WIDE_FN(WT, wide_map2, vremainder,     "remainder",  "x", "y") \
             ADD_WIDE_PLAIN(WT, wide_lerp_scalar,     "lerp",            "a", "b", "t") \
             ADD_WIDE_PLAIN(WT, wide_dot,             "dot",             "x", "y") \
-            ADD_WIDE_PLAIN(WT, wide_hadd,            "hadd",            "a") \
+            withStrictNode<decltype(&strict_wide_hadd<WT>), strict_wide_hadd<WT>>( \
+                WIDE_BIND("hadd", wide_hadd<WT>))->arg("a"); \
             ADD_WIDE_PLAIN(WT, wide_hmin,            "hmin",            "a") \
             ADD_WIDE_PLAIN(WT, wide_hmax,            "hmax",            "a") \
             ADD_WIDE_PLAIN(WT, wide_length,          "length",          "x") \
@@ -835,17 +835,16 @@ namespace das {
 #undef ADD_WIDE_FLOAT
 #undef ADD_WIDE_COMMON
 #undef ADD_WIDE_PLAIN
+#undef ADD_WIDE_STRICT_FN1
 #undef ADD_WIDE_FN1
 #undef ADD_WIDE_INT
 #undef ADD_WIDE_STRICT_FN
 #undef ADD_WIDE_FN
 
-            addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(reflect)>(*this, lib, "reflect",
-                SideEffects::none, "reflect")->args({"v","n"});
+            ADD_MATH_STRICT_FN(float3(float3,float3), reflect, strict_reflect3, "reflect")->args({"v","n"});
             addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(reflect2)>(*this, lib, "reflect",
                 SideEffects::none, "reflect2")->args({"v","n"});
-            addExternInlineEx<float3(float3,float3,float),DAS_BIND_FUN(refract)>(*this, lib, "refract",
-                SideEffects::none, "refract")->args({"v","n","nint"});
+            ADD_MATH_STRICT_FN(float3(float3,float3,float), refract, strict_refract3, "refract")->args({"v","n","nint"});
             addExternInlineEx<float2(float2,float2,float),DAS_BIND_FUN(refract2)>(*this, lib, "refract",
                 SideEffects::none, "refract2")->args({"v","n","nint"});
             ADD_MATH_TO_INT(int, float)

@@ -310,6 +310,7 @@ namespace das
     template <typename FuncT, FuncT fn>
     inline ExternalFn * withStrictNode ( ExternalFn * fnX ) {
         fnX->strictNodeMaker = &makeExternNttpNode<SimNode_ExtFuncCallInline<FuncT, fn>>;
+        fnX->strictJit = makeJitTarget<SimNode_ExtFuncCallInline<FuncT, fn>, FuncT, fn>();
         return fnX;
     }
 

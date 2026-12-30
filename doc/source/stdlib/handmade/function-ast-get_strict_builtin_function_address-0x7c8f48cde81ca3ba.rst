@@ -1,0 +1,1 @@
+Takes as argument a BuiltInFunction, and returns the address of the body it has for ``options strict_math``; null when it has none.

@@ -2014,7 +2014,7 @@ class public LlvmJitVisitor : AstVisitor {
             g_fn_types[mangled_name.publ()] = extern_fn_type(expr.func)   //! a slot the entry partition declared ahead of this module's first call carries no signature yet
         }
         if (ofunc == null && flags.direct_builtins && !is_dasbind_extern(expr.func)) {
-            let link_name = get_builtin_function_link_name(expr.func)
+            let link_name = uid.builtin_link_name(expr.func)
             if (!empty(link_name)) {
                 let fn_type = g_fn_types[mangled_name.publ()]
                 var direct = LLVMGetNamedFunction(g_mod, link_name)
@@ -2027,7 +2027,7 @@ class public LlvmJitVisitor : AstVisitor {
         if (ofunc == null) {
             let fn_type = g_fn_types[mangled_name.publ()]
             let fn_ptr_type = LLVMPointerType(fn_type, 0u)
-            let FUNC_PTR = get_builtin_function_address(expr.func)
+            let FUNC_PTR = uid.builtin_address(expr.func)
             if (is_dasbind_extern(expr.func)) {
                 // Late-bind: create global with null init, NO invariant load
                 ofunc = LLVMAddGlobal(g_mod, fn_ptr_type, mangled_name.glob())
@@ -8351,8 +8351,10 @@ def public generate_globals_initialization_fn(target : JitTarget; ctx : Context?
                         // write directly into the global variable's memory
                         let usedCmres = visitor.make_call_to_cmres(glob.init, vptr)
                         visitor.jit_target.strict_math = glob._module.moduleFlags.strictMath
+                        visitor.uid.strict_math = visitor.jit_target.strict_math
                         visit_expression(glob.init, adapter)
                         visitor.jit_target.strict_math = false
+                        visitor.uid.strict_math = false
                         if (!usedCmres) {
                             visitor.build_copy(vptr, glob.init)
                         }

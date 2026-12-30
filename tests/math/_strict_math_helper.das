@@ -13,3 +13,10 @@ def spliced_mad(a, b, c : float) : float => mad(a, b, c)
 def called_mad(a, b, c : float) : float => mad(a, b, c)
 
 def generic_mad(a, b, c : auto(TT)) : TT => mad(a, b, c)
+
+[never_inline]
+def called_sine(x : float) : float {
+    var s, c : float
+    sincos(x, s, c)
+    return s
+}

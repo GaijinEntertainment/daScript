@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x121ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x122ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -1111,7 +1111,7 @@ class public DllExternResolver : AstVisitor {
         let slot = uid.get_dll_fn_name_ptr(expr.func)
         return if (folded(slot))
         if (expr.func.flags.builtIn) {
-            let FUNC_PTR = get_builtin_function_address(expr.func)
+            let FUNC_PTR = uid.builtin_address(expr.func)
             if (dll.set_glob_address(slot, FUNC_PTR) && FUNC_PTR == null
                     && !is_dasbind_extern(expr.func)) {
                 fail("missing interop function pointer for {expr.func._module.name}::{expr.func.name} // {get_mangled_name(expr.func)} at {describe(expr.at)}")

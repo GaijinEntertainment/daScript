@@ -1,0 +1,1 @@
+Takes as argument a BuiltInFunction, and returns the symbol name the linker sees for the body it has for ``options strict_math``; null when it has none or the name is not known.

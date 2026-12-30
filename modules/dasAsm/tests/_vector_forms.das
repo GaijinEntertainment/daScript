@@ -230,8 +230,9 @@ def forms_program(forms : array<VectorForm>; answers : bool) : string {
 }
 
 //! the squares of `v` and of `q` add to another float in every order
-//! but strict math's
-def strict_sums_program() : string {
+//! but strict math's, and a fused runtime rounds the sine of -4 and
+//! the cosine of 3.77 another way
+def strict_math_program() : string {
     let start = "[export, never_inline, sideeffects]\ndef"
     return build_string() $(var w) {
         w |> write("options gen2\noptions no_aot\noptions strict_math\n")
@@ -241,7 +242,11 @@ def strict_sums_program() : string {
         w |> write("{start} s_norm3(a : float3) => normalize(a)\n")
         w |> write("{start} s_norm4(a : float4) => normalize(a)\n")
         w |> write("{start} s_hadd(a : float4) => hadd(a)\n")
-        w |> write("[export]\ndef sums(var out : float4?) \{\n")
+        w |> write("{start} s_reflect(a, b : float3) => reflect(a, b)\n")
+        w |> write("{start} s_inv_length_sq(a : float3) => inv_length_sq(a)\n")
+        w |> write("{start} s_sincos(x : float) : float2 \{\n")
+        w |> write("    var s, c : float\n    sincos(x, s, c)\n    return float2(s, c)\n\}\n")
+        w |> write("[export]\ndef rows(var out : float4?) \{\n")
         w |> write("    let v = float3(5167.0, 7178.0, -4013.0)\n")
         w |> write("    let q = float4(6778.0, 5661.0, 286.0, -2237.0)\n")
         w |> write("    unsafe \{\n")
@@ -249,6 +254,8 @@ def strict_sums_program() : string {
         w |> write("        out[1] = float4(s_fast(v), 0.0)\n")
         w |> write("        out[2] = float4(s_norm3(v), 0.0)\n")
         w |> write("        out[3] = s_norm4(q)\n")
+        w |> write("        out[4] = float4(s_reflect(v, v), s_inv_length_sq(v))\n")
+        w |> write("        out[5] = float4(s_sincos(-4.0), s_sincos(3.77))\n")
         w |> write("    \}\n\}\n")
     }
 }

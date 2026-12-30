@@ -123,6 +123,7 @@ class public UidNodes {
     //! walk's blocks get names of their own
     block_name_salt : string
     block_light : table<Function?>
+    strict_math : bool  //! the code being named is of a module with `options strict_math`
 
     def UidNodes(prog : Program?; var tab : table<void?, uint64>) {
         namesp = prog.thisNamespace |> string()
@@ -184,10 +185,35 @@ class public UidNodes {
 
     def reset(var func : Function?) {
         thisFunc = func
+        strict_math = func != null && func._module.moduleFlags.strictMath
     }
 
-    def const get_dll_fn_name_ptr(fn : Function?) : DllName =>
-        hints_only ? DllName(name = fn |> get_mangled_name()) : DllName("{get_namesp_prefix()}`{fn |> get_mangled_name()}")
+    def const calls_strict_body(fn : Function?) : bool {
+        //! the code being named calls the builtin `fn` at its strict
+        //! body
+        return (strict_math && fn.flags.builtIn
+            && get_strict_builtin_function_address(fn) != null)
+    }
+
+    def const builtin_address(fn : Function?) : void? {
+        //! the C address a call of the builtin `fn` goes to from the
+        //! code being named
+        return get_strict_builtin_function_address(fn) if (calls_strict_body(fn))
+        return get_builtin_function_address(fn)
+    }
+
+    def const builtin_link_name(fn : Function?) : string {
+        //! the symbol of `builtin_address`, empty when the bind knows
+        //! none
+        return get_strict_builtin_function_link_name(fn) if (calls_strict_body(fn))
+        return get_builtin_function_link_name(fn)
+    }
+
+    def const get_dll_fn_name_ptr(fn : Function?) : DllName {
+        let strict = calls_strict_body(fn) ? "`strict" : ""
+        return DllName(name = "{fn |> get_mangled_name()}{strict}") if (hints_only)
+        return DllName("{get_namesp_prefix()}`{fn |> get_mangled_name()}{strict}")
+    }
 
     def const get_dll_fn_name(fn : FunctionPtr) : DllName =>
         DllName("{get_namesp_prefix()}`{fn |> get_mangled_name()}")

@@ -35,6 +35,7 @@ struct ExternId {
     module_name : string
     type_name : string
     mangled_name : string
+    strict : bool   //! a builtin's body for `options strict_math`
     table_call : TableCall
     arg : int
     mnh : uint64
@@ -87,10 +88,14 @@ var private g_runtime_helpers : table<string; void?>
 
 def runtime_extern(name : string) : ExternId => ExternId(kind = ExternKind.runtime, name = name)
 
-def builtin_extern(func : Function const?) : ExternId =>
-    ExternId(kind = ExternKind.builtin, name = string(func.name),
-             module_name = string(func._module.name),
-             mangled_name = get_mangled_name(unsafe(reinterpret<Function?>(func))))
+def builtin_extern(func : Function const?; strict : bool = false) : ExternId {
+    //! with `strict`, names the strict body where `func` has one
+    var fn = unsafe(reinterpret<Function?>(func))
+    let has_strict_body = strict && get_strict_builtin_function_address(fn) != null
+    return ExternId(kind = ExternKind.builtin, name = string(func.name),
+                    module_name = string(func._module.name),
+                    mangled_name = get_mangled_name(fn), strict = has_strict_body)
+}
 
 //! `op` is new, at, each, clone or delete; `index_type` the base type
 //! of an `at`'s index
@@ -123,7 +128,8 @@ def extern_address(var ctx : Context?; id : ExternId) : void? {
         var found : void?
         mod |> for_each_function(id.name) $(fn) {
             if (found == null && get_mangled_name(fn) == id.mangled_name) {
-                found = get_builtin_function_address(fn)
+                found = (id.strict ? get_strict_builtin_function_address(fn)
+                    : get_builtin_function_address(fn))
             }
         }
         return found
