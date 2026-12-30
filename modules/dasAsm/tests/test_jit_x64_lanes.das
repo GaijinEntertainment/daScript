@@ -1341,13 +1341,11 @@ def private made_forms() : array<VectorForm> {
 }
 
 //! the functions `names` of `program` compiled for `features` against
-//! its context, none of them left to the interpreter, beside a
-//! runtime of the SSE level `vecmath_sse`
+//! its context, none of them left to the interpreter
 def private forms_compiled(t : T?; program : smart_ptr<Program>; var ctx : Context;
                            names : array<string>; features : CpuFeatures;
-                           win64 : bool = host_is_win64();
-                           vecmath_sse : int = DAS_VECMATH_SSE) : JitProgram {
-    var prog = JitProgram(features = features, win64 = win64, vecmath_sse = vecmath_sse)
+                           win64 : bool = host_is_win64()) : JitProgram {
+    var prog = JitProgram(features = features, win64 = win64)
     jit_globals(prog, ctx)
     for (name in names) {
         t |> equal(jit_function(prog, function_named(program, name)), "", name)
@@ -1356,15 +1354,13 @@ def private forms_compiled(t : T?; program : smart_ptr<Program>; var ctx : Conte
 }
 
 //! runs `body` on the context of `program` with the functions
-//! `names` native, built for `features` beside a runtime of the SSE
-//! level `vecmath_sse`, and the others interpreted
+//! `names` native, built for `features`, and the others interpreted
 def private with_native(t : T?; program : smart_ptr<Program>; names : array<string>;
-                        features : CpuFeatures; vecmath_sse : int;
+                        features : CpuFeatures;
                         body : block<(var ctx : Context) : void>) {
     simulate(program) $(ok; ctx; errors) {
         t |> success(ok, "the program is ready to run: {errors}")
-        var prog <- forms_compiled(t, program, *ctx, names, features, host_is_win64(),
-                                   vecmath_sse)
+        var prog <- forms_compiled(t, program, *ctx, names, features)
         jit_install(prog, *ctx)
         invoke(body, *ctx)
     }
@@ -1377,7 +1373,7 @@ def private answers_of(t : T?; program : smart_ptr<Program>; count : int; names 
                        features : CpuFeatures) : array<uint64> {
     var res : array<uint64>
     res |> resize(SEEDS * count)
-    with_native(t, program, names, features, DAS_VECMATH_SSE) $(ctx) {
+    with_native(t, program, names, features) $(ctx) {
         for (seed in range(SEEDS)) {
             unsafe {
                 invoke_in_context(ctx, "answers", seed, addr(res[seed * count]))
@@ -1411,12 +1407,12 @@ def test_every_form_as_the_interpreter(t : T?) {
 }
 
 //! what `rows` of the strict program writes with the functions
-//! `names` native beside a runtime of the SSE level `vecmath_sse`
-def private strict_rows_of(t : T?; program : smart_ptr<Program>; names : array<string>;
-                           vecmath_sse : int = DAS_VECMATH_SSE) : array<float4> {
+//! `names` native
+def private strict_rows_of(t : T?; program : smart_ptr<Program>;
+                           names : array<string>) : array<float4> {
     var res : array<float4>
-    res |> resize(6)
-    with_native(t, program, names, CpuFeatures.sse4_2, vecmath_sse) $(ctx) {
+    res |> resize(7)
+    with_native(t, program, names, CpuFeatures.sse4_2) $(ctx) {
         unsafe {
             invoke_in_context(ctx, "rows", addr(res[0]))
         }
@@ -1424,7 +1420,7 @@ def private strict_rows_of(t : T?; program : smart_ptr<Program>; names : array<s
     return <- res
 }
 
-[test(description = "in a strict module dot, fast_normalize and normalize of a float3 and hadd and normalize of a float4 add the lanes x + y first and then z, or z + w, interpreted and native beside an SSE2 runtime and beside an SSE4 one, for vectors that give another float in every other order; reflect, inv_length_sq and sincos, which the code calls in the runtime, give the bits of their strict bodies; the native code compiles for Windows too")]
+[test(description = "in a strict module dot, fast_normalize and normalize of a float3 and hadd and normalize of a float4 add the lanes x + y first and then z, or z + w, interpreted and native, for vectors that give another float in every other order; reflect, inv_length_sq and sincos, which the code calls in the runtime, give the bits of their strict bodies; rsqrt_est, which strict math leaves alone, gives the bits of a plain module, in code built without FMA too; the native code compiles for Windows too")]
 def test_strict_math_has_one_answer(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -1442,24 +1438,20 @@ def test_strict_math_has_one_answer(t : T?) {
     let sincos_bits = uint_bits_to_float(uint4(0x3f41bdd0, 0xbf275530, 0xbf167dcd, 0xbf4f1852))
     let want = fixed_array(float4(sum, sum4, 0.0, 0.0), unit, unit,
         float4(q.x / root4, q.y / root4, q.z / root4, q.w / root4),
-        float4(v - (v * sum + v * sum), 1.0 / sum), sincos_bits)
+        float4(v - (v * sum + v * sum), 1.0 / sum), sincos_bits, rsqrt_est(qq))
     let names <- ["s_dot", "s_fast", "s_norm3", "s_norm4", "s_hadd", "s_reflect",
-        "s_inv_length_sq", "s_sincos"]
+        "s_inv_length_sq", "s_sincos", "s_rsqrt_est"]
     with_program(t, strict_math_program()) $(program) {
         for (g, w, i in strict_rows_of(t, program, array<string>()), want, count()) {
             t |> equal(g, w, "row {i}, interpreted")
         }
-        for (sse in fixed_array(2, 4)) {
-            for (g, w, i in strict_rows_of(t, program, names, sse), want, count()) {
-                t |> equal(g, w, "row {i}, beside an SSE{sse} runtime")
-            }
+        for (g, w, i in strict_rows_of(t, program, names), want, count()) {
+            t |> equal(g, w, "row {i}, native")
         }
         simulate(program) $(ok; ctx; errors) {
             t |> success(ok, "the strict program is ready to compile: {errors}")
-            for (sse in fixed_array(2, 4)) {
-                let prog <- forms_compiled(t, program, *ctx, names, CpuFeatures.sse4_2, true, sse)
-                t |> success(!empty(prog.a.code), "the code for Windows is laid down")
-            }
+            let prog <- forms_compiled(t, program, *ctx, names, CpuFeatures.sse4_2, true)
+            t |> success(!empty(prog.a.code), "the code for Windows is laid down")
         }
     }
 }

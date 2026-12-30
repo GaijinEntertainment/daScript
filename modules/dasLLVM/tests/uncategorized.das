@@ -893,16 +893,18 @@ def private write_lane_sums_program(strict : bool) : string {
     return root
 }
 
-[test(description = "the four lanes hadd and dot add are paired as the target's vecmath pairs them: a compile for aarch64 adds them with the pairwise add, one for wasm adds x + z and y + w, and one for wasm of a strict module x + y and z + w", timeout = 1200)]
+[test(description = "the four lanes hadd and dot add are paired as the target's vecmath pairs them: a compile for aarch64 adds them with the pairwise add, one for wasm adds x + z and y + w for hadd and x + y and z + w for dot, and one for wasm of a strict module x + y and z + w for both", timeout = 1200)]
 def test_four_lanes_paired_for_another_target(t : T?) {
     let wasm = "wasm64-unknown-emscripten"
     let pairings = [
         (strict = false, triple = "aarch64-unknown-linux-gnu", opcode = " call ",
-            pairing = "float @llvm.aarch64.neon.faddv.f32.v4f32(<4 x float> %"),
+            pairing = "float @llvm.aarch64.neon.faddv.f32.v4f32(<4 x float> %", sums = 2),
         (strict = false, triple = wasm, opcode = " shufflevector ",
-            pairing = "<4 x i32> <i32 2, i32 3, i32 poison, i32 poison>"),
+            pairing = "<4 x i32> <i32 2, i32 3, i32 poison, i32 poison>", sums = 1),
+        (strict = false, triple = wasm, opcode = " shufflevector ",
+            pairing = "<4 x i32> <i32 1, i32 poison, i32 3, i32 poison>", sums = 1),
         (strict = true, triple = wasm, opcode = " shufflevector ",
-            pairing = "<4 x i32> <i32 1, i32 poison, i32 3, i32 poison>")
+            pairing = "<4 x i32> <i32 1, i32 poison, i32 3, i32 poison>", sums = 2)
     ]
     for (p in pairings) {
         let root = write_lane_sums_program(p.strict)
@@ -910,7 +912,7 @@ def test_four_lanes_paired_for_another_target(t : T?) {
         var inscope sums <- [for (line in split(out, "\n")); line;
             where find(line, p.opcode) >= 0 && find(line, p.pairing) >= 0]
         let mode = p.strict ? "strict" : "plain"
-        t |> equal(length(sums), 2, "{p.triple}, {mode}, of hadd and dot: {tail(out)}")
+        t |> equal(length(sums), p.sums, "{p.triple}, {mode}, of hadd and dot: {tail(out)}")
     }
 }
 

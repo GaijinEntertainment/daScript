@@ -185,14 +185,22 @@ answers to it wherever the diff puts it under this module, and to this checklist
   fused on one side only moves the last bits of the result, and the interpreter's and AOT's answers
   do not move with it; aarch64 writes `v_msub` as a product and a difference.
 
+- **A diff that adds or changes a `v_madd` call of `daslib/llvm_jit_vecmath.das` or
+  `daslib/llvm_jit_intrin.das` passes `true` for `in_strict_too` where the emitted overload is
+  registered without `withStrictNode` (`include/daScript/ast/ast_interop.h`, repo root), and never
+  where it is registered with it.** `withStrictNode` gives an overload a second runtime function
+  for modules with `options strict_math`; without it such a module runs the plain function, which
+  fuses the step as it does in any other module (`ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion`).
+
 - **A diff that makes `daslib/llvm_jit_vecmath.das` or `daslib/llvm_jit_intrin.das` emit a function,
   or a type or vector width of one, that it did not emit before, and whose runtime body has a
   `plain_mad`, `v_madd`, `v_nmsub` or `v_msub`, or a `madd` or `nmsub` of `vecmath_ieee` (also
-  spelled `op::`), with a product that can round, leaves that overload registered through
-  `withStrictNode` (`include/daScript/ast/ast_interop.h`, repo root) with a node that calls a
-  `strict_*` function of `include/daScript/simulate/fused_math.h` (repo root).** In a module with
-  `options strict_math` the JIT rounds each such product and its sum apart; an interpreter without
-  that node rounds them once. A product by a power of two never rounds.
+  spelled `op::`), with a product that can round, and that emits this step without `true` for
+  `in_strict_too`, leaves that overload registered through `withStrictNode`
+  (`include/daScript/ast/ast_interop.h`, repo root) with a node that calls a `strict_*` function of
+  `include/daScript/simulate/fused_math.h` (repo root).** In a module with `options strict_math` the
+  JIT rounds each such product and its sum apart; an interpreter without that node rounds them once.
+  A product by a power of two never rounds.
 
 - **A diff that changes the machine code a twinned emitter produces - its body, the arm a call
   selects, or the feature set its output is lowered under - leaves that code run, over the operand

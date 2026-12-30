@@ -36,6 +36,18 @@ def math_shape(t : TypeDeclPtr) : MathShape {
 def private arith(op : Sse; s : MathShape) : Sse =>
     s == MathShape.lanes ? packed(op) : sized_sse(op, s == MathShape.f64 ? 64 : 32)
 
+//! `d` times `m` plus `c` into `d`, as the runtime's v_madd: rounded
+//! once where it is `fused`, the product and the sum each on its own
+//! where it is not; `s` is a float or the lanes of a vector
+def times_plus(var f : JitFrame; d, m, c : Reg; fused : bool; s : MathShape = MathShape.lanes) {
+    if (fused) {
+        f.prog.a |> fma(s == MathShape.lanes ? Fma.madd213ps : Fma.madd213ss, d, m, c)
+    } else {
+        f.prog.a |> sse(arith(Sse.mulss, s), d, m)
+        f.prog.a |> sse(arith(Sse.addss, s), d, c)
+    }
+}
+
 //! a vector of 32-bit integer lanes; the ranges are not
 def private int_lanes(t : TypeDeclPtr) : bool => is_int_vector(t) && !is_range(t)
 
@@ -566,7 +578,8 @@ def reciprocal(var f : JitFrame; expr : ExprCall const?) : bool {
 
 //! `rsqrt`, one divided by the root, and `rsqrt_est`, the estimate
 //! rsqrtss refined once as the runtime refines it: with r the
-//! estimate, ((x * r * r) - 3) * (r * -0.5)
+//! estimate, ((x * r) * r - 3) * (r * -0.5), where `(x * r) * r - 3`
+//! is one multiply-add if the runtime fuses
 def root_reciprocal(var f : JitFrame; expr : ExprCall const?) : bool {
     let s = math_shape(expr.arguments[0]._type)
     return false if (s != MathShape.f32 && s != MathShape.lanes)
@@ -580,9 +593,8 @@ def root_reciprocal(var f : JitFrame; expr : ExprCall const?) : bool {
     } else {
         a |> sse(arith(Sse.rsqrtss, s), Reg.xmm0, d)
         a |> sse(arith(Sse.mulss, s), d, Reg.xmm0)
-        a |> sse(arith(Sse.mulss, s), d, Reg.xmm0)
         f->spread(Reg.xmm1, f->every(0xc0400000u))
-        a |> sse(arith(Sse.addss, s), d, Reg.xmm1)
+        times_plus(f, d, Reg.xmm0, Reg.xmm1, f.prog.vecmath_fma, s)
         f->spread(Reg.xmm1, f->every(0xbf000000u))
         a |> sse(arith(Sse.mulss, s), Reg.xmm0, Reg.xmm1)
         a |> sse(arith(Sse.mulss, s), d, Reg.xmm0)
@@ -732,18 +744,17 @@ def rcp_est(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! the sum of the lanes of xmm0, left in lane 0 of xmm1. Float
-//! addition keeps the order, and the runtime has its own for each
-//! sum: of three lanes it adds x and y first, and an SSE4 build x and
-//! z where the lanes are `products`; of four it adds x + y and z + w
-//! and then the two, and an SSE2 build x + z and y + w where they are
-//! not products. Strict math adds x and y first in every build
+//! the sum of the lanes of xmm0, left in lane 0 of xmm1, in the
+//! runtime's order: (x + y) + z, (x + y) + (z + w), and for three
+//! `products` outside strict math (x + z) + y. A runtime on vecmath's
+//! scalar backend adds three products x + y first and four lanes
+//! that are not products (x + z) + (y + w)
 def private sum_lanes(var f : JitFrame; lanes : int; products : bool) {
     assume a = f.prog.a
-    let z_first = !f.strict_math && products && f.prog.vecmath_sse >= 4
-    let crossed = !f.strict_math && !products && f.prog.vecmath_sse < 4
+    let scalar = f.prog.vecmath_scalar && !f.strict_math
     a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
     if (lanes == 4) {
+        let crossed = scalar && !products
         a |> shufps(Reg.xmm1, Reg.xmm1, crossed ? 78 : 245)
         a |> sse(Sse.addps, Reg.xmm1, Reg.xmm0)
         a |> sse(Sse.movaps, Reg.xmm0, Reg.xmm1)
@@ -751,8 +762,8 @@ def private sum_lanes(var f : JitFrame; lanes : int; products : bool) {
         a |> sse(Sse.addss, Reg.xmm1, Reg.xmm0)
         return
     }
-    //! two lanes have no z to add first
-    a |> shufps(Reg.xmm1, Reg.xmm1, z_first && lanes == 3 ? 170 : 85)
+    let z_first = lanes == 3 && products && !scalar && !f.strict_math
+    a |> shufps(Reg.xmm1, Reg.xmm1, z_first ? 170 : 85)
     a |> sse(Sse.addss, Reg.xmm1, Reg.xmm0)
     if (lanes == 3) {
         a |> shufps(Reg.xmm0, Reg.xmm0, z_first ? 85 : 170)
@@ -895,12 +906,9 @@ def square_root(var f : JitFrame; expr : ExprCall const?) : bool {
     return true
 }
 
-//! `fast_normalize` and `normalize` of a float vector: the vector
-//! divided by its length in every lane. `fast_normalize` sums the
-//! squares as the runtime's dot product of its lanes does;
-//! `normalize` sums them in every lane the way the runtime's dot
-//! product to all lanes does, takes the root of lane 0, and gives 0
-//! in each lane whose sum is below 4e-19
+//! `fast_normalize` and `normalize` of a float vector: each lane
+//! divided by the length. `normalize` gives 0 where the sum of the
+//! squares is below 4e-19
 def normalized(var f : JitFrame; expr : ExprCall const?) : bool {
     let lanes = float_lanes(expr.arguments[0]._type)
     return false if (lanes == 0)
@@ -908,17 +916,16 @@ def normalized(var f : JitFrame; expr : ExprCall const?) : bool {
     let d = own(f, expr, f->take(expr.arguments[0]))
     a |> sse(Sse.movaps, Reg.xmm0, d)
     a |> sse(Sse.mulps, Reg.xmm0, d)
-    if (expr.func.name == "fast_normalize") {
-        sum_lanes(f, lanes, true)
-        a |> sse(Sse.sqrtss, Reg.xmm1, Reg.xmm1)
-        a |> shufps(Reg.xmm1, Reg.xmm1, 0)
-        a |> sse(Sse.divps, d, Reg.xmm1)
-    } else {
-        sums_to_lanes(f, lanes)
-        a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
-        a |> sse(Sse.sqrtss, Reg.xmm1, Reg.xmm1)
-        a |> shufps(Reg.xmm1, Reg.xmm1, 0)
-        a |> sse(Sse.divps, d, Reg.xmm1)
+    let guarded = expr.func.name == "normalize"
+    sum_lanes(f, lanes, true)
+    if (guarded) {
+        a |> sse(Sse.movaps, Reg.xmm0, Reg.xmm1)
+        a |> shufps(Reg.xmm0, Reg.xmm0, 0)
+    }
+    a |> sse(Sse.sqrtss, Reg.xmm1, Reg.xmm1)
+    a |> shufps(Reg.xmm1, Reg.xmm1, 0)
+    a |> sse(Sse.divps, d, Reg.xmm1)
+    if (guarded) {
         f->spread(Reg.xmm1, f->every(0x20ec1e4au))
         a |> cmpps(Reg.xmm0, Reg.xmm1, 1)
         a |> sse(Sse.andnps, Reg.xmm0, d)
@@ -926,44 +933,4 @@ def normalized(var f : JitFrame; expr : ExprCall const?) : bool {
     }
     float_done(f, expr, d)
     return true
-}
-
-//! the squares in xmm0 summed into every lane of xmm0 as the
-//! runtime's v_dot2, v_dot3 and v_dot4 sum them. An SSE2 build adds
-//! each lane's own square first: of three lanes x + z, y + x and z +
-//! y, then the third; of four, pairs of neighbours and then the two
-//! pairs. An SSE4 build has lane 0 of that in every lane, which for
-//! four lanes is the sum SSE2 gives lane 1. Strict math has the sum
-//! of `sum_lanes` in every lane
-def private sums_to_lanes(var f : JitFrame; lanes : int) {
-    assume a = f.prog.a
-    if (f.strict_math) {
-        sum_lanes(f, lanes, true)
-        a |> sse(Sse.movaps, Reg.xmm0, Reg.xmm1)
-        a |> shufps(Reg.xmm0, Reg.xmm0, 0)
-        return
-    }
-    if (lanes == 2) {
-        a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
-        a |> shufps(Reg.xmm1, Reg.xmm1, 85)
-        a |> shufps(Reg.xmm0, Reg.xmm0, 0)
-        a |> sse(Sse.addps, Reg.xmm0, Reg.xmm1)
-        return
-    }
-    a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
-    if (lanes == 3) {
-        a |> shufps(Reg.xmm1, Reg.xmm1, 82)
-        a |> sse(Sse.addps, Reg.xmm1, Reg.xmm0)
-        a |> shufps(Reg.xmm0, Reg.xmm0, 9)
-        a |> sse(Sse.addps, Reg.xmm0, Reg.xmm1)
-    } else {
-        a |> shufps(Reg.xmm1, Reg.xmm1, 147)
-        a |> sse(Sse.addps, Reg.xmm0, Reg.xmm1)
-        a |> sse(Sse.movaps, Reg.xmm1, Reg.xmm0)
-        a |> shufps(Reg.xmm1, Reg.xmm1, 78)
-        a |> sse(Sse.addps, Reg.xmm0, Reg.xmm1)
-    }
-    if (f.prog.vecmath_sse >= 4) {
-        a |> shufps(Reg.xmm0, Reg.xmm0, lanes == 3 ? 0 : 85)
-    }
 }

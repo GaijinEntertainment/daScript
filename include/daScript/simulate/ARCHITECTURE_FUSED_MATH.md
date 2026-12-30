@@ -39,11 +39,11 @@ that does not fuse.
 `das_math_is_fused()` (`src/simulate/fused_math.cpp`, repo root) is the answer of the build the
 runtime came from. It is `math_is_fused()` of the `jit` module: dasAsm and dasLLVM fuse what the
 runtime fuses and nothing more, and the key of dasLLVM's DLL cache folds it. Both JITs write `mad`,
-`sin`, `cos`, `tan` and the vector `tanh` in place, with the same steps fused; for the other
-functions with such a step - `sincos`, `asin`, `acos`, `atan`, `atan2`, their `_est` forms, the
-matrix and quaternion functions - every tier calls the runtime. So one box gives one answer in the
-interpreter and in both JITs, and two boxes that run one build give the same one. A product by two,
-as in `smoothstep` of a vector, never rounds, so it is the same fused or not.
+`sin`, `cos`, `tan`, the vector `tanh` and `rsqrt_est` in place, with the same steps fused; for the
+other functions with such a step - `sincos`, `asin`, `acos`, `atan`, `atan2`, their `_est` forms,
+the matrix and quaternion functions - every tier calls the runtime. So one box gives one answer in
+the interpreter and in both JITs, and two boxes that run one build give the same one. A product by
+two, as in `smoothstep` of a vector, never rounds, so it is the same fused or not.
 
 AOT code follows the flags it is compiled with. AOT code that CMake builds in this tree takes the
 tree's flags and gives the interpreter's bits; a host that builds AOT code with its own CMake sets
@@ -70,7 +70,9 @@ one does not.
 Both JITs write the same steps in place, as a product and a sum. `sincos` of a float and `sin`,
 `cos`, `tan` and `tanh` of a wide vector are calls of the runtime in both JITs, and in a strict
 module the call goes to the function the strict node inlines
-(`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root).
+(`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root). The Newton step of `rsqrt_est` on
+x86-64 is outside: it has no strict node, and both JITs fuse it in a strict module as the runtime
+does.
 
 ## The unfused bodies {#unfused-bodies}
 
@@ -93,8 +95,8 @@ vecmath. It also holds the two lane sums of strict math
   with an empty asm statement, MSVC with `float_control(precise)`. clang joins them where
   contraction is `fast`, as a bare `-ffast-math` sets it: that mode disregards the pragma
   `vecmath_ieee` relies on, so a clang host keeps `-ffp-contract=off` (`#no-contraction`).
-- The two lane sums are `v_mul` and a sum of vecmath, not the operations of `vecmath_ieee`:
-  `#no-contraction` alone keeps their products and sums apart.
+- `v_dot3_x_strict` multiplies with `v_mul`, not with the `mul` of `vecmath_ieee`:
+  `#no-contraction` alone keeps its products and sums apart.
 
 `test_vecmath_unfused` (`tests-cpp/big/vecmath_backend`, repo root) compiles vecmath with
 `VECMATH_NO_FMA` beside the header, both with contraction off, since gcc in a fast-math build would

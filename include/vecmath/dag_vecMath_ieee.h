@@ -4,7 +4,7 @@
 //
 #pragma once
 
-// included by dag_vecMath_trig.h only
+// included by dag_vecMath_pc_sse.h and dag_vecMath_trig.h only
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma float_control(precise, on, push)

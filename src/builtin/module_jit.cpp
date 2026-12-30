@@ -661,10 +661,10 @@ namespace das {
             ModuleLibrary lib(this);
             lib.addBuiltInModule();
             addConstant<bool>(*this, "DAS_FAST_INTEGER_MOD", DAS_FAST_INTEGER_MOD != 0);
-#if defined(_TARGET_SIMD_SSE)
-            addConstant<int>(*this, "DAS_VECMATH_SSE", _TARGET_SIMD_SSE);
+#if defined(_TARGET_SIMD_SCALAR)
+            addConstant<bool>(*this, "DAS_VECMATH_SCALAR", true);
 #else
-            addConstant<int>(*this, "DAS_VECMATH_SSE", 0);
+            addConstant<bool>(*this, "DAS_VECMATH_SCALAR", false);
 #endif
 #if defined(_SINCOS_DP1)
             addConstant<bool>(*this, "DAS_VECMATH_SINCOS_SPLIT", true);

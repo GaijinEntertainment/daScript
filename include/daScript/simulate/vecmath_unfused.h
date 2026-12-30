@@ -73,8 +73,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_tan_unfused(vec4f ang)
   y = v_madd_unfused(y, x2, v_splats(_TAN_P3));
   y = v_madd_unfused(y, x2, v_splats(_TAN_P4));
   y = v_madd_unfused(y, x2, v_splats(_TAN_P5));
-  y = v_mul(y, x2);
-  y = v_madd_unfused(y, x, x);
+  y = v_madd_unfused(y, vecmath_ieee::mul(x2, x), x);
 
   y = v_sel(x, y, cmp);
 
@@ -127,7 +126,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_dot3_x_strict(vec4f a, vec4f b)
 // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
 VECTORCALL VECMATH_FINLINE vec4f v_hadd4_x_strict(vec4f a)
 {
-#if _TARGET_SIMD_NEON || _TARGET_SIMD_SSE >= 4
+#if _TARGET_SIMD_NEON || _TARGET_SIMD_SSE
   return v_hadd4_x(a);
 #else
   vec4f s = v_add(a, v_perm_yxwz(a));

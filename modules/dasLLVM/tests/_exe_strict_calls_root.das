@@ -10,7 +10,7 @@ require _exe_strict_calls_mod
 
 //! a fused runtime rounds the sine of this angle one bit down
 var g_angle = -4.0
-//! a runtime for SSE4 adds the squares of these in another order
+//! an x86-64 runtime adds the squares of these in another order
 var g_lanes = float3(5167.0, 7178.0, -4013.0)
 var g_inv_length_sq = inv_length_sq(g_lanes)
 var g_nan = uint_bits_to_float(0x7fc00000)

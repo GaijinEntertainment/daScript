@@ -6036,7 +6036,7 @@ def private jit_attempt(var prog : JitProgram; var fun : Function?; call_free : 
         vis.wide_ops = (prog.debug_frames
             || plan_homes(fun, vis.reg_homes, vis.kept_bodies, vis.pool_bodies, vis.home_ends,
                           call_free, native, XMM_HOMES, prog.win64, prog.features,
-                          function_fuses(prog, fun)))
+                          function_fuses(prog, fun), prog.vecmath_fma))
         prog.plan_usec += get_time_usec(planning)
         vis->open(fun)
         make_const_visitor(*vis) $(adapter) {

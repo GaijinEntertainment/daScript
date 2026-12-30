@@ -56,15 +56,17 @@ three constants, the first two short enough that their products with q are exact
 
 `target_fuses_math(target)` is true on aarch64 and on an x64 target with FMA when the runtime of
 this process fuses (`math_is_fused()`), or when this box cannot say: it has no FMA, or is not an
-aarch64 one. A runtime compiled with `VECMATH_NO_FMA` fuses on neither, and no function of a module
-with `options strict_math` fuses (`JitTarget.strict_math`, set for the code being emitted, a
-function or a global's initializer). The runtime fuses as it was built, an x86-64 one unless
-`DAS_AVX2_FMA` is off, so a program and the interpreter beside it agree on every box but in two
-cases. One is a class built without FMA (`DAS_JIT_BASELINE=x86-base`, `-exe` for such a class). The
-other is `sin` and `cos` of |x| above 3.37e9 beside a runtime compiled for AVX that does not fuse:
-vecmath cuts the quadrant as a float there, both JITs cut it as an int, and past the range of int
-neither answer is a sine. wasm fuses nowhere. Unfused, `sin` and `cos` stay within 1.2e-7 of libm
-for |x| up to 1e4 and within 9.6e-7 up to 1e5; fused, within one ulp up to 1e5.
+aarch64 one. A runtime compiled with `VECMATH_NO_FMA` fuses on neither, and it is false for every
+function of a module with `options strict_math` (`JitTarget.strict_math`, set for the code being
+emitted, a function or a global's initializer). `target_fuses_with_runtime(target)` is the same
+answer with strict modules left in: `v_madd` takes it for a step strict math does not cover, which
+is the Newton step of `rsqrt_est` (`#reciprocal-estimates`). The runtime fuses as it was built, an
+x86-64 one unless `DAS_AVX2_FMA` is off, so a program and the interpreter beside it agree on every
+box but in two cases. One is a class built without FMA (`DAS_JIT_BASELINE=x86-base`, `-exe` for such
+a class). The other is `sin` and `cos` of |x| above 3.37e9 beside a runtime compiled for AVX that
+does not fuse: vecmath cuts the quadrant as a float there, both JITs cut it as an int, and past the
+range of int neither answer is a sine. wasm fuses nowhere. Unfused, `sin` and `cos` stay within
+1.2e-7 of libm for |x| up to 1e4 and within 9.6e-7 up to 1e5; fused, within one ulp up to 1e5.
 
 The interpreter's side of the agreement holds because no build of the runtime contracts a product
 and a sum its source rounds apart (`-ffp-contract=off` in `CMakeCommon.txt`, repo root). Under
@@ -139,7 +141,10 @@ the optimizer knows them - `pow(x, 2.0)` becomes a product.
 `rcp_est` and `rsqrt_est` start from an instruction whose table is the CPU's, so their bits are
 those of one box and no constant folds them. On x64 both tiers take `rcpps` / `rsqrtps` and one
 Newton step, on aarch64 `frecpe` / `frsqrte` and the step instructions `frecps` / `frsqrts` twice,
-and on wasm, which has no such instruction, a division.
+and on wasm, which has no such instruction, a division. The step of `rsqrt_est` on x64 ends in a
+multiply-add, `(x * r) * r - 3`, which is fused where the runtime fuses
+(`target_fuses_with_runtime`), in a module with `options strict_math` too: strict math leaves the
+estimates alone.
 
 ## A float2 is emitted lane by lane {#float2-lanes}
 
@@ -192,25 +197,24 @@ the sum of `hadd` and of the products inside `dot`, `length`, `length_sq` and th
 on them. `lane_order` gives it the order of vecmath's `v_hadd3_x`, `v_hadd4_x`, `v_dot3_x` and
 `v_dot4_x`, so the JIT, the interpreter and AOT answer the same bits:
 
-| Sum | x86-64, runtime built for SSE4 | x86-64, below SSE4 | aarch64 | wasm |
-|---|---|---|---|---|
-| `hadd` of four | (x + y) + (z + w) | (x + z) + (y + w) | (x + y) + (z + w) | (x + z) + (y + w) |
-| four products | (x + y) + (z + w) | (x + y) + (z + w) | (x + y) + (z + w) | (x + z) + (y + w) |
-| `hadd` of three | (x + y) + z | (x + y) + z | (x + y) + z | (x + y) + z |
-| three products | (x + z) + y | (x + y) + z | (x + y) + z | (x + y) + z |
+| Sum | x86-64 | aarch64 | wasm |
+|---|---|---|---|
+| `hadd` of four | (x + y) + (z + w) | (x + y) + (z + w) | (x + z) + (y + w) |
+| four products | (x + y) + (z + w) | (x + y) + (z + w) | (x + y) + (z + w) |
+| `hadd` of three | (x + y) + z | (x + y) + z | (x + y) + z |
+| three products | (x + z) + y | (x + y) + z | (x + y) + z |
 
-The runtime's level is `DAS_VECMATH_SSE` of the `jit` module, a constant of the binary that
-compiles; `jit_env_salt` folds it, so two builds in one checkout share no DLL. A cross compile for
-x86-64 takes the level of the compiling binary too. Two and three lanes carry the stamp under fast
-math, and the optimizer picks the order (`ARCHITECTURE_FAST_MATH.md#never-fast-math`). The two adds
-of four lanes are `as_written` there: reordered, they join the running sum of a loop that adds up
-dots, and each pass then waits for three additions in a row in place of one.
+An x86-64 runtime has one order at every SSE level. A runtime built on vecmath's scalar backend adds
+in the order of the wasm column, whatever the target: `DAS_VECMATH_SCALAR` of the `jit` module says
+so, a constant of the binary that compiles, and `jit_env_salt` folds it, so two builds in one
+checkout share no DLL. Two and three lanes carry the stamp under fast math, and the optimizer picks
+the order (`ARCHITECTURE_FAST_MATH.md#never-fast-math`). The two adds of four lanes are `as_written`
+there: reordered, they join the running sum of a loop that adds up dots, and each pass then waits
+for three additions in a row in place of one.
 
 In a module with `options strict_math` the order is aarch64's for every target, so that these sums
 give one answer on every box: (x + y) + z for three lanes, (x + y) + (z + w) for four, and
 `normalize` takes the sum of `dot`.
 
-`normalize` and `fast_normalize` divide each lane by the length, as vecmath does. `normalize`
-answers zero for a length whose square is below 4e-19. Without strict math, on x86-64 below SSE4
-the sum of products of `normalize` for three and four lanes is that of `v_dot_sse2`, which adds x + w and y + z for four;
-`fast_normalize` keeps the order of `dot`.
+`normalize` and `fast_normalize` divide each lane by the length, as vecmath does, and both take
+the sum of `dot`. `normalize` answers zero for a length whose square is below 4e-19.

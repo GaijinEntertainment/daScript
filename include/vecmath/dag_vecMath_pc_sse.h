@@ -607,6 +607,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_msub(vec4f a, vec4f b, vec4f c) { return _mm_
 VECTORCALL VECMATH_FINLINE vec4f v_msub_x(vec4f a, vec4f b, vec4f c) { return _mm_sub_ss(_mm_mul_ss(a, b), c); }
 VECTORCALL VECMATH_FINLINE vec4f v_nmsub(vec4f a, vec4f b, vec4f c) { return _mm_sub_ps(c, _mm_mul_ps(a, b)); }
 #endif
+#include <vecmath/dag_vecMath_ieee.h>
 VECTORCALL VECMATH_FINLINE vec4f v_add_x(vec4f a, vec4f b) { return _mm_add_ss(a, b); }
 VECTORCALL VECMATH_FINLINE vec4f v_sub_x(vec4f a, vec4f b) { return _mm_sub_ss(a, b); }
 VECTORCALL VECMATH_FINLINE vec4f v_mul_x(vec4f a, vec4f b) { return _mm_mul_ss(a, b); }
@@ -645,28 +646,15 @@ VECTORCALL VECMATH_FINLINE vec4i v_perm_i8(vec4i t, vec4i k)
 }
 VECTORCALL VECMATH_FINLINE vec4i v_cmp_eqi8(vec4i a, vec4i b) { return _mm_cmpeq_epi8(a, b); }
 
+// fixed order: fast math reorders lane sums
 VECTORCALL VECMATH_FINLINE vec4f v_hadd4_x(vec4f a)
 {
-#if _TARGET_SIMD_SSE >= 4
-  __m128 shuf = _mm_movehdup_ps(a);
-  __m128 sums = _mm_add_ps(a, shuf);
-  shuf = _mm_movehl_ps(shuf, sums);
-  return _mm_add_ss(sums, shuf);
-#else
-  vec4f s = v_add(a, v_rot_2(a));
-  return v_add_x(s, v_splat_y(s));
-#endif
+  vec4f pairs = vecmath_ieee::add(a, v_perm_yyww(a));
+  return vecmath_ieee::add(pairs, _mm_movehl_ps(pairs, pairs));
 }
 VECTORCALL VECMATH_FINLINE vec4f v_hadd3_x(vec3f a)
 {
-#if _TARGET_SIMD_SSE >= 4
-  __m128 shuf = _mm_movehdup_ps(a);
-  __m128 sums = _mm_add_ss(a, shuf);
-  return _mm_add_ss(sums, _mm_movehl_ps(a, a));
-#else
-  vec4f s = _mm_add_ss(a, v_splat_y(a));
-  return _mm_add_ss(s, _mm_movehl_ps(a, a));
-#endif
+  return vecmath_ieee::add(vecmath_ieee::add(a, v_splat_y(a)), _mm_movehl_ps(a, a));
 }
 
 VECTORCALL VECMATH_FINLINE vec4i v_slli(vec4i v, int bits) {return _mm_slli_epi32(v, bits);}
@@ -769,12 +757,11 @@ VECTORCALL VECMATH_FINLINE vec4f v_rcp_est_x(vec4f a)
 VECTORCALL VECMATH_FINLINE vec4f v_rsqrt_unprecise(vec4f a) { return _mm_rsqrt_ps(a); }
 VECTORCALL VECMATH_FINLINE vec4f v_rsqrt_unprecise_x(vec4f a) { return _mm_rsqrt_ss(a); }
 
+// a*(r*r) flushes to zero for huge a
 VECTORCALL VECMATH_FINLINE vec4f v_rsqrt_est(vec4f a)
 {
   vec4f r = v_rsqrt_unprecise(a);
-  a = v_mul(a, r);
-  a = v_mul(a, r);
-  a = v_add(a, v_splats(-3.0f));
+  a = vecmath_ieee::madd(vecmath_ieee::mul(a, r), r, v_splats(-3.0f));
   r = v_mul(r, v_splats(-0.5f));
   return v_mul(a, r);
 }
@@ -782,9 +769,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_rsqrt_est(vec4f a)
 VECTORCALL VECMATH_FINLINE vec4f v_rsqrt_est_x(vec4f a) // Reciprocal square root estimate and 1 Newton-Raphson iteration.
 {
   vec4f r = v_rsqrt_unprecise_x(a);
-  a = v_mul_x(a, r);
-  a = v_mul_x(a, r);
-  a = v_add_x(a, v_set_x(-3.0f));
+  a = vecmath_ieee::madd(vecmath_ieee::mul(a, r), r, v_set_x(-3.0f));
   r = v_mul_x(r, v_set_x(-0.5f));
   return v_mul_x(a, r);
 }
@@ -1063,107 +1048,43 @@ VECTORCALL VECMATH_FINLINE vec4i v_permi_yzxy(vec4i xyzw) { return _mm_shuffle_e
 VECTORCALL VECMATH_FINLINE vec4f sse2_dot2(vec4f a, vec4f b)
 {
   vec4f m = _mm_mul_ps(a, b);
-  return _mm_add_ps(v_splat_x(m), v_splat_y(m));
+  return vecmath_ieee::add(v_splat_x(m), v_splat_y(m));
 }
 VECTORCALL VECMATH_FINLINE vec4f sse2_dot2_x(vec4f a, vec4f b)
 {
   vec4f m = _mm_mul_ps(a, b);
-  return v_add_x(m, v_rot_1(m));
-}
-VECTORCALL VECMATH_FINLINE vec4f sse2_dot3(vec4f a, vec4f b)
-{
-  vec4f m = _mm_mul_ps(a, b);
-
-  return _mm_add_ps(
-    _mm_add_ps(_mm_shuffle_ps(m, m, _MM_SHUFFLE(2,2,1,0)),
-               V_SHUFFLE_REV(m, 1,1,0,2)),
-               _mm_shuffle_ps(m, m, _MM_SHUFFLE(0,0,2,1))
-  );
-}
-VECTORCALL VECMATH_FINLINE vec4f sse2_dot4(vec4f a, vec4f b)
-{
-  vec4f m = _mm_mul_ps(a, b);
-
-  return _mm_add_ps(
-    _mm_add_ps(m,
-               V_SHUFFLE_REV(m, 2,1,0,3)),
-    _mm_add_ps(_mm_shuffle_ps(m, m, _MM_SHUFFLE(1,0,3,2)),
-               V_SHUFFLE_REV(m, 0,3,2,1))
-  );
+  return vecmath_ieee::add(m, v_rot_1(m));
 }
 VECTORCALL VECMATH_FINLINE vec4f sse2_dot3_x(vec4f a, vec4f b)
 {
   vec4f m = _mm_mul_ps(a, b);
-
-  return _mm_add_ss(_mm_add_ss(m, v_splat_y(m)), _mm_shuffle_ps(m, m, 2));
+  return vecmath_ieee::add(vecmath_ieee::add(m, _mm_movehl_ps(m, m)), v_splat_y(m));
 }
-VECTORCALL VECMATH_FINLINE vec4f sse2_dot4_x(vec4f a, vec4f b)
+VECTORCALL VECMATH_FINLINE vec4f sse2_dot3(vec4f a, vec4f b)
 {
   vec4f m = _mm_mul_ps(a, b);
-
-  return _mm_add_ss(_mm_add_ss(m, v_splat_y(m)),
-                    _mm_add_ss(_mm_shuffle_ps(m, m, 2), v_splat_w(m)));
+  return vecmath_ieee::add(vecmath_ieee::add(v_splat_x(m), v_splat_z(m)), v_splat_y(m));
 }
+VECTORCALL VECMATH_FINLINE vec4f sse2_dot4(vec4f a, vec4f b)
+{
+  vec4f m = _mm_mul_ps(a, b);
+  vec4f pairs = vecmath_ieee::add(m, V_SHUFFLE_REV(m, 2, 3, 0, 1));
+  return vecmath_ieee::add(pairs, vecmath_ieee::add(V_SHUFFLE_REV(m, 1, 0, 3, 2), V_SHUFFLE_REV(m, 0, 1, 2, 3)));
+}
+VECTORCALL VECMATH_FINLINE vec4f sse2_dot4_x(vec4f a, vec4f b) { return v_hadd4_x(_mm_mul_ps(a, b)); }
 
 VECTORCALL VECMATH_FINLINE vec4f sse2_plane_dist_x(plane3f a, vec3f b) { return v_add_x(sse2_dot3_x(a,b), v_splat_w(a)); }
 
-#if _TARGET_SIMD_SSE >= 4 || defined(_DAGOR_PROJECT_OPTIONAL_SSE4) || defined(__SSE4_1__)
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot4_x(vec4f a, vec4f b)
-{
-  // dpps is slower, especially on AMD
-  __m128 mul = _mm_mul_ps(a, b);
-  __m128 shuf = _mm_movehdup_ps(mul);
-  __m128 sums = _mm_add_ps(mul, shuf);
-  shuf = _mm_movehl_ps(shuf, sums);
-  return _mm_add_ss(sums, shuf);
-}
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot4(vec4f a, vec4f b) { return v_splat_x(sse4_dot4_x(a, b)); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot3_x(vec4f a, vec4f b)
-{
-  // dpps is slower, especially on AMD
-  __m128 mul = _mm_mul_ps(a, b);
-  __m128 shuf = _mm_movehl_ps(mul, mul);
-  __m128 sums = _mm_add_ss(mul, shuf);
-  shuf = _mm_movehdup_ps(mul);
-  return _mm_add_ss(sums, shuf);
-}
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot3(vec4f a, vec4f b) { return v_splat_x(sse4_dot3_x(a, b)); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot2_x(vec4f a, vec4f b)
-{
-  __m128 mul = _mm_mul_ps(a, b);
-  return _mm_add_ss(mul, _mm_movehdup_ps(mul));
-}
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot2(vec4f a, vec4f b) { return v_splat_x(sse4_dot2_x(a, b)); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_plane_dist_x(plane3f a, vec3f b) { return v_add_x(sse4_dot3_x(a,b), v_splat_w(a)); }
-#else // fallback to SSE2
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot4(vec4f a, vec4f b) { return sse2_dot4(a, b); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot4_x(vec4f a, vec4f b) { return sse2_dot4_x(a, b); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot3(vec4f a, vec4f b) { return sse2_dot3(a, b); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot3_x(vec4f a, vec4f b) { return sse2_dot3_x(a, b); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot2(vec4f a, vec4f b) { return sse2_dot2(a, b); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_dot2_x(vec4f a, vec4f b) { return sse2_dot2_x(a, b); }
-VECTORCALL VECMATH_FINLINE vec4f sse4_plane_dist_x(plane3f a, vec3f b) { return sse2_plane_dist_x(a,b); }
-#endif
 
 
-
-#if _TARGET_SIMD_SSE >= 4
-VECTORCALL VECMATH_FINLINE vec4f v_dot4(vec4f a, vec4f b) { return sse4_dot4(a,b); }
-VECTORCALL VECMATH_FINLINE vec4f v_dot4_x(vec4f a, vec4f b) { return sse4_dot4_x(a,b); }
-VECTORCALL VECMATH_FINLINE vec4f v_dot3(vec4f a, vec4f b) { return sse4_dot3(a,b); }
-VECTORCALL VECMATH_FINLINE vec4f v_dot3_x(vec4f a, vec4f b) { return sse4_dot3_x(a,b); }
-VECTORCALL VECMATH_FINLINE vec4f v_dot2(vec4f a, vec4f b) { return sse4_dot2(a,b); }
-VECTORCALL VECMATH_FINLINE vec4f v_dot2_x(vec4f a, vec4f b) { return sse4_dot2_x(a,b); }
-VECTORCALL VECMATH_FINLINE vec4f v_plane_dist_x(plane3f a, vec3f b) { return sse4_plane_dist_x(a,b); }
-#else
+// dpps is slower, especially on AMD
 VECTORCALL VECMATH_FINLINE vec4f v_dot4(vec4f a, vec4f b) { return sse2_dot4(a,b); }
 VECTORCALL VECMATH_FINLINE vec4f v_dot4_x(vec4f a, vec4f b) { return sse2_dot4_x(a,b); }
 VECTORCALL VECMATH_FINLINE vec4f v_dot3(vec4f a, vec4f b) { return sse2_dot3(a,b); }
 VECTORCALL VECMATH_FINLINE vec4f v_dot3_x(vec4f a, vec4f b) { return sse2_dot3_x(a,b); }
+VECTORCALL VECMATH_FINLINE vec4f v_plane_dist_x(plane3f a, vec3f b) { return sse2_plane_dist_x(a,b); }
 VECTORCALL VECMATH_FINLINE vec4f v_dot2(vec4f a, vec4f b) { return sse2_dot2(a,b); }
 VECTORCALL VECMATH_FINLINE vec4f v_dot2_x(vec4f a, vec4f b) { return sse2_dot2_x(a,b); }
-VECTORCALL VECMATH_FINLINE vec4f v_plane_dist_x(plane3f a, vec3f b) { return sse2_plane_dist_x(a,b); }
-#endif
 
 // both products must stay rounded so a x a is exactly 0; unprotected, the compiler contracts
 // one mul into the sub and returns the other's rounding error instead

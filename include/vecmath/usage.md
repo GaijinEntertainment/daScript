@@ -92,9 +92,11 @@ usually favors SSE and loses on NEON.
   `fminv/fmaxv/sminv/smaxv` and integer `addv` (float `faddv` is SVE-only, so `vaddvq_f32` is an
   `faddp` pair), which several helpers use; the obvious x86 form uses `haddps`, which loses to
   the helpers' explicit shuffle + add. Do not require the same bits across backends: `v_hadd4_x`
-  is `(x+z)+(y+w)` on SSE2, wasm and scalar, `(x+y)+(z+w)` on SSE4.1 and NEON; `v_dot3_x` is
-  `(x+y)+z` on SSE2, NEON, wasm and scalar, `(x+z)+y` on SSE4.1. A lane-wise rewrite matches a
-  backend's bits only with that association and unfused mul + add.
+  is `(x+z)+(y+w)` on wasm and scalar, `(x+y)+(z+w)` on SSE and NEON; `v_dot3_x` is `(x+y)+z`
+  on NEON, wasm and scalar, `(x+z)+y` on SSE, and so is each lane of `v_dot3`, an exception to
+  the unsuffixed rule; `v_hadd3_x` is `(x+y)+z` and `v_dot4_x` is `(x+y)+(z+w)` on each. The SSE
+  forms keep that order on each SSE level and under fast math.
+  A lane-wise rewrite matches a backend's bits only with that association and unfused mul + add.
 - **Compare/branch:** prefer `v_check_*`/`v_test_*` to `v_signmask` plus an integer compare. NEON
   has no movemask and emulates it: with current clang, `v_signmask(a)==0b1111` is 10 NEON
   instructions against 5 for `v_check_xyzw_all_true`, and on SSE both are 4. For the bits of a
@@ -184,6 +186,11 @@ usually favors SSE and loses on NEON.
   The scalar backend needs no guard: `dag_vecMath_scalar.h` keeps its ops IEEE in a region of
   its own (`GCC optimize` on gcc). On clang, `float_control(precise)` clears the no-NaN flags
   of a fast-math caller and so changes its compares; the `clang fp` pragma does not.
+- The last product and sum of `v_tan`, `v_atan` and `v_atan2` are `vecmath_ieee` ops in one
+  order: `p * (x^2 * x) + x` in `v_tan`, `p * (z * t) + (t + offs)` in `v_atan` and
+  `p * (z * t) + t` in `v_atan2`, so clang and MSVC with the same FMA setting give the same
+  bits. That final `vecmath_ieee::madd` and the polynomial `v_madd` steps before it fuse or
+  round separately with the target FMA setting.
 - NaN compare behavior is not stable: fast-math can mirror or invert a predicate (`a < b` into
   `!(a >= b)`), and IEEE compares with a NaN operand are false, so the binary can treat NaN
   differently from the source, and differently between builds and platforms. Do not use compare

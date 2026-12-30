@@ -177,6 +177,7 @@ class private JitPlanner : AstConstVisitor {
     //! in a ymm register, and which builtin compiles in place
     features : CpuFeatures
     fuses : bool
+    vecmath_fma : bool
     wide_candidates : int   //! how many candidates are wide
     tail_calls : table<uint64>  //! the calls a return hands straight back
     //! by open loop, whether it runs over an iterator, which the runtime
@@ -206,7 +207,7 @@ class private JitPlanner : AstConstVisitor {
         }
         return if (range_sources |> key_exists(intptr(expr)))
         let lowered = (expr.func != null && (expr.func.flags.builtIn || is_isa_verb(expr.func))
-            && is_jit_intrinsic(expr.func, features, fuses))
+            && is_jit_intrinsic(expr.func, features, fuses, vecmath_fma))
         wide_ops ||= lowered && is_ymm_verb(expr.func, features)
         return if (lowered && !copies_unknown_size(expr))
         let das_call = expr.func != null && !expr.func.flags.builtIn
@@ -721,9 +722,10 @@ def plan_homes(fun : Function?; var homes : table<uint64; Home>;
                var kept_bodies : table<uint64; int>;
                var pool_bodies : table<uint64; int>; var home_ends : table<uint64; int>;
                call_free, native : bool; xmm_count : int; xmm_own_body_only : bool;
-               features : CpuFeatures; fuses : bool) : bool {
+               features : CpuFeatures; fuses, vecmath_fma : bool) : bool {
     var planner = new JitPlanner(native = native, own_body_only = xmm_own_body_only,
-                                 features = features, fuses = fuses)
+                                 features = features, fuses = fuses,
+                                 vecmath_fma = vecmath_fma)
     if (native) {
         planner->parameters(fun)
     }

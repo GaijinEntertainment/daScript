@@ -284,19 +284,24 @@ def private shape_declines(row : uint64; func : Function const?) : bool {
 
 //! the rows of `math` whose runtime functions are sums of products
 //! that a runtime which fuses rounds once each
-let private FUSED_BY_RUNTIME <- {
+let private FUSED_UNLESS_STRICT <- {
     intrinsic_key("math", "sin"), intrinsic_key("math", "cos"), intrinsic_key("math", "tan"),
     intrinsic_key("math", "tanh"), intrinsic_key("math", "mad")
 }
 
-//! true for a row of `FUSED_BY_RUNTIME` called with floats where the
-//! function fuses and the code is built without FMA: no code here
-//! gives the runtime's bits, and the call stays the runtime's
+let private FUSED_IN_STRICT_TOO <- { intrinsic_key("math", "rsqrt_est") }
+
+//! true where the runtime fuses this row and code built without FMA
+//! cannot: only the runtime's own function has its bits, so the
+//! call stays
 def private fused_declines(row : uint64; func : Function const?; features : CpuFeatures;
-                           fuses : bool) : bool =>
-    (fuses && !features.fma && FUSED_BY_RUNTIME |> key_exists(row)
-        && (math_shape(func.arguments[0]._type) != MathShape.none
-            || wide_floats(func.arguments[0]._type)))
+                           fuses, vecmath_fma : bool) : bool {
+    return false if (features.fma)
+    let rounds_once = ((fuses && FUSED_UNLESS_STRICT |> key_exists(row))
+        || (vecmath_fma && FUSED_IN_STRICT_TOO |> key_exists(row)))
+    return (rounds_once && (math_shape(func.arguments[0]._type) != MathShape.none
+        || wide_floats(func.arguments[0]._type)))
+}
 
 //! true for a verb whose handler works in ymm registers whatever the
 //! types of its arguments, in code built for `features`
@@ -312,10 +317,10 @@ def is_ymm_verb(func : Function const?; features : CpuFeatures) : bool {
 //! das_string; the half float conversions of `daslib/f16_cvt` and
 //! every builtin that converts or compares half floats have theirs
 //! under F16C alone, the 32-byte verbs of `daslib/x64_avx` under
-//! AVX2, and the rows of `FUSED_BY_RUNTIME` under FMA where the
-//! calling function `fuses`
+//! AVX2, and `mad`, `sin`, `cos`, `tan`, `tanh` and `rsqrt_est` under
+//! FMA where the runtime fuses them
 def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
-                     fuses : bool) : bool {
+                     fuses, vecmath_fma : bool) : bool {
     return false if (!empty(func.arguments) && func.arguments[0]._type.isHandle)
     let origin = named_by(func)
     let mod = string(origin._module.name)
@@ -324,7 +329,8 @@ def is_jit_intrinsic(func : Function const?; features : CpuFeatures;
     return false if ((halves && !features.f16c)
                      || (mod == "x64_avx" && !verb_is_built(name, features)))
     let row = intrinsic_key(mod, name)
-    return (!shape_declines(row, func) && !fused_declines(row, func, features, fuses)
+    return (!shape_declines(row, func)
+        && !fused_declines(row, func, features, fuses, vecmath_fma)
         && INTRINSICS |> key_exists(row))
 }
 
@@ -335,7 +341,8 @@ def jit_intrinsic(var f : JitFrame; expr : ExprCall const?) : bool {
     let origin = named_by(expr.func)
     let row = intrinsic_key(string(origin._module.name), string(origin.name))
     return false if (shape_declines(row, expr.func)
-                     || fused_declines(row, expr.func, f.prog.features, f.fuses))
+                     || fused_declines(row, expr.func, f.prog.features, f.fuses,
+                                       f.prog.vecmath_fma))
     INTRINSICS |> get(row) $(handler) {
         taken = invoke(handler, f, expr)
     }

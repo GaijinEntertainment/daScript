@@ -992,7 +992,7 @@ VECTORCALL VECMATH_FINLINE void v_mat33_gram(vec3f &diag, vec3f &off, vec3f col0
 {
   // Rotating the transposed rows by a lane pairs each column with the next, so one madd chain
   // gives the three pair dots; the last rotate puts each in the lane outside its own row. Sums go
-  // (x + z) + y like the SSE4.1 v_dot3_x, so lane-wise readers match it bit for bit without FMA.
+  // (x + z) + y like the SSE v_dot3_x; FMA fuses them and fast math may reorder them, unlike v_dot3_x.
   // The transpose zeroes .w, so an unspecified column .w cannot reach a row.
   mat33f rows;
   v_mat33_transpose(rows, col0, col1, col2);

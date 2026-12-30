@@ -19,17 +19,18 @@ A multiply-add step, in the rules below, is a `v_madd`, `v_nmsub`, `v_msub` or `
 function a builtin runs or in any function it reaches through calls. A product by a power of two
 never rounds.
 
+Such a step is fused where the runtime function the call reaches rounds its product and sum once.
+`JitFrame.fuses` says so for an overload registered through `withStrictNode`
+(`include/daScript/ast/ast_interop.h`, repo root). `JitFrame.prog.vecmath_fma` says so for any other
+overload: a module with `options strict_math` runs the same function for it.
+
 **A diff that adds or changes a handler for a builtin with a multiply-add step emits one FMA
-instruction for each such step where `JitFrame.fuses` is set, and a separate product and sum for
-each where it is not.** `fuses` says the runtime was built to round those steps once
-(`math_is_fused()`); `options strict_math` clears it.
+instruction for each fused step, and a separate product and sum for each step that is not fused.**
 
-**A diff never lowers a call of a builtin with a multiply-add step where `JitFrame.fuses` is set and
-`JitFrame.prog.features.fma` is not - leave the call to the runtime.** Code without FMA cannot round
-a product and a sum once.
+**A diff never lowers a call of a builtin with a fused step where `JitFrame.prog.features.fma` is
+not set - leave the call to the runtime.** Code without FMA cannot round a product and a sum once.
 
-**A diff that lowers an overload of a builtin with a multiply-add step that was left to the runtime
-before leaves that overload registered through `withStrictNode`
-(`include/daScript/ast/ast_interop.h`, repo root) with a function that is a `strict_*` function of
+**A diff whose handler reads `JitFrame.fuses` for an overload with a multiply-add step leaves that
+overload registered through `withStrictNode` with a function that is a `strict_*` function of
 `include/daScript/simulate/fused_math.h` (repo root), or reaches one through calls.** Without it,
 the interpreter fuses in a module with `options strict_math`, and the handler does not.
