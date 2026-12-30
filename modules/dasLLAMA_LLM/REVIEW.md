@@ -23,6 +23,14 @@ picked by context length, row count, head width or device among them: it runs th
 by which it does without, taken on the hardware and at the shape the kernel's comment or architecture section names.** A
 kernel left out without one is a finding.
 
+**With no environment knob set to choose, a family starts every race and every start-up probe that decides between kernels
+or numbers its model runs, and serves by the result - the ones the drivers of `modules/dasLLAMA` start for a model it takes
+over, and the ones of the code there it calls, included.** A race times the candidates on this box, as the program loads or
+earlier with the winner in the box's tune file; a start-up probe runs a kernel at load and checks its output.
+
+**A family never leaves out a race between kernels its model runs, or a candidate of one, whatever the reason; a faster
+form joins the race as a candidate.**
+
 **A family allocates everything a served model needs at load, and nothing grows while it serves.**
 
 **A family that cannot serve a model on the asked device refuses at load with the reason: it never falls back to another

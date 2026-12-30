@@ -8,6 +8,25 @@
 A pick is a diff's change to which candidate ships, new code's first choice included; a diff that
 times a candidate and keeps the shipped code picks nothing.
 
+A box race times candidates on the box that will run them, which serves the winner; the tuner runs it and the box's
+tune file keeps the result, or the program runs it as it loads. A timing whose winner a diff writes into the code
+is not a box race. A start-up probe runs a kernel as the program loads and checks its output, to learn whether this
+box runs it right.
+
+**Where neither a set environment knob nor a setter called from outside `dasllama/` chooses for it, GPU code whose
+choice a box race on synthetic inputs or a start-up probe decides takes the result the box's tune file holds, or runs
+the race or probe as the program loads - it never skips one, ignores its result, or picks by a fixed rule instead.** A
+file without a race's name holds no result of it. Load time and another box's timing are no reason to skip.
+
+**A diff that removes a box race, a GPU kernel from one, or all but one of its candidates, while the tree serves the
+work it decides, is a defect - keep the candidates and the race.**
+
+**A diff that adds a form to serve in place of a box race's winner adds it to that race as a candidate, and keeps the
+race and the candidates already in it.**
+
+**A diff that reads the result of one race or probe as what hardware the box has, and so skips another whose kernels
+compile on that box, is a defect - run each.** The same hardware can win one race and lose the next.
+
 **A diff that cites a timing, anywhere it writes it, as the reason it picks one candidate over
 another - a constant's value, or another way to compute the same quantity: a kernel body, a
 predicate, a dispatch order, how kernels are launched (graph replay or direct launch, one stream or
@@ -42,8 +61,8 @@ winner sets a knob - runs on synthetic inputs only, never loading a model, never
 shipped exe carries no vehicle model (a real model file a harness run drives) and no harness script, so a
 model or a child there is a hang or a silent skip.
 
-**A shipped exe's startup race races only a GPU pipeline-state twin - two precompiled pipeline-state
-objects the dispatcher picks between at run time, raced to set a runtime knob - never a `[tune]`
-kernel family, whose pick ships in a `performance/defaults/` profile instead**
+**A shipped exe's startup race races only what a runtime knob sets on the GPU - which precompiled
+pipeline-state objects the dispatcher runs, or a number a dispatch reads - never a `[tune]` kernel family,
+whose pick ships in a `performance/defaults/` profile instead**
 (`ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`). A `[tune]` winner needs a recompiled
 clone the shipped exe does not carry.
