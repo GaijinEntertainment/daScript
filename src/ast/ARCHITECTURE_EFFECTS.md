@@ -148,8 +148,9 @@ most of the 16 KB stack a macro runs on before anything is spliced.
 So there the automatic tier takes small bodies only. `InlineCollect` marks a call it finds under a
 `finally` and adds up the slots of the locals earlier splices left there (`nodeSlotBytes`).
 `fitsHeldFrame` adds what this splice would bring - the locals of the body and of its arguments, the
-result, the return flag, the values the statement computes before the call, and the local that takes
-a rewritten `a && f()` - and leaves the call in place when the sum passes `AUTO_INLINE_HELD_BYTES`.
+result, the return flag, the values the statement computes before the call with the arrays of the
+stack literals among them, and the local that takes a rewritten `a && f()` - and leaves the call in
+place when the sum passes `AUTO_INLINE_HELD_BYTES`.
 A body grafted as an expression brings none. An `[inline]` call always splices, and so does the
 only invoke of a block literal, whose locals are in the caller's frame already. A literal invoked
 from several places is copied into each, so there every invoke brings the literal's locals.

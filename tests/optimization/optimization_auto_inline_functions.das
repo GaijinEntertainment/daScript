@@ -1986,3 +1986,28 @@ def test_log_changes_no_splice(t : T?) {
         t |> success(!has(b, "mixed("), "'{settings}' leaves a call: {b}")
     }
 }
+
+def private literal_left_of_call_source(tail : string) : string {
+    return build_string() $(w) {
+        w |> write("options gen2\ndef small(a : int) : int \{\n")
+        w |> write("    let x = a * 3\n    return x * x\n\}\n")
+        w |> write("[never_inline]\ndef total(xs : array<int>; n : int) : int \{\n")
+        w |> write("    var sum = n\n    for (x in xs) \{\n        sum += x\n    \}\n")
+        w |> write("    return sum\n\}\n[export]\ndef beside(a : int) : int \{\n")
+        w |> write("    return total([a, 1, 2, 3, 4, 5, 6, 7], small(a))\n\}{tail}\n")
+    }
+}
+
+[test(description = "a small call to the right of an array literal splices, and stays a call beside a finally, where the frame would keep the elements of the literal")]
+def test_literal_left_of_a_call_beside_a_finally(t : T?) {
+    for (tail, stays in ["", " finally \{\n    print(\"left\")\n\}"], [false, true]) {
+        with_compiled(t, literal_left_of_call_source(tail), $(var cop : CodeOfPolicies) {
+            cop.force_inscope_pod = true
+            cop.auto_inline_functions = true
+        }) $(program, _log) {
+            let b = described(program, "beside")
+            t |> equal(has(b, "small("), stays, "'{tail}': {b}")
+            t |> success(has(b, "to_array_temp"), "the literal is on the stack: {b}")
+        }
+    }
+}
