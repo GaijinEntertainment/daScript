@@ -13,6 +13,7 @@ namespace das {
     bool isVec3InMemory ( const Expression * expr );
     bool constEquals ( Expression * e, double v );
     bool canOnlyBeCalled ( const Function * fn );
+    bool isLanguageFunction ( const Function * fn );
     bool isLanguageOperator ( const ExprOp1 * expr );
     bool isLanguageOperator ( const ExprOp2 * expr );
     bool hasOpenContract ( const Function * fn );

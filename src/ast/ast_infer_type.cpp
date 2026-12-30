@@ -2,6 +2,7 @@
 
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_generate.h"
+#include "ast_effects.h"
 #include "ast_generate_typed.h"
 #include "ast_infer_type.h"
 #include "ast_inscope_pod.h"
@@ -4214,7 +4215,8 @@ namespace das {
     }
     ExpressionPtr InferTypes::visitBlockExpression(ExprBlock *block, Expression *that) {
         // lets do strenth reduction on ++ and -- at the top-level expressions
-        if (that->type && that->rtti_isOp1() && that->type->isWorkhorseType()) {
+        if (that->type && that->rtti_isOp1() && that->type->isWorkhorseType()
+                && isLanguageOperator(static_cast<ExprOp1 *>(that))) {
             auto op1 = static_cast<ExprOp1 *>(that);
             if (op1->op == "+++") {
                 op1->op = "++";

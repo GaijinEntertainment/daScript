@@ -1196,6 +1196,64 @@ def test_literal_on_the_left_of_an_operator(t : T?) {
     t |> equal(m + 1, "Money + int 3 1")
 }
 
+def private operator *(a : float; b : int) : string => "float * int {a} {b}"
+def private operator *(a : int; b : float) : string => "int * float {a} {b}"
+def private operator <(a : float; b : int) : string => "float < int {a} {b}"
+def private operator *(m : Money; k : float) : string => "Money * float {m.v} {k}"
+
+def private operator +(a : int; b : float) : string => "int + float {a} {b}"
+def private operator >(a : float; b : auto(T)) : string => "float > T {a} {b}"
+
+[test(description = "a literal on the left of a number calls the program's operator as written, and the sides swap only when no operator takes them as written")]
+def test_literal_on_the_left_of_a_number(t : T?) {
+    var two = 2.5 // nolint:LINT003 - a variable, not a literal
+    var three = 3 // nolint:LINT003 - a variable, not a literal
+    t |> equal(two * three, "float * int 2.5 3")
+    t |> equal(2.5 * three, "float * int 2.5 3")
+    t |> equal(three * two, "int * float 3 2.5")
+    t |> equal(2.5 < three, "float < int 2.5 3")
+    t |> equal(2.5 * Money(v = 3.0), "Money * float 3 2.5")
+    t |> equal(2.5 + three, "int + float 3 2.5")
+    t |> equal(2.5 > three, "float > T 2.5 3", "a generic operator takes the pair as written")
+}
+
+struct private Ticket {
+    n : int
+}
+
+def private operator ++(var c : Ticket) : int {
+    c.n++
+    return c.n
+}
+
+def private ++ operator(var c : Ticket) : int {
+    c.n += 100
+    return c.n
+}
+
+def private operator --(var c : Ticket) : int {
+    c.n--
+    return c.n
+}
+
+def private -- operator(var c : Ticket) : int {
+    c.n -= 100
+    return c.n
+}
+
+[test(description = "a statement c++ or c-- calls the program's postfix operator, and ++c or --c the prefix one")]
+def test_own_postfix_operator_as_a_statement(t : T?) {
+    var c = Ticket()
+    c++
+    t |> equal(c.n, 1, "c++")
+    ++c
+    t |> equal(c.n, 101, "++c")
+    c--
+    t |> equal(c.n, 100, "c--")
+    --c
+    t |> equal(c.n, 0, "--c")
+}
+
 struct private Slot {
     v : int
 }
