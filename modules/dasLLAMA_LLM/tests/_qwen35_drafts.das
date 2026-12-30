@@ -648,21 +648,36 @@ def private nine_of_them(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope a_call <- [for (_ in lens); 16l]
     var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "nine that draft")
     t |> success(said[3].drafted > 0l, "the fourth ends while three go on: {[for (own in said); own.drafted]}")
-    t |> equal(said[8].drafted > 0l, m->info().home == "metal", "the ninth: {said[8].drafted}")
+    t |> equal(said[8].drafted, 0l, "the ninth, the first to end")
+}
+
+def private three_past_a_step(t : T?; var m : LlmModel?; words : ModelText; step : int) {
+    var inscope prompts <- [for (i in range(step + 3)); encode_(words, [STORY, CODE, DAYS][i % 3])]
+    var inscope lens <- [for (_ in prompts); 20l]
+    var inscope a_call <- [for (_ in lens); 16l]
+    var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "{step + 3} that draft")
+    t |> equal([for (own in said); own.drafted > 0l], [for (i in range(step + 3)); i >= step], "who drafts")
 }
 
 def private all_nineteen(t : T?; var m : LlmModel?; words : ModelText) {
-    var inscope prompts <- [for (i in range(19)); encode_(words, [STORY, CODE, DAYS][i % 3])]
-    var inscope lens <- [for (_ in prompts); 20l]
-    var inscope a_call <- [for (_ in lens); 16l]
-    var inscope said <- together_as_steps(t, m, prompts, lens, a_call, "nineteen that draft")
-    t |> equal([for (own in said); own.drafted > 0l], [for (i in range(19)); i >= 16], "who drafts")
+    three_past_a_step(t, m, words, 16)
 }
 
-//! more streams than draft at once
+def private all_thirty_five(t : T?; var m : LlmModel?; words : ModelText) {
+    three_past_a_step(t, m, words, 32)
+}
+
+//! more streams than draft at once, on a home whose step takes thirty-two
+def thirty_five_draft(t : T?) {
+    ask_model(t, DRAFTING, LlmSettings(ctx = 256l, streams = 35l), [
+        ("of nine that all may draft the ones that are left as the others end draft together; each says what it says in steps", @@nine_of_them),
+        ("of thirty-five that all may draft the three past a step draft together while those take one, and each says what it says in steps", @@all_thirty_five)])
+}
+
+//! ... sixteen
 def nineteen_draft(t : T?) {
     ask_model(t, DRAFTING, LlmSettings(ctx = 256l, streams = 19l), [
-        ("of nine that all may draft the ones that are left as the others end draft together, and on Metal, whose pass has eight rows, the ninth does from the start; each says what it says in steps, near ties on CUDA and Vulkan aside", @@nine_of_them),
+        ("of nine that all may draft the ones that are left as the others end draft together; each says what it says in steps, near ties aside", @@nine_of_them),
         ("of nineteen that all may draft the three past a card's sixteen draft together while those take a step, and each says what it says in steps", @@all_nineteen)])
 }
 
@@ -1344,7 +1359,7 @@ def private blocks_in_formats(t : T?; var m : LlmModel?; words : ModelText) {
     both_say(t, m, words, encode_(words, OVER_AND_OVER), 100l, SamplingParams(), m->stats().kept, 1l, 8l, 60l)
 }
 
-//! a drafter beside a cache in blocks, and one with weights of a format that takes eight rows at a time; `more` = what this home alone is asked of the latter
+//! a drafter beside a cache in blocks, and one with a plane in Q4_0; `more` = what this home alone is asked of the latter
 def blocks_and_formats(t : T?; more : array<Asked> = array<Asked>()) {
     for (kv in BLOCK_FORMATS) {
         ask_blocks(t, LlmSettings(ctx = 700l, streams = 2l, kv = kv), [("{kv}: drafts stand, and the replies are what steps say, near ties aside", @@blocks_in_formats)])

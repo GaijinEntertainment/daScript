@@ -57,13 +57,13 @@ def metal_serves(f : KqFmt) : bool {
     return (has_kernel(f, KernelRole.matrix8) && has_kernel(f, KernelRole.plain8)) || (has_kernel(f, KernelRole.four) && has_kernel(f, KernelRole.eight))
 }
 
-//! a box has a use for a role's kernels: `tiles` = the format's race crowned the matrix unit's tiles, `few_tiles` = another its tile of eight for a few rows,
+//! a box has a use for a role's kernels: `tiles` = the format's race crowned the matrix unit's tiles, `few_tile_won` = another its tile of eight for a few rows,
 //! `rows8` = those of eight rows passed their probe
-def role_runs(r : KernelRole; tiles, few_tiles, rows8 : bool) : bool {
+def role_runs(r : KernelRole; tiles, few_tile_won, rows8 : bool) : bool {
     let at = int(r)
     return rows8 if (r == KernelRole.matrix8)
     return !tiles || !rows8 if (r == KernelRole.plain8)
-    return tiles || few_tiles if (r == KernelRole.tile8 || r == KernelRole.split8)
+    return tiles || few_tile_won if (r == KernelRole.tile8 || r == KernelRole.split8)
     return !tiles if (r == KernelRole.plain_tile || r == KernelRole.plain_split)
     return tiles || at < int(KernelRole.tile) || at > int(KernelRole.split8)
 }
@@ -84,10 +84,10 @@ def missing_words(m : MulHas) : array<string> {
         out |> push("no kernel unpacks its weights to halves for a long prefill: the plain tiles multiply it")
     }
     if (m.matrix8) {
-        out |> push("no matrix-unit kernel for a step of three to eight rows: walks of the weights and eight-row tiles multiply it")
+        out |> push("no matrix-unit kernel for a step of three rows and up: walks of the weights, tiles of eight rows and, past eight rows, the tiles of a prompt multiply it")
     }
     if (m.plain8) {
-        out |> push("no kernel for a step of three to eight rows on 8x8 simdgroup matrices: walks of the weights multiply it")
+        out |> push("no kernel for a step of three rows and up on 8x8 simdgroup matrices: walks of the weights and, past eight rows, the tiles of a prompt multiply it")
     }
     return <- out
 }

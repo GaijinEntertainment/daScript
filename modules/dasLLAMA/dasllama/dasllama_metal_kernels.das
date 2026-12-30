@@ -24544,18 +24544,20 @@ def knee_pair_ms(queue : MetalCommandQueue?; base_blk : block<(enc : MetalComput
     return (b = tb, t = tt)
 }
 
-//! copies of an `n` x `k` site's planes in `fmt` past the SLC: the q8 blob (bound as both planes), else a format's quant and
-//! scale planes (`race_kq_planes`)
-def knee_ring(dev : MetalDevice?; fmt : KqFmt; n, k : int64) : array<KneePlanes> {
-    let copies = int(max(2l, KNEE_RING_BYTES / race_weight_bytes(fmt, n, k) + 1l))
+//! `copies` copies of a plane of `weights` weights in `fmt`: the q8 blob (bound as both planes), else a format's quant and scale planes (`race_kq_planes`)
+def plane_ring(dev : MetalDevice?; fmt : KqFmt; weights, copies : int64) : array<KneePlanes> {
     if (fmt == KqFmt.q8) {
-        var blob <- race_q8_blob(int(n * k / kq_elems(KqFmt.q8)))
-        var ring <- [for (_c in range(copies)); knee_blob_planes(dev, blob)]
+        var blob <- race_q8_blob(int(weights / kq_elems(KqFmt.q8)))
+        var ring <- [for (_c in range64(copies)); knee_blob_planes(dev, blob)]
         delete blob
         return <- ring
     }
-    return <- [for (_c in range(copies)); race_kq_planes(dev, int(n * k / KQ_SB_ELEMS), race_qu(fmt), race_scale_form(fmt))]
+    return <- [for (_c in range64(copies)); race_kq_planes(dev, int(weights / KQ_SB_ELEMS), race_qu(fmt), race_scale_form(fmt))]
 }
+
+//! copies of an `n` x `k` site's planes in `fmt` past the SLC
+def knee_ring(dev : MetalDevice?; fmt : KqFmt; n, k : int64) : array<KneePlanes> =>
+    plane_ring(dev, fmt, n * k, max(2l, KNEE_RING_BYTES / race_weight_bytes(fmt, n, k) + 1l))
 
 //! one blob copy bound as both race planes
 def knee_blob_planes(dev : MetalDevice?; blob : array<int8>) : KneePlanes {

@@ -454,6 +454,31 @@ def test_metal_shared_walk_knobs_apply(t : T?) {
     remove(path)
 }
 
+[test(description = "A race that a load ran for want of it in the tune file goes on holding when the file is applied again, but not against the file's own result, and one run under pinned crowns goes with them")]
+def test_held_races_outlive_the_next_apply(t : T?) {
+    if (!g_env_metal.tensor) {
+        t |> skip("DASLLAMA_METAL_TENSOR=0: no file's crowns are applied")
+        return
+    }
+    let path = path_join(test_temp_dir(), "held_races.json")
+    let own = get_metal_tensor_crowns()
+    t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"race_in_file\"\}\}"), "profile written")
+    apply_box_profile_runtime(path)
+    hold_metal_tensor_race("race_lost", false)
+    hold_metal_tensor_race("race_won", true)
+    hold_metal_tensor_race("race_in_file", false)
+    pin_metal_tensor_crowns("")
+    hold_metal_tensor_race("race_under_pins", true)
+    unpin_metal_tensor_crowns()
+    apply_box_profile_runtime(path)
+    t |> success(metal_tensor_raced("race_lost") && !metal_tensor_crowned("race_lost"), "a lost race")
+    t |> success(metal_tensor_crowned("race_won"), "a won race")
+    t |> success(metal_tensor_crowned("race_in_file"), "the file's own")
+    t |> success(!metal_tensor_raced("race_under_pins"), "a race under pinned crowns")
+    set_metal_tensor_crowns(own)
+    remove(path)
+}
+
 [test(description = "A runtime backend pin naming an unregistered backend keeps the active backend, and a pin to portable makes it the active kernel backend")]
 def test_backend_pin_applies(t : T?) {
     var terr = ""

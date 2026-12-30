@@ -24,6 +24,7 @@ require qwen35/qwen35_file
 require qwen35/qwen35_metal
 require qwen35/qwen35_tower
 require qwen35/qwen35_tower_metal
+require daslib/enum_trait   // a loop over KernelRole
 require daslib/f16_cvt   // f16_to_f32
 require daslib/strings_boost
 require math
@@ -88,9 +89,38 @@ def private this_home {
     g_home = new OnMetal()
 }
 
+var private g_tiles_won = false
+
 def private one_block_a_pass(t : T?; var m : LlmModel?; _words : ModelText) {
     let own = unsafe(reinterpret<Qwen35Metal?>(m))
-    t |> equal([own.pass_rows, own.block_drafter.blocks], [8l, 1l], "rows of a round, blocks at once")
+    t |> equal([own.round_rows, own.block_drafter.blocks, own.step_rows], g_tiles_won ? [16l, 4l, 32l] : [8l, 1l, 8l], "rows of a round, blocks at once, a step's room")
+}
+
+//! `blk` with the crowns a list has, and every load inside it
+def private with_pins(crowns : string; blk : block<void>) {
+    let own = get_metal_tensor_crowns()
+    pin_metal_tensor_crowns(crowns)
+    invoke(blk)
+    unpin_metal_tensor_crowns()
+    set_metal_tensor_crowns(own)
+}
+
+//! `blk` on a box whose races of a step's rows one tile won in every format, and on one where it lost them all. Up to eight rows that tile is the matrix
+//! unit's, which a GPU without one does not compile: there it loses them
+def private either_step_race(blk : block<void>) {
+    apply_box_profile_runtime()
+    let unit = box_has_matrix_unit()
+    for (won in [false, true]) {
+        with_pins(get_metal_tensor_crowns()) {
+            for (f in metal_formats()) {
+                for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
+                    hold_metal_tensor_race(step_tile_crown(f, rows), won && (unit || rows > ROWS_A_PASS))
+                }
+            }
+            g_tiles_won = won
+            invoke(blk)
+        }
+    }
 }
 
 //! what a Metal card drafts in one round, a block for each of `team`: its slot, the token fed, that one's position and how many are to follow it
@@ -151,7 +181,7 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
     let d = own.block_drafter
     let row = wide_dim(d.file)
     let all = long_length(wide) / row
-    t |> equal(d.blocks, own.k.rows8 && f.shape.rank == 256l ? 4l : 1l, "the blocks that go through the layers at once: one where a plane is in Q4_0, or the GPU has no matrix unit")
+    t |> equal(d.blocks, g_tiles_won || (own.k.rows8 && f.shape.rank == 256l) ? 4l : 1l, "the blocks that go through the layers at once: one where a reading of the weights takes no more than eight rows")
     read_metal(m, 0l, wide, start, fed)
     var inscope back <- [for (i in range64(all * row)); wide[(all - 1l - i / row) * row + i % row]]
     read_metal(m, 1l, back, start + PAST, fed)
@@ -168,17 +198,18 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
     unsafe {
         by_its_own(t, f, picks, want, FLOATS_OUT, reinterpret<uint const?>(host_at(d.b.ids)), reinterpret<float const?>(host_at(d.b.vals)), reinterpret<float const?>(host_at(d.b.narrowed)), feed)
     }
-    for (blocks in range(2, int(own.pass_rows / 4l) + 1)) {
+    for (blocks in range(2, int(own.round_rows / 4l) + 1)) {
         var inscope said <- team_drafts(m, [for (i in range(blocks)); asks[i % 2]])
         for (block_said, i in said, count()) {
             t |> equal(block_said, lone_drafts[i % 2], "block {i} of {blocks} in a round, against itself alone")
             continue if (d.blocks == 1l)
             var inscope rows <- block_rows(m, int64(i))
-            var apart = 0.0
+            var apart, most = 0.0
             for (own_row, alone_row in rows, rows_alone[i % 2]) {
                 apart = max(apart, abs(own_row - alone_row))
+                most = max(most, abs(alone_row))
             }
-            t |> equal(apart, 0.0, "block {i} of {blocks} in a round, its rows against its own alone")
+            t |> success(apart <= (g_tiles_won ? 5.0e-3 * most : 0.0), "block {i} of {blocks} in a round, its rows against its own alone: {apart} apart of {most}")
         }
     }
     return <- picks
@@ -201,14 +232,12 @@ let private OTHER_MACS = fixed_array("mulmm_bf16,kq_mvb2_k4_r2,kq_rows_k6,kq_row
 
 [test(description = "with the kernels an M4 Pro's and an M1 Max's races chose, a file in Q4_K_M says what each of eight streams says alone", timeout = 240)]
 def test_other_macs(t : T?) {
-    let crowns = get_metal_tensor_crowns()
     for (own in OTHER_MACS) {
-        pin_metal_tensor_crowns(own)
-        t |> success(!box_has_matrix_unit())
-        eight_of_q4_k(t)
+        with_pins(own) {
+            t |> success(!box_has_matrix_unit())
+            eight_of_q4_k(t)
+        }
     }
-    unpin_metal_tensor_crowns()
-    set_metal_tensor_crowns(crowns)
 }
 
 //! a stream of rounds past eight thousand tokens reads the keys once a round where the race's floor is met, and not where it is not
@@ -231,26 +260,28 @@ def private rounds_by_floor(t : T?; var m : LlmModel?; words : ModelText) {
     own.all_queries_floor = raced
 }
 
-[test(description = "a prompt's attention goes by the kernels the box's race of them names, and a round reads its keys once from as many rows as another race says", timeout = 120)]
+[test(description = "a prompt's attention goes by the kernels the box's race of them names, a round reads its keys once from as many rows as another race says, and a load runs the races of a step's rows the tune file lacks", timeout = 120)]
 def test_raced_attention(t : T?) {
-    let crowns = get_metal_tensor_crowns()
     let race = attn_flash_crown(KVDtype.f16, 256l)
+    apply_box_profile_runtime()
+    let unit_tiles_won = box_has_matrix_unit()
     for (won in [false, true]) {
-        continue if (won && !g_env_metal.tensor)        // the setting drops what the race says
-        pin_metal_tensor_crowns("mulmm_q8,{won ? "" : "-"}{race}")
-        with_model(t, DRAFTING, LlmSettings(ctx = 8600l, streams = 1l)) $(var m; words) {
-            let own = unsafe(reinterpret<Qwen35Metal?>(m))
-            let unit = won && own.k.flash
-            t |> equal(own.tiles.back, unit ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup)
-            t |> equal(own.tiles.entry, unit ? "metal_attn_flash_split256" : "metal_attn_flash_sg256")
-            t |> equal(own.k.flash_asked, won, "a race that was lost asks for no probe")
-            if (!won) {
-                rounds_by_floor(t, m, words)
+        continue if (won && !unit_tiles_won)        // such a GPU does not compile the winner
+        with_pins("{unit_tiles_won ? "" : "-"}mulmm_q8,{won ? "" : "-"}{race}") {
+            with_model(t, DRAFTING, LlmSettings(ctx = 8600l, streams = 1l)) $(var m; words) {
+                let own = unsafe(reinterpret<Qwen35Metal?>(m))
+                let unit = won && own.k.flash
+                t |> equal(own.tiles.back, unit ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup)
+                t |> equal(own.tiles.entry, unit ? "metal_attn_flash_split256" : "metal_attn_flash_sg256")
+                t |> equal(own.k.flash_asked, won, "a race that was lost asks for no probe")
+                none_of_the_unit(t, own.k)
+                t |> equal(metal_tensor_raced(step_tile_crown(KqFmt.q8, 32l)), tune_policy_keeps_crowns(tune_policy_env()), "a load runs the races of a step's rows the tune file lacks")
+                if (!won) {
+                    rounds_by_floor(t, m, words)
+                }
             }
         }
     }
-    unpin_metal_tensor_crowns()
-    set_metal_tensor_crowns(crowns)
 }
 
 [test(description = "under the settings of a GPU with no matrix unit no race's winner and no probe names one of the unit's kernels")]
@@ -269,9 +300,35 @@ def test_the_unit_off(t : T?) {
     }
 }
 
-[test(description = "twenty streams, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
-def test_twenty_streams(t : T?) {
-    twenty_streams(t)
+def private thirty_five_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
+    many_as_eight(t, m, words, 35)
+}
+
+//! a load compiles no multiply of the matrix unit where the box's races and the probe of the eight-row kernels gave it none
+def private none_of_the_unit(t : T?; k : MetalKit) {
+    return if (box_has_matrix_unit() || k.rows8)
+    for (r in type<KernelRole>) {
+        let c = kernel_cell(KqFmt.q8, r)
+        t |> success(!key_exists(k.kernels, c.entry) || find(c.source, "mpp::tensor_ops") < 0, "{r} is a kernel of the matrix unit")
+    }
+}
+
+//! a step of twenty rows goes the way its race ended
+def private twenty_by_the_race(t : T?; var m : LlmModel?; words : ModelText) {
+    var own = unsafe(reinterpret<Qwen35Metal?>(m))
+    none_of_the_unit(t, own.k)
+    let tiles = unit_tiles(KqFmt.q8, own.box) ? fixed_array(MulForm.tile, MulForm.split) : fixed_array(MulForm.plain, MulForm.plain_split)
+    var inscope plans <- own.pass_plans(20l, true, true)
+    t |> equal(has_value(tiles, plans[0].gate_up[0].parts[0].form), g_tiles_won, forms(plans[0].gate_up[0]))
+    twenty_as_eight(t, m, words)
+}
+
+[test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, twenty by whichever form won the box's race of so many rows, with no kernel of a matrix unit where the box has none, and twenty drawn by a sampler what they say drawn from whole rows, their steps sent ahead of the asking", timeout = 240)]
+def test_many_streams(t : T?) {
+    ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 35l, checkpoints = 1l), [("twenty", @@twenty_as_eight), ("thirty-five", @@thirty_five_as_eight), ("twenty drawn by a sampler", @@twenty_drawn)])
+    either_step_race() {
+        ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 20l, checkpoints = 1l), [(g_tiles_won ? "twenty in one tile" : "twenty by eights", @@twenty_by_the_race)])
+    }
 }
 
 [test(description = "with its cache as q8_0, tq4 or nvfp4 the model says what it should, near and far into a context, the bytes are as planned, and a conversation kept in one format is refused by another", timeout = 240)]
@@ -324,9 +381,9 @@ def test_eight_draft(t : T?) {
     eight_draft(t)
 }
 
-[test(description = "of nine and of nineteen streams the ones past a step draft together, and each says what it says in steps", timeout = 120)]
-def test_nineteen_draft(t : T?) {
-    nineteen_draft(t)
+[test(description = "of thirty-five streams the three past a step draft together, of nine those left as the others end, and each says what it says in steps", timeout = 120)]
+def test_thirty_five_draft(t : T?) {
+    thirty_five_draft(t)
 }
 
 [test(description = "a conversation that went on in rounds is taken up in place, from a copy, from the extra cache and from its file as if read afresh", timeout = 120)]
@@ -379,9 +436,11 @@ def test_one_with_blocks(t : T?) {
     one_with_blocks(t)
 }
 
-[test(description = "a block drafter's drafts stand beside a cache in blocks, and with weights of a format that takes eight rows at a time", timeout = 120)]
+[test(description = "a block drafter's drafts stand beside a cache in blocks, and with weights that take eight rows a reading, or thirty-two where the box's races have it so", timeout = 120)]
 def test_blocks_and_formats(t : T?) {
-    blocks_and_formats(t, [("rounds have eight rows, and a block goes through at a time", @@one_block_a_pass)])
+    either_step_race() {
+        blocks_and_formats(t, [("the rows of a round and the blocks that go through at a time are what one reading of the weights takes", @@one_block_a_pass)])
+    }
 }
 
 [test(description = "where each row of a round costs the GPU near a step, one stream alone has drafts and three at most, unless the settings say how many; on a system that multiplies no half floats a block drafter is refused, and told why", timeout = 120)]
@@ -416,7 +475,9 @@ def test_blocks_images(t : T?) {
 
 [test(description = "a block drafter of hashed weights drafts by the numbers the same math in plain floats has, alone and beside other streams' blocks", timeout = 120)]
 def test_blocks_by_the_book(t : T?) {
-    blocks_by_the_book(t, @@drafts_behind)
+    either_step_race() {
+        blocks_by_the_book(t, @@drafts_behind)
+    }
 }
 
 [test(description = "an extra cache in main memory is refused with the reason: there is one memory for it all", timeout = 60)]

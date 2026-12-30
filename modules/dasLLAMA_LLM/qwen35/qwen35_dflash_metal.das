@@ -129,7 +129,7 @@ class Qwen35DflashMetal {
     layers : array<DflashSpans>
     plans : array<DflashPlans>          //! a layer's each for one block, then for two, ...
     blocks : int64 = 1l                 //! the blocks that go through the layers together
-    pass_rows : int64 = ROWS_A_PASS     //! the most rows of a step or a round
+    step_rows : int64 = ROWS_A_PASS     //! the trunk's driver's: the most rows of a step, and the room of a round's
     join : MetalPlane
     join_norm : MetalSpan
     out_norm : MetalSpan
@@ -173,7 +173,7 @@ class Qwen35DflashMetal {
         turn = (turn + 1l) % TURNS
     }
 
-    def const turn_row(rows : MetalSpan; r : int64) : MetalSpan => rows + uint64((turn * pass_rows + r) * (shape.head / 2l)) * 4ul
+    def const turn_row(rows : MetalSpan; r : int64) : MetalSpan => rows + uint64((turn * step_rows + r) * (shape.head / 2l)) * 4ul
 
     //! rows `row ..` of a pass are positions `pos ..`
     def rope_into(row, pos, rows : int64; decode : bool) {
@@ -526,7 +526,7 @@ class Qwen35DflashMetal {
 
     // ===== at load =====
 
-    def lay_weights(var w : MetalWeights; from : int) {
+    def lay_weights(var w : MetalWeights; from : int; scored : KqFmt) {
         join = plane_at(w, from + file.join)
         join_norm = norm_at(w, from + file.join_norm)
         out_norm = norm_at(w, from + file.out_norm)
@@ -538,7 +538,7 @@ class Qwen35DflashMetal {
             q_norm = norm_at(w, from + l.q_norm), k_norm = norm_at(w, from + l.k_norm), attn_mix = plane_at(w, from + l.attn_mix), attn_base = norm_at(w, from + l.attn_base),
             ffn_mix = plane_at(w, from + l.ffn_mix), ffn_base = norm_at(w, from + l.ffn_base), gate = plane_at(w, from + l.gate), up = plane_at(w, from + l.up), down = plane_at(w, from + l.down))]
         blocks = 1l
-        while (blocks < TEAM && all_served(blocks + 1l)) {
+        while (blocks < TEAM && all_read_once(scored, blocks + 1l)) {
             blocks++
         }
         plans |> clear()
@@ -563,14 +563,27 @@ class Qwen35DflashMetal {
 
     def const plan(fmt : KqFmt; d, n, rows : int64; x_free : bool) : MulPlan => <- pick_mul(mul_ask(fmt, d, n, rows, true, x_free), box)
 
-    //! every multiply of `n` blocks together has a kernel, and one for as many rows as their drafts
-    def const all_served(n : int64) : bool {
+    //! a layer's plans, a group of multiplies at a time
+    def const each_block_plan(p : DflashPlans; blk : block<(asks : array<MulPlan>) : void>) {
+        invoke(blk, p.attn_mix)
+        invoke(blk, p.qkv)
+        invoke(blk, p.out)
+        invoke(blk, p.ffn_mix)
+        invoke(blk, p.gate_up)
+        invoke(blk, p.down)
+    }
+
+    //! every multiply of `n` blocks together reads its weights once, and so do those that pick as many rows' tokens, over a table in `scored`
+    def const all_read_once(scored : KqFmt; n : int64) : bool {
+        var inscope asks <- pick_plans(scored, n * shape.rows, true)
+        var once = read_once(asks)
         for (y in layers) {
-            for (f in [y.attn_mix.fmt, y.q.fmt, y.k.fmt, y.v.fmt, y.o.fmt, y.ffn_mix.fmt, y.gate.fmt, y.up.fmt, y.down.fmt, select.fmt]) {
-                return false if (n * shape.rows > decode_rows(mul_has(f), box))
+            var inscope p <- block_plans(y, n * shape.rows)
+            each_block_plan(p) $(group) {
+                once &&= read_once(group)
             }
         }
-        return true
+        return once
     }
 
     //! `rows` = the rows multiplied at a time, `most` = a pass's, `turns` = the sets of them the host has at once
@@ -586,10 +599,9 @@ class Qwen35DflashMetal {
         return s
     }
 
-    //! `most` = the rows of the trunk's widest step or round
     def lay_scratch(var m : MetalBump; window_rows, most : int64) {
-        pass_rows = most
-        let n = round_up(blocks * shape.rows, ROWS_A_PASS)      // a multiply writes whole tiles of rows
+        step_rows = most
+        let n = step_room(blocks * shape.rows)
         let s = shape
         step = lay_keep(m, most, most, TURNS, true)
         window = lay_keep(m, KEEP, window_rows, 1l, false)
@@ -619,39 +631,38 @@ class Qwen35DflashMetal {
         b.confidence = take_floats(m, most, s.top)
     }
 
-    //! the plans of every pass there is, a group of multiplies at a time
+    //! the plans of what keeps `rows` rows of the trunk's, a step's or a window's, a group of multiplies at a time
+    def const each_keep_plan(rows : int64; decode : bool; blk : block<(asks : array<MulPlan>) : void>) {
+        var inscope join_plan <- join_plans(rows, decode)
+        invoke(blk, join_plan)
+        for (y in layers) {
+            var inscope kv <- kv_plans(y, rows, decode)
+            invoke(blk, kv)
+        }
+    }
+
+    //! ... of every pass there is
     def const each_plans(scored : KqFmt; most : int64; blk : block<(asks : array<MulPlan>) : void>) {
         for (p in plans) {
-            invoke(blk, p.attn_mix)
-            invoke(blk, p.qkv)
-            invoke(blk, p.out)
-            invoke(blk, p.ffn_mix)
-            invoke(blk, p.gate_up)
-            invoke(blk, p.down)
+            each_block_plan(p, blk)
         }
         for (n in range64(1l, blocks == 1l ? shape.rows : most)) {
             var inscope asks <- pick_plans(scored, n, true)
             invoke(blk, asks)
         }
         for (rows in range64(1l, most + KEEP / 32l + 1l)) {
-            let decode = rows <= most
-            let asked = decode ? rows : (rows - most) * 32l
-            var inscope join_plan <- join_plans(asked, decode)
-            invoke(blk, join_plan)
-            for (y in layers) {
-                var inscope kv <- kv_plans(y, asked, decode)
-                invoke(blk, kv)
-            }
+            each_keep_plan(rows <= most ? rows : (rows - most) * 32l, rows <= most, blk)
         }
     }
 
-    //! every pass has a kernel for each of its multiplies, `most` rows in a step or a round
-    def const serves_rows(scored : KqFmt; most : int64) : bool {
-        var served = true
-        each_plans(scored, most) $(asks) {
-            served &&= muls_served(asks)
+    //! a round of `rows` rows reads its weights once
+    def const rows_read_once(scored : KqFmt; rows : int64) : bool {
+        var inscope asks <- pick_plans(scored, rows, true)
+        var once = read_once(asks)
+        each_keep_plan(rows, true) $(group) {
+            once &&= read_once(group)
         }
-        return served
+        return once
     }
 
     //! what its weights go the slow way for, a line each

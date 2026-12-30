@@ -390,7 +390,7 @@ struct public MetalEnv {
     @clarg_doc = "GEMV-tail prefill dispatch: npos % 32 in [1,8] peels the last M tile's real rows onto the fixed-B GEMV family instead of billing a full 32-row tile; 0 pins the padded-tile path (the A/B rail)."
     mm_tail : bool = true
 
-    @clarg_doc = "The K-quant rows sites (two to eight rows: the verify, the batch step, the prefill's short window) read x as the f16 twin the row producer stores beside it, for every format whose half-x route the box crowned (kq_rows_half_<fmt>); 0 keeps the f32 forms under every crown (the A/B rail)."
+    @clarg_doc = "The K-quant rows sites (two to eight rows: the verify, the batch step, the prefill's short window; and each eight of a dasLLAMA_LLM model's wider step) read x as the f16 twin the row producer stores beside it, for every format whose half-x route the box crowned (kq_rows_half_<fmt>); 0 keeps the f32 forms under every crown (the A/B rail)."
     kq_half : bool = true
 
     @clarg_doc = "The per-32 planes' one-row GEMV (q5_1, iq4nl32, q4032, q5032 and the affine members) takes its wide form - a whole block a lane, x prescaled so an affine code decodes in place, one scale fold a block - on every plane of 512 rows or more; 0 pins the two-row and K-split forms (the A/B rail)."
@@ -402,7 +402,7 @@ struct public MetalEnv {
     @clarg_doc = "The per-32 routed stacks' expert-indexed GEMV (q5_1, q5032 and the affine members; the codebook-table members iq4nl32 and q4032 keep the two-row form) takes the wide form - a whole block a lane, one expert row a simdgroup - on every expert of 512 rows or more; 0 pins the two-row form (the A/B rail)."
     b32_moe_wide : bool = true
 
-    @clarg_doc = "The rows sites of three to eight rows (the verify, the batch step's rows tier) take the eight-row tensor stamps - a K-quant plane's where the box crowned its tensor tile (kq_mulmm_<fmt>), a q8 plane's under mulmm_q8: W streamed and decoded once for the panel on the tensor op, where the row forms stream it twice or decode it once a column; 0 keeps the row forms (the A/B rail)."
+    @clarg_doc = "The rows sites of three to eight rows (the verify, the batch step's rows tier; and each eight of a dasLLAMA_LLM model's wider step) take the eight-row tensor stamps - a K-quant plane's where the box crowned its tensor tile (kq_mulmm_<fmt>), a q8 plane's under mulmm_q8: W streamed and decoded once for the panel on the tensor op, where the row forms stream it twice or decode it once a column; 0 keeps the row forms (the A/B rail)."
     rows_mm8 : bool = true
 
     @clarg_doc = "The rows sites of three to eight rows take the matrix-unit form where the box's layout probe passed: a 16 x 8 product a weight group with the codes filled from registers as exact halves and the scale applied once in fp32, K split over a threadgroup's eight simdgroups and met in threadgroup memory, no reduce dispatch; a k4, k6, iq4xs or q8 plane's and an affine member's (DASLLAMA_METAL_PREFILL_SKIP=rows8nomlx keeps the members on the small-batch forms, rows8noiq4xs the iq4xs planes on the eight-row stamps). 0 keeps the eight-row stamps (the A/B rail)."
@@ -489,7 +489,7 @@ struct public MetalEnv {
     @clarg_doc = "The NextN head's depth-1 round on a model whose n-gram side input reads the draft's id on the host: the draft is committed at its seat as a command buffer of its own that ends in the device argmax, and the verify is encoded while it runs, then committed once the winner lands and the side rows are poked, the wait on the draft spinning under DASLLAMA_METAL_WAIT_SPIN; 0 waits the draft and reads its logits back before the verify is encoded (the A/B rail)."
     mtp_hold_draft : bool = true
 
-    @clarg_doc = "Apply the box profile's tensor-lane crowns (its runtime.metal_tensor set), so every family the box's race crowned serves its tensor twin; 0 leaves the set empty and every family on its base form past the routed twins' knee (`set_metal_moe_kq_twin_avg`) and the dev-W route, which ride the toolchain probe - what a GPU without the tensor lane (the M4 class) serves - the arm that proves a change, and the base kernel set, on that class from an M5."
+    @clarg_doc = "Apply the box profile's tensor-lane crowns (its runtime.metal_tensor set), so every family the box's race crowned serves its tensor twin; 0 leaves the set empty and every family on its base form past the routed twins' knee (`set_metal_moe_kq_twin_avg`) and the dev-W route, which ride the toolchain probe - what a GPU without the tensor lane (the M4 class) serves - the arm that proves a change, and the base kernel set, on that class from an M5. A dasLLAMA_LLM model then races one tile over nine to thirty-two rows of a step on the kernels that are left, as it loads, for that process alone."
     tensor : bool = true
 
     @clarg_doc = "Fused prefill qk_norm+rope pass (one panel rewrite, q panel dual-stores its f16 twin); 0 restores the split norm/rope/cvt dispatches (the A/B rail)."
