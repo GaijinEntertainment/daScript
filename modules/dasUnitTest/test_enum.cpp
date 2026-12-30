@@ -32,6 +32,9 @@ bool efn_bool_differs_98 ( bool a, SomeEnum98 b ) { return a != (b == SomeEnum98
 
 DAS_BASE_BIND_ENUM_98(SomeEnum_16, SomeEnum_16, SomeEnum_16_zero, SomeEnum_16_one, SomeEnum_16_two)
 
+int32_t efn_value_16 ( SomeEnum_16 e ) { return int32_t(e); }
+SomeEnum_16 efn_negate_16 ( SomeEnum_16 e ) { return SomeEnum_16(-int32_t(e)); }
+
 bool testBindEnumFunction ( Context * context, LineInfoArg * at ) {
     if ( !context->thisProgram ) {
         context->throw_error_at(at, "missing options rtti");
@@ -62,6 +65,10 @@ void Module_UnitTest::addEnumTest(ModuleLibrary &lib)
         SideEffects::modifyExternal, "efn_takeOne_giveTwo_98");
     // enum16
     addEnumeration(new EnumerationSomeEnum_16());
+    addExtern<DAS_BIND_FUN(efn_value_16)>(*this, lib, "efn_value_16",
+        SideEffects::modifyExternal, "efn_value_16");
+    addExtern<DAS_BIND_FUN(efn_negate_16)>(*this, lib, "efn_negate_16",
+        SideEffects::modifyExternal, "efn_negate_16");
     // testing verifyCall
     addExtern<DAS_BIND_FUN(testBindEnumFunction)>(*this, lib, "testBindEnumFunction",
         SideEffects::worstDefault, "testBindEnumFunction");

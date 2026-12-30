@@ -1891,7 +1891,7 @@ class public LlvmJitVisitor : AstVisitor {
                     // types must be zero/sign-extended to i32 before
                     // storing into the vec4f args slot to avoid garbage.
                     // Garbage can lead to incorrect conversion to bool.
-                    if (a._type.isSignedInteger) {
+                    if (is_signed_scalar(a._type)) {
                         arg_val = LLVMBuildSExt(g_builder, arg_val, types.t_int32, "sext_{slot}")
                     } else {
                         arg_val = LLVMBuildZExt(g_builder, arg_val, types.t_int32, "zext_{slot}")
@@ -1968,12 +1968,7 @@ class public LlvmJitVisitor : AstVisitor {
             !is_lattice_small_type(_type.baseType) && // ext attributes are integer-only: not for half or packed lattice vectors
             _type.baseType != Type.fakeContext && // incorrect size for fakeContext & fakeLineInfo
             _type.baseType != Type.fakeLineInfo) {
-            if (_type.isSignedInteger) {
-                return attributes.sext
-            } else {
-                // unsigned ints + bitfields + enums
-                return attributes.zext
-            }
+            return is_signed_scalar(_type) ? attributes.sext : attributes.zext
         }
         return null
     }
@@ -2630,6 +2625,31 @@ class public LlvmJitVisitor : AstVisitor {
         return tmp
     }
 
+    def table_key_extension(ttype : Type) : LLVMOpaqueAttributeRef? {
+        // signed as the helper's C++ key type, `JIT_TABLE_FUNCTION_EX`:
+        // an enumeration always is, a uint8 one too
+        if (ttype == Type.tInt8 || ttype == Type.tInt16
+                || ttype == Type.tEnumeration8 || ttype == Type.tEnumeration16) {
+            return attributes.sext
+        }
+        if (ttype == Type.tBool || ttype == Type.tUInt8 || ttype == Type.tUInt16
+                || ttype == Type.tBitfield8 || ttype == Type.tBitfield16) {
+            return attributes.zext
+        }
+        return null
+    }
+
+    def mark_table_call(ccall : LLVMOpaqueValue?; ttype : Type; context_at : uint = 4u) {
+        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)
+        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
+        LLVMAddCallSiteAttribute(ccall, 1u, attributes.nocapture)
+        let key_extension = table_key_extension(ttype)
+        if (key_extension != null) {
+            LLVMAddCallSiteAttribute(ccall, 2u, key_extension)
+        }
+        LLVMAddCallSiteAttribute(ccall, context_at, attributes.nocapture)
+    }
+
     def build_table_at_call(ttype : Type; tab : LLVMOpaqueValue?; key : LLVMOpaqueValue?; valueTypeSize : int, at : LineInfo) : LLVMOpaqueValue? {
         var params = fixed_array(
             tab,                                                        // table ptr
@@ -2642,10 +2662,7 @@ class public LlvmJitVisitor : AstVisitor {
         var (tab_fun, typ) = get_table_at(g_builder, g_mod, ttype, types,
             flags.direct_builtins ? get_jit_table_at_link_name(type_id) : "")
         let ccall = LLVMBuildCall2(g_builder, typ, tab_fun, params, "")
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)     // TODO: better no-unwind?
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
-        LLVMAddCallSiteAttribute(ccall, 1u, attributes.nocapture)
-        LLVMAddCallSiteAttribute(ccall, 4u, attributes.nocapture)
+        mark_table_call(ccall, ttype)
         return ccall
     }
 
@@ -2660,10 +2677,7 @@ class public LlvmJitVisitor : AstVisitor {
         var (fun_ptr, typ) = get_table_find(g_builder, g_mod, ttype, types,
             flags.direct_builtins ? get_jit_table_find_link_name(type_id) : "")
         let ccall = LLVMBuildCall2(g_builder, typ, fun_ptr, params, "")
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)     // TODO: better no-unwind?
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
-        LLVMAddCallSiteAttribute(ccall, 1u, attributes.nocapture)
-        LLVMAddCallSiteAttribute(ccall, 4u, attributes.nocapture)
+        mark_table_call(ccall, ttype)
         return ccall
     }
 
@@ -2817,10 +2831,7 @@ class public LlvmJitVisitor : AstVisitor {
         }
         var (tab_fun, typ) = get_string_table_at_with_hash(g_builder, g_mod, types, link_name)
         let ccall = LLVMBuildCall2(g_builder, typ, tab_fun, params, "")
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
-        LLVMAddCallSiteAttribute(ccall, 1u, attributes.nocapture)
-        LLVMAddCallSiteAttribute(ccall, 5u, attributes.nocapture)
+        mark_table_call(ccall, Type.tString, 5u)
         return ccall
     }
 
@@ -2847,10 +2858,7 @@ class public LlvmJitVisitor : AstVisitor {
         var (tab_fun, typ) = get_string_table_at_after_packed_miss(g_builder, g_mod, types,
             link_name)
         let ccall = LLVMBuildCall2(g_builder, typ, tab_fun, params, "")
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
-        LLVMAddCallSiteAttribute(ccall, 1u, attributes.nocapture)
-        LLVMAddCallSiteAttribute(ccall, 5u, attributes.nocapture)
+        mark_table_call(ccall, Type.tString, 5u)
         return ccall
     }
 
@@ -6051,12 +6059,7 @@ class public LlvmJitVisitor : AstVisitor {
         var (fun_ptr, typ) = get_table_erase(g_builder, g_mod, ttype, types,
             flags.direct_builtins ? get_jit_table_erase_link_name(type_id) : "")
         let ccall = LLVMBuildCall2(g_builder, typ, fun_ptr, params, "")
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)     // TODO: better no-unwind?
-        LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
-
-        LLVMAddCallSiteAttribute(ccall, 1u, attributes.nocapture)
-        LLVMAddCallSiteAttribute(ccall, 4u, attributes.nocapture)
-
+        mark_table_call(ccall, ttype)
         return ccall
     }
 

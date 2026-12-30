@@ -485,6 +485,16 @@ def public is_wide_llvm_vector(t : LLVMOpaqueType?) : bool {
     return LLVMGetVectorSize(t) * lane_bits > 128u
 }
 
+//! `isSignedInteger`, and true for an enumeration over one as well
+def public is_signed_scalar(t : TypeDeclPtr) : bool {
+    if (t.isEnum) {
+        let under = t.enumType.baseType
+        return (under == Type.tInt8 || under == Type.tInt16
+            || under == Type.tInt || under == Type.tInt64)
+    }
+    return t.isSignedInteger
+}
+
 // the fp16 sub-family (scalar float16 + half2/3/4/8)
 def public is_f16_small_type(t : Type) => int(t) >= int(Type.tFloat16) && int(t) <= int(Type.tHalf8)
 
