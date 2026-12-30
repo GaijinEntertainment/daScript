@@ -747,3 +747,55 @@ def test_write_through_const_argument_across_modules(t : T?) {
     store_int(unsafe(addr<void?>(slot)), 46)
     t |> equal(46, slot, "a cross-partition callee needs no inlining hint")
 }
+
+struct Scaled {
+    x : int
+}
+
+[no_jit, never_inline]
+def operator +(s : Scaled; b : block<(v : int) : int>) : int => invoke(b, s.x)
+
+[no_jit, never_inline]
+def operator *(b : block<(v : int) : int>; s : Scaled) : int => invoke(b, s.x)
+
+[no_jit, never_inline]
+def operator -(b : block<(v : int) : int>) : int => -invoke(b, 5)
+
+class FromBlock {
+    x : int
+    [no_jit, never_inline]
+    def FromBlock(b : block<(v : int) : int>) {
+        x = invoke(b, 5)
+    }
+}
+
+[never_inline]
+def block_to_binary_operator(k : int) : int => Scaled(x = 5) + $(v : int) => v * k
+
+[never_inline]
+def block_on_the_left(k : int) : int => ($(v : int) => v * k) * Scaled(x = 5)
+
+[never_inline]
+def block_to_unary_operator(k : int) : int => -($(v : int) => v * k)
+
+[never_inline]
+def block_to_constructor(k : int) : int {
+    var made = new FromBlock() <| $(v : int) => v * k
+    let x = made.x
+    unsafe {
+        delete made
+    }
+    return x
+}
+
+[test(description = "a block a jitted function gives to an interpreted operator or to an interpreted constructor new runs is invoked there")]
+def test_block_to_interpreted_operator_and_constructor(t : T?) {
+    t |> success(!jit_enabled() || is_jit_function(@@block_to_binary_operator))
+    t |> success(!jit_enabled() || is_jit_function(@@block_on_the_left))
+    t |> success(!jit_enabled() || is_jit_function(@@block_to_unary_operator))
+    t |> success(!jit_enabled() || is_jit_function(@@block_to_constructor))
+    t |> equal(block_to_binary_operator(7), 35, "a binary operator, on its right")
+    t |> equal(block_on_the_left(7), 35, "a binary operator, on its left")
+    t |> equal(block_to_unary_operator(7), -35, "a unary operator")
+    t |> equal(block_to_constructor(7), 35, "a constructor new runs")
+}

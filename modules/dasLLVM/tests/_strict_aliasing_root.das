@@ -414,6 +414,165 @@ def fill16(start, count : int; v : uint16) : int {
     return n
 }
 
+struct ViewTag {
+    x : int
+}
+
+struct FloatsAt {
+    p : float?
+}
+
+//! the punned view is the result of an operator, binary and unary
+[never_inline, hint(noinline)]
+def operator +(var fa : float?; _tag : ViewTag) : int? => unsafe(reinterpret<int?>(fa))
+
+[never_inline, hint(noinline)]
+def operator ~(at : FloatsAt) : int? => unsafe(reinterpret<int?>(at.p))
+
+[never_inline, hint(noinline)]
+def scale_through_op2(var fa : float?; n_ptr : int?; k_ptr : int?) : int {
+    let bits = fa + ViewTag(x = 1)
+    unsafe {
+        var i = 0
+        while (i < *n_ptr) {
+            fa[i] = fa[i] * 0.5f + float(*k_ptr)
+            i++
+        }
+        return *bits
+    }
+}
+
+[never_inline, hint(noinline)]
+def scale_through_op1(var fa : float?; n_ptr : int?; k_ptr : int?) : int {
+    let bits = ~FloatsAt(p = fa)
+    unsafe {
+        var i = 0
+        while (i < *n_ptr) {
+            fa[i] = fa[i] * 0.5f + float(*k_ptr)
+            i++
+        }
+        return *bits
+    }
+}
+
+//! no reinterpret of its own; a punning caller hands its constructor
+//! both views
+class ScaledPair {
+    last : int
+    [never_inline, hint(noinline)]
+    def ScaledPair(var fa : float?; bits : int?; n_ptr : int?; k_ptr : int?) {
+        unsafe {
+            var i = 0
+            while (i < *n_ptr) {
+                fa[i] = fa[i] * 0.5f + float(*k_ptr)
+                i++
+            }
+            last = *bits
+        }
+    }
+}
+
+[never_inline, hint(noinline)]
+def scale_in_constructor(var fa : float?; n_ptr : int?; k_ptr : int?) : int {
+    var pair = new ScaledPair(fa, unsafe(reinterpret<int?>(fa)), n_ptr, k_ptr)
+    let last = pair.last
+    unsafe {
+        delete pair
+    }
+    return last
+}
+
+//! both views of one buffer, for operators with no reinterpret
+struct BothViews {
+    fa : float?
+    bits : int?
+}
+
+[never_inline, hint(noinline)]
+def operator -(var both : BothViews) : int {
+    unsafe {
+        for (i in range(64)) {
+            both.fa[i] = both.fa[i] * 0.5f + 3.0f
+        }
+        return *both.bits
+    }
+}
+
+[never_inline, hint(noinline)]
+def operator *(var both : BothViews; _n : int) : int {
+    unsafe {
+        for (i in range(64)) {
+            both.fa[i] = both.fa[i] * 0.5f + 3.0f
+        }
+        return *both.bits
+    }
+}
+
+[never_inline, hint(noinline)]
+def operator /(_n : int; var both : BothViews) : int {
+    unsafe {
+        for (i in range(64)) {
+            both.fa[i] = both.fa[i] * 0.5f + 3.0f
+        }
+        return *both.bits
+    }
+}
+
+[never_inline, hint(noinline)]
+def views_to_operators(var fa, fb, fc : float?) : int3 {
+    unsafe {
+        return int3(-BothViews(fa = fa, bits = reinterpret<int?>(fa)),
+            BothViews(fa = fb, bits = reinterpret<int?>(fb)) * 1,
+            1 / BothViews(fa = fc, bits = reinterpret<int?>(fc)))
+    }
+}
+
+struct ViewMade {
+    bits : int?
+}
+
+def ViewMade(var fa : float?) : ViewMade => ViewMade(bits = unsafe(reinterpret<int?>(fa)))
+
+[never_inline, hint(noinline)]
+def scale_through_new(var fa : float?; n_ptr : int?; k_ptr : int?) : int {
+    var made = new ViewMade(fa)
+    unsafe {
+        var i = 0
+        while (i < *n_ptr) {
+            fa[i] = fa[i] * 0.5f + float(*k_ptr)
+            i++
+        }
+        let last = *made.bits
+        delete made
+        return last
+    }
+}
+
+def scale_by_operators_and_constructors() : bool {
+    var bufs : array<array<float>>
+    bufs |> resize(7)
+    for (b in bufs) {
+        b |> resize(64)
+    }
+    var ctl = fixed_array(64, 3)
+    var last : int[4]
+    var handed = int3(0)
+    for (_p in range(3)) {
+        unsafe {
+            last[0] = scale_through_op2(addr(bufs[0][0]), addr(ctl[0]), addr(ctl[1]))
+            last[1] = scale_through_op1(addr(bufs[1][0]), addr(ctl[0]), addr(ctl[1]))
+            last[2] = scale_in_constructor(addr(bufs[2][0]), addr(ctl[0]), addr(ctl[1]))
+            last[3] = scale_through_new(addr(bufs[3][0]), addr(ctl[0]), addr(ctl[1]))
+            handed = views_to_operators(addr(bufs[4][0]), addr(bufs[5][0]), addr(bufs[6][0]))
+        }
+    }
+    let bits_5_25 = unsafe(reinterpret<int>(5.25f))
+    for (bits in last) {
+        if (bits != bits_5_25) return false
+    }
+    return handed == int3(bits_5_25)
+}
+
 [export]
 def main {
     var bufs : array<array<float>>
@@ -487,5 +646,5 @@ def main {
     print("TYPED {bufs[0][7]} {bufs[0][63]} UNTYPED {bufs[1][7]} {bufs[1][63]} ")
     print("PUNNING {bits_c == bits_5_25} VIEW {via_calls} FILL {filled} ")
     print("PATTERN {pattern} BYTES {low} DOUBLE {da[63]} VECTOR {va[63].w} BOUND {bufs[19][63]}")
-    print(" SELF {bufs[22][63]}\n")
+    print(" SELF {bufs[22][63]} OPERATORS {scale_by_operators_and_constructors()}\n")
 }

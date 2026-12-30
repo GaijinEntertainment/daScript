@@ -35,7 +35,7 @@ require jit
 // llvm_jit_link.das, llvm_jit_common.das, runtime helper ABI, default
 // target triple). Cache filenames fold this in, so a bump makes every
 // previously written DLL miss the cache on the next run and get GC'd.
-let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x123ul
+let public LLVM_JIT_CODEGEN_VERSION : uint64 = 0x124ul
 
 let public JIT_FNV_PRIME : uint64 = 1099511628211ul
 
@@ -289,6 +289,8 @@ def private file_of(at : LineInfo) : uint64 => unsafe(reinterpret<uint64>(at.fil
 def private global_key(v : Variable?) : uint64 =>
     hash("{v.name}@{file_of(v.at)}:{v.at.line}:{v.at.column}")
 
+def private is_das_callee(func : Function?) : bool => func != null && !func.flags.builtIn
+
 //! one body as the typed model reads it: does it view memory under
 //! another type (a punning reinterpret, an `invoke` yielding a
 //! pointer or reference), and which das functions hand it a view
@@ -315,20 +317,42 @@ class private StrictAliasingScan : AstVisitor {
             invokes_view ||= i > 0 && yields_view(arg._type)
         }
     }
-    def override preVisitExprCall(expr : ExprCall?) : void {
-        if (expr.func == null || expr.func.flags.builtIn) return
-        let key = hash(get_mangled_name(expr.func))
-        if (yields_view(expr.func.result)) {
+    def record_result_view(func : Function?) {
+        if (yields_view(func.result)) {
+            view_sources |> insert(hash(get_mangled_name(func)))
+        }
+    }
+    def record_argument_view(func : Function?; arg : ExpressionPtr; index : int) {
+        if (!yields_view(arg._type)) return
+        let key = hash(get_mangled_name(func))
+        view_sinks |> insert(key)
+        if (index < length(func.arguments) && writable_view_slot(func.arguments[index]._type)) {
             view_sources |> insert(key)
         }
+    }
+    def record_call(expr : ExprCallFunc?) {
+        return if (!is_das_callee(expr.func))
+        record_result_view(expr.func)
         for (arg, i in expr.arguments, count()) {
-            if (!yields_view(arg._type)) continue
-            view_sinks |> insert(key)
-            if (i >= length(expr.func.arguments)) continue
-            if (writable_view_slot(expr.func.arguments[i]._type)) {
-                view_sources |> insert(key)
-            }
+            record_argument_view(expr.func, arg, i)
         }
+    }
+    def override preVisitExprCall(expr : ExprCall?) : void {
+        record_call(expr)
+    }
+    def override preVisitExprNew(expr : ExprNew?) : void {
+        record_call(expr)
+    }
+    def override preVisitExprOp1(expr : ExprOp1?) : void {
+        return if (!is_das_callee(expr.func))
+        record_result_view(expr.func)
+        record_argument_view(expr.func, expr.subexpr, 0)
+    }
+    def override preVisitExprOp2(expr : ExprOp2?) : void {
+        return if (!is_das_callee(expr.func))
+        record_result_view(expr.func)
+        record_argument_view(expr.func, expr.left, 0)
+        record_argument_view(expr.func, expr.right, 1)
     }
 }
 
