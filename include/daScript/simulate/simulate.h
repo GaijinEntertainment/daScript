@@ -634,6 +634,18 @@ namespace das
             return result;
         }
 
+        template <typename TT>
+        __forceinline void withPendingJumpHeld ( TT && body ) {
+            auto flags = stopFlags;
+            auto label = gotoLabel;
+            auto returned = result;
+            stopFlags = 0;
+            body();
+            stopFlags = flags;
+            gotoLabel = label;
+            result = returned;
+        }
+
         __forceinline char * abiCopyOrMoveResult() {
             return (char *) abiCMRES;
         }
@@ -1278,29 +1290,23 @@ __forceinline void profileNode ( SimNode * node ) {
         virtual SimNode * visit ( SimVisitor & vis ) override;
         __forceinline void evalFinal ( Context & context ) {
             if ( totalFinal ) {
-                auto SF = context.stopFlags;
-                auto RE = context.abiResult();
-                context.stopFlags = 0;
-                for ( uint32_t i=0, is=totalFinal; i!=is; ++i ) {
-                    finalList[i]->eval(context);
-                }
-                context.stopFlags = SF;
-                context.abiResult() = RE;
+                context.withPendingJumpHeld([&]() {
+                    for ( uint32_t i=0, is=totalFinal; i!=is; ++i ) {
+                        finalList[i]->eval(context);
+                    }
+                });
             }
         }
 #if DAS_DEBUGGER
         __forceinline void evalFinalSingleStep ( Context & context ) {
             if ( totalFinal ) {
-                auto SF = context.stopFlags;
-                auto RE = context.abiResult();
-                context.stopFlags = 0;
-                for ( uint32_t i=0, is=totalFinal; i!=is; ++i ) {
-                    DAS_KEEPALIVE_LOOP(&context);
-                    DAS_SINGLE_STEP(context,finalList[i]->debugInfo,false);
-                    finalList[i]->eval(context);
-                }
-                context.stopFlags = SF;
-                context.abiResult() = RE;
+                context.withPendingJumpHeld([&]() {
+                    for ( uint32_t i=0, is=totalFinal; i!=is; ++i ) {
+                        DAS_KEEPALIVE_LOOP(&context);
+                        DAS_SINGLE_STEP(context,finalList[i]->debugInfo,false);
+                        finalList[i]->eval(context);
+                    }
+                });
             }
         }
 #endif
