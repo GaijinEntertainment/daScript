@@ -6,6 +6,11 @@
 `ARCHITECTURE_MEASUREMENT_VK_GEMM_PROBE.md`, `ARCHITECTURE_MEASUREMENT.md`. Planned work: the
 `followup_<theme>.md` files beside this file.
 
+**Always check Metal compatibility on M4 and earlier Apple GPUs** when a PR adds or changes
+Metal code. Check that shaders compile on older targets, that dispatch guards M5-only features,
+and that older GPUs can select a working fallback. State which generations were tested and
+flag any gaps or unverified support. M5 results alone cannot establish compatibility.
+
 **A diff touching a GPU kernel timing arm - code that dispatches a kernel to measure it rather
 than to serve a call: a timing race between kernels, a knockout, an overhead measurement -
 wherever the diff puts it, applies `REVIEW_GPU_RACE.md`, the timing-race checklist, too.** A data
