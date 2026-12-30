@@ -24,8 +24,8 @@ qwen4exp, their geometry under `text_config`). A family that names a draft-head 
 
 A family of `modules/dasLLAMA_LLM` reads the folder off the same meta, built `for_image` (`dasllama_weight_file`): ModelOpt's
 NVFP4 codes and FP8 weights keep their types with their factors beside them, the draft head's linears keep theirs, and a
-norm, a router or a drafter's conv base is F32 in the extra buffer, as a GGUF has it. The draft head is always read there; the
-family's own settings say whether it drafts.
+norm or a drafter's conv base is F32 in the extra buffer, as a GGUF has it. A router stays as the folder has it, and the bake
+reads its floats. The draft head is always read there; the family's own settings say whether it drafts.
 
 An affine triplet's group is its own `quantization` entry's, else the block's default (`hf_quant_of`), and its width follows
 from the shapes under that group. A checkpoint that stores its RMSNorm gains zero-centred - w where the forward multiplies by
@@ -66,7 +66,7 @@ them as f32 rows of the fblob, as every converter writes them, `gguf_read_tensor
 own transcode and block dequant - `scale * q + bias`, the value mlx-lm's dequant gives. On the 35B-A3B snapshot that is
 84 MB of f32 against 18.6 GB served (0.45%). A Metal blob keeps a router that every routed layer quantizes, its gate row
 alike, in the member's own format (`Model.router_fmt`, `router_kq`;
-`ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets`).
+`ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-buckets`). The image of a `modules/dasLLAMA_LLM` family has both as floats (`exact_plane`).
 
 A text-model or draft-head tensor that maps to no GGUF name and no synthesis read panics naming it (`hf_refuse_unmapped`); a
 vision tower is not read. mlx-community snapshots ship no MTP head, so a routed snapshot of theirs loads with no NextN layer;
@@ -83,14 +83,15 @@ embedding then the hidden, as the forward does), `pre_fc_norm_embedding`, `pre_f
 (`GGUFMeta.nextn_sidecar`).
 
 The 27B pack's head is affine triplets in the trunk's member and loads as the trunk does. The 35B-A3B pack's head differs
-from its trunk at two places, each settled where the meta is built:
+from its trunk at two places, each settled where the meta is built, a family's folder aside (its experts wait for the bake):
 
 - Its routed experts are a module an expert (`mlp.experts.<e>.{gate,up,down}_proj`) of 4-bit codes in 32-groups, and no
   affine member has a 32-group. `hf_mtp_expert_stacks` writes each kind as one expert-major stack of Q5_1 blocks into the
   meta's buffer: a group's scale is its block's `d`, its bias the block's `m`, its codes the block's low four bits, the fifth
   bit clear, so the block's `d * q + m` is the group's `scale * q + bias`. A scale or bias no IEEE half holds is rounded to
   one, and the load logs how many and the most a weight moves (the 35B-A3B pack: 2048 scales of 1e-38 on one expert's
-  constant groups, a weight moving under 2e-37).
+  constant groups, a weight moving under 2e-37). A family's folder has each module named where it lies
+  (`hf_mtp_expert_runs`), and its image's bake alone converts it, into q51's planes (`gguf_transcode_a4g32`).
 - Its linears - the input projection, the attention projections, the router and gate row, the shared expert - are floats
   where the trunk's router is an 8-bit triplet. `hf_mtp_float_linears` writes each in the trunk router's member: a group's
   end nearer zero on a whole code, the other end its bias, the codes rounded under the scale and bias as stored. A model

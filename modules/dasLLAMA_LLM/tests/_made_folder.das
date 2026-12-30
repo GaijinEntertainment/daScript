@@ -17,7 +17,7 @@ require strings
 
 // A safetensors folder of a small Qwen3.5 made up from hashed weights: a deltanet, an attention and a drafting head, and the value of
 // each weight by its name there. In halves, as ModelOpt writes NVFP4 (codes for the feed forward, FP8 for the rest), or as MLX does. A `routed`
-// one has experts in place of the model's feed forward, a tensor an expert.
+// one has experts in place of the model's feed forward: a tensor an expert, MLX's one for all of them, its routers in codes of 8 and of 6 bits.
 
 enum FolderKind {
     halves
@@ -32,10 +32,12 @@ let FOLDER_VALUES = 256l            // ... a row of its values
 let FOLDER_MIXED = 512l             // ... and of its queries, keys and values
 let FOLDER_EXPERTS = 8l
 let FOLDER_PICKED = 2l
+let FOLDER_EXPERT = 128l            // an expert's own width
 let private TAPS = 4l
 let private FP8_SCALE = 0.5
 let private FP4_SCALE = 0.25
 let private GROUP = 64l
+let private STACK = "mlp.switch_mlp."
 
 struct FolderTensor {
     name : string
@@ -69,11 +71,19 @@ def folder_tensors(kind : FolderKind; routed : bool = false) : array<FolderTenso
         for (name in ["input_layernorm", "post_attention_layernorm"]) {
             all |> push(FolderTensor(name = "{layer}{name}", rows = d))
         }
-        let experts = routed && layer |> starts_with(p)
+        let own = layer |> starts_with("mtp.")
+        let experts = routed && (!own || kind == FolderKind.affine)
+        let stacked = experts && !own && kind == FolderKind.affine
         for (name in ["gate_proj", "up_proj", "down_proj"]) {
             all |> push(FolderTensor(name = "{layer}mlp.{experts ? "shared_expert." : ""}{name}", rows = d, cols = d))
-            for (e in range64(experts ? FOLDER_EXPERTS : 0l)) {
-                all |> push(FolderTensor(name = "{layer}mlp.experts.{e}.{name}", rows = d, cols = d))
+            let down = name == "down_proj"
+            let rows = down ? d : FOLDER_EXPERT
+            let cols = down ? FOLDER_EXPERT : d
+            if (stacked) {
+                all |> push(FolderTensor(name = "{layer}{STACK}{name}", rows = FOLDER_EXPERTS * rows, cols = cols))
+            }
+            for (e in range64(experts && !stacked ? FOLDER_EXPERTS : 0l)) {
+                all |> push(FolderTensor(name = "{layer}mlp.experts.{e}.{name}", rows = rows, cols = cols))
             }
         }
         if (experts) {
@@ -107,11 +117,22 @@ enum private Stored {
     fp8
     fp4
     affine
+    affine32        //!< ... a scale and a bias every 32
+    router8
+    router6
 }
+
+//! of an MLX code; 0 = stored otherwise
+def private bits_of(as_ : Stored) : int64 => as_ == Stored.affine || as_ == Stored.affine32 ? 4l : as_ == Stored.router8 ? 8l : as_ == Stored.router6 ? 6l : 0l
+
+def private group_of(as_ : Stored) : int64 => as_ == Stored.affine32 ? 32l : GROUP
 
 def private stored_as(x : FolderTensor; kind : FolderKind; wrong : FolderWrong) : Stored {
     let router = x.name |> ends_with("mlp.gate") || x.name |> ends_with("shared_expert_gate")
-    let small_or_head = x.cols == 0l || router || x.name |> starts_with("mtp.") || x.name |> ends_with("conv1d")
+    let head = x.name |> starts_with("mtp.")
+    if (head && kind == FolderKind.affine && find(x.name, ".experts.") >= 0) return Stored.affine32
+    if (router && !head && kind == FolderKind.affine) return find(x.name, ".layers.0.") >= 0 ? Stored.router8 : Stored.router6
+    let small_or_head = x.cols == 0l || router || head || x.name |> ends_with("conv1d")
     return Stored.halves if (small_or_head || kind == FolderKind.halves)
     return Stored.affine if (kind == FolderKind.affine)
     return Stored.fp4 if (find(x.name, ".mlp.") >= 0 || (wrong.mixed_fp4 && x.name |> ends_with("in_proj_qkv")))
@@ -137,19 +158,19 @@ let private E2M1 = fixed_array(0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
 //! NVFP4's one factor of tensor `name`: an expert's is its own
 def folder_factor(name : string) : float => find(name, ".experts.") < 0 ? FP4_SCALE : float(1u + (mix(name, 0l) & 7u)) / 8.0
 
-def private fp4_code(name : string; i : int64) : uint => mix(name, i) & 15u
 def private fp4_scale_code(name : string; at : int64) : uint => 16u + (mix("{name} scales", at) & 63u)
 
 def private affine_scale(name : string; group : int64) : float => float(1u + (mix("{name} scales", group) & 63u)) / 1024.0
 def private affine_bias(name : string; group : int64) : float => -8.0 * affine_scale(name, group)
+def private affine_code(name : string; i, bits : int64) : uint => mix(name, i) & ((1u << uint(bits)) - 1u)
 
 //! value `i` of tensor `x`, its rows one behind the other, as the folder has it
 def folder_value(x : FolderTensor; kind : FolderKind; i : int64) : float {
     let as_ = stored_as(x, kind, FolderWrong())
     if (as_ == Stored.fp8) return e4m3(fp8_code(x.name, i)) * FP8_SCALE
-    if (as_ == Stored.affine) return float(fp4_code(x.name, i)) * affine_scale(x.name, i / GROUP) + affine_bias(x.name, i / GROUP)
+    if (bits_of(as_) > 0l) return float(affine_code(x.name, i, bits_of(as_))) * affine_scale(x.name, i / group_of(as_)) + affine_bias(x.name, i / group_of(as_))
     if (as_ == Stored.fp4) {
-        let c = fp4_code(x.name, i)
+        let c = affine_code(x.name, i, 4l)
         return E2M1[c & 7u] * (c > 7u ? -1.0 : 1.0) * e4m3(fp4_scale_code(x.name, i / 16l)) * folder_factor(x.name)
     }
     let byte = mix(x.name, i) & 255u
@@ -171,26 +192,41 @@ def private bf16(values : array<float>) : array<uint8> => <- half_bytes(values, 
 
 def private f32(v : float) : array<uint8> => <- le_bytes([v])
 
-def private nibbles(name : string; values : int64) : array<uint8> =>
-    <- [for (i in range64(values / 2l)); uint8(fp4_code(name, 2l * i) | (fp4_code(name, 2l * i + 1l) << 4u))]
+//! codes of `bits` bits, the first in the lowest
+def private packed(name : string; values, bits : int64) : array<uint8> {
+    var out : array<uint8>
+    out |> reserve(values * bits / 8l)
+    for (at in range64(values * bits / 8l)) {
+        var byte = 0u
+        for (b in range64(8l)) {
+            let bit = at * 8l + b
+            byte |= ((affine_code(name, bit / bits, bits) >> uint(bit % bits)) & 1u) << uint(b)
+        }
+        out |> push(uint8(byte))
+    }
+    return <- out
+}
 
 def private put_tensor(var w : Written; x : FolderTensor; kind : FolderKind; wrong : FolderWrong) {
     let values = x.rows * max(x.cols, 1l)
     let name = x.name
     let as_ = stored_as(x, kind, wrong)
+    let bits = bits_of(as_)
     if (as_ == Stored.fp8) {
         put(w, "{name}.weight", "F8_E4M3", "{x.rows},{x.cols}", [for (i in range64(values)); uint8(fp8_code(name, i))])
         put(w, "{name}.weight_scale", "F32", "", f32(FP8_SCALE))
         put(w, "{name}.input_scale", "F32", "", f32(3.0))
     } elif (as_ == Stored.fp4) {
-        put(w, "{name}.weight", "U8", "{x.rows},{x.cols / 2l}", nibbles(name, values))
+        put(w, "{name}.weight", "U8", "{x.rows},{x.cols / 2l}", packed(name, values, 4l))
         put(w, "{name}.weight_scale", "F8_E4M3", "{x.rows},{x.cols / 16l}", [for (i in range64(values / 16l)); uint8(fp4_scale_code(name, i))])
         put(w, "{name}.weight_scale_2", "F32", "", f32(folder_factor(name)))
         put(w, "{name}.input_scale", "F32", "", f32(3.0))
-    } elif (as_ == Stored.affine) {
-        put(w, "{name}.weight", "U32", "{x.rows},{x.cols / 8l}", nibbles(name, values))
-        put(w, "{name}.scales", "BF16", "{x.rows},{x.cols / GROUP}", bf16([for (i in range64(values / GROUP)); affine_scale(name, i)]))
-        put(w, "{name}.biases", "BF16", "{x.rows},{x.cols / GROUP}", bf16([for (i in range64(values / GROUP)); affine_bias(name, i)]))
+    } elif (bits > 0l) {
+        let group = group_of(as_)
+        let rows = find(name, STACK) >= 0 ? "{FOLDER_EXPERTS},{x.rows / FOLDER_EXPERTS}" : "{x.rows}"
+        put(w, "{name}.weight", "U32", "{rows},{x.cols * bits / 32l}", packed(name, values, bits))
+        put(w, "{name}.scales", "BF16", "{rows},{x.cols / group}", bf16([for (i in range64(values / group)); affine_scale(name, i)]))
+        put(w, "{name}.biases", "BF16", "{rows},{x.cols / group}", bf16([for (i in range64(values / group)); affine_bias(name, i)]))
     } else {
         let shape = x.cols == 0l ? "{x.rows}" : name |> ends_with("conv1d") ? "{x.rows},1,{x.cols}" : "{x.rows},{x.cols}"
         put(w, "{name}.weight", "BF16", shape, bf16([for (i in range64(values)); folder_value(x, FolderKind.halves, i)]))
@@ -201,8 +237,10 @@ def private put_tensor(var w : Written; x : FolderTensor; kind : FolderKind; wro
 def folder_decay(head : int64) : float => 0.25 * float(1l + head)
 
 def private folder_config(kind : FolderKind; routed : bool) : string {
-    let quant = kind == FolderKind.affine ? "\"quantization\": \{\"group_size\": 64, \"bits\": 4\}, " : ""
-    let experts = routed ? ("\"num_experts\": {FOLDER_EXPERTS}, \"num_experts_per_tok\": {FOLDER_PICKED}, \"moe_intermediate_size\": 64, "
+    var inscope routers <- [for (x in folder_tensors(kind, routed)); (name = x.name, bits = bits_of(stored_as(x, kind, FolderWrong()))); where bits_of(stored_as(x, kind, FolderWrong())) > 4l]
+    let own = join([for (r in routers); ", \"{r.name}\": \{\"group_size\": 64, \"bits\": {r.bits}\}"], "")
+    let quant = kind == FolderKind.affine ? "\"quantization\": \{\"group_size\": 64, \"bits\": 4{own}\}, " : ""
+    let experts = routed ? ("\"num_experts\": {FOLDER_EXPERTS}, \"num_experts_per_tok\": {FOLDER_PICKED}, \"moe_intermediate_size\": {FOLDER_EXPERT}, "
         + "\"shared_expert_intermediate_size\": 64, ") : ""
     return ("\{\"model_type\": \"{routed ? "qwen3_5_moe" : "qwen3_5"}\", {quant}\"text_config\": \{{experts}\"hidden_size\": 64, \"intermediate_size\": 64, \"num_hidden_layers\": 2, "
         + "\"num_attention_heads\": 1, \"num_key_value_heads\": 1, \"head_dim\": 64, \"max_position_embeddings\": 128, \"rms_norm_eps\": 1e-06, "

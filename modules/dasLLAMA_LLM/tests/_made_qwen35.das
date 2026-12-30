@@ -76,7 +76,8 @@ def made_routed(kind : int = GGML_TYPE_Q8_0; experts : int64 = MADE_EXPERTS) : a
     for (l in range(2)) {
         for (name, n, d, k in ["ffn_gate_inp", "ffn_gate_inp_shexp", "ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"], [DIM, DIM, DIM, DIM, MADE_EXPERT_FFN],
                 [experts, 1l, MADE_EXPERT_FFN, MADE_EXPERT_FFN, DIM], [f32, f32, kind, kind, kind]) {
-            all |> emplace(MadeTensor(name = "blk.{l}.{name}.weight", dims <- k == f32 ? [n, d] : [n, d, experts], kind = k))
+            let flat = d == 1l && l == 0           // one dimension, as published files have it; two in the other layers: the reader takes both
+            all |> emplace(MadeTensor(name = "blk.{l}.{name}.weight", dims <- flat ? [n] : k == f32 ? [n, d] : [n, d, experts], kind = k))
         }
     }
     place(all)

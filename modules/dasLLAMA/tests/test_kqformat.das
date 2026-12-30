@@ -559,6 +559,8 @@ def test_kqfmt_elems_and_stream(t : T?) {   // nolint:STYLE038 - one pin per KqF
         t |> equal(ggml_type_bytes(GGML_TYPE_FP4_CODES, KQ_SB_ELEMS), 128l, "a superblock's codes are 128 bytes")
         t |> equal(ggml_type_bytes(GGML_TYPE_FP4_CODES, KQ_SB_ELEMS), FP4_SB_CODES, "... the count the transcode strides its codes by")
         t |> equal(gguf_kq_fmt_of_type(GGML_TYPE_FP4_CODES), KqFmt.nv4, "the type map names nv4")
+        t |> equal(ggml_type_bytes(GGML_TYPE_A4G32_CODES, KQ_B32_ELEMS), 16l, "a 32-group's 4-bit codes are 16 bytes")
+        t |> equal(gguf_kq_fmt_of_type(GGML_TYPE_A4G32_CODES), KqFmt.q51, "... and the q51 member's")
         t |> equal(FP4_SB_SCALES, NV4_SSB, "a block scale a sub-block, as the scale plane holds them")
         t |> equal(NV4_BLOCK_ELEMS, 64l, "a disk block's weights")
         t |> equal(NV4_BLOCK_BYTES, 36l, "a disk block's bytes: four scales and 32 nibble bytes")

@@ -74,6 +74,7 @@ def ggml_type_bytes(gt : int; n : int64) : int64 {   // nolint:STYLE037 - one ar
     if (gt == GGML_TYPE_IQ4_XS) return n / 256l * 136l
     if (gt == GGML_TYPE_NGRAM_A4G32) return n / 32l * NGRAM_A4G32_BLOCK
     if (gt == GGML_TYPE_FP4_CODES) return n / FP4_BYTE_CODES
+    if (gt == GGML_TYPE_A4G32_CODES) return n / 2l
     return n * mlx_affine_bits(gt) / 8l
 }
 
@@ -100,7 +101,8 @@ let private GGML_TYPE_NAMES <- {
     GGML_TYPE_MLX4 => "affine4 (F16 scales)", GGML_TYPE_MLX8 => "affine8 (F16 scales)",
     GGML_TYPE_MLX4B => "affine4 (BF16 scales)", GGML_TYPE_MLX8B => "affine8 (BF16 scales)", GGML_TYPE_MLX6B => "affine6 (BF16 scales)",
     GGML_TYPE_NGRAM_A4G32 => "affine4 group-32 row shards (BF16 scales)",
-    GGML_TYPE_FP4_CODES => "NVFP4 (codes and block scales apart)"
+    GGML_TYPE_FP4_CODES => "NVFP4 (codes and block scales apart)",
+    GGML_TYPE_A4G32_CODES => "affine4 group-32 (codes, scales and biases apart)"
 }
 
 //! a float disk type (F32, F16, BF16, a folder's F8_E4M3): a tensor of it is no quantized member's own plane
@@ -1452,6 +1454,10 @@ def gguf_transcode_kq(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; 
         gguf_transcode_fp4(m, srcbytes, fi, kq, ks, eloff, expect_n, src_off)
         return
     }
+    if (fi >= 0 && m.tensors[fi].ggml_type == GGML_TYPE_A4G32_CODES) {
+        gguf_transcode_a4g32(m, srcbytes, fi, kq, ks, eloff, expect_n, src_off)
+        return
+    }
     if (kq_mlx_affine(fmt)) {
         gguf_transcode_mlx(m, srcbytes, name, fmt, kq, ks, eloff, expect_n, src_off)
         return
@@ -1468,6 +1474,67 @@ def gguf_transcode_kq(m : GGUFMeta; srcbytes : array<uint8> | #; name : string; 
     }
     let blk0 = eloff / d.elems
     transcode_kq_units(m, srcbytes, name, fmt, ti, kq, ks, blk0 * d.qsb, kq_soff(fmt, blk0), ng, src_off)
+}
+
+//! `lossy` scales and biases of a stack went into a half that does not hold them (`q51_from_affine4`)
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-head-file")]
+def note_q51_rounding(lossy : int64; moved : float) {
+    if (lossy > 0l) {
+        to_log(LOG_WARNING, "dasLLAMA safetensors: {lossy} group scales and biases of the draft head's expert stacks do not fit a half and were rounded to one - a weight moves by {moved} at most\n")
+    }
+}
+
+//! the share `sl` of a `GGML_TYPE_A4G32_CODES` tensor, whole 32-groups, at `places`; returns what `q51_from_affine4` does
+[mint_only(description = "this converts a folder's 4-bit affine codes in 32-groups into q51's planes")]
+def private a4g32_slice(m : GGUFMeta; srcbytes : array<uint8> | #; sl : GgufRunSlice; var places : Q51Places) : tuple<lossy : int64; moved : float> {
+    let t & = unsafe(m.tensors[sl.run])
+    let stem = trim_suffix(t.name, ".weight")
+    let si = gguf_find_tensor(m, "{stem}.scales")
+    let bi = gguf_find_tensor(m, "{stem}.biases")
+    if (si < 0 || bi < 0 || sl.run_off % KQ_B32_ELEMS != 0l || sl.count % KQ_B32_ELEMS != 0l) {
+        panic("gguf: tensor '{t.name}' is no whole 32-groups of affine codes with their scales and biases")
+    }
+    let group = sl.run_off / KQ_B32_ELEMS
+    let bf = m.tensors[si].ggml_type == GGML_TYPE_BF16
+    var got : tuple<lossy : int64; moved : float>
+    with_tensor_view(m, srcbytes, sl.run) $(wbytes, wbase) {
+        with_tensor_view(m, srcbytes, si) $(sbytes, sbase) {
+            with_tensor_view(m, srcbytes, bi) $(bbytes, bbase) {
+                unsafe {
+                    got = q51_from_affine4(places, addr<uint8 const?>(wbytes[wbase + group * 16l]), addr<uint8 const?>(sbytes[sbase + group * 2l]),
+                        addr<uint8 const?>(bbytes[bbase + group * 2l]), sl.count / KQ_B32_ELEMS, bf)
+                }
+            }
+        }
+    }
+    return got
+}
+
+//! 32-groups [src_off, +expect_n) of affine codes tensor `ti`, or of its runs, into q51's planes at element `eloff`
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-head-file"), mint_only(root = true, description = "this converts a folder's 4-bit affine codes in 32-groups into q51's planes")]
+def private gguf_transcode_a4g32(m : GGUFMeta; srcbytes : array<uint8> | #; ti : int; var kq : array<uint8>; var ks : array<uint8>; eloff, expect_n, src_off : int64) {
+    let name = m.tensors[ti].name
+    let d = kq_desc(KqFmt.q51)
+    kq_slice_check(m, ti, ggml_type_name(GGML_TYPE_A4G32_CODES), src_off, expect_n, KQ_B32_ELEMS)
+    if (eloff % KQ_B32_ELEMS != 0l) {
+        panic("gguf: tensor '{name}' q51 plane offset {eloff} is not block-aligned")
+    }
+    let qoff = eloff / KQ_B32_ELEMS * d.qsb
+    let soff = kq_soff(KqFmt.q51, eloff / KQ_B32_ELEMS)
+    guard_dst(name, "quant plane", qoff, expect_n / KQ_B32_ELEMS * d.qsb, long_length(kq))
+    guard_dst(name, "scale plane", soff, expect_n / KQ_B32_ELEMS * d.ssb, long_length(ks))
+    var lossy = 0l
+    var moved = 0.0
+    var inscope runs <- gguf_runs_or_self(m, ti)
+    var inscope slices <- gguf_run_slices(m, runs, src_off, expect_n)
+    for (sl in slices) {
+        let at = sl.slice_off / KQ_B32_ELEMS
+        var codes = unsafe(addr(kq[qoff + at * d.qsb]))
+        let got = a4g32_slice(m, srcbytes, sl, Q51Places(scales = unsafe(addr(ks[soff + at * d.ssb])), nibbles = codes, fifths = unsafe(codes + 16l), scale_step = d.ssb, code_step = d.qsb))
+        lossy += got.lossy
+        moved = max(moved, got.moved)
+    }
+    note_q51_rounding(lossy, moved)
 }
 
 //! superblocks [sb0, +nsb) of codes tensor `ti` under its block scales `si` into the nv4 planes at `kqp` / `ksp`
@@ -1654,6 +1721,7 @@ def gguf_kq_fmt_of_type(gtype : int) : KqFmt {   // nolint:STYLE037 - one arm pe
     if (gtype == GGML_TYPE_IQ2_XS) return KqFmt.iq2xs
     if (gtype == GGML_TYPE_IQ2_XXS) return KqFmt.iq2xxs
     if (gtype == GGML_TYPE_NVFP4 || gtype == GGML_TYPE_FP4_CODES) return KqFmt.nv4
+    if (gtype == GGML_TYPE_A4G32_CODES) return KqFmt.q51
     if (gtype == GGML_TYPE_TQ2_0) return KqFmt.tq2
     if (gtype == GGML_TYPE_TQ1_0) return KqFmt.tq1
     if (gtype == GGML_TYPE_MLX4) return KqFmt.mlx4

@@ -282,6 +282,9 @@ def private hf_side_read(base : string) : bool {
 
 let private HF_EXPERT_KINDS = fixed_array("gate", "up", "down")
 
+def private expert_shape(kind : string; dim, ffe : int64) : tuple<cols : int64; rows : int64> =>
+    kind == "down" ? (cols = ffe, rows = dim) : (cols = dim, rows = ffe)
+
 //! the draft head's module path of one expert's projection (`<head>layers.0.mlp.experts.<e>.<kind>_proj`)
 def private hf_mtp_expert(fam : HfFamily; base : string) : bool
     => !empty(fam.mtp_prefix) && starts_with(base, "{fam.mtp_prefix}layers.0.mlp.experts.")
@@ -543,7 +546,7 @@ def private hf_push_modelopt(var m : GGUFMeta; var synth : array<uint8>; synth_s
     hf_push_info(m, files, at, "{stem}.weight", GGML_TYPE_F8_E4M3, reversed_dims(t.shape))
 }
 
-//! a small tensor that a GGUF has as F32 - a norm, a router - made so in `synth`, `more` added to each value
+//! a small tensor that a GGUF has as F32 - a norm - made so in `synth`, `more` added to each value
 def private hf_push_wide(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>; bases : array<void?>;
                          name, as_name : string; shape : array<int64>; more : float = 0.0) {
     var inscope w <- hf_read_f32(files, bases, name)
@@ -556,9 +559,6 @@ def private hf_push_wide(var m : GGUFMeta; var synth : array<uint8>; synth_shard
 }
 
 def private is_half_dtype(dtype : string) : bool => dtype == "BF16" || dtype == "F16"
-
-//! a layer's router, or the row that gates its shared expert
-def private is_router(stem : string) : bool => stem |> ends_with(".ffn_gate_inp") || stem |> ends_with(".ffn_gate_inp_shexp")
 
 //! every checkpoint tensor the text model reads, renamed to its GGUF name: affine triplets as one logical tensor (their group
 //! off `quant`), a unit-offset gain of a `zero_centred` checkpoint as the f32 1 + w the meta synthesizes into `synth`, the
@@ -579,7 +579,7 @@ def private hf_push_tensors(var m : GGUFMeta; var synth : array<uint8>; synth_sh
                 hf_push_affine(m, files, hf_base, stem, quant)
             } elif (zero_centred && hf_unit_norm(stem)) {
                 hf_push_wide(m, synth, synth_shard, files, bases, t.name, "{stem}.weight", t.shape, 1.0)
-            } elif (for_image && is_half_dtype(t.dtype) && (length(t.shape) == 1 || is_router(stem))) {
+            } elif (for_image && is_half_dtype(t.dtype) && length(t.shape) == 1) {
                 hf_push_wide(m, synth, synth_shard, files, bases, t.name, "{stem}.weight", t.shape)
             } else {
                 hf_push_info(m, files, HfLoc(shard = sh, t = ti), "{stem}.weight", ggml_type_of_dtype(t.dtype, t.name), hf_plain_dims(t.shape))
@@ -1389,45 +1389,55 @@ def private hf_mtp_float_linears(var m : GGUFMeta; var synth : array<uint8>; syn
     }
 }
 
-let private Q51_BLOCK = 24l   //! a Q5_1 block's bytes: the scale and the offset as halves, four bytes of fifth bits, sixteen of nibbles
-
-//! `blocks` Q5_1 blocks at `dst` from 4-bit affine codes `q` in 32-groups under halves `s` and `b` (bf16 under `bf`): the
-//! scale the block's d, the bias its m, code j the low nibble of byte j (the first sixteen) or the high nibble of byte j - 16,
-//! the fifth bits clear. Returns how many scales and biases a half does not hold, and the most a weight moves for it
-[mint_only(description = "this converts 4-bit affine codes in 32-groups into Q5_1 blocks")]
-def private hf_q51_from_affine4(var dst : uint8?; q, s, b : uint8 const?; blocks : int64; bf : bool) : tuple<lossy : int64; moved : float> {
-    var lossy = 0l
-    var moved = 0.0
-    unsafe {
-        for (g in range64(blocks)) {
-            var o = dst + g * Q51_BLOCK
-            for (plane, src in [0l, 1l], [s, b]) {
-                var h = uint(src[g * 2l]) | (uint(src[g * 2l + 1l]) << 8u)
-                if (bf) {
-                    let x = uint_bits_to_float(h << 16u)
-                    h = f32_to_f16(x)
-                    let gap = abs(f16_to_f32(h) - x) * (plane == 0l ? 15.0 : 1.0)   //! a scale moves its largest code's weight
-                    lossy += gap != 0.0 ? 1l : 0l
-                    moved = max(moved, gap)
-                }
-                o[plane * 2l] = uint8(h & 0xffu)
-                o[plane * 2l + 1l] = uint8(h >> 8u)
-            }
-            for (j in range64(4l, 8l)) {
-                o[j] = 0u8
-            }
-            let c = q + g * 16l
-            for (j in range64(16l)) {
-                let sh = uint((j & 1l) * 4l)
-                o[8l + j] = uint8(((uint(c[j / 2l]) >> sh) & 15u) | (((uint(c[8l + j / 2l]) >> sh) & 15u) << 4u))
-            }
-        }
+//! where the three tensors of the draft head's expert module `mod` lie: `rows` rows of `cols` 4-bit codes in 32-groups, half scales and half
+//! biases. Any other width or group panics
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-head-file")]
+def private hf_group32_module(files : array<SafetensorsFile>; mod : string; rows, cols : int64) : tuple<w : HfLoc; s : HfLoc; b : HfLoc> {
+    let at = (w = hf_locate(files, "{mod}.weight"), s = hf_locate(files, "{mod}.scales"), b = hf_locate(files, "{mod}.biases"))
+    if (at.w.shard < 0 || at.s.shard < 0 || at.b.shard < 0) {
+        panic("dasLLAMA safetensors: the draft head's '{mod}' has no codes (.weight), no .scales or no .biases")
     }
-    return (lossy = lossy, moved = moved)
+    let w & = unsafe(files[at.w.shard].tensors[at.w.t])
+    let s & = unsafe(files[at.s.shard].tensors[at.s.t])
+    let b & = unsafe(files[at.b.shard].tensors[at.b.t])
+    let shaped = length(w.shape) == 2 && length(s.shape) == 2 && length(b.shape) == 2 && w.shape[0] == rows && s.shape[0] == rows && b.shape[0] == rows
+    if (!shaped || w.dtype != "U32" || w.shape[1] * 8l != cols || s.shape[1] * 32l != cols || b.shape[1] != s.shape[1]
+            || s.dtype != b.dtype || !is_half_dtype(s.dtype)) {
+        panic("dasLLAMA safetensors: the draft head's '{mod}' (codes {w.shape} {w.dtype}, scales {s.shape} {s.dtype}, biases {b.shape} {b.dtype}) is not {rows} rows of {cols} 4-bit codes in 32-groups under half scales and biases - the one form its expert stack is read from")
+    }
+    return at
+}
+
+//! the draft head's expert modules as an image's bake reads them (`gguf_transcode_kq`): each named where it lies, a kind's the runs of one expert-major stack
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-head-file")]
+def private hf_mtp_expert_runs(var m : GGUFMeta; files : array<SafetensorsFile>; fam : HfFamily; c : JsonValue?) {
+    let base = "{fam.mtp_prefix}layers.0.mlp.experts"
+    return if (hf_locate(files, "{base}.0.gate_proj.weight").shard < 0)
+    let experts = cfg_int(c, "num_experts")
+    let dim = cfg_int(c, "hidden_size")
+    let ffe = cfg_int(c, "moe_intermediate_size")
+    m.tensors |> reserve(length(m.tensors) + length(HF_EXPERT_KINDS) * (3 * int(experts) + 1))
+    for (kind in HF_EXPERT_KINDS) {
+        let one = expert_shape(kind, dim, ffe)
+        let cols = one.cols
+        let rows = one.rows
+        let stem = "blk.{fam.trunk}.ffn_{kind}_exps"
+        var runs : array<int>
+        runs |> reserve(experts)
+        for (e in range64(experts)) {
+            let at = hf_group32_module(files, "{base}.{e}.{kind}_proj", rows, cols)
+            let halves = ggml_type_of_dtype(files[at.s.shard].tensors[at.s.t].dtype, "{base}.{e}.{kind}_proj.scales")
+            runs |> push(length(m.tensors))
+            hf_push_info(m, files, at.w, "{stem}.{e}.weight", GGML_TYPE_A4G32_CODES, [cols, rows])
+            hf_push_info(m, files, at.s, "{stem}.{e}.scales", halves, [cols / 32l, rows])
+            hf_push_info(m, files, at.b, "{stem}.{e}.biases", halves, [cols / 32l, rows])
+        }
+        hf_push_runs(m, "{stem}.weight", GGML_TYPE_A4G32_CODES, [cols, rows, experts], runs)
+    }
 }
 
 //! the draft head's routed expert planes where its file stores an expert a module (`mlp.experts.<e>.<kind>_proj`, 4-bit codes
-//! in 32-groups): one expert-major `ffn_<kind>_exps` stack a kind, of Q5_1 blocks (`hf_q51_from_affine4`), in the meta's own
+//! in 32-groups): one expert-major `ffn_<kind>_exps` stack a kind, of Q5_1 blocks (`q51_from_affine4`), in the meta's own
 //! buffer `synth`; the scales and biases no half holds are logged with the most a weight moves, any other width or group panics
 [arch(at="../ARCHITECTURE_ENGINE_FORMATS_MLX.md#mlx-head-file"), mint_only(root = true, description = "this mints the draft head's per-expert modules into expert-major Q5_1 stacks")]
 def private hf_mtp_expert_stacks(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>; bases : array<void?>;
@@ -1443,8 +1453,9 @@ def private hf_mtp_expert_stacks(var m : GGUFMeta; var synth : array<uint8>; syn
     var lossy = 0l
     var moved = 0.0
     for (kind in HF_EXPERT_KINDS) {
-        let cols = kind == "down" ? ffe : dim
-        let rows = kind == "down" ? dim : ffe
+        let one = expert_shape(kind, dim, ffe)
+        let cols = one.cols
+        let rows = one.rows
         synth |> resize((long_length(synth) + 31l) & ~31l)
         let at = long_length(synth)
         var ti = GGUFTensorInfo(name = "blk.{fam.trunk}.ffn_{kind}_exps.weight", ggml_type = GGML_TYPE_Q5_1, offset = at,
@@ -1453,23 +1464,19 @@ def private hf_mtp_expert_stacks(var m : GGUFMeta; var synth : array<uint8>; syn
         synth |> resize(at + per_kind)
         for (e in range64(experts)) {
             let mod = "{base}.{e}.{kind}_proj"
+            hf_group32_module(files, mod, rows, cols)
             var inscope w <- hf_tensor_bytes(files, bases, "{mod}.weight")
             var inscope s <- hf_tensor_bytes(files, bases, "{mod}.scales")
             var inscope b <- hf_tensor_bytes(files, bases, "{mod}.biases")
-            let shaped = length(w.shape) == 2 && length(s.shape) == 2 && length(b.shape) == 2 && w.shape[0] == rows && s.shape[0] == rows && b.shape[0] == rows
-            if (!shaped || w.dtype != "U32" || w.shape[1] * 8l != cols || s.shape[1] * 32l != cols || b.shape[1] != s.shape[1]
-                    || s.dtype != b.dtype || !is_half_dtype(s.dtype)) {
-                panic("dasLLAMA safetensors: the draft head's '{mod}' (codes {w.shape} {w.dtype}, scales {s.shape} {s.dtype}, biases {b.shape} {b.dtype}) is not {rows} rows of {cols} 4-bit codes in 32-groups under half scales and biases - the one form its expert stack is read from")
-            }
-            let got = hf_q51_from_affine4(unsafe(addr(synth[at + e * (per_kind / experts)])), w.p, s.p, b.p, rows * cols / 32l, s.dtype == "BF16")
+            var own = unsafe(addr(synth[at + e * (per_kind / experts)]))
+            var places = Q51Places(scales = own, fifths = unsafe(own + 4l), nibbles = unsafe(own + 8l), scale_step = Q51_BLOCK, code_step = Q51_BLOCK)
+            let got = q51_from_affine4(places, w.p, s.p, b.p, rows * cols / 32l, s.dtype == "BF16")
             lossy += got.lossy
             moved = max(moved, got.moved)
         }
         m.tensors |> emplace(ti)
     }
-    if (lossy > 0l) {
-        to_log(LOG_WARNING, "dasLLAMA safetensors: {lossy} group scales and biases of the draft head's expert stacks do not fit a half and were rounded to one - a weight moves by {moved} at most\n")
-    }
+    note_q51_rounding(lossy, moved)
 }
 
 //! tensor `name` as the tensors `runs` end to end (`GGUFMeta.runs`)
@@ -1503,8 +1510,9 @@ def private hf_fp4_expert_stacks(var m : GGUFMeta; var synth : array<uint8>; syn
             var inscope scale : array<float>
             runs |> reserve(experts)
             scale |> reserve(experts)
-            let rows = kind == "down" ? dim : ffe
-            let cols = kind == "down" ? ffe : dim
+            let one = expert_shape(kind, dim, ffe)
+            let rows = one.rows
+            let cols = one.cols
             for (e in range64(experts)) {
                 let mod = "{base}.{e}.{kind}_proj"
                 let at = hf_push_fp4(m, files, hf_locate(files, "{mod}.weight"), mod, "{stem}.{e}")
@@ -1738,10 +1746,12 @@ def private hf_text_model_meta(var m : GGUFMeta; var synth : array<uint8>; synth
         hf_fp4_expert_stacks(m, synth, synth_shard, files, bases, fam, cfg)
     }
     if (nextn_head_() && !empty(fam.mtp_prefix)) {   //! a load that takes no head builds none of its planes
-        if (!for_image) {
+        if (for_image) {
+            hf_mtp_expert_runs(m, files, fam, cfg)
+        } else {
             hf_mtp_float_linears(m, synth, synth_shard, files, bases, fam, quant)
+            hf_mtp_expert_stacks(m, synth, synth_shard, files, bases, fam, cfg)
         }
-        hf_mtp_expert_stacks(m, synth, synth_shard, files, bases, fam, cfg)
         hf_mtp_float_stacks(m, files, fam, cfg)
     }
     if (fam.arch == "qwen4exp") {

@@ -168,8 +168,8 @@ below know no family; they stand beside the families, not in the platform, while
   there are fit the 27B alone.
 - **`tests/_made_llama.das`**, **`_made_qwen35.das`** - write a small model's file of zero weights, and what can be wrong with one, a
   thing at a time.
-- **`tests/_made_folder.das`** - writes a small model's safetensors folder in halves, in NVFP4 with FP8 beside it, there with
-  routed experts too, or in MLX's 4 bits, and a block drafter's, each weight a value its test can name.
+- **`tests/_made_folder.das`** - writes a small model's safetensors folder in halves, in NVFP4 with FP8 beside it or in MLX's 4 bits,
+  those two with routed experts too, and a block drafter's, each weight a value its test can name.
 - **`tests/_made_tower.das`** - writes a picture tower's file of any size from hashed weights, and has the rows the same math in
   plain floats makes of a picture.
 

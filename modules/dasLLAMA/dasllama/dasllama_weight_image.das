@@ -247,10 +247,10 @@ def write_image(lay : ImageLayout; source : string; kind : ImageKind; planes : b
         whole += p.exact && !p.wide && p.floats != GGML_TYPE_F32 ? 1 : 0
     }
     if (whole > 0) {
-        to_log(LOG_INFO, "{base_name(source)}: {whole} of its weight tensors are floats of another sort, and are served as whole floats\n")
+        to_log(LOG_INFO, "{base_name(source)}: {whole} of its weight tensors are not stored as F32, and are served as whole floats\n")
     }
     if (halves > 0) {
-        to_log(LOG_INFO, "{base_name(source)}: {halves} of its weight tensors are floats of another sort, and are served as half floats\n")
+        to_log(LOG_INFO, "{base_name(source)}: {halves} of its weight tensors are not stored as F16, and are served as half floats\n")
     }
     var done = false
     fopen(part, "wb") $(file) {

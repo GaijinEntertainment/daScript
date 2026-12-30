@@ -193,7 +193,7 @@ def test_cpu_image(t : T?) {
     cpu_image_round(t)
 }
 
-[test(description = "a plane and a norm an image makes whole, more than is read at once, stand in a CPU image as those a file has whole, and so does a plane that stays in floats")]
+[test(description = "a plane and a norm an image makes whole, more than is read at once, stand in a CPU image as those a file has whole, and a plane that stays in floats stands there as the file has it")]
 def test_cpu_image_made_whole(t : T?) {
     cpu_image_made_whole(t)
 }

@@ -79,7 +79,8 @@ def private put_parts(path : string; var f : WeightFile) {
     f.planes |> push(FilePlane(fmt = KqFmt.q8, floats = GGML_TYPE_BF16, values = 32l * 256l, n = 256l, shard = 2))
 }
 
-//! a plane and a norm an image makes whole, more of the plane than is read at once, served as planes the file has whole are
+//! a plane and a norm an image makes whole, more of the plane than is read at once, served as planes the file has whole are; and one that stays in
+//! floats, served as the file has it
 def cpu_image_made_whole(t : T?) {
     let rows = 1000l
     let n = 4304l
@@ -109,7 +110,7 @@ def cpu_image_made_whole(t : T?) {
         same(t, s, scales, "their scales")
         t |> equal(f.planes[1].values, wide)
         var inscope exact <- f32_values(f, 2)
-        same(t, exact, whole, "weights that stay whole floats")
+        same(t, exact, made.file, "weights that stay whole floats, no zeros beside them")
         var inscope norm <- f32_values(f, 1)
         whole |> resize(wide)
         same(t, norm, whole, "the norm, zeros behind it")
