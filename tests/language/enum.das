@@ -122,6 +122,10 @@ def test_enum(t : T?) {
     t |> equal(foo16.e16, SomeEnum_16.SomeEnum_16_one)
     t |> equal(int(foo16.e16), 1)
     t |> equal(typeinfo sizeof(foo16.e16), 2)
+    let below_zero = unsafe(reinterpret<SomeEnum_16>(int16(-5)))
+    t |> equal(efn_value_16(below_zero), -5, "a C++ function gets a negative 16-bit enumeration")
+    t |> equal(int(efn_negate_16(foo16.e16)), -1,
+        "a C++ function returns a negative 16-bit enumeration")
     for (e, tt in type<BooHoo>, fixed_array<int>(0, 1, 5)) {
         t |> equal(int(e), tt)
     }

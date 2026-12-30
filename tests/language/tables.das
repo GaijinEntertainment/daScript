@@ -793,6 +793,70 @@ def test_enumeration_and_bitfield_keys(t : T?) {
     }
 }
 
+enum private SignedKey8 : int8 {
+    low = -5
+    high = 5
+}
+
+enum private SignedKey16 : int16 {
+    low = -300
+    high = 300
+}
+
+enum private TopBitKey8 : uint8 {
+    low
+    high = 200
+}
+
+enum private TopBitKey16 : uint16 {
+    low
+    high = 60000
+}
+
+bitfield private Bits8 : uint8 {
+    a
+    b
+}
+
+bitfield private Bits16 : uint16 {
+    a
+    b
+}
+
+var private wider_than_a_small_key = 0x1fff5
+
+def private small_key_round_trip(t : T?; name : string; key) {
+    var tab : table<typedecl(key); int>
+    tab |> insert(key, 1)
+    t |> equal(tab?[key] ?? 0, 1, "{name}: found after the insert")
+    tab[key] = 2
+    t |> equal(length(tab), 1, "{name}: a second write finds the same slot")
+    tab |> reserve(64)
+    t |> equal(tab?[key] ?? 0, 2, "{name}: found after a reserve")
+    tab |> erase(key)
+    t |> equal(length(tab), 0, "{name}: erased")
+}
+
+[test(description = "an 8 or 16-bit key with its top bit set, a number or an enumeration value, is found, survives a reserve and is erased")]
+def test_small_keys_with_the_top_bit_set(t : T?) {
+    small_key_round_trip(t, "int8", int8(-5))
+    small_key_round_trip(t, "int16", int16(-300))
+    small_key_round_trip(t, "uint8", 200u8)
+    small_key_round_trip(t, "uint16", uint16(60000))
+    small_key_round_trip(t, "int8 enumeration", SignedKey8.low)
+    small_key_round_trip(t, "int16 enumeration", SignedKey16.low)
+    small_key_round_trip(t, "uint8 enumeration", TopBitKey8.high)
+    small_key_round_trip(t, "uint16 enumeration", TopBitKey16.high)
+}
+
+[test(description = "an 8 or 16-bit unsigned or bitfield key cut from a wider number at run time is found, survives a reserve and is erased")]
+def test_small_keys_cut_from_a_wider_number(t : T?) {
+    small_key_round_trip(t, "uint8", uint8(wider_than_a_small_key))
+    small_key_round_trip(t, "uint16", uint16(wider_than_a_small_key))
+    small_key_round_trip(t, "8-bit bitfield", Bits8(uint8(wider_than_a_small_key)))
+    small_key_round_trip(t, "16-bit bitfield", Bits16(uint16(wider_than_a_small_key)))
+}
+
 // tables and sets are unordered; contents are compared sorted
 def sorted_keys(tab : table<int>) : array<int> {
     var got <- [for (k in keys(tab)); k]
