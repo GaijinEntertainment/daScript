@@ -711,7 +711,7 @@ namespace das {
                         return Visitor::visitMakeStructureField(expr, index, decl, last);
                     }
                 }
-                if (!field->type->ref && !decl->cloneSemantics && !decl->value->generated) {
+                if (!field->type->ref && !decl->cloneSemantics && !mkBaseT->structType->isLambda) {
                     if (auto viaAssign = promoteInitToAssign(decl->moveSemantics ? "<-" : "=", field->type, decl->value, decl->value->at)) {
                         decl->value = viaAssign;
                         decl->moveSemantics = !field->type->canCopy();
