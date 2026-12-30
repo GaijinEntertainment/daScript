@@ -77,9 +77,13 @@ core rules:
   is statically ``true``, so straight-line code stays clean).
 - ``return e`` becomes ``__ret = P ? e : __ret`` plus a narrow of the live mask
   on the taken path, so later statements see the mask go false.
-- A **user call** is inlined: its parameters bind to value temps, it gets its
-  own frame live mask seeded from the caller's predicate, and its body is
-  lowered recursively. Inlining is transitive.
+- A **user call** is inlined: a by-value parameter binds to a value temp, a
+  by-reference parameter names the caller's variable, field, lane or element. The
+  call gets its own frame live mask seeded from the caller's predicate, and its
+  body is lowered recursively. Inlining is transitive. The right operand of ``&&``
+  or ``||`` and the arms of ``?:`` add their own condition to the predicate, so a
+  call there writes only when the original runs it. An operand read before a call
+  that writes it is held in a temp.
 - A **whitelisted leaf primitive** (see below) is kept, its arguments lowered.
 
 **Loop unrolling** turns a fixed-count ``for`` (over a constant ``range`` /
@@ -376,7 +380,7 @@ Supported subset
    * - early / multiple ``return``
      - function live mask + a single tail return of the result temp
    * - user function call
-     - inlined transitively; parameters bound to value temps
+     - inlined transitively; by-value parameters bound to value temps
    * - fixed-count ``for``
      - unrolled — ``range(CONST)``, ``range(A, B)``, ``urange(…)``, or an array literal ``[a, b, c]``
    * - parallel multi-source ``for (a, b in xs, ys)``
@@ -418,8 +422,17 @@ Everything outside the supported subset is rejected with a specific
      - cannot inline a self-referential call
    * - a non-whitelisted leaf builtin
      - not provably pure / GPU-expressible (e.g. ``print``, allocation, I/O)
+   * - a call that writes through a reference argument naming no single variable
+     - ``raise(c ? a : b)`` — the twin has no one place to write
    * - a non-copyable type at an inline boundary
      - ``array<T>``, ``table``, ``lambda`` — not copy-init-able into a select
+   * - a pointer, in the function or in one it calls
+     - ``p.v``, ``*p``, ``addr(x)`` — flatten optimizes shader-like code, and a shader has no pointers; pass the value or a reference
+
+**Two names are two places.** The optimizer takes a reference argument to name
+storage that no other argument and no global names, as ``out`` and ``inout``
+parameters do in a shader. ``f_flat(x, x)`` with a written reference argument
+compiles, and may read ``x`` after the write where the original read it before.
 
 The leaf-primitive whitelist
 ============================

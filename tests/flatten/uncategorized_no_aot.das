@@ -40,6 +40,15 @@ def test_flatten_boundaries(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_ref_arg.das").issues
         t |> success(find(issues, "writes through by-reference argument") >= 0, "expected ref-argument error, got: {issues}")
     }
+    t |> run("a call writing through a by-ref argument that is a ?: is rejected") @(t : T?) {
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_ref_select.das").issues
+        t |> success(find(issues, "'raised' writes through by-reference argument") >= 0, issues)
+    }
+    t |> run("a pointer is rejected, in the function and in one it calls") @(t : T?) {
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_pointer.das").issues
+        t |> success(find(issues, "'reads_one_flat' uses the pointer 'p'") >= 0, issues)
+        t |> success(find(issues, "'lit_value' uses the pointer 'g_lit'") >= 0, issues)
+    }
     t |> run("over-cap loop unrolling is rejected") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_unroll.das").issues
         t |> success(find(issues, "exceeds max_unroll") >= 0, "expected unroll-cap error, got: {issues}")
