@@ -306,7 +306,7 @@ namespace das
                     }
                 loopend_fin:;
                     this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
+                    if ( context.stopFlags ) goto loopend;
                 }
             }
         loopend:;
@@ -383,7 +383,7 @@ namespace das
                     }
                 loopend_fin:;
                     this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
+                    if ( context.stopFlags ) goto loopend;
                 }
             }
         loopend:;
@@ -652,7 +652,7 @@ namespace das
                     }
                 loopend_fin:;
                     this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
+                    if ( context.stopFlags ) goto loopend;
                 }
             }
         loopend:;
@@ -720,7 +720,7 @@ namespace das
                     }
                 loopend_fin:;
                     this->evalFinal(context);
-                    if ( context.stopFlags & (EvalFlags::stopForBreak | EvalFlags::stopForReturn) ) goto loopend;
+                    if ( context.stopFlags ) goto loopend;
                 }
             }
         loopend:;

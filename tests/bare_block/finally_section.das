@@ -590,3 +590,59 @@ def test_block_return_in_a_yielding_loop(t : T?) {
     }
     t |> equal(g_passes, "12 f 14 f f ")
 }
+
+def private yields_to(count : int) {
+    return <- generator<int> capture(= count) {
+        for (i in range(count)) {
+            yield i
+        }
+        return false
+    }
+}
+
+def private leave_by_goto(var source) {
+    for (k in source) {
+        note("{k} ")
+        if (k == 1) {
+            goto label 1
+        }
+    } finally {
+        note("f ")
+    }
+    label 1:
+    note("end ")
+}
+
+def private leave_by_goto(var source, also) {
+    for (k, z in source, also) {
+        note("{k}{z} ")
+        if (k == 1) {
+            goto label 1
+        }
+    } finally {
+        note("f ")
+    }
+    label 1:
+    note("end ")
+}
+
+def private log_of(run : block) : string {
+    g_passes = ""
+    invoke(run)
+    return g_passes
+}
+
+[test(description = "a goto out of a loop with a finally section runs it once more and ends the loop, over a range, an array, a fixed array and an iterator, alone and beside a second source")]
+def test_goto_leaves_a_loop_with_finally(t : T?) {
+    var numbers <- [0, 1, 2, 3]
+    var fixed = fixed_array(0, 1, 2, 3)
+    let one = "0 f 1 f end "
+    t |> equal(log_of($ { leave_by_goto(range(4)); }), one)
+    t |> equal(log_of($ { leave_by_goto(numbers); }), one)
+    t |> equal(log_of($ { leave_by_goto(fixed); }), one)
+    t |> equal(log_of($ { leave_by_goto(yields_to(4)); }), one)
+    let two = "00 f 11 f end "
+    t |> equal(log_of($ { leave_by_goto(numbers, numbers); }), two)
+    t |> equal(log_of($ { leave_by_goto(fixed, fixed); }), two)
+    t |> equal(log_of($ { leave_by_goto(yields_to(4), numbers); }), two)
+}
