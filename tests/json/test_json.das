@@ -116,15 +116,36 @@ def test_integers_within_range(t : T?) {
     }
 }
 
-[test(description = "integers outside the int64 range parse as numbers instead of failing")]
-def test_integers_out_of_range_become_numbers(t : T?) {
+[test(description = "an integer above the int64 range that a uint64 holds parses as an integer with the bits of the uint64, which read as a negative number through int64, double and write_json")]
+def test_integers_of_the_uint64_range_keep_their_bits(t : T?) {
     t |> run("int64 max plus one") @(t : T?) {
         var js = parse(t, "9223372036854775808")
-        t |> equal(js is _number, true)
-        t |> success(js as _number > 9.223e18lf, "magnitude and sign are preserved")
+        t |> equal(js is _longint, true)
+        t |> equal(uint64(js as _longint), 9223372036854775808ul)
     }
     t |> run("uint64 max") @(t : T?) {
         var js = parse(t, "18446744073709551615")
+        t |> equal(js is _longint, true)
+        t |> equal(uint64(js as _longint), 18446744073709551615ul)
+        t |> equal(js ?? 0l, -1l)
+        t |> equal(js ?? 0.0lf, -1.0lf)
+        t |> equal(write_json(js), "-1")
+    }
+    t |> run("leading zeros do not push past the limit") @(t : T?) {
+        var js = parse(t, "00000000000000000000018446744073709551615")
+        t |> equal(js is _longint, true)
+        t |> equal(uint64(js as _longint), 18446744073709551615ul)
+    }
+    t |> run("inside a document") @(t : T?) {
+        var js = parse(t, "\{ \"id\" : 18446744073709551615 \}")
+        t |> equal(js?["id"] is _longint, true)
+    }
+}
+
+[test(description = "integers outside the int64 and uint64 ranges parse as numbers instead of failing")]
+def test_integers_out_of_range_become_numbers(t : T?) {
+    t |> run("uint64 max plus one") @(t : T?) {
+        var js = parse(t, "18446744073709551616")
         t |> equal(js is _number, true)
         t |> success(js as _number > 1.8e19lf, "magnitude and sign are preserved")
     }
@@ -139,7 +160,7 @@ def test_integers_out_of_range_become_numbers(t : T?) {
         t |> success(js as _number > 9.9e25lf, "magnitude and sign are preserved")
     }
     t |> run("out of range inside a document") @(t : T?) {
-        var js = parse(t, "\{ \"id\" : 18446744073709551615 \}")
+        var js = parse(t, "\{ \"id\" : 18446744073709551616 \}")
         t |> equal(js?["id"] is _number, true)
     }
 }

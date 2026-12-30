@@ -102,8 +102,11 @@ or read the value with `?? default`, which yields `default` for a `_null` node. 
 JSON value is `null` is indistinguishable from a missing one. The miss node is a single shared
 per-context node - never `delete` it, mutate it, or store it into a tree. (probe-verified 2026-09-02)
 
-An integer literal is `_longint` only while it fits `int64`; past that it parses as `_number`. So a
-wire format carrying `uint64` ids above `INT64_MAX` loses precision - send those as strings. Any
+An integer literal is `_longint` while it fits `int64`. One above `INT64_MAX` that fits `uint64` is
+`_longint` too and holds the bits of the `uint64`: `uint64(js as _longint)` and `from_JV` into a
+`uint64` give the value back whole, while a read as `int64` or `double` gives a negative number, and
+`write_json` prints it negative. Past `uint64`, or below the `int64` minimum, it parses as `_number`
+and can lose precision. Any
 number the `double` range cannot hold at all (`1e400`, `1e-400`, 400 digits) is a parse error, never
 a panic and never a silent zero.
 
