@@ -21,9 +21,10 @@ receives, wherever that string is written, applies `REVIEW_TOKENIZER.md` (beside
 name in a check's licensed set - the names a check does not flag - or changes a literal a check
 compares the tree against, applies `REVIEW_GATES.md` (beside this file) too.**
 
-**A diff that cites a timing as the reason it picks one candidate over another, adds a race,
-changes which candidates a race times, or picks a numeric threshold by a race applies
-`REVIEW_RACE_PICKS.md` (beside this file) too.**
+**A diff that does any of these applies `REVIEW_RACE_PICKS.md` (beside this file) too: cites a timing as the reason it picks
+one candidate over another; adds or removes a race, a candidate of one, or a start-up probe (a kernel run as the program loads to
+check its output on this box); changes whether or where a race or probe starts or what reads its result; adds a form or a code path for work
+a race decides; picks a numeric threshold by a race.**
 
 **Wherever it lives, each of these answers to this folder's `benchmarks/REVIEW.md` beside its own
 folder's checklist: code whose result - a file printing it, or a function returning it to its caller -
