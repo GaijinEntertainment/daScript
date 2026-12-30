@@ -72,9 +72,12 @@ listed once, in `jit_x64_externs.das`.
 A JIT run saves the code of the context it compiled as one blob - the image as laid, the offsets
 the load fills, and each compiled function's mangled name hash and entry - under
 `.cache/daslang/_anon_jit_x64/`, a folder the JIT cache's sweep tends; a run under
-`DAS_JIT_MANIFEST` records each blob it writes or loads. The key is the record key of the
-context's program (`program_record_key`, `src/ast/ARCHITECTURE_COMPILE_MODULES.md`, the record
-key of a module and of a program), folded with the switches the command line passes after `--`.
+`DAS_JIT_MANIFEST` records each blob it writes or loads. With `-output <folder>` the blob goes to
+`<folder>/_anon_jit_x64/`, which no sweep tends, and it is not recorded.
+
+The key of a blob is the record key of the context's program (`program_record_key`,
+`src/ast/ARCHITECTURE_COMPILE_MODULES.md`, the record key of a module and of a program),
+folded with the switches the command line passes after `--`.
 The record key covers the sources of every module the program reaches, the binaries, the host's
 command line, the `DAS*` environment and dasAsm's own modules, so an edit of the emitter keys a
 new blob with no version to bump. `BLOB_FORMAT` names the layout of the

@@ -111,14 +111,24 @@ def blob_key(prog : Program?) : uint64 {
 //! `_anon_` makes it a folder the JIT cache's sweep tends
 let private BLOB_FOLDER = "_anon_jit_x64"
 
-def private blob_artifact(key : uint64) : string => ".cache/daslang/{BLOB_FOLDER}/{key:x}"
+//! under the folder of `-output` when the program is given one
+def private blob_artifact(prog : Program?; key : uint64) : string {
+    let folder = string(prog.policies.jit_output_path)
+    return path_join(empty(folder) ? ".cache/daslang" : folder, "{BLOB_FOLDER}/{key:x}")
+}
 
-def private blob_path(key : uint64) : string => "{blob_artifact(key)}.blob"
+def private blob_path(prog : Program?; key : uint64) : string => "{blob_artifact(prog, key)}.blob"
+
+//! none under `-output`: the cache's sweep does not walk that folder
+def private record_blob(prog : Program?; key : uint64) {
+    let swept = empty(string(prog.policies.jit_output_path))
+    jit_manifest_record(blob_artifact(prog, key), swept ? "{key:x}" : "")
+}
 
 //! writes through a temporary file and a rename, so a reader never
 //! finds half a blob
-def save_blob(var blob : BlobFile) : bool {
-    let path = blob_path(blob.key)
+def save_blob(prog : Program?; var blob : BlobFile) : bool {
+    let path = blob_path(prog, blob.key)
     let folder = dir_name(path)
     return false if (!mkdir_rec(folder))
     var bytes <- mem_archive_save(blob)
@@ -135,12 +145,12 @@ def save_blob(var blob : BlobFile) : bool {
         remove(temp)
         return false
     }
-    jit_manifest_record(blob_artifact(blob.key), "{blob.key:x}")
+    record_blob(prog, blob.key)
     return true
 }
 
-def private read_blob(key : uint64; var blob : BlobFile) : bool {
-    let path = blob_path(key)
+def private read_blob(prog : Program?; key : uint64; var blob : BlobFile) : bool {
+    let path = blob_path(prog, key)
     let st = stat(path)
     return false if (!st.is_valid || st.size == 0ul)
     var bytes : array<uint8>
@@ -177,7 +187,7 @@ def load_blob(prog : Program?; var ctx : Context) : bool {
     let key = blob_key(prog)
     return false if (key == 0ul)
     var blob : BlobFile
-    if (!read_blob(key, blob)) {
+    if (!read_blob(prog, key, blob)) {
         to_log(LOG_INFO, "jit_x64: no saved code under {key:x}\n")
         return false
     }
@@ -215,7 +225,7 @@ def load_blob(prog : Program?; var ctx : Context) : bool {
             instrument_jit(reinterpret<void?>(intptr(code.code) + uint64(at)), simfun, place, ctx)
         }
     }
-    jit_manifest_record(blob_artifact(key), "{key:x}")
+    record_blob(prog, key)
     to_log(LOG_INFO, "jit_x64: loaded {length(blob.entry_mnh)} functions, " +
         "{blob.code_size} bytes of code, {data_bytes(code)} bytes of data, " +
         "in {get_time_usec(started)} usec\n")
