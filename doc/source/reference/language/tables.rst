@@ -123,6 +123,10 @@ A non-constant version is available as well:
     var five = 5
     tab |> emplace("five",five)      // insert new key/value pair, but move the value
 
+The value of a table has to take up memory, as the element of a dynamic array does (see
+:ref:`Arrays <arrays>`): a structure with no fields has size 0, and ``table<int; NoFields>`` is
+error 30254. For keys without values use the set form, ``table<int>``.
+
 Tables (as well as arrays, structs, and handled types) are passed to functions by reference only.
 
 Tables cannot be assigned, only cloned or moved.

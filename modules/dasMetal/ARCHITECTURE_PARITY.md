@@ -11,6 +11,10 @@ Cross-GPU parity of one source is secondary. Current entries:
   sampler2D/3D/Cube/2DArray overloads lower to explicit gradient operands in SPIR-V.
   Native `metal_kernel` rejects the call by name; it must not execute the marker-type CPU stub.
 
+- **Ray tracing is SPIR-V-only, deliberate.** The raygen, miss and closest-hit stages, `traceRayEXT`, the ray
+  queries and `accelerationStructureEXT`, alone or as a runtime-sized array, belong to `spirv_builtins`; the shared
+  vocabulary and the other two emitters have no form of them.
+
 - **The 64-bit integer scalars are not level across the emitters; pending, not deliberate.** `msl_emit` lowers `int64` and
   `uint64` - locals, literals, the casts across the 32-bit line, the integer operators, buffer elements, uniform members and
   threadgroup memory - to MSL's `long` and `ulong` (`msl_wide_int_name`, `metal/msl_types.das`). The CUDA emitter lowers the same set except uniform members - and struct fields, constant tables, a function's parameters and result - to `int64`

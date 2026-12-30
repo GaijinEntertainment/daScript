@@ -325,7 +325,7 @@ var gl_InstanceCustomIndexEXT  : int        // BuiltIn InstanceCustomIndexKHR (I
 // The opaque top-level acceleration structure descriptor (VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR
 // on the host side). Declared with the usual `@set` / `@binding` slots:
 //     var @set = 0 @binding = 0 tlas : accelerationStructureEXT
-struct accelerationStructureEXT {}
+struct accelerationStructureEXT { topLevelAS : uint }
 
 // traceRayEXT: OpTraceRayKHR. Traces one ray against `accel`; the closest-hit / miss shader selected
 // through the SBT (sbt_offset / sbt_stride / miss_index) writes its result into `payload`, which MUST

@@ -119,6 +119,13 @@ namespace das {
               decl->at, CompilationError::invalid_structure_template);
     }
 
+    static bool takesNoBytes ( const TypeDecl * type ) {
+        if ( type->baseType==Type::tStructure ) return type->structType && type->structType->fields.empty();
+        if ( type->baseType==Type::tFixedArray ) return type->firstType && takesNoBytes(type->firstType);
+        if ( type->baseType!=Type::tTuple ) return false;
+        return all_of(type->argTypes.begin(), type->argTypes.end(), []( const auto & arg ) { return takesNoBytes(arg); });
+    }
+
     // src/ast/ARCHITECTURE_INFER.md#instance-type-size
     void InferTypes::verifyType(const TypeDeclPtr &decl, bool allowExplicit, bool classMethod, bool allowTemplate) const {
         // TODO: enable and cleanup
@@ -204,6 +211,9 @@ namespace das {
                 if (arrayType->baseType == Type::tVoid) {
                     typeError("can't declare a void array", arrayType, arrayType->at, CompilationError::invalid_array);
                 }
+                if (takesNoBytes(arrayType)) {
+                    typeError("can't have an array of a type of size 0", arrayType, arrayType->at, CompilationError::invalid_array_type);
+                }
                 if (!arrayType->canBePlacedInContainer()) {
                     typeError("can't have array of non-trivial type", arrayType, arrayType->at, CompilationError::invalid_array_type);
                 }
@@ -231,6 +241,9 @@ namespace das {
                 }
                 if (!valueType->canBePlacedInContainer()) {
                     typeError("can't have table value of non-trivial type", valueType, valueType->at, CompilationError::invalid_table_type);
+                }
+                if (takesNoBytes(valueType)) {
+                    typeError("can't have a table value of a type of size 0", valueType, valueType->at, CompilationError::invalid_table_type);
                 }
                 verifyType(valueType, false, false, allowTemplate);
             }

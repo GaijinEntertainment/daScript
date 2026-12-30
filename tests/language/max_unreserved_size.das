@@ -7,8 +7,6 @@ require daslib/archive
 
 let LIMIT = 65536
 
-struct Empty {}
-
 struct BigPayload {
     samples : array<uint8>
 }
@@ -61,7 +59,7 @@ def test_unreserved_resize_panics(t : T?) {
     }
 }
 
-[test(description = "reserve-then-resize, small resizes, ensure_capacity appends, zero-stride elements, to_bytes, binary_load, MemSerializer writes and shrinks never trip the unreserved-resize guard")]
+[test(description = "reserve-then-resize, small resizes, ensure_capacity appends, to_bytes, binary_load, MemSerializer writes and shrinks never trip the unreserved-resize guard")]
 def test_reserved_and_small_resizes_pass(t : T?) {
     t |> run("reserve-then-resize passes at any size, capacity exact") @(t : T?) {
         var a : array<uint8>
@@ -85,11 +83,6 @@ def test_reserved_and_small_resizes_pass(t : T?) {
         }
         t |> equal(length(a), 210000)
         t |> success(capacity(a) >= 210000)
-    }
-    t |> run("zero-stride elements never trip the guard") @(t : T?) {
-        var a : array<Empty>
-        a |> resize(1000000)            // 0 bytes total: the stride sub-guard skips
-        t |> equal(length(a), 1000000)
     }
     t |> run("to_bytes reserves exactly past the threshold") @(t : T?) {
         let s = repeat("abcdefgh", 16384)   // 128 KB, past the 64 KB limit

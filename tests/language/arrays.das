@@ -1549,3 +1549,29 @@ def test_refused_push_at_position_keeps_the_array(t : T?) {
     words |> push("last", 1)
     t |> equal(words[1], "last")
 }
+
+struct NoFields {}
+
+struct HoldsNoFields {
+    nothing : NoFields
+}
+
+[test(description = "a struct with no fields goes into a fixed array, and into an array or a table inside a type that takes bytes")]
+def test_struct_with_no_fields_in_containers(t : T?) {
+    let fixed_ones : NoFields[3]
+    var held : array<HoldsNoFields>
+    var by_key : table<int; HoldsNoFields>
+    held |> resize(3)
+    held[1] = held[0]
+    by_key |> insert(5, held[2])
+    var steps = 0
+    for (_one in held) {
+        steps ++
+    }
+    t |> equal(steps, 3)
+    t |> equal(length(fixed_ones), 3)
+    let array_header_size = typeinfo sizeof(type<array<tuple<int; NoFields>>>)
+    t |> equal(array_header_size, typeinfo sizeof(type<array<int>>),
+        "an array of a tuple that takes up memory compiles")
+    t |> success(by_key |> key_exists(5))
+}

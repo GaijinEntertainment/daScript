@@ -210,6 +210,8 @@ def test_fail_closed_rejections(t : T?) {   // nolint:STYLE038 — flat one-chec
         for (resource in ["sampler2D", "image2D"]) {
             check_rejects(t, "_fc_resource_field", "shader resource '{resource}' has no fields")
         }
+        check_rejects(t, "_fc_resource_field",
+            "shader resource 'accelerationStructureEXT' has no fields")
     }
 }
 

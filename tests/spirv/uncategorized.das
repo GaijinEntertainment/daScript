@@ -1213,6 +1213,7 @@ def test_opcode_census(t : T?) { // nolint:STYLE038 — a flat one-add_set-per-f
         add_set(present, task_payload_words())
         add_set(present, mesh_payload_words())
         add_set(present, rt_raygen_words())
+        add_set(present, rt_raygen_pool_words())
         add_set(present, rt_miss_words())
         add_set(present, rt_chit_words())
         add_set(present, lattice_words())
