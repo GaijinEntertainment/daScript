@@ -2301,6 +2301,7 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def make_call(expr : ExprCallFunc?; doesNotNeedSp : bool) {
+        has_externals ||= expr.func.flags.builtIn
         // nolint:STYLE014
         // $::length over an array truncates Array.size (u64) to i32 — guard the truncation to
         // match the ALWAYS-ON C++ builtin_array_size panic (interp + AOT). Deliberately not
@@ -2505,9 +2506,6 @@ class public LlvmJitVisitor : AstVisitor {
     }
 
     def override visitExprCall(expr : ExprCall?) : ExpressionPtr {
-        if (expr.func != null && expr.func.flags.builtIn) {
-            has_externals = true
-        }
         let site_key = intptr(expr)
         if (temp_site_calls |> key_exists(site_key)) {
             arm_temp_string(temp_site_calls?[site_key] ?? false)
@@ -8891,6 +8889,15 @@ class public DisableJitVisitor : AstVisitor {
         }
     }
 
+    def record_block_argument(arg : ExpressionPtr; callee : Function?) {
+        if (!arg._type.isGoodBlockType) return
+        if (callee == null || callee.flags.builtIn) {
+            leaks |> insert(fn)
+        } else {
+            calls |> push((caller = fn, callee = callee))
+        }
+    }
+
     def override preVisitExprOp1(expr : ExprOp1?) : void {
         if (isExprOp1_Func(expr)) {
             disable_builtin_call(expr)
@@ -8899,6 +8906,7 @@ class public DisableJitVisitor : AstVisitor {
                 // disable_builtin_call scans is empty for operators
                 lattice_fallback(expr.subexpr._type, expr.at)
             }
+            record_block_argument(expr.subexpr, expr.func)
         }
     }
 
@@ -8910,18 +8918,21 @@ class public DisableJitVisitor : AstVisitor {
                 lattice_fallback(expr.left._type, expr.at)
                 lattice_fallback(expr.right._type, expr.at)
             }
+            record_block_argument(expr.left, expr.func)
+            record_block_argument(expr.right, expr.func)
         }
     }
 
     def override preVisitExprCall(expr : ExprCall?) : void {
         disable_builtin_call(expr)
         for (a in expr.arguments) {
-            if (!a._type.isGoodBlockType) continue
-            if (expr.func == null || expr.func.flags.builtIn) {
-                leaks |> insert(fn)
-            } else {
-                calls |> push((caller = fn, callee = expr.func))
-            }
+            record_block_argument(a, expr.func)
+        }
+    }
+
+    def override preVisitExprNew(expr : ExprNew?) : void {
+        for (a in expr.arguments) {
+            record_block_argument(a, expr.func)
         }
     }
 

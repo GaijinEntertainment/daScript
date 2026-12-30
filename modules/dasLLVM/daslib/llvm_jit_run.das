@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xd00402ac163f494cul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x9e25c93312935516ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)

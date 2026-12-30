@@ -983,6 +983,12 @@ class private NestedRounds : AstVisitor {
     def override preVisitExprCall(expr : ExprCall?) : void {
         follow(expr.func)
     }
+    def override preVisitExprOp1(expr : ExprOp1?) : void {
+        follow(expr.func)
+    }
+    def override preVisitExprOp2(expr : ExprOp2?) : void {
+        follow(expr.func)
+    }
     def override preVisitExprNew(expr : ExprNew?) : void {
         follow(expr.func)
     }

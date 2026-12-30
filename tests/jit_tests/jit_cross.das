@@ -507,3 +507,54 @@ def test_cross_target_folds(t : T?) {
         t |> success(ln |> has("CROSS=[yes]"), "any cross target takes the cross arm")
     }
 }
+
+let OPERATOR_ONLY_PROGRAM = "options gen2
+require UnitTest
+
+[export]
+def same(a, b : AbiRotor) : bool => a == b
+
+[export]
+def main \{
+    pass
+\}
+"
+
+let NO_EXTERN_PROGRAM = "options gen2
+
+[export]
+def sum(a, b : int) : int => a + b
+
+[export]
+def main \{
+    pass
+\}
+"
+
+[test(description = "a wasm64 -exe build asks for the runtime library when a bound operator is the program's only C++ call, and not when the program has none", timeout = 1200)]
+def test_wasm_runtime_behind_an_operator(t : T?) {
+    if (!llvm_jit_enabled()) {
+        t |> success(true)
+        return
+    }
+    let dir_r = create_temp_directory_result("wasm_runtime")
+    if (!(dir_r is value)) {
+        t |> failure("temp dir failed")
+        return
+    }
+    let dir = unsafe(dir_r.value)
+    let sources = fixed_array(OPERATOR_ONLY_PROGRAM, NO_EXTERN_PROGRAM)
+    for (name, source, asks in ["operator", "plain"], sources, [true, false]) {
+        let stem = "{dir}/{name}"
+        t |> success(fwrite("{stem}.das", source), "{name}: the program is written")
+        var inscope ln : array<string>
+        spawn_in_temp("\"{get_host_binary()}\" {NO_DLL_CACHE_JIT} " +
+            "-exe -output \"{stem}\" \"{stem}.das\" -- " +
+            "--jit-target=wasm64-unknown-emscripten --jit-runtime-lib=\"{dir}/absent.a\" " +
+            "--jit-path-to-linker=\"{dir}/absent\"", ln)
+        let output = join(ln, "\n")
+        t |> success(fexist("{stem}.o"), "{name}: the object is written: {output}")
+        t |> equal(find(output, "runtime symbols referenced") >= 0, asks, "{name}: {output}")
+    }
+    rmdir_rec_result(dir)
+}

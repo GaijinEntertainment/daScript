@@ -108,6 +108,34 @@ def test_a_punning_reinterpret_excludes_its_function_and_its_callers(t : T?) {
     }
 }
 
+[test(description = "the punned view an operator or a constructor returns or is given leaves the function that holds it untagged", timeout = 1200)]
+def test_a_view_moves_through_operators_and_constructors(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_strict_aliasing_root.das", [])
+    t |> success(find(out, "OPERATORS true") >= 0, "the fixture printed its results: {tail(out)}")
+    let binary = scale_loop_of(t, out, "scale_through_op2")
+    t |> equal(-1, find(binary.ir, "!tbaa"),
+        "a function that takes the view from a binary operator is untagged:\n{binary.ir}")
+    let unary = scale_loop_of(t, out, "scale_through_op1")
+    t |> equal(-1, find(unary.ir, "!tbaa"),
+        "a function that takes the view from a unary operator is untagged:\n{unary.ir}")
+    let made = function_ir(out, ("`ScaledPair`ScaledPair S`Lt`ScaledPair`Gt` 1`Lt`f`Gt`? "
+        + "C1`Lt`i`Gt`? C1`Lt`i`Gt`? C1`Lt`i`Gt`? implementation"))
+    t |> success(!empty(made), "the dump carries the constructor: {tail(out)}")
+    t |> equal(-1, find(made, "!tbaa"),
+        "a constructor an excluded function hands both views is untagged:\n{made}")
+    let by_new = scale_loop_of(t, out, "scale_through_new")
+    t |> equal(-1, find(by_new.ir, "!tbaa"),
+        "a function that takes the view from a constructor is untagged:\n{by_new.ir}")
+    let operators = fixed_array("`- S`Lt`BothViews`Gt`", "`* S`Lt`BothViews`Gt` Ci",
+        "`/ Ci S`Lt`BothViews`Gt`")
+    for (name in operators) {
+        let given = function_ir(out, "{name} implementation")
+        t |> success(!empty(given), "the dump carries {name}: {tail(out)}")
+        t |> equal(-1, find(given, "!tbaa"),
+            "an operator an excluded function hands both views is untagged:\n{given}")
+    }
+}
+
 //! the dump's lambda functions that hold a loop (the body inlines
 //! into the lambda's entry function, so the label carries a suffix)
 def private lambda_loops(out : string) : array<string> {

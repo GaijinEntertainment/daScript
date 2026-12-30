@@ -265,6 +265,20 @@ def test_keep_alive_loop_vectorizes(t : T?) {
     t |> equal(-1, find(plain, "LLVM JIT: keep_alive"), "and no line in the log")
 }
 
+[test(description = "under the keep_alive policy a short loop is counted when the function or the operator it runs holds a large nest, and not when it runs neither", timeout = 1200)]
+def test_keep_alive_counts_a_nest_behind_an_operator(t : T?) {
+    let root = "modules/dasLLVM/tests/_keep_alive_nest_root.das"
+    let out = jit_dump(t, root, array<string>(), ["-policy", "keep_alive"])
+    t |> success(find(out, "NEST true true true") >= 0, "the fixture ran: {tail(out)}")
+    let loops = fixed_array("nest_by_call", "nest_by_operator", "nest_by_unary", "short_loop")
+    for (name in loops) {
+        let counted = name != "short_loop"
+        let ir = function_ir(out, "`{name} CS`Lt`Seed`Gt` implementation")
+        t |> success(!empty(ir), "the dump carries {name}: {tail(out)}")
+        t |> equal(find(ir, "@jit_keep_alive") >= 0, counted, "{name}:\n{ir}")
+    }
+}
+
 let VEC3_LDU_ROOT = "modules/dasLLVM/tests/_vec3_ldu_root.das"
 
 [test(description = "under [hint(vec3_ldu)] a float3 read from an array leaves the emitter as one four-lane load and an x86-avx2 compile keeps it, and without the hint no four-lane load is emitted", timeout = 1200)]
