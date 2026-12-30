@@ -295,8 +295,11 @@ namespace das
             for (; body!=tail; ++body) {
                 Hooks::step(context, *body);
                 (*body)->eval(context);
-                DAS_PROCESS_LOOP_FLAGS(break);
+                DAS_PROCESS_LOOP_FLAGS_LABELED(loopbegin,loopend_fin,break);
             }
+        loopend_fin:;
+            evalFinal(context);
+            if ( context.stopFlags ) goto loopend;
             for ( int t=0; t!=totalCount; ++t ){
                 if ( !sources[t]->next(context, pi[t]) ) goto loopend;
                 if ( context.stopFlags ) goto loopend;
@@ -304,7 +307,6 @@ namespace das
         }
     loopend:
         closeIterators(sources.data(), pi.data(), context);
-        evalFinal(context);
         context.stopFlags &= ~EvalFlags::stopForBreak;
         return v_zero();
     }

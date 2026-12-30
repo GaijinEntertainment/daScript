@@ -154,6 +154,12 @@ correctness required it, and the alternative that was rejected.
   Rejected alternative: saving the label only when `stopFlags` holds `jumpToLabel`, which puts a
   branch in place of the load and the store.
 
+- **The `finally` of a loop over more sources than `MAX_FOR_UNROLL`**
+  (`SimNode_ForWithIteratorBase::evalSlow` in `src/simulate/simulate.cpp`) - one `evalFinal` and one
+  test of `stopFlags` per pass, where one `evalFinal` ran after the loop. Correctness requires it
+  because a `finally` runs on every pass, as it does in the unrolled loops. Rejected alternative: a
+  second copy of the loop for a body with no `finally`, for one test a pass in a loop this wide.
+
 - **The unwind check on `das_final_call`** (`aot.h`) - under `DAS_ENABLE_EXCEPTIONS` only, the
   guard stores `std::uncaught_exceptions()` when it is built and compares it again in its
   destructor: two calls, a compare and a branch per evaluation of a block with a `finally`.
