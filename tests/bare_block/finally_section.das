@@ -812,3 +812,33 @@ def test_early_exit_closes_the_generators(t : T?) {
     t |> equal(log_of($ { leave_by_goto_past_two(); }), "21 11 end")
     t |> equal(log_of($ { note("{leave_by_return()}"); }), "21 11 2")
 }
+
+def private leave_in_a_generator(by_return : bool) {
+    return <- generator<int> capture(= by_return) {
+        for (a, b in closes_with(1, 9), closes_with(2, 9)) {
+            if (a == 1) {
+                return false if (by_return)
+                break
+            }
+            yield b
+        } finally {
+            note("f ")
+        }
+        note("end")
+        return false
+    }
+}
+
+[test(description = "a loop that yields closes its generators last to first when a break or a return leaves it, as a plain loop does")]
+def test_close_order_of_a_yielding_loop(t : T?) {
+    t |> equal(log_of($ {
+        for (n in leave_in_a_generator(false)) {
+            note("{n} ")
+        }
+    }), "0 f f 21 11 end")
+    t |> equal(log_of($ {
+        for (n in leave_in_a_generator(true)) {
+            note("{n} ")
+        }
+    }), "0 f f 21 11 ")
+}
