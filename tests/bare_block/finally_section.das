@@ -685,3 +685,23 @@ def private goto_past_a_finally_that_jumps() {
 def test_goto_past_a_finally_that_jumps(t : T?) {
     t |> equal(log_of($ { goto_past_a_finally_that_jumps(); }), "0 j 1 j loop g0 g1 block")
 }
+
+def private loop_over_33_sources() {
+    for (k, _1, _2, _3, _4, _5, _6, _7, _8, _9, _10, _11, _12, _13, _14, _15, _16, _17,
+         _18, _19, _20, _21, _22, _23, _24, _25, _26, _27, _28, _29, _30, _31, _32 in
+         range(4), range(4), range(4), range(4), range(4), range(4), range(4), range(4),
+         range(4), range(4), range(4), range(4), range(4), range(4), range(4), range(4),
+         range(4), range(4), range(4), range(4), range(4), range(4), range(4), range(4),
+         range(4), range(4), range(4), range(4), range(4), range(4), range(4), range(4),
+         range(4)) {
+        note("{k} ")
+        if (k == 2) break
+    } finally {
+        note("f ")
+    }
+}
+
+[test(description = "a loop over more sources than the interpreter unrolls runs its finally section on every pass")]
+def test_finally_of_a_loop_over_33_sources(t : T?) {
+    t |> equal(log_of($ { loop_over_33_sources(); }), "0 f 1 f 2 f ")
+}
