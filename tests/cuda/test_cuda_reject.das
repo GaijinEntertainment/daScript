@@ -342,8 +342,8 @@ def test_cuda_reject_class(t : T?) {
     t |> run("a member or an element struct the class carries") <| @(t : T?) {
         check_arms(t, [
             member_arm("_reject_empty_struct", "struct `Empty` has no fields - an opaque Vulkan type",
-                "struct Empty \{\n\}",
-                "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 e : array<Empty>",
+                "struct Empty \{\n\}\nstruct HoldsEmpty \{\n    e : Empty\n    f : float\n\}",
+                "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 e : array<HoldsEmpty>",
                 "        o[gl_GlobalInvocationID.x] = 1.0"),
             member_arm("_reject_bool_field", "struct `BoolBlk` field `b` type bool has no CUDA form (int/uint/float scalars, int64/uint64,",
                 "struct BoolBlk \{\n    b : bool\n    f : float\n\}",

@@ -143,6 +143,34 @@ def test_raygen_stage(t : T?) {
     }
 }
 
+[test(description = "A raygen shader that picks its TLAS from a runtime-sized array emits an opaque descriptor array, indexes it once and reflects a pool the host sizes.")]
+def test_raygen_tlas_pool(t : T?) {
+    var words <- rt_raygen_pool_words()
+    t |> success(words[1] == SPV_VERSION_1_5, "rt_raygen_pool: SPIR-V header version is 1.5")
+    for (cap in [SpvCapability.RayTracingKHR, SpvCapability.RuntimeDescriptorArray]) {
+        t |> success(op_has_operand(words, SpvOp.Capability, uint(cap)),
+            "rt_raygen_pool: OpCapability {cap}")
+    }
+    t |> equal(count_op(words, SpvOp.TypeAccelerationStructureKHR), 1)
+    t |> equal(count_op(words, SpvOp.TypeRuntimeArray), 1)
+    t |> equal(count_op_operand_at(words, SpvOp.Decorate, 1, uint(SpvDecoration.ArrayStride)), 0)
+    t |> equal(count_pool_access_chains(words), 1)
+    t |> equal(count_op(words, SpvOp.TraceRayKHR), 1)
+    validate(t, words, "rt_raygen_pool")
+    let rwords <- rt_raygen_pool_reflect_words()
+    var refl <- decode_reflection(rwords)
+    var pools = 0
+    for (b in refl.bindings) {
+        if (b.kind == SpirvDescriptorKind.acceleration_structure && b.binding == 1) {
+            pools ++
+            t |> equal(b.count, 0, "rt_raygen_pool: variable descriptor count")
+            t |> success(b.stages.raygen, "rt_raygen_pool: the pool carries the raygen stage bit")
+        }
+    }
+    t |> equal(pools, 1)
+    finalize(refl)
+}
+
 [test(description = "A miss shader declares the miss model, an incoming payload and the world-ray builtin.")]
 def test_miss_stage(t : T?) {
     t |> run("[miss_shader]: model + incoming payload + world-ray builtin") <| @(t : T?) {

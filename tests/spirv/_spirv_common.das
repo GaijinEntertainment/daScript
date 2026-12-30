@@ -2100,6 +2100,24 @@ def public rt_chit_words : array<uint> => clone_to_move(rt_chit_spv)
 
 def public rt_raygen_reflect_words : array<uint> => clone_to_move(rt_raygen_spv_reflect)
 
+struct RtPoolPush {
+    slot : uint
+}
+
+var @push_constant rt_pool_push : RtPoolPush
+var @set = 0 @binding = 1 rt_tlas_pool : array<accelerationStructureEXT>
+
+[raygen_shader(name="rt_raygen_pool_spv"), marker(no_coverage)]
+def rt_raygen_pool {
+    rt_payload = float3(0.0, 0.0, 0.0)
+    traceRayEXT(rt_tlas_pool[rt_pool_push.slot], 0x01u, 0xFFu, 0u, 0u, 0u,
+        float3(0.0, 0.0, -1.0), 0.001, float3(0.0, 0.0, 1.0), 100.0, rt_payload)
+}
+
+def public rt_raygen_pool_words : array<uint> => clone_to_move(rt_raygen_pool_spv)
+
+def public rt_raygen_pool_reflect_words : array<uint> => clone_to_move(rt_raygen_pool_spv_reflect)
+
 // The RT stages add two opcodes: OpTypeAccelerationStructureKHR (the TLAS descriptor type) and
 // OpTraceRayKHR. The RayTracingKHR capability + the SPV_KHR_ray_tracing extension ride on the
 // already-declared OpCapability / OpExtension; the RT storage classes ride on OpTypePointer /
@@ -3395,4 +3413,36 @@ def public spv_coopmat_shapes(words : array<uint>) : array<string> {
     }
     shapes |> sort()
     return <- shapes
+}
+
+//! the number of OpAccessChain instructions based on a
+//! descriptor array, one per pool[idx]; component reads of a
+//! builtin don't count
+def public count_pool_access_chains(words : array<uint>) : int {
+    var runtime_arrays, pool_ptrs, pool_vars : table<uint>
+    var n = 0
+    foreach_inst(words) $(opcode : uint; w : array<uint>; s, cnt : int) {
+        if (opcode == uint(SpvOp.TypeRuntimeArray) && cnt >= 1) {
+            runtime_arrays |> insert(w[s])                       // result id
+        } elif (opcode == uint(SpvOp.TypePointer) && cnt >= 3) {
+            // result(0), storage class(1), pointee(2)
+            if (w[s + 1] == uint(SpvStorageClass.UniformConstant) && key_exists(runtime_arrays, w[s + 2])) {
+                pool_ptrs |> insert(w[s])
+            }
+        } elif (opcode == uint(SpvOp.Variable) && cnt >= 2) {
+            // result type(0), result id(1)
+            if (key_exists(pool_ptrs, w[s])) {
+                pool_vars |> insert(w[s + 1])
+            }
+        } elif (opcode == uint(SpvOp.AccessChain) && cnt >= 3) {
+            // result type(0), result id(1), base(2)
+            if (key_exists(pool_vars, w[s + 2])) {
+                n++
+            }
+        }
+    }
+    delete runtime_arrays
+    delete pool_ptrs
+    delete pool_vars
+    return n
 }

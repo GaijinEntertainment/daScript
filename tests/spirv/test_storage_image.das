@@ -174,39 +174,6 @@ def private has_storage_image(words : array<uint>; dim : SpvDim; arrayed : uint;
 def private has_cap(words : array<uint>; cap : SpvCapability) : bool =>
     op_has_operand_at(words, SpvOp.Capability, CAP_OPERAND, uint(cap))
 
-// How many OpAccessChain instructions are based on the descriptor-array VARIABLE -- i.e. how many
-// pool[idx] accesses lowered. Counting bare OpAccessChain would also catch the builtin component
-// reads (gl_WorkGroupID.x), so walk the type chain instead: OpTypeRuntimeArray -> the
-// UniformConstant OpTypePointer to it -> the OpVariable of that pointer type -> access chains on it.
-def private count_pool_access_chains(words : array<uint>) : int {
-    var runtime_arrays, pool_ptrs, pool_vars : table<uint>
-    var n = 0
-    foreach_inst(words) $(opcode : uint; w : array<uint>; s, cnt : int) {
-        if (opcode == uint(SpvOp.TypeRuntimeArray) && cnt >= 1) {
-            runtime_arrays |> insert(w[s])                       // result id
-        } elif (opcode == uint(SpvOp.TypePointer) && cnt >= 3) {
-            // result(0), storage class(1), pointee(2)
-            if (w[s + 1] == uint(SpvStorageClass.UniformConstant) && key_exists(runtime_arrays, w[s + 2])) {
-                pool_ptrs |> insert(w[s])
-            }
-        } elif (opcode == uint(SpvOp.Variable) && cnt >= 2) {
-            // result type(0), result id(1)
-            if (key_exists(pool_ptrs, w[s])) {
-                pool_vars |> insert(w[s + 1])
-            }
-        } elif (opcode == uint(SpvOp.AccessChain) && cnt >= 3) {
-            // result type(0), result id(1), base(2)
-            if (key_exists(pool_vars, w[s + 2])) {
-                n++
-            }
-        }
-    }
-    delete runtime_arrays
-    delete pool_ptrs
-    delete pool_vars
-    return n
-}
-
 def private count_decoration(words : array<uint>; dec : SpvDecoration) : int =>
     count_op_operand_at(words, SpvOp.Decorate, 1, uint(dec))
 
