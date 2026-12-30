@@ -589,14 +589,21 @@ def public simple_name(fullname : string) : string {
     return slice(fullname, t1 + 1, endp)
 }
 
+def public place_owner(var e : ExpressionPtr) : ExpressionPtr {
+    if (e is ExprAt) return (e as ExprAt).subexpr
+    if (e is ExprField) return (e as ExprField).value
+    if (e is ExprSwizzle) return (e as ExprSwizzle).value
+    if (e is ExprPtr2Ref) return (e as ExprPtr2Ref).subexpr
+    if (e is ExprRef2Value) return (e as ExprRef2Value).subexpr
+    return null
+}
+
 def public store_base(e : Expression const?) : ExpressionPtr {
-    if (e == null) return null
-    if (e is ExprAt) return store_base((e as ExprAt).subexpr)
-    if (e is ExprField) return store_base((e as ExprField).value)
-    if (e is ExprSwizzle) return store_base((e as ExprSwizzle).value)
-    if (e is ExprPtr2Ref) return store_base((e as ExprPtr2Ref).subexpr)
-    if (e is ExprRef2Value) return store_base((e as ExprRef2Value).subexpr)
-    return e is ExprVar ? unsafe(reinterpret<Expression?>(e)) : null
+    var place = unsafe(reinterpret<Expression?>(e))
+    while (place != null && !(place is ExprVar)) {
+        place = place_owner(place)
+    }
+    return place
 }
 
 def public writes_through_argument(fn : Function const?; argIndex : int) : bool {

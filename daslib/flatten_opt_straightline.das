@@ -208,8 +208,10 @@ struct private UseSpan {
 
 def private collect_store_indices(out : array<ExpressionPtr>; var storeIdx : table<uint64; array<int>>) {
     for (j in range(length(out))) {
-        if (out[j] is ExprCopy && (out[j] as ExprCopy).left is ExprVar) {
-            storeIdx[hash(((out[j] as ExprCopy).left as ExprVar).name)] |> push(j)
+        if (!(out[j] is ExprCopy)) continue
+        let base = store_base((out[j] as ExprCopy).left)
+        if (base != null) {
+            storeIdx[hash((base as ExprVar).name)] |> push(j)
         }
     }
 }
@@ -289,12 +291,14 @@ def public copy_prop_pass(var out : array<ExpressionPtr>) {
             if (length(lc.variables) != 1 || !is_flat_temp(lc.variables[0].name)) continue
             let hk = hash(lc.variables[0].name)
             let nStores = key_exists(storeIdx, hk) ? length(storeIdx[hk]) : 0
+            let onlyStore = nStores == 1 ? storeIdx[hk][0] : -1
+            let storedWhole = onlyStore >= 0 && (out[onlyStore] as ExprCopy).left is ExprVar
             var src : ExpressionPtr = null
             var si = -1
             if (lc.variables[0].init != null && nStores == 0) {
                 src = lc.variables[0].init
-            } elif (lc.variables[0].init == null && nStores == 1) {
-                si = storeIdx[hk][0]
+            } elif (lc.variables[0].init == null && storedWhole) {
+                si = onlyStore
                 var cp = out[si] as ExprCopy
                 src = cp.right
             } else {

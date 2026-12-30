@@ -145,18 +145,82 @@ def private is_user_call(e : ExpressionPtr) : bool {
     return c.func != null && !c.func.flags.builtIn && c.func.body != null
 }
 
+def private bind_indices(var ctx : FlatCtx?; var place : ExpressionPtr; structPred : ExpressionPtr;
+                         var out : array<ExpressionPtr>) {
+    var owner = place_owner(place)
+    if (owner != null) {
+        bind_indices(ctx, owner, structPred, out)
+    }
+    if (place is ExprAt) {
+        var at = place as ExprAt
+        let indexN = fresh(ctx, "__flat_index")
+        var index = lift_expr(ctx, at.index, structPred, out)
+        let pred = live_pred(ctx, structPred)
+        let first = zero_const_of(at.index._type, at.at)
+        if (pred != null && first != null && !is_all_const(at.index)) {
+            // a skipped call still touches its element: any valid one will do
+            index = qmacro($e(pred) ? $e(index) : $e(first))
+        }
+        out |> push <| qmacro_expr(${ let $i(indexN) = $e(index); })
+        at.index = qmacro($i(indexN))
+    }
+}
+
+def private refuse_store(var ctx : FlatCtx?; callee : Function const?; ai : int) {
+    ctx.ok = false
+    ctx.err = ("flatten: '{callee.name}' writes through by-reference argument " +
+        "'{callee.arguments[ai].name}'; the flattened twin cannot make that write - " +
+        "use a value-returning form")
+}
+
+class private PointerFinder : AstVisitor {
+    found : string
+    def override preVisitExpression(e : ExpressionPtr) : void {
+        if (found == "" && e._type != null && e._type.isPointer) {
+            found = "{describe(e)}"
+        }
+    }
+}
+
+def private refuse_pointers(var ctx : FlatCtx?; fn : Function const?) : bool {
+    var finder = new PointerFinder()
+    make_visitor(*finder) $(adapter) {
+        visit(fn.body, adapter)
+    }
+    let found = finder.found
+    unsafe {
+        delete finder
+    }
+    return false if (found == "")
+    ctx.ok = false
+    ctx.err = ("flatten: '{fn.name}' uses the pointer '{found}'; flatten takes " +
+        "shader-like code, which has no pointers - pass the value or a reference")
+    return true
+}
+
 def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr {
     let callee = call.func
-    let cname = string(callee.name)
-    if (ctx.worklist |> contains(cname)) {
+    let mangledName = get_mangled_name(callee)
+    if (ctx.worklist |> contains(mangledName)) {
         ctx.ok = false
-        ctx.err = "flatten: recursion through '{cname}' cannot be flattened"
+        ctx.err = "flatten: recursion through '{callee.name}' cannot be flattened"
         return qmacro(0)
     }
+    if (refuse_pointers(ctx, callee)) return qmacro(0)
     let liveN = fresh(ctx, "__flat_live")
     let isVoidCallee = callee.result.isVoid
     var subst : Template
     for (p, ai in callee.arguments, count()) {
+        if ((p._type.flags.ref || p._type.isRefType) && store_base(call.arguments[ai]) != null) {
+            var place = clone_expression(call.arguments[ai])
+            bind_indices(ctx, place, structPred, out)
+            subst |> replaceVariable(string(p.name), place)
+            continue
+        }
+        if (writes_through_argument(callee, ai) && call.arguments[ai]._type.flags.ref) {
+            refuse_store(ctx, callee, ai)
+            return qmacro(0)
+        }
         let argN = fresh(ctx, "__flat_arg")
         let lifted = lift_expr(ctx, call.arguments[ai], structPred, out)
         out |> push <| qmacro_expr(${ var $i(argN) = $e(lifted); })
@@ -186,7 +250,7 @@ def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : Expre
     ctx.liveName = liveN
     ctx.retName = retN
     ctx.hasRet = !isVoidCallee
-    ctx.worklist |> push(cname)
+    ctx.worklist |> push(mangledName)
     var cbody = clone_expression(callee.body)
     subst |> apply_template(call.at, cbody, false)
     lower_list(ctx, cbody as ExprBlock, null, out)
@@ -199,6 +263,58 @@ def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : Expre
     return qmacro($i(retN))
 }
 
+def private hold_operand(var ctx : FlatCtx?; name : string; value, structPred : ExpressionPtr;
+                         var out : array<ExpressionPtr>) {
+    if (value is ExprVar) {
+        out |> push <| qmacro_expr(${ let $i(name) = $e(value); })
+        return
+    }
+    // the original does not compute a skipped value, which may panic
+    let pred = live_pred(ctx, structPred)
+    let zero = zero_const_of(value._type, value.at)
+    if (zero != null) {
+        out |> push <| qmacro_expr(${ let $i(name) = $e(pred) ? $e(value) : $e(zero); })
+        return
+    }
+    var valueType = clone_type(value._type)
+    valueType.flags.constant = false
+    valueType.flags.ref = false
+    out |> push <| qmacro_expr(${ var $i(name) : $t(valueType); })
+    out |> push <| qmacro_expr(${ $i(name) = $e(pred) ? $e(value) : $i(name); })
+}
+
+def private lift_operand(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr;
+                         var earlier, out : array<ExpressionPtr>) {
+    var steps : array<ExpressionPtr>
+    var value = lift_expr(ctx, e, structPred, steps)
+    if (!empty(steps)) {
+        var stepsBlock = new ExprBlock(at = e.at)
+        for (step in steps) {
+            stepsBlock.list |> push(step)
+        }
+        let written <- collect_mutable(stepsBlock)
+        for (operand in earlier) {
+            continue if (!reads_mutable(operand, written))
+            let heldN = fresh(ctx, "__flat_held")
+            hold_operand(ctx, heldN, operand, structPred, out)
+            operand = qmacro($i(heldN))
+        }
+        out |> push_from(steps)
+    }
+    earlier |> push(value)
+}
+
+def private lift_operands(var ctx : FlatCtx?; operands : array<ExpressionPtr>;
+                          structPred : ExpressionPtr;
+                          var out : array<ExpressionPtr>) : array<ExpressionPtr> {
+    var lifted : array<ExpressionPtr>
+    lifted |> reserve(length(operands))
+    for (operand in operands) {
+        lift_operand(ctx, operand, structPred, lifted, out)
+    }
+    return <- lifted
+}
+
 def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr {   // nolint:STYLE037,STYLE038 - exact-type `is` ladder, one arm per expression kind
     if (e == null) return null
     if (e is ExprCall) {
@@ -207,15 +323,15 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         if (key_exists(ctx.whitelist, simple_name(bname))) {
             for (ai in range(length(c.arguments))) {
                 if (writes_through_argument(c.func, ai)) {
-                    ctx.ok = false
-                    ctx.err = "flatten: '{bname}' writes through by-reference argument '{c.func.arguments[ai].name}'; a predicated twin cannot carry a store the lowering does not own - use a value-returning form"
+                    refuse_store(ctx, c.func, ai)
                     return clone_expression(e)
                 }
             }
             var n = clone_expression(e)
             var o = n as ExprCall
-            for (ai in range(length(c.arguments))) {
-                o.arguments[ai] = lift_expr(ctx, c.arguments[ai], structPred, out)
+            var values <- lift_operands(ctx, [for (a in o.arguments); a], structPred, out)
+            for (ai in range(length(values))) {
+                o.arguments[ai] = values[ai]
             }
             return n
         }
@@ -225,8 +341,9 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         if (is_all_const(e) && eval_to_const_supported(e._type)) {
             var n = clone_expression(e)
             var o = n as ExprCall
-            for (ai in range(length(c.arguments))) {
-                o.arguments[ai] = lift_expr(ctx, c.arguments[ai], structPred, out)
+            var values <- lift_operands(ctx, [for (a in o.arguments); a], structPred, out)
+            for (ai in range(length(values))) {
+                o.arguments[ai] = values[ai]
             }
             return n
         }
@@ -238,8 +355,25 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         var n = clone_expression(e)
         var o = n as ExprOp2
         let oe = e as ExprOp2
-        o.left = lift_expr(ctx, oe.left, structPred, out)
-        o.right = lift_expr(ctx, oe.right, structPred, out)
+        if (oe.op == "&&" || oe.op == "||") {
+            o.left = lift_expr(ctx, oe.left, structPred, out)
+            let leftN = fresh(ctx, "__flat_c")
+            var guard = oe.op == "&&" ? qmacro($i(leftN)) : qmacro(!$i(leftN))
+            var steps : array<ExpressionPtr>
+            o.right = lift_expr(ctx, oe.right, p_and(structPred, guard), steps)
+            if (!empty(steps)) {
+                let ran = p_and(live_pred(ctx, structPred), o.left)
+                out |> push <| qmacro_expr(${ let $i(leftN) = $e(ran); })
+                out |> push_from(steps)
+                o.left = qmacro($i(leftN))
+            }
+            return n
+        }
+        var sides : array<ExpressionPtr>
+        lift_operand(ctx, oe.left, structPred, sides, out)
+        lift_operand(ctx, oe.right, structPred, sides, out)
+        o.left = sides[0]
+        o.right = sides[1]
         return n
     }
     if (e is ExprOp1) {
@@ -254,8 +388,16 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         var o = n as ExprOp3
         let oe = e as ExprOp3
         o.subexpr = lift_expr(ctx, oe.subexpr, structPred, out)
-        o.left = lift_expr(ctx, oe.left, structPred, out)
-        o.right = lift_expr(ctx, oe.right, structPred, out)
+        let condN = fresh(ctx, "__flat_c")
+        var steps : array<ExpressionPtr>
+        o.left = lift_expr(ctx, oe.left, p_and(structPred, qmacro($i(condN))), steps)
+        o.right = lift_expr(ctx, oe.right, p_and(structPred, qmacro(!$i(condN))), steps)
+        if (!empty(steps)) {
+            let ran = p_and(live_pred(ctx, structPred), o.subexpr)
+            out |> push <| qmacro_expr(${ let $i(condN) = $e(ran); })
+            out |> push_from(steps)
+            o.subexpr = qmacro($i(condN))
+        }
         return n
     }
     if (e is ExprField) {
@@ -281,15 +423,27 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         var o = n as ExprAt
         let oe = e as ExprAt
         o.subexpr = lift_expr(ctx, oe.subexpr, structPred, out)
-        o.index = lift_expr(ctx, oe.index, structPred, out)
+        var steps : array<ExpressionPtr>
+        o.index = lift_expr(ctx, oe.index, structPred, steps)
+        if (!empty(steps)) {
+            bind_indices(ctx, o.subexpr, structPred, out)
+            out |> push_from(steps)
+        }
         return n
     }
     if (e is ExprMakeStruct) {
         var n = clone_expression(e)
         var o = n as ExprMakeStruct
+        var values : array<ExpressionPtr>
         for (si in range(length(o.structs))) {
             for (fld in *(o.structs[si])) {
-                fld.value = lift_expr(ctx, fld.value, structPred, out)
+                lift_operand(ctx, fld.value, structPred, values, out)
+            }
+        }
+        var nextValue = 0
+        for (si in range(length(o.structs))) {
+            for (fld in *(o.structs[si])) {
+                fld.value = values[nextValue++]
             }
         }
         return n
@@ -297,16 +451,18 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
     if (e is ExprMakeTuple) {
         var n = clone_expression(e)
         var o = n as ExprMakeTuple
+        var values <- lift_operands(ctx, [for (v in o.values); v], structPred, out)
         for (vi in range(length(o.values))) {
-            o.values[vi] = lift_expr(ctx, o.values[vi], structPred, out)
+            o.values[vi] = values[vi]
         }
         return n
     }
     if (e is ExprMakeArray) {
         var n = clone_expression(e)
         var o = n as ExprMakeArray
+        var values <- lift_operands(ctx, [for (v in o.values); v], structPred, out)
         for (vi in range(length(o.values))) {
-            o.values[vi] = lift_expr(ctx, o.values[vi], structPred, out)
+            o.values[vi] = values[vi]
         }
         o.constValues = false
         return n
@@ -315,12 +471,6 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         var n = clone_expression(e)
         var o = n as ExprRef2Value
         o.subexpr = lift_expr(ctx, (e as ExprRef2Value).subexpr, structPred, out)
-        return n
-    }
-    if (e is ExprPtr2Ref) {
-        var n = clone_expression(e)
-        var o = n as ExprPtr2Ref
-        o.subexpr = lift_expr(ctx, (e as ExprPtr2Ref).subexpr, structPred, out)
         return n
     }
     return clone_expression(e)
@@ -381,7 +531,8 @@ def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : Ex
     } elif (stmt is ExprIfThenElse) {
         let ite = stmt as ExprIfThenElse
         let cN = fresh(ctx, "__flat_c")
-        out |> push <| qmacro_expr(${ let $i(cN) = $e(ite.cond); })
+        let cond = lower_value(ctx, ite.cond, structPred, out)
+        out |> push <| qmacro_expr(${ let $i(cN) = $e(cond); })
         lower_branch(ctx, ite.if_true, p_and(structPred, qmacro($i(cN))), out)
         if (ite.if_false != null) {
             lower_branch(ctx, ite.if_false, p_and(structPred, qmacro(!$i(cN))), out)
@@ -578,7 +729,7 @@ def public flatten_function(var func : FunctionPtr; whitelist : table<string>; m
     var ctx = new FlatCtx(counter = 0, liveName = "__flat_live", retName = "__flat_ret",
         hasRet = !func.result.isVoid, unrollFactor = 1, maxUnroll = maxUnroll, ok = true)
     ctx.whitelist := whitelist
-    if (!(func.body is ExprBlock)) return ctx
+    if (!(func.body is ExprBlock) || refuse_pointers(ctx, func)) return ctx
     let bodyBlk = func.body as ExprBlock
     ast_gc_collect_scope(func) {
         var out : array<ExpressionPtr>
