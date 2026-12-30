@@ -17,12 +17,13 @@ require daslib/strings_boost
 require math
 
 //! A Qwen3.5 file mapped and read: its shape, where each weight plane lies and its words. No device here; every home of the
-//! family starts from this. Most of its layers are deltanets, which carry a state from token to token in place of K/V rows.
+//! family starts from this. Most of its layers are deltanets, which carry a state from token to token in place of K/V rows. A dense
+//! file and one with routed experts differ in their feed-forward alone, and in the architecture they name: a call that opens one refuses the other.
 
 struct Qwen35Shape {
     layers : int64
     dim : int64
-    ffn : int64
+    ffn : int64                 //! with routed experts, of the shared one, which every row goes through
     heads : int64
     kv_heads : int64
     head : int64                //! values a head
@@ -37,6 +38,9 @@ struct Qwen35Shape {
     key_heads : int64           //! the value heads take turns on them
     taps : int64                //! the rows its convolution reads, the present one included
     drafts : bool               //! the file has a drafting head
+    experts : int64             //! a layer; 0 = the file is dense
+    picked : int64              //! ... that a row goes through
+    expert_ffn : int64
 }
 
 def q_dim(s : Qwen35Shape) : int64 => s.heads * s.head
@@ -51,6 +55,9 @@ def conv_dim(s : Qwen35Shape) : int64 => 2l * s.key_heads * s.state + value_dim(
 //! the rows the decay and write gates' weights are multiplied as. The kernels take 64 at a time: the rows past the two gates'
 //! are whatever the file has there, and nobody reads what they come to
 def gate_rows(s : Qwen35Shape) : int64 => (2l * s.value_heads + 63l) / 64l * 64l
+
+let ARCH_DENSE = "qwen35"
+let ARCH_ROUTED = "qwen35moe"
 
 //! a layer's tensors, each a place in `weights.planes`
 struct Qwen35Layer {
@@ -71,9 +78,17 @@ struct Qwen35Layer {
     out_norm : int
     decay : int
     decay_bias : int
-    gate : int
+    gate : int                  //! the feed-forward's three; with routed experts the shared one's
     up : int
     down : int
+    router : int                //! a row an expert, from here on where there are any
+    shared_gate : int           //! the row that says how much of the shared expert goes in
+    expert_gate : int           //! every expert's rows, one expert after another
+    expert_up : int
+    expert_down : int
+    expert_gate_scales : int = -1       //! a factor an expert, where the file has them
+    expert_up_scales : int = -1
+    expert_down_scales : int = -1
 }
 
 //! The drafting head: from a token and what the trunk made of the row before it, the row a layer of its own takes on. What
@@ -158,21 +173,38 @@ def split_gates(var f : Qwen35File) {
     }
 }
 
-def private read_shape(m : GGUFMeta; bytes : array<uint8> | #; var why : string&) : Qwen35Shape {
-    let arch = gguf_str_or(m, bytes, "general.architecture", "")
-    if (arch != "qwen35") {
-        why = "the file is a {arch}, not a qwen35"
+//! what a file says of its router that the drivers do otherwise: they pick by a softmax, and what a row's picks weigh sums to one
+def private refuse_routing(m : GGUFMeta; bytes : array<uint8> | #) : string {
+    let gating = gguf_int_or(m, bytes, "{ARCH_ROUTED}.expert_gating_func", 1l)
+    return "a router of gating function {gating}: only a softmax, 1, is served" if (gating != 1l)
+    return "a router whose picks' weights stay as they are: only ones made to sum to one are served" if (gguf_int_or(m, bytes, "{ARCH_ROUTED}.expert_weights_norm", 1l) == 0l)
+    let scale = gguf_f32_or(m, bytes, "{ARCH_ROUTED}.expert_weights_scale", 1.0)
+    return scale == 0.0 || scale == 1.0 ? "" : "a router whose picks' weights are multiplied by {scale}: only ones as they are are served"
+}
+
+//! `arch` = what the file has to be, and what its keys are named after
+def private read_shape(m : GGUFMeta; bytes : array<uint8> | #; arch : string; var why : string&) : Qwen35Shape {
+    let named = gguf_str_or(m, bytes, "general.architecture", "")
+    if (named != arch) {
+        why = "the file is a {named}, not a {arch}"
         return Qwen35Shape()
     }
-    for (key in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
-            "context_length", "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size"]) {
-        if (!gguf_has(m, "qwen35.{key}")) {
-            why = "the file has no qwen35.{key}"
+    var keys <- ["block_count", "embedding_length", "attention.head_count", "attention.head_count_kv", "attention.key_length", "context_length",
+        "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size"]
+    let routed = arch == ARCH_ROUTED
+    let ffn_key = routed ? "expert_shared_feed_forward_length" : "feed_forward_length"
+    keys |> push(ffn_key)
+    if (routed) {
+        keys |> push_from(["expert_count", "expert_used_count", "expert_feed_forward_length"])
+    }
+    for (key in keys) {
+        if (!gguf_has(m, "{arch}.{key}")) {
+            why = "the file has no {arch}.{key}"
             return Qwen35Shape()
         }
-        let n = gguf_int(m, bytes, "qwen35.{key}")
+        let n = gguf_int(m, bytes, "{arch}.{key}")
         if (n < 1l) {
-            why = "qwen35.{key} is {n}"
+            why = "{arch}.{key} is {n}"
             return Qwen35Shape()
         }
     }
@@ -181,22 +213,34 @@ def private read_shape(m : GGUFMeta; bytes : array<uint8> | #; var why : string&
         why = "the file has no token table"
         return Qwen35Shape()
     }
-    let drafts = gguf_int_or(m, bytes, "qwen35.nextn_predict_layers", 0l)     // a head in a file of its own is none of these layers
-    let s = Qwen35Shape(layers = gguf_int(m, bytes, "qwen35.block_count") - drafts, dim = gguf_int(m, bytes, "qwen35.embedding_length"),
-        ffn = gguf_int(m, bytes, "qwen35.feed_forward_length"), heads = gguf_int(m, bytes, "qwen35.attention.head_count"),
-        kv_heads = gguf_int(m, bytes, "qwen35.attention.head_count_kv"), head = gguf_int(m, bytes, "qwen35.attention.key_length"),
-        vocab = m.tensors[at].dims[1], max_ctx = gguf_int(m, bytes, "qwen35.context_length"), rope = gguf_int(m, bytes, "qwen35.rope.dimension_count"),
-        eps = gguf_f32_or(m, bytes, "qwen35.attention.layer_norm_rms_epsilon", 1.0e-6), theta = gguf_f32_or(m, bytes, "qwen35.rope.freq_base", 10000000.0),
-        state = gguf_int(m, bytes, "qwen35.ssm.state_size"), value_heads = gguf_int(m, bytes, "qwen35.ssm.time_step_rank"),
-        key_heads = gguf_int(m, bytes, "qwen35.ssm.group_count"), taps = gguf_int(m, bytes, "qwen35.ssm.conv_kernel"), drafts = drafts + m.nextn_sidecar > 0l)
+    let drafts = gguf_int_or(m, bytes, "{arch}.nextn_predict_layers", 0l)     // a head in a file of its own is none of these layers
+    var s = Qwen35Shape(layers = gguf_int(m, bytes, "{arch}.block_count") - drafts, dim = gguf_int(m, bytes, "{arch}.embedding_length"),
+        ffn = gguf_int(m, bytes, "{arch}.{ffn_key}"), heads = gguf_int(m, bytes, "{arch}.attention.head_count"),
+        kv_heads = gguf_int(m, bytes, "{arch}.attention.head_count_kv"), head = gguf_int(m, bytes, "{arch}.attention.key_length"),
+        vocab = m.tensors[at].dims[1], max_ctx = gguf_int(m, bytes, "{arch}.context_length"), rope = gguf_int(m, bytes, "{arch}.rope.dimension_count"),
+        eps = gguf_f32_or(m, bytes, "{arch}.attention.layer_norm_rms_epsilon", 1.0e-6), theta = gguf_f32_or(m, bytes, "{arch}.rope.freq_base", 10000000.0),
+        state = gguf_int(m, bytes, "{arch}.ssm.state_size"), value_heads = gguf_int(m, bytes, "{arch}.ssm.time_step_rank"),
+        key_heads = gguf_int(m, bytes, "{arch}.ssm.group_count"), taps = gguf_int(m, bytes, "{arch}.ssm.conv_kernel"), drafts = drafts + m.nextn_sidecar > 0l)
+    if (routed) {
+        s.experts = gguf_int(m, bytes, "{arch}.expert_count")
+        s.picked = gguf_int(m, bytes, "{arch}.expert_used_count")
+        s.expert_ffn = gguf_int(m, bytes, "{arch}.expert_feed_forward_length")
+        why = refuse_routing(m, bytes)
+    }
+    let scaling = gguf_str_or(m, bytes, "{arch}.rope.scaling.type", "none")
+    if (!empty(why)) {
+        return s
+    }
     if (drafts < 0l || s.layers < 1l) {
         why = "{drafts} of the file's {s.layers + drafts} layers are for drafting"
-    } elif (value_dim(s) != gguf_int(m, bytes, "qwen35.ssm.inner_size")) {
+    } elif (value_dim(s) != gguf_int(m, bytes, "{arch}.ssm.inner_size")) {
         why = "{s.value_heads} value heads of {s.state} do not make the file's inner size"
     } elif (s.rope > s.head || s.rope % 2l != 0l) {
         why = "a rope over {s.rope} of a head's {s.head} values"
-    } elif (gguf_str_or(m, bytes, "qwen35.rope.scaling.type", "none") != "none") {
-        why = "{gguf_str_or(m, bytes, "qwen35.rope.scaling.type", "none")} rope scaling is not served"
+    } elif (scaling != "none") {
+        why = "{scaling} rope scaling is not served"
+    } elif (s.picked > s.experts) {
+        why = "a row goes to {s.picked} of {s.experts} experts"
     }
     return s
 }
@@ -227,9 +271,20 @@ def private read_layer(var f : Qwen35File; var r : PlaneReader; l : int64) : Qwe
         y.q_norm = plane(f.weights, r, "{b}attn_q_norm.weight", 1l, s.head, true)
         y.k_norm = plane(f.weights, r, "{b}attn_k_norm.weight", 1l, s.head, true)
     }
-    y.gate = plane(f.weights, r, "{b}ffn_gate.weight", s.ffn, s.dim)
-    y.up = plane(f.weights, r, "{b}ffn_up.weight", s.ffn, s.dim)
-    y.down = plane(f.weights, r, "{b}ffn_down.weight", s.dim, s.ffn)
+    let suffix = s.experts > 0l ? "_shexp" : ""
+    y.gate = plane(f.weights, r, "{b}ffn_gate{suffix}.weight", s.ffn, s.dim)
+    y.up = plane(f.weights, r, "{b}ffn_up{suffix}.weight", s.ffn, s.dim)
+    y.down = plane(f.weights, r, "{b}ffn_down{suffix}.weight", s.dim, s.ffn)
+    if (s.experts > 0l) {
+        y.router = plane(f.weights, r, "{b}ffn_gate_inp.weight", s.experts, s.dim, true)
+        y.shared_gate = plane(f.weights, r, "{b}ffn_gate_inp_shexp.weight", 1l, s.dim, true)
+        y.expert_gate = plane(f.weights, r, "{b}ffn_gate_exps.weight", s.experts * s.expert_ffn, s.dim, false, s.experts)
+        y.expert_up = plane(f.weights, r, "{b}ffn_up_exps.weight", s.experts * s.expert_ffn, s.dim, false, s.experts)
+        y.expert_down = plane(f.weights, r, "{b}ffn_down_exps.weight", s.experts * s.dim, s.expert_ffn, false, s.experts)
+        y.expert_gate_scales = part_scales(f.weights, r, y.expert_gate, "{b}ffn_gate_exps.weight", s.experts)
+        y.expert_up_scales = part_scales(f.weights, r, y.expert_up, "{b}ffn_up_exps.weight", s.experts)
+        y.expert_down_scales = part_scales(f.weights, r, y.expert_down, "{b}ffn_down_exps.weight", s.experts)
+    }
     return y
 }
 
@@ -279,19 +334,19 @@ def private read_planes(var f : Qwen35File; var r : PlaneReader; head, split : b
 }
 
 //! the file mapped and read; `why` names what keeps it from being served. `words` = its tokenizer too; `drafter` = its drafting head, off
-//! the file `beside` where that names one; `split` = its deltanets' two gates apart
-def open_qwen35(path : string; words : bool = true; drafter : bool = false; beside : string = ""; split : bool = false) : Qwen35File {
+//! the file `beside` where that names one; `split` = its deltanets' two gates apart; `arch` = the architecture it has to name
+def open_qwen35(path : string; words : bool = true; drafter : bool = false; beside : string = ""; split : bool = false; arch : string = ARCH_DENSE) : Qwen35File {
     var f = Qwen35File(beside = clone_string(beside))
     f.why = read_weights(f.weights, path, beside) $(var r, head) {
-        f.shape = read_shape(r.meta, head, r.why)
+        f.shape = read_shape(r.meta, head, arch, r.why)
         if (!empty(beside) && r.meta.nextn_sidecar != 1l) {
-            refuse(r, gguf_int_or(r.meta, head, "qwen35.nextn_predict_layers", 0l) > 0l ? "the file has a drafting head of its own" : "{base_name(beside)} has no drafting head")
+            refuse(r, gguf_int_or(r.meta, head, "{arch}.nextn_predict_layers", 0l) > 0l ? "the file has a drafting head of its own" : "{base_name(beside)} has no drafting head")
         }
         if (empty(r.why)) {
             read_planes(f, r, drafter, split, length(f.weights.shards) - (empty(beside) ? 0 : 1))
         }
         if (empty(r.why)) {
-            f.words = ModelText(arch = clone_string("qwen35"), chat_template_str = clone_string(gguf_str_or(r.meta, head, "tokenizer.chat_template", "")))
+            f.words = ModelText(arch = clone_string(arch), chat_template_str = clone_string(gguf_str_or(r.meta, head, "tokenizer.chat_template", "")))
         }
     }
     if (empty(f.why) && words) {
@@ -300,11 +355,21 @@ def open_qwen35(path : string; words : bool = true; drafter : bool = false; besi
     return <- f
 }
 
+//! ... of a file with routed experts
+def open_qwen35moe(path : string; words : bool = true; drafter : bool = false; beside : string = ""; split : bool = false) : Qwen35File =>
+    open_qwen35(path, words, drafter, beside, split, ARCH_ROUTED)
+
 //! the file at `path`, its deltanets' two gates apart
 def open_split(path : string; words : bool) : Qwen35File => open_qwen35(path, words, false, "", true)
 
+//! ... with routed experts
+def open_split_moe(path : string; words : bool) : Qwen35File => open_qwen35moe(path, words, false, "", true)
+
 //! a dense Qwen3.5 or later: the routed ones name another architecture
-def is_qwen35(path : string) : bool => weights_arch(path) == "qwen35"
+def is_qwen35(path : string) : bool => weights_arch(path) == ARCH_DENSE
+
+//! ... one with routed experts
+def is_qwen35moe(path : string) : bool => weights_arch(path) == ARCH_ROUTED
 
 //! a small model that drafts a block of tokens at once, in a file of its own: no drafting head
 def is_dflash(path : string) : bool => !empty(path) && weights_arch(path) == "dflash"
@@ -328,7 +393,7 @@ def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse 
 def private head_beside(path : string; how : LlmSettings) : string {
     return how.drafter if (!empty(how.drafter) && !is_dflash(how.drafter))
     return "" if (hf_snapshot(path))
-    return gguf_file_int(path, "qwen35.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
+    return gguf_file_int(path, "{ARCH_DENSE}.nextn_predict_layers", 0l) > 0l ? "" : mtp_head_sidecar(path)
 }
 
 let private DRAFT_IDS = 98304l

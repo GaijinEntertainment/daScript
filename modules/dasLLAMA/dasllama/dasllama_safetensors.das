@@ -543,7 +543,7 @@ def private hf_push_modelopt(var m : GGUFMeta; var synth : array<uint8>; synth_s
     hf_push_info(m, files, at, "{stem}.weight", GGML_TYPE_F8_E4M3, reversed_dims(t.shape))
 }
 
-//! a small tensor that a GGUF has as F32 - a norm - made so in `synth`, `more` added to each value
+//! a small tensor that a GGUF has as F32 - a norm, a router - made so in `synth`, `more` added to each value
 def private hf_push_wide(var m : GGUFMeta; var synth : array<uint8>; synth_shard : int; files : array<SafetensorsFile>; bases : array<void?>;
                          name, as_name : string; shape : array<int64>; more : float = 0.0) {
     var inscope w <- hf_read_f32(files, bases, name)
@@ -556,6 +556,9 @@ def private hf_push_wide(var m : GGUFMeta; var synth : array<uint8>; synth_shard
 }
 
 def private is_half_dtype(dtype : string) : bool => dtype == "BF16" || dtype == "F16"
+
+//! a layer's router, or the row that gates its shared expert
+def private is_router(stem : string) : bool => stem |> ends_with(".ffn_gate_inp") || stem |> ends_with(".ffn_gate_inp_shexp")
 
 //! every checkpoint tensor the text model reads, renamed to its GGUF name: affine triplets as one logical tensor (their group
 //! off `quant`), a unit-offset gain of a `zero_centred` checkpoint as the f32 1 + w the meta synthesizes into `synth`, the
@@ -576,7 +579,7 @@ def private hf_push_tensors(var m : GGUFMeta; var synth : array<uint8>; synth_sh
                 hf_push_affine(m, files, hf_base, stem, quant)
             } elif (zero_centred && hf_unit_norm(stem)) {
                 hf_push_wide(m, synth, synth_shard, files, bases, t.name, "{stem}.weight", t.shape, 1.0)
-            } elif (for_image && is_half_dtype(t.dtype) && length(t.shape) == 1) {
+            } elif (for_image && is_half_dtype(t.dtype) && (length(t.shape) == 1 || is_router(stem))) {
                 hf_push_wide(m, synth, synth_shard, files, bases, t.name, "{stem}.weight", t.shape)
             } else {
                 hf_push_info(m, files, HfLoc(shard = sh, t = ti), "{stem}.weight", ggml_type_of_dtype(t.dtype, t.name), hf_plain_dims(t.shape))

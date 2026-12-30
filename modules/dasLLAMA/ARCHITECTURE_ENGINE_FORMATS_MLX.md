@@ -24,7 +24,7 @@ qwen4exp, their geometry under `text_config`). A family that names a draft-head 
 
 A family of `modules/dasLLAMA_LLM` reads the folder off the same meta, built `for_image` (`dasllama_weight_file`): ModelOpt's
 NVFP4 codes and FP8 weights keep their types with their factors beside them, the draft head's linears keep theirs, and a
-norm or a drafter's conv base is F32 in the extra buffer, as a GGUF has it. The draft head is always read there; the
+norm, a router or a drafter's conv base is F32 in the extra buffer, as a GGUF has it. The draft head is always read there; the
 family's own settings say whether it drafts.
 
 An affine triplet's group is its own `quantization` entry's, else the block's default (`hf_quant_of`), and its width follows

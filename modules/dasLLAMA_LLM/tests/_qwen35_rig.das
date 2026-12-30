@@ -23,7 +23,10 @@ let MODELS = models_dir_resolved()
 //! the file every check is asked of, unless the check is about another
 let MODEL = path_join(MODELS, "Qwen3.5-0.8B-Q8_0.gguf")
 let MODEL_K = path_join(MODELS, "Qwen3.5-0.8B-Q4_K_M.gguf")
+//! the model with routed experts: the whole of it, in the smallest format it is published in
+let MODEL_ROUTED = path_join(MODELS, "Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf")
 let TOWER = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
+let TOWER_ROUTED = path_join(MODELS, "mmproj-Qwen3.6-35B-A3B-F16.gguf")
 
 //! A home as its tests drive it: the driver's own calls, and what a check looks up in a model the driver serves. The CPU's drafts nothing
 //! and has no card, and leaves those unanswered
@@ -36,6 +39,7 @@ class Qwen35Home {
     def abstract const bake(path : string; how : LlmSettings) : string
     def abstract const load(path : string; how : LlmSettings; var why : string&) : LlmModel?
     def const keeps(_kv : KVDtype) : bool => true               //! this box's card keeps a cache so
+    def const repeats : string => ""                            //! what the model goes on with word for word, told it over and over; "" = the checks' tale
     //! the driver's own record of a stream
     def const slot_of(_m : LlmModel?; _id : int64) : Slot? => null
     //! the descriptor sets a model has made: those that bind the same places are one

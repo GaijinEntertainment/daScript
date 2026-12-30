@@ -125,13 +125,13 @@ def private lies_in_shard(f : WeightFile; m : GGUFMeta; t : GGUFTensorInfo) : bo
 }
 
 //! the factor tensor `name` has beside it, 1 = it has none; the activations' own calibration there is nobody's to read
-def private own_scale(f : WeightFile; var r : PlaneReader; name : string) : float {
+def private own_scale(f : WeightFile; var r : PlaneReader; name : string; parts : int64) : float {
     let beside = gguf_scale_name(name)
     for (kind in ["input_scale", "scales", "biases", "block_scale"]) {      // the last three: a folder's, beside its codes
         r.taken |> insert("{trim_suffix(name, ".weight")}.{kind}")
     }
     let i = gguf_find_tensor(r.meta, beside)
-    return 1.0 if (i < 0)
+    return 1.0 if (i < 0 || parts > 0l)         // of the parts, `part_scales` takes them
     r.taken |> insert(beside)
     let t & = unsafe(r.meta.tensors[i])
     if (t.ggml_type != GGML_TYPE_F32 || t.n_elem != 1l || !lies_in_shard(f, r.meta, t)) {
@@ -156,10 +156,26 @@ def private take(var r : PlaneReader; name : string) : int {
     return i
 }
 
-//! tensor `name`, `d` rows of `n` values, as the next of `f.planes`; its place there
-def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm : bool = false) : int {
+//! tensor `i` lies whole where it is mapped from. One a folder has in pieces is those, and they are taken with it
+def private take_whole(f : WeightFile; var r : PlaneReader; i : int) : bool {
+    var inscope pieces <- gguf_runs_of(r.meta, r.meta.tensors[i].name)
+    return lies_in_shard(f, r.meta, r.meta.tensors[i]) if (empty(pieces))
+    var whole = true
+    for (at in pieces) {
+        let t & = unsafe(r.meta.tensors[at])
+        r.taken |> insert(t.name)
+        r.taken |> insert("{trim_suffix(t.name, ".weight")}.block_scale")
+        whole &&= lies_in_shard(f, r.meta, t)
+    }
+    return whole
+}
+
+//! tensor `name`, `d` rows of `n` values, as the next of `f.planes`; its place there. `parts` = its rows are of so many equal parts, which
+//! may have a scale each, and it has none of its own
+def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm : bool = false; parts : int64 = 0l) : int {
     let i = take(r, name)
     return 0 if (i < 0)
+    let whole = take_whole(f, r, i)
     let t & = unsafe(r.meta.tensors[i])
     let codes = r.meta.hf_snapshot && t.ggml_type == GGML_TYPE_FP4_CODES
     var fmt = gguf_kq_fmt_of_type(t.ggml_type)
@@ -167,21 +183,34 @@ def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; 
     let coded = codes || (kq_fmt_of_disk(t.ggml_type, fmt) && (r.meta.hf_snapshot || !kq_mlx_affine(fmt)))
     if (t.n_elem != d * n || t.dims[0] != n) {
         refuse(r, "{name} is not {n} by {d}")
+    } elif (parts > 1l && t.dims[length(t.dims) - 1] != parts) {
+        refuse(r, "{name} is not of {parts} parts")
     } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !floats && !coded) {
         refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and this family reads {norm ? "F32" : "quantized weights"} there")
     } elif (floats && n % 32l != 0l) {
         refuse(r, "{name} is floats in rows of {n}, and Q8_0, which they are served as, takes a multiple of 32")
-    } elif (!lies_in_shard(f, r.meta, t)) {
+    } elif (!whole) {
         refuse(r, "the file is cut short: {name} runs past its end")
     } elif (key_exists(r.meta.permutes, name) && (norm || codes)) {
         refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and its heads are in an order that cannot be changed in that format")
     }
     f.planes |> push(FilePlane(norm = norm, fmt = fmt, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset),
-        floats = floats ? t.ggml_type : -1, scale = norm ? 1.0 : own_scale(f, r, name), tensor = r.meta.hf_snapshot && !norm ? i : -1))
+        floats = floats ? t.ggml_type : -1, scale = norm ? 1.0 : own_scale(f, r, name, parts), tensor = r.meta.hf_snapshot && !norm ? i : -1))
     if (!norm && f.planes[length(f.planes) - 1].scale != 1.0 && fmt != KqFmt.nv4) {
         refuse(r, "{name} has a scale of its own, and only NVFP4 weights are multiplied by one")
     }
     return length(f.planes) - 1
+}
+
+//! the scales of the `parts` parts of tensor `name`, plane `weights_plane`, as the next of `f.planes`: a row of F32 values. -1 = it has none
+def part_scales(var f : WeightFile; var r : PlaneReader; weights_plane : int; name : string; parts : int64) : int {
+    let beside = gguf_scale_name(name)
+    return -1 if (gguf_find_tensor(r.meta, beside) < 0)
+    let fmt = f.planes[weights_plane].fmt
+    if (fmt != KqFmt.nv4) {
+        refuse(r, "{name}, in {fmt}, has scales of its own, and only NVFP4 weights are multiplied by them")
+    }
+    return plane(f, r, beside, 1l, parts, true)
 }
 
 //! a folder's planes `first` and `later`, the last taken, as the one plane `first`: their rows, then zeros up to `values`

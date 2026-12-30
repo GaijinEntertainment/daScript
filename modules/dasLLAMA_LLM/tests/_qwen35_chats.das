@@ -244,7 +244,8 @@ def private goes_on_far(t : T?; var m : LlmModel?; words : ModelText) {
     one |> emplace([for (i in range64(2400l)); round[i % long_length(round)]])
     var inscope said <- greedy(m, one, 21l, 2048l)
     t |> equal(said[0], [for (i in range64(2400l, 2421l)); round[i % long_length(round)]], "'{decode_(words, said[0])}'")
-    var inscope tale <- encode_(words, TALE, false)
+    let own = g_home->repeats()
+    var inscope tale <- encode_(words, empty(own) ? TALE : own, false)
     for (n, streams in [3200l, 700l], [1l, 4l]) {
         var inscope far <- [for (s in range64(streams)); told(tale, 0l, n + s * 9l)]
         var inscope on <- greedy(m, far, 40l, 2048l)
@@ -514,7 +515,7 @@ def private keeps_no_file(t : T?; var m : LlmModel?; _words : ModelText) {
 }
 
 //! `more` = what this home alone is asked
-def eight_streams(t : T?; more : array<Asked> = array<Asked>()) {
+def eight_streams(t : T?; more : array<Asked> = array<Asked>(); path : string = MODEL) {
     var inscope all <- [
         ("together they say what each says alone, whatever the prefill window, and the primes go on", @@in_any_windows),
         ("one goes on right past two and three thousand tokens, and four past seven hundred, where a step walks the keys other ways", @@goes_on_far),
@@ -531,7 +532,7 @@ def eight_streams(t : T?; more : array<Asked> = array<Asked>()) {
         all |> push(("a finished conversation goes to a file and comes back into an emptied model: its next turn says what it says in place, from its last row and from a checkpoint; a file cut short, another home's or no context file is refused with everything kept as it was", @@saved_and_back))
     }
     all |> push_from(more)
-    ask_model(t, MODEL, EIGHT, all)
+    ask_model(t, path, EIGHT, all)
 }
 
 //! the same of a file in another format, whose multiplies are other kernels
@@ -542,7 +543,7 @@ def eight_of_q4_k(t : T?) {
 // ===== the settings of the cache =====
 
 let private ALL_FORMATS = [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
-let private BLOCK_FORMATS = [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
+let BLOCK_FORMATS = [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
 
 def private says_it_in_blocks(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope prompts <- [for (p in PROMPTS); encode_(words, p)]
@@ -662,14 +663,14 @@ def private a_tale_on_a_filed_opening(t : T?; var m : LlmModel?; words : ModelTe
     m->drop_all()
 }
 
-//! one slot, and an extra cache for what loses it; in each format of the cache
-def extra_cache(t : T?) {
+//! one slot, and an extra cache for what loses it; again in each of `formats` of the cache
+def extra_cache(t : T?; path : string = MODEL; formats : array<KVDtype> = BLOCK_FORMATS) {
     var how = LlmSettings(ctx = 1024l, streams = 1l, extra_tokens = 2048l, checkpoints = 2l, extra_checkpoints = 4l)
-    ask_model(t, MODEL, how, [("a conversation that lost the one slot there is comes back from the extra cache and says what it says fresh, as does another on its opening", @@lost_and_back),
+    ask_model(t, path, how, [("a conversation that lost the one slot there is comes back from the extra cache and says what it says fresh, as does another on its opening", @@lost_and_back),
         ("free text on a filed opening says what it says fresh", @@a_tale_on_a_filed_opening)])
-    for (kv in BLOCK_FORMATS) {
+    for (kv in formats) {
         how.kv = kv
-        ask_model(t, MODEL, how, [("{kv}: a conversation that lost its slot comes back from the extra cache", @@lost_and_back)])
+        ask_model(t, path, how, [("{kv}: a conversation that lost its slot comes back from the extra cache", @@lost_and_back)])
     }
 }
 
@@ -884,12 +885,12 @@ def private sees_past_a_window(t : T?; var m : LlmModel?; words : ModelText) {
 }
 
 //! `more` = what this home alone is asked
-def pictures(t : T?; more : array<Asked> = array<Asked>()) {
+def pictures(t : T?; more : array<Asked> = array<Asked>(); path : string = MODEL; tower : string = TOWER) {
     var inscope all <- [
         ("it says what colour a picture is, whatever windows cut it, beside another picture's stream and behind another picture; one it has read needs no picture again, one it has not does; every card says that a window may end inside one", @@sees_colours),
         ("a picture of more rows than a prompt's window has is seen to its last ones, which are of another colour", @@sees_past_a_window)]
     all |> push_from(more)
-    ask_model(t, MODEL, LlmSettings(ctx = 4096l, streams = 4l, tower = TOWER), all)
+    ask_model(t, path, LlmSettings(ctx = 4096l, streams = 4l, tower = tower), all)
 }
 
 //! a tower's file with no image keeps the model's from being ready and is what is still to bake; the driver bakes it, and refuses the model for a

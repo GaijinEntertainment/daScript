@@ -392,10 +392,16 @@ def gguf_synth_tensor_f32(var m : GGUFMeta; var buf : array<uint8>; shard : int;
     while ((long_length(buf) & 3l) != 0l) {
         buf |> push(0u8)
     }
-    var ti = GGUFTensorInfo(name = name, ggml_type = GGML_TYPE_F32, offset = long_length(buf), n_elem = long_length(v), shard = shard)
+    let at = long_length(buf)
+    var ti = GGUFTensorInfo(name = name, ggml_type = GGML_TYPE_F32, offset = at, n_elem = long_length(v), shard = shard)
     ti.dims := dims
-    for (x in v) {
-        gguf_put_le(buf, uint64(unsafe(reinterpret<uint>(x))), 4)
+    if (!empty(v)) {
+        let bytes = long_length(v) * 4l
+        buf |> ensure_capacity(at + bytes)
+        buf |> resize_no_init(at + bytes)
+        unsafe {
+            memcpy(addr(buf[at]), addr(v[0]), bytes)
+        }
     }
     m.tensors |> emplace(ti)
 }

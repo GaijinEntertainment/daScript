@@ -64,7 +64,7 @@ A routed stack whose experts are a module each is one tensor of runs (`GGUFMeta.
 bytes the experts' codes tensors end to end, each run under its own block scales. The load reads the stack as it reads any
 other - one tag, one plan job, one transcode call. The transcode and the f32 read take a slice of a tensor of runs a run's
 share at a time (`gguf_run_slices`); the stream and the raw read, which take a tensor whole, walk its runs in order; any
-other reader of one panics by name (`with_tensor_view_as`).
+other reader of one panics by name (`with_tensor_view_as`). A family's reader takes the runs with their stack (`take_whole`).
 
 ### A per-tensor weight scale rides beside the nv4 planes {#nv4-site-scale}
 
@@ -85,6 +85,7 @@ a region is one expert's plane) and the fused decode chains, which scale each 32
 A CPU driver's plane holds its own (`CpuPlane.scale`), and `cpu_mul`, `cpu_plane_row` and `one_fork_ffn_row` multiply it in; a stack
 of experts there has a row of them, one an expert (`CpuExperts.gate_scales`, `up_scales`, `down_scales`), and `mul_runs` multiplies
 an expert's rows by its own.
+The file's reader refuses one value for a whole stack by name (`part_scales`).
 The device rows carry it: `moe_gpu_gather_stack_kq` writes the slice's f32 bits - a slice is one expert's plane - as the
 scale plane's word of each nv4 superblock (a full word: halves cost tg128 5%).
 `KqBatchNv4` multiplies it into each sub-block scale; the decode leaves (`Nv4GemvT`, the CUDA rows leaf `Nv4RowsMmaT`) leave

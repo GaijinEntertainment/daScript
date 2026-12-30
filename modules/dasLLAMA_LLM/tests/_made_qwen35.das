@@ -18,6 +18,10 @@ let DIM = 32l
 let HEADS = 16l             // of a deltanet, values and keys alike; an attention layer has one
 let MADE_STATE = 32l
 let TAPS = 4l
+let MADE_EXPERTS = 8l       // of a routed file, and those a row goes through
+let MADE_PICKED = 2l
+let MADE_EXPERT_FFN = 64l   // the shared one's is DIM
+let LEFT_OUT = -1l          // a key's value that keeps the key out of the file
 
 struct MadeTensor {
     name : string
@@ -61,6 +65,24 @@ def made_tensors(gates : int = GGML_TYPE_Q8_0; last : string = "ssm_beta") : arr
     return <- all
 }
 
+//! the same layers with routed experts behind the feed-forward, whose planes are the shared expert's
+def made_routed(kind : int = GGML_TYPE_Q8_0; experts : int64 = MADE_EXPERTS) : array<MadeTensor> {
+    var all <- made_tensors()
+    for (x in all) {
+        x.name = find(x.name, ".ffn_") >= 0 ? x.name |> replace(".weight", "_shexp.weight") : x.name
+    }
+    let f32 = GGML_TYPE_F32
+    all |> reserve(length(all) + 10)
+    for (l in range(2)) {
+        for (name, n, d, k in ["ffn_gate_inp", "ffn_gate_inp_shexp", "ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"], [DIM, DIM, DIM, DIM, MADE_EXPERT_FFN],
+                [experts, 1l, MADE_EXPERT_FFN, MADE_EXPERT_FFN, DIM], [f32, f32, kind, kind, kind]) {
+            all |> emplace(MadeTensor(name = "blk.{l}.{name}.weight", dims <- k == f32 ? [n, d] : [n, d, experts], kind = k))
+        }
+    }
+    place(all)
+    return <- all
+}
+
 def private bytes_of(x : MadeTensor) : int64 {
     var n = 1l
     for (d in x.dims) {
@@ -81,24 +103,54 @@ def place(var all : array<MadeTensor>) : int64 {
 
 //! the file these tensors make, `cut` bytes short, opened
 def opened(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l; rope : int64 = 8l; key : string = ""; said : int64 = 0l;
-           scaling : string = "none") : Qwen35File {
-    write_made(t, path, all, cut, drafts, rope, key, said, scaling)
-    return <- open_qwen35(path, false)
+           scaling : string = "none"; arch : string = ARCH_DENSE) : Qwen35File {
+    write_made(t, path, all, cut, drafts, rope, key, said, scaling, arch)
+    return <- open_qwen35(path, false, false, "", false, arch)
 }
 
+//! `key` says `said`, in place of what these tensors have where they have it; `words` = with a tokenizer, so that a driver loads it
 def write_made(t : T?; path : string; all : array<MadeTensor>; cut : int64 = 0l; drafts : int64 = 0l; rope : int64 = 8l; key : string = ""; said : int64 = 0l;
-               scaling : string = "none") {
+               scaling : string = "none"; arch : string = ARCH_DENSE; words : bool = false) {
     var inscope b : array<uint8>
     let headed = drafts > 0l || key == "nextn_predict_layers"       // a file with no head does not name the key
-    gguf_header(b, uint64(long_length(all)), headed ? 16ul : 15ul)
-    gguf_kv_str(b, "general.architecture", "qwen35")
-    gguf_kv_str(b, "qwen35.rope.scaling.type", scaling)
-    for (name, v in ["block_count", "embedding_length", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
-            "context_length", "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size",
-            "nextn_predict_layers"], [2l + drafts, DIM, DIM, 1l, 1l, DIM, 64l, rope, TAPS, MADE_STATE, HEADS, HEADS, HEADS * MADE_STATE, drafts]) {
-        if (headed || name != "nextn_predict_layers") {
-            gguf_kv_u32(b, "qwen35.{name}", uint64(name == key ? said : v))
+    var names <- ["block_count", "embedding_length", "attention.head_count", "attention.head_count_kv", "attention.key_length", "context_length",
+        "rope.dimension_count", "ssm.conv_kernel", "ssm.state_size", "ssm.group_count", "ssm.time_step_rank", "ssm.inner_size"]
+    var values <- [2l + drafts, DIM, 1l, 1l, DIM, 64l, rope, TAPS, MADE_STATE, HEADS, HEADS, HEADS * MADE_STATE]
+    if (headed) {
+        names |> push("nextn_predict_layers")
+        values |> push(drafts)
+    }
+    if (arch == ARCH_ROUTED) {
+        names |> push_from(["expert_count", "expert_used_count", "expert_feed_forward_length", "expert_shared_feed_forward_length"])
+        let experts = all[find_index_if(all) $(x) => x.name |> ends_with("ffn_gate_exps.weight")].dims[2]
+        values |> push_from([experts, min(MADE_PICKED, experts), MADE_EXPERT_FFN, DIM])
+    } else {
+        names |> push("feed_forward_length")
+        values |> push(DIM)
+    }
+    if (!empty(key) && !has_value(names, key)) {
+        names |> push(key)
+        values |> push(said)
+    }
+    let left_out = !empty(key) && said == LEFT_OUT
+    gguf_header(b, uint64(long_length(all)), uint64(long_length(names) + (left_out ? 1l : 2l) + (words ? 5l : 0l)))
+    gguf_kv_str(b, "general.architecture", arch)
+    gguf_kv_str(b, "{arch}.rope.scaling.type", scaling)
+    for (name, v in names, values) {
+        continue if (name == key && left_out)
+        if (name == "expert_weights_scale") {
+            gguf_kv_f32_bits(b, "{arch}.{name}", uint64(unsafe(reinterpret<uint>(float(v)))))
+            continue
         }
+        gguf_kv_u32(b, "{arch}.{name}", uint64(name == key ? said : v))
+    }
+    if (words) {
+        var inscope pieces <- [for (i in range64(DIM)); i == 0l ? "<unk>" : i == 1l ? "<s>" : i == 2l ? "</s>" : "t{i}"]
+        gguf_kv_str(b, "tokenizer.ggml.model", "llama")
+        gguf_kv_str_array(b, "tokenizer.ggml.tokens", pieces)
+        gguf_kv_f32_array(b, "tokenizer.ggml.scores", [for (_i in range64(DIM)); 0.0])
+        gguf_kv_u32(b, "tokenizer.ggml.bos_token_id", 1ul)
+        gguf_kv_u32(b, "tokenizer.ggml.eos_token_id", 2ul)
     }
     var end = 0l
     for (x in all) {

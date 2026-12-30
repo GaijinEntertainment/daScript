@@ -11,7 +11,8 @@ other's.** From the root of the tree, on a box with the hardware and the models 
 | The change is in | Run |
 |---|---|
 | `qwen35/qwen35_<home>.das`, `qwen35_tower_<home>.das`, `qwen35_dflash_<home>.das` | `bin/daslang modules/dasLLAMA_LLM/tests/<home>/run_qwen35.das` |
-| `qwen35/qwen35_card.das`, `qwen35_file.das`, `qwen35_tower.das`, `qwen35_dflash.das` | the same batch on all four homes |
+| `qwen35/qwen35moe_<home>.das` | `bin/daslang modules/dasLLAMA_LLM/tests/<home>/run_qwen35moe.das`: the whole 35B, in the smallest format it is published in |
+| `qwen35/qwen35_card.das`, `qwen35_file.das`, `qwen35_tower.das`, `qwen35_dflash.das` | `run_qwen35.das` on all four homes; for `qwen35_file.das` and the tower `run_qwen35moe.das` too, where a home has one |
 | `qwen35/qwen35.das`, or what the engine of `modules/dasLLAMA` drops between two models | `modules/dasLLAMA_LLM/tests/test_qwen35_family.das` |
 | `llama/` | `bin/daslang modules/dasLLAMA_LLM/tests/metal/run_llama.das` |
 | `dasllama_llm/dasllama_scheduler.das` | `modules/dasLLAMA_LLM/tests/test_scheduler.das`, `utils/dasllama-server/test_fake_server.das` |

@@ -523,23 +523,26 @@ def private row_by_row(f : WeightFile; at : int) : array<float> {
     return <- out
 }
 
-//! plane `at` is the folder's tensors `names` end to end, zeros behind them: row `r` is a tensor's row `rows[r]`, piece `s` of a row its piece `pieces[s]`
-def private from_folder(t : T?; f : WeightFile; kind : FolderKind; at : int; names : array<string>; rows, pieces : array<int64>) {
+//! plane `at` is the folder's tensors `names` end to end, zeros behind them: row `r` is a tensor's row `rows[r]`, piece `s` of a row its piece `pieces[s]`;
+//! plane `factors` has one over each tensor
+def private from_folder(t : T?; f : WeightFile; kind : FolderKind; at : int; names : array<string>; rows, pieces : array<int64>; factors : int = -1) {
     var inscope have <- plane_values(f, at)
     if (f.planes[at].floats >= 0) {
         t |> equal(row_by_row(f, at), have, "{kind}, {names[0]}: a row at a time")
     }
-    var inscope all <- folder_tensors(kind)
+    var inscope all <- folder_tensors(kind, !empty(f.folder[0].runs))
+    var inscope over <- factors >= 0 ? f32_values(f, factors) : [for (_x in names); 1.0]
     let n = f.planes[at].n
     let piece = empty(pieces) ? n : n / long_length(pieces)
     var wrong, seen = 0l
-    for (name in names) {
+    for (name, factor in names, over) {
         let x = all[find_index_if(all) $(x) => x.name == name]
         for (r in range64(x.cols == 0l ? 1l : x.rows)) {
             let row = r < long_length(rows) ? rows[r] : r
             for (c in range64(n)) {
                 let col = empty(pieces) ? c : pieces[c / piece] * piece + c % piece
-                wrong += abs(have[seen + c] - folder_value(x, kind, row * n + col)) > 1.0e-6 * abs(have[seen + c]) ? 1l : 0l
+                let v = have[seen + c] * factor
+                wrong += abs(v - folder_value(x, kind, row * n + col)) > 1.0e-6 * abs(v) ? 1l : 0l
             }
             seen += n
         }
@@ -602,6 +605,30 @@ def test_qwen35_file_folder(t : T?) {
     }
 }
 
+[test(description = "a folder in NVFP4 that has every expert's weights in tensors of its own reads as a file does: one plane of all their rows, and a row of their factors")]
+def test_qwen35_file_folder_routed(t : T?) {
+    let kept : array<int64>
+    let kind = FolderKind.nvfp4
+    in_a_made_folder(t) $(path) {
+        write_folder(t, path, kind, FolderWrong(), true)
+        t |> equal(weights_arch(path), "qwen35moe")
+        var inscope f <- open_qwen35moe(path, false)
+        t |> equal(f.why, "")
+        return if (!empty(f.why))
+        t |> equal([f.shape.layers, f.shape.experts, f.shape.picked, f.shape.expert_ffn], [2l, FOLDER_EXPERTS, FOLDER_PICKED, 64l])
+        for (y, l in f.layers, count()) {
+            let p = "model.language_model.layers.{l}.mlp."
+            from_folder(t, f.weights, kind, y.router, ["{p}gate"], kept, kept)
+            from_folder(t, f.weights, kind, y.shared_gate, ["{p}shared_expert_gate"], kept, kept)
+            from_folder(t, f.weights, kind, y.up, ["{p}shared_expert.up_proj"], kept, kept)
+            for (at, factors, name in [y.expert_gate, y.expert_up, y.expert_down], [y.expert_gate_scales, y.expert_up_scales, y.expert_down_scales], ["gate_proj", "up_proj", "down_proj"]) {
+                from_folder(t, f.weights, kind, at, [for (e in range64(FOLDER_EXPERTS)); "{p}experts.{e}.{name}"], kept, kept, factors)
+            }
+        }
+        unmap(f.weights)
+    }
+}
+
 [test(description = "a block drafter's folder reads as its file does: it is told from a model's, its small tables come as floats, its weights as the folder has them")]
 def test_qwen35_file_folder_drafter(t : T?) {
     in_a_made_folder(t) $(path) {
@@ -644,5 +671,85 @@ def test_qwen35_file_folder_refused(t : T?) {
         t |> success(other.why |> starts_with("made cannot be read: ") && find(other.why, "model_type 'other'") >= 0, "'{other.why}'")
         unmap(other.weights)
         t |> equal(weights_arch(path), "", "nor is it one of any we know")
+    }
+}
+
+[test(description = "a file with routed experts reads as the dense one does, with every expert's rows as one plane and the shared expert's where a dense layer has its feed-forward; neither kind is opened as the other, and a drafting head's layer is not counted as the model's")]
+def test_qwen35_file_routed(t : T?) {
+    with_a_made_path(t) $(path) {
+        var inscope all <- made_routed()
+        var inscope f <- opened(t, path, all, [arch = ARCH_ROUTED])
+        t |> equal(f.why, "")
+        t |> equal([f.shape.experts, f.shape.picked, f.shape.expert_ffn, f.shape.ffn], [MADE_EXPERTS, MADE_PICKED, MADE_EXPERT_FFN, DIM])
+        t |> equal([for (y in f.layers); y.deltanet], [true, false])
+        t |> success(is_qwen35moe(path) && !is_qwen35(path))
+        for (y in f.layers) {
+            let p & = unsafe(f.weights.planes)
+            t |> equal([p[y.gate].values, p[y.down].n, p[y.router].values, p[y.shared_gate].values], [DIM * DIM, DIM, MADE_EXPERTS * DIM, DIM])
+            t |> equal([p[y.expert_gate].values, p[y.expert_up].n, p[y.expert_down].values, p[y.expert_down].n], [MADE_EXPERTS * MADE_EXPERT_FFN * DIM, DIM, MADE_EXPERTS * MADE_EXPERT_FFN * DIM, MADE_EXPERT_FFN])
+            t |> success(p[y.router].norm && p[y.shared_gate].norm)
+            t |> equal([y.expert_gate_scales, y.expert_up_scales, y.expert_down_scales], [-1, -1, -1])
+        }
+        unmap(f.weights)
+        var inscope as_dense <- open_qwen35(path, false)
+        t |> equal(as_dense.why, "the file is a qwen35moe, not a qwen35")
+        unmap(as_dense.weights)
+        var inscope plain <- made_tensors()
+        write_made(t, path, plain)
+        var inscope as_routed <- open_qwen35moe(path, false)
+        t |> equal(as_routed.why, "the file is a qwen35, not a qwen35moe")
+        unmap(as_routed.weights)
+        var inscope drafts <- opened(t, path, all, [drafts = 1l, arch = ARCH_ROUTED])
+        t |> equal(drafts.why, "")
+        t |> equal([drafts.shape.layers, long_length(drafts.layers)], [2l, 2l], "the layer of the drafting head is none of the model's")
+        unmap(drafts.weights)
+    }
+}
+
+[test(description = "a file with routed experts is refused with what it lacks or has otherwise: their number, more picked than there are, the shared one's width, a router of another size, weights of fewer experts, each larger, and a router's settings the drivers do not go by; those they go by are served")]
+def test_qwen35_file_routed_refusals(t : T?) {
+    with_a_made_path(t) $(path) {
+        var inscope all <- made_routed()
+        for (key, said, want in ["expert_count", "expert_used_count", "expert_shared_feed_forward_length", "expert_count", "expert_gating_func", "expert_weights_norm", "expert_weights_scale",
+                    "expert_gating_func", "expert_weights_norm", "expert_weights_scale"],
+                [LEFT_OUT, 9l, LEFT_OUT, 4l, 2l, 0l, 2l, 1l, 1l, 1l],
+                ["the file has no qwen35moe.expert_count", "a row goes to 9 of 8 experts", "the file has no qwen35moe.expert_shared_feed_forward_length", "blk.0.ffn_gate_inp.weight is not",
+                    "gating function 2", "weights stay as they are", "multiplied by 2", "", "", ""]) {
+            var inscope odd <- opened(t, path, all, [key = key, said = said, arch = ARCH_ROUTED])
+            t |> success(empty(want) ? empty(odd.why) : find(odd.why, want) >= 0, "{key} {said}: '{odd.why}', '{want}' expected")
+            unmap(odd.weights)
+        }
+        let up = find_index_if(all) $(x) => x.name == "blk.1.ffn_up_exps.weight"
+        all[up].dims <- [DIM, 2l * MADE_EXPERT_FFN, MADE_EXPERTS / 2l]
+        var inscope halved <- opened(t, path, all, [arch = ARCH_ROUTED])
+        t |> equal(halved.why, "blk.1.ffn_up_exps.weight is not of {MADE_EXPERTS} parts")
+        unmap(halved.weights)
+    }
+}
+
+[test(description = "the scales a routed file has, one an expert, are read as rows of their own, the gate's, the up's and the down's each, an only expert's too; one for several experts is refused, and so are scales beside weights that are not multiplied by any")]
+def test_qwen35_file_expert_scales(t : T?) {
+    with_a_made_path(t) $(path) {
+        for (kind, experts, scales, want in [GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, GGML_TYPE_NVFP4, GGML_TYPE_Q8_0], [MADE_EXPERTS, 1l, MADE_EXPERTS, MADE_EXPERTS],
+                [MADE_EXPERTS, 1l, 1l, MADE_EXPERTS], ["", "", "blk.1.ffn_gate_exps.scale is not 8 by 1", "blk.1.ffn_gate_exps.weight, in q8, has scales of its own"]) {
+            var inscope all <- made_routed(kind, experts)
+            for (stack, scale in ["ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"], [0.25, 0.5, 0.75]) {
+                all |> emplace(MadeTensor(name = "blk.1.{stack}.scale", dims <- [scales], kind = GGML_TYPE_F32, value = scale))
+                all |> emplace(MadeTensor(name = "blk.1.{stack}.input_scale", dims <- [scales], kind = GGML_TYPE_F32, value = 3.0))
+            }
+            place(all)
+            var inscope f <- opened(t, path, all, [arch = ARCH_ROUTED])
+            t |> success(empty(want) ? empty(f.why) : find(f.why, want) >= 0, "'{f.why}', '{want}' expected")
+            if (empty(want)) {
+                let y = f.layers[1]
+                for (stack, row, scale in [y.expert_gate, y.expert_up, y.expert_down], [y.expert_gate_scales, y.expert_up_scales, y.expert_down_scales], [0.25, 0.5, 0.75]) {
+                    t |> equal(f.weights.planes[stack].scale, 1.0)
+                    t |> equal([for (v in f32_values(f.weights, row)); v], [for (e in range64(experts)); e == 0l ? scale : 0.0])
+                }
+                let bare = f.layers[0]
+                t |> equal([bare.expert_gate_scales, bare.expert_up_scales, bare.expert_down_scales], [-1, -1, -1])
+            }
+            unmap(f.weights)
+        }
     }
 }
