@@ -141,7 +141,7 @@ def test_speech_rows_against_fakes(t : T?) {
                 t |> equal(clip_row(Speech(url = speech_url, model = "fail"), clip, "asr clip", "", 3), "", "a failed rep refuses the row")
             }
             t |> run("every request uploads a clip the server has not heard; a clip that is no WAV goes up as it is") @(t : T?) {
-                let wav = silent_wav(160000)   // ten seconds: the copies differ in one sample picked off the clock
+                let wav = silent_wav(160000)   // ten seconds: the copies differ in two samples picked off the clock
                 t |> equal(clip_row(Speech(url = speech_url, model = "seen"), wav, "asr clip", "", 4), "new", "four reps, four uploads the fake never saw")
                 let copy = unseen_clip(wav)
                 t |> success(!empty(copy) && copy != wav && stat(copy).size == stat(wav).size, "the copy is a file of its own, the clip's size")
