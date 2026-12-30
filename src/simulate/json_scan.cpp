@@ -204,7 +204,14 @@ namespace das {
                 double d;
                 cur = start;
                 if (!readDouble(d)) return false;
-                out = int64_t(d);
+                const bool asUnsigned = isUnsigned && d >= 0;
+                const bool fits = asUnsigned ? d < 18446744073709551616.0
+                    : d >= -9223372036854775808.0 && d < 9223372036854775808.0;
+                if ( !fits ) {
+                    cur = start;
+                    return false;
+                }
+                out = asUnsigned ? int64_t(uint64_t(d)) : int64_t(d);
                 return true;
             }
             string numStr(start, cur);
