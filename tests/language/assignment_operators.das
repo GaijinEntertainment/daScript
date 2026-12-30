@@ -1,6 +1,7 @@
 options gen2
 require dastest/testing_boost public
 require _assign_operator_mod
+require _assign_operator_scalars
 
 typedef distinct SoundHandle = uint
 
@@ -446,6 +447,10 @@ struct Keyed {
     copies : int = 0
 }
 
+struct KeyedHolder {
+    @safe_when_uninitialized k : Keyed
+}
+
 def operator =(var dst : Keyed&; src : Keyed) {
     dst !== src
     dst.copies++
@@ -471,6 +476,9 @@ def test_init_resolution_matches_assignment(t : T?) {
         var again = Keyed()
         again = tab[1]
         t |> equal(again.copies, 1)
+        let held = KeyedHolder(k = tab[1])
+        t |> equal(held.k.value, 9)
+        t |> equal(held.k.copies, 1)
     }
 }
 
@@ -570,4 +578,20 @@ def test_assign_operator_with_an_effect_in_a_struct_literal(t : T?) {
     t |> equal(made.hit, 1u)
     t |> equal(made.current.value, 92)
     t |> equal(g_step_assignments, 2)
+}
+
+def private values_without_assigns(t : T?; var source : iterator<int>) : array<int> {
+    var values <- [for (x in source); x]
+    t |> equal(g_scalar_assigns, 0, "calls of the operator")
+    g_scalar_assigns = 0
+    return <- values
+}
+
+[test(description = "capturing an int in a lambda or a generator does not run an operator = for int that the module declares")]
+def test_scalar_capture_skips_the_assign_operator(t : T?) {
+    g_scalar_assigns = 0
+    t |> equal([7], values_without_assigns(t, generator_with_a_capture(7)))
+    let peek <- lambda_with_a_capture(7)
+    t |> equal(invoke(peek), 7)
+    t |> equal(g_scalar_assigns, 0, "calls of the operator")
 }
