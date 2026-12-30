@@ -43,6 +43,9 @@ def fibR(n : int) : int {
 }
 
 [export, sideeffects]
+def ends_in_a_call(n : int) : int => fibR(n)
+
+[export, sideeffects]
 def fibI(n : int) : int {
     var last = 1
     var cur = 0
@@ -2187,6 +2190,8 @@ def test_struct_literal_and_fallback(t : T?) {
     jit_into(t, late, ["calls_early_first"])
     this_module() |> for_each_function("calls_early_and_fails") $(fun) {
         t |> success(!empty(jit_function(late, fun)), "a string builder does not compile")
+        t |> success(late.a.call_end <= length(late.a.code),
+                     "the end of its last call is forgotten")
     }
     jit_into(t, late, ["calls_early_after", "called_early"])
     jit_install(late, this_context())
@@ -3508,7 +3513,7 @@ def test_return_of_a_fork(t : T?) {
     forks_by_value(t)
     var alone = JitProgram()
     jit_globals(alone, this_context())
-    jit_into(t, alone, ["fibR"])
+    jit_into(t, alone, ["fibR", "ends_in_a_call"])
     var to_next = 0
     for (i in range(length(alone.a.code) - 4)) {
         to_next += (alone.a.code[i] == 0xe9u8 && alone.a.code[i + 1] == 0u8

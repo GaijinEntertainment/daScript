@@ -203,6 +203,10 @@ struct Asm {
     //! owner of the frame to complete and clear
     frame_disps : array<int>
     bound_last : int    //! the furthest offset a label was bound to
+    call_end : int      //! the offset after the last call, 0 before one
+    //! the offset of the `nop` that parts the latest jump from a call,
+    //! 0 when none does
+    parted_at : int
     //! a label numbered below this has the state it had noted in
     //! `undo` before it changes
     undo_below : int
@@ -818,11 +822,13 @@ def call(var a : Asm; target : Reg) {
     let idx = gp64_idx(target)
     head(a, 0u, false, 0u, 0u, idx, false, 0u, 0xff)
     modrm_reg(a, 2u, idx)
+    a.call_end = length(a.code)
 }
 
 //! `call [m]`: a call through an address kept in memory
 def call(var a : Asm; target : Mem) {
     gp_mem(a, 0u, 0xff, 2u, 2u, target)
+    a.call_end = length(a.code)
 }
 
 def jmp(var a : Asm; target : Reg) {
@@ -936,16 +942,18 @@ def bind_to(var a : Asm; l : Label; at : int) {
     }
 }
 
-//! takes back a near jump to `target` when it is the last thing in
-//! the code, `target` is not bound yet and no label is bound after
-//! the jump; true when it did
+//! takes back a near jump to `target`, and the `nop` that parts it
+//! from a call, when it is the last thing in the code, `target` is
+//! not bound yet and no label is bound after the jump; true when it
+//! did
 def drop_jump(var a : Asm; target : Label) : bool {
     let state = a.labels[target.id]
     let field = length(a.code) - 4
     return false if (state >= 0 || field < 1 || -state - 2 != field || a.code[field - 1] != 0xe9u8
                      || a.bound_last > field - 1)
     set_label(a, target.id, -read32(a, field) - 2)
-    a.code |> resize(field - 1)
+    let parted = a.parted_at != 0 && a.parted_at == field - 2
+    a.code |> resize(parted ? field - 2 : field - 1)
     return true
 }
 
@@ -1004,7 +1012,15 @@ def private branch(var a : Asm; short_op, near : uint; target : Label) {
     }
 }
 
+//! a jump that starts at the return address of a call reads as the
+//! end of a function to the unwinder of Windows, which then takes the
+//! wrong frame, so a `nop` parts the two
 def jmp(var a : Asm; target : Label) {
+    let parted = a.call_end != 0 && a.call_end == length(a.code)
+    a.parted_at = parted ? a.call_end : 0
+    if (parted) {
+        nop(a)
+    }
     branch(a, 0xebu, 0xe9u, target)
 }
 
@@ -1015,6 +1031,7 @@ def jcc(var a : Asm; cond : Cond; target : Label) {
 def call(var a : Asm; target : Label) {
     db(a, 0xe8)
     rel32(a, target)
+    a.call_end = length(a.code)
 }
 
 //! `lea dst, [rip + target]`: the address of a label, which is how

@@ -295,7 +295,18 @@ def test_restore_labels(t : T?) {
         && b.code[4] == 0x00u8, "the jump made before the second note is still patched")
 }
 
-[test(description = "drop_jump takes back a jump that is the last thing in the code and leaves its label to be bound later; it leaves a jump with a byte after it, one with a label bound after it and one to a label already bound; align pads code that is never reached with int3")]
+[test(description = "a nop parts a jump from the call before it: at a return address the unwinder of Windows reads a jump out of the range as the end of a function")]
+def test_jump_after_call(t : T?) {
+    var a : Asm
+    let over = new_label(a)
+    a |> call(Reg.rax)
+    a |> jmp(over)
+    a |> jmp(over)
+    a |> bind(over)
+    t |> equal(hex(a), "ffd090e905000000e900000000")
+}
+
+[test(description = "drop_jump takes back a jump that is the last thing in the code and leaves its label to be bound later, with the nop that parts it from a call and not with padding of the same byte; it leaves a jump with a byte after it, one with a label bound after it and one to a label already bound; align pads code that is never reached with int3")]
 def test_drop_jump(t : T?) {
     var a = Asm()
     a |> int3()
@@ -321,6 +332,30 @@ def test_drop_jump(t : T?) {
     c |> int3()
     c |> jmp(back)
     t |> success(!(c |> drop_jump(back)), "the label is bound already")
+    var d = Asm()
+    let after = new_label(d)
+    d |> call(Reg.rax)
+    d |> jmp(after)
+    t |> success(d |> drop_jump(after), "a jump after a call")
+    t |> equal(hex(d), "ffd0", "the nop before it goes too")
+    var e = Asm()
+    let start = new_label(e)
+    let leave = new_label(e)
+    e |> int3()
+    e |> call(Reg.rax)
+    e |> align(4)
+    e |> bind(start)
+    e |> jmp(leave)
+    t |> success(e |> drop_jump(leave), "a jump at a label after padding")
+    t |> equal(hex(e), "ccffd090", "the padding before the label stays")
+    var f = Asm()
+    let out = new_label(f)
+    f |> int3()
+    f |> call(Reg.rax)
+    f |> align(4)
+    f |> jmp(out)
+    t |> success(f |> drop_jump(out), "a jump after padding with no label")
+    t |> equal(hex(f), "ccffd090", "the padding stays with no label at the jump too")
     c |> align(8, false)
     t |> equal(length(c.code), 8)
     t |> success(c.code[3] == 0xccu8 && c.code[7] == 0xccu8, "padding that never runs is int3")

@@ -302,8 +302,8 @@ class JitVisitor : JitVec {
     //! is a return
     def leave_function() {
         if (empty(final_stack)) {
-            last_leave = this_block == 0ul ? length(prog.a.code) : -1
             prog.a |> jmp(epilogue)
+            last_leave = this_block == 0ul ? length(prog.a.code) : -1
             return
         }
         if (result_parked.base == Reg.none) {
@@ -5972,6 +5972,7 @@ def private lay_keep_alive(var prog : JitProgram) {
 struct private BlobMark {
     code : int
     bound : int
+    call_end : int
     wide : int
     text_bytes : int
     map : int
@@ -5981,7 +5982,8 @@ struct private BlobMark {
 }
 
 def private mark_of(prog : JitProgram) : BlobMark =>
-    BlobMark(code = length(prog.a.code), bound = prog.a.bound_last, wide = length(prog.wide),
+    BlobMark(code = length(prog.a.code), bound = prog.a.bound_last,
+             call_end = prog.a.call_end, wide = length(prog.wide),
              text_bytes = length(prog.text_bytes), map = length(prog.map),
              records = length(prog.records), frames = length(prog.unwind_frames),
              ranges = length(prog.unwind_ranges))
@@ -5991,6 +5993,7 @@ def private mark_of(prog : JitProgram) : BlobMark =>
 def private roll_back(var prog : JitProgram; mark : BlobMark; labels : int) {
     prog.a.code |> resize(mark.code)
     prog.a.bound_last = mark.bound
+    prog.a.call_end = mark.call_end
     for (id in range(labels, length(prog.a.labels))) {
         prog.late |> erase(id)
     }
