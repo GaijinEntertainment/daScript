@@ -6,6 +6,7 @@ options _dasllama_internal = true
 require dastest/testing_boost public
 require dasllama/dasllama   // the shared engine, whose dropped models a family's outlive
 require dasllama_llm/dasllama_llm
+require _made_qwen35
 require _qwen35_chats
 require qwen35/qwen35
 require ?cuda dasllama/dasllama_cuda_common
@@ -50,6 +51,43 @@ def test_family_by_home(t : T?) {
     }
     for (how in [LlmSettings(home = "cpu", drafter = "d.gguf"), LlmSettings(home = "cpu", must_draft = true)]) {
         t |> success(find(family->refuses(MODEL, how), "not on cpu") >= 0, "drafts on the CPU")
+    }
+}
+
+[test(description = "a file with routed experts is no model the family takes unasked, and it is the CPU's: there it has an image of its own name, is baked and loads, and every other home refuses it, to bake and to load too, with the reason")]
+def test_routed_by_home(t : T?) {
+    var family = find_llm_family("qwen35")
+    with_a_made_path(t) $(path) {
+        write_made(t, path, made_routed(), [arch = ARCH_ROUTED, words = true])
+        t |> success(!family->takes_by_default(path), "named by nobody it is the shared engine's")
+        var inscope all <- homes()
+        for (home in keys(all)) {
+            let how = LlmSettings(home = home)
+            if (home == "cpu") {
+                t |> equal(family->refuses(path, how), "", home)
+                t |> success(find(family->image_name(path, how), "qwen35moe-cpu") >= 0, "'{family->image_name(path, how)}'")
+                t |> success(!family->image_ready(path, how), "before the bake")
+                with_dasllama_jobque() {
+                    t |> equal(family->bake(path, how), "")
+                    t |> success(family->image_ready(path, how), "after the bake")
+                    var said = ""
+                    var m = family->load(path, LlmSettings(home = home, ctx = 64l, streams = 1l, checkpoints = 1l), said)
+                    t |> equal(said, "")
+                    t |> success(m != null && m->info().home == "cpu", "loaded")
+                    unsafe {
+                        delete m
+                    }
+                }
+                continue
+            }
+            var why = ""
+            t |> success(family->load(path, how, why) == null, home)
+            for (said in [why, family->refuses(path, how), family->bake(path, how)]) {
+                t |> success(find(said, "routed experts on the CPU alone, not on '{home}'") >= 0, "{home}: '{said}'")
+            }
+            t |> equal(family->image_name(path, how), "", home)
+            t |> success(!family->image_ready(path, how), home)
+        }
     }
 }
 

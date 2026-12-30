@@ -1054,3 +1054,26 @@ def test_safetensors_qwen4_moe_refusals(t : T?) {
     qm_refusal(t, QmDefect.scale_pair, "weight_scale_2' holds 2 values - a scale is one float")
     qm_refusal(t, QmDefect.ngram_scale_dtype, "ngram_embedding.weight_scale' is U32 - a tensor read as floats is F32, F16 or BF16")
 }
+
+[test(description = "tensors a synthesized meta carries itself lie one behind the other, each from a place that divides by four, with the values they were given, past what an array grows to unasked too")]
+def test_synth_tensors(t : T?) {
+    let many = 9l << 20l          // floats: twice as many are past 64 MB
+    var inscope m = GGUFMeta()
+    var inscope buf <- [1u8]
+    var inscope @exact_size v : array<float>
+    v |> reserve(many)
+    v |> resize(many)
+    for (name, x in ["a", "b"], [1.5, 2.5]) {
+        v[0] = x
+        v[many - 1l] = -x
+        gguf_synth_tensor_f32(m, buf, 0, name, [many], v)
+    }
+    t |> equal([for (i in m.tensors); i.offset], [4l, 4l + many * 4l])
+    t |> equal(long_length(buf), 4l + many * 8l)
+    for (i, x in m.tensors, [1.5, 2.5]) {
+        unsafe {
+            let at = addr<float const?>(buf[i.offset])
+            t |> equal([at[0], at[1], at[many - 1l]], [x, 0.0, -x], i.name)
+        }
+    }
+}

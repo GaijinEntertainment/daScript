@@ -37,7 +37,8 @@ below know no family; they stand beside the families, not in the platform, while
   gates as one plane of 64 rows, the least the kernels multiply. No device. A drafting head, in the file or in one of its
   own, is read for a driver that asks for it. The file is a GGUF or a checkpoint's safetensors folder, whose tensors go by
   the names a GGUF has them by; the two gates lie apart there, and the bake joins them. A folder is served from its image
-  alone: in NVFP4 or MLX's formats where the home has kernels for them, and what it has in floats or FP8 as Q8_0.
+  alone: in NVFP4 or MLX's formats where the home has kernels for them, and what it has in floats or FP8 as Q8_0. A file with
+  routed experts is read here too, for the drivers named `qwen35moe`: all else in it is as in a dense one.
 - **`qwen35/qwen35_metal.das`** - Qwen3.5 on Metal, driven as Llama is. A slot is its K and V planes, two states and its
   checkpoints: a step reads one state and writes the other, so a step sent ahead and dropped leaves the state it started from.
   A state stands after one row alone, so a prompt starts from a slot's last row or a checkpoint, never between them. A window
@@ -131,6 +132,10 @@ below know no family; they stand beside the families, not in the platform, while
   window leaves up to four of a stream's checkpoints on its way. A last layer that is an attention stores every row's K and
   V, and goes on with only the rows whose logits are wanted. The plan may use three quarters of the memory that is free at
   the load.
+- **`qwen35/qwen35moe_cpu.das`** - Qwen3.5 with routed experts on the CPU, driven as the dense model is there. A row's
+  feed-forward is its experts, which the platform picks and multiplies, and one that all rows share. That one takes three rounds of
+  the job threads even in one stream's step: of its 512 values a superblock format has two blocks to quantize, too few for the one
+  round the dense model's takes; in Q8_0 the two ways take the same time.
 - **`qwen35/qwen35.das`** - the family the server finds by name, or by the file where a start names none and serves that model alone:
   an automatic plan takes the memory there is, so a second model finds none. Each call goes to the driver of the home the settings name.
 - **`tests/<home>/`** - the tests that serve a model, a file for each family: `cpu`, `cuda`, `vulkan` or `metal`. A file compiles its home's
@@ -150,8 +155,8 @@ below know no family; they stand beside the families, not in the platform, while
   there are fit the 27B alone.
 - **`tests/_made_llama.das`**, **`_made_qwen35.das`** - write a small model's file of zero weights, and what can be wrong with one, a
   thing at a time.
-- **`tests/_made_folder.das`** - writes a small model's safetensors folder in halves, in NVFP4 with FP8 beside it, or in MLX's
-  4 bits, and a block drafter's, each weight a value its test can name.
+- **`tests/_made_folder.das`** - writes a small model's safetensors folder in halves, in NVFP4 with FP8 beside it, there with
+  routed experts too, or in MLX's 4 bits, and a block drafter's, each weight a value its test can name.
 - **`tests/_made_tower.das`** - writes a picture tower's file of any size from hashed weights, and has the rows the same math in
   plain floats makes of a picture.
 
