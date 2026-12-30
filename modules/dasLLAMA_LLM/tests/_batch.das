@@ -27,11 +27,20 @@ def private left_out(file : string) : string {
     return join(names, ",")
 }
 
-//! `file` in a process of its own: how many of its tests did not run, and whether that is off the record of an earlier pass
-def private run_file(file, flags : string) : tuple<code : int; skipped : int; recorded : bool> {
+//! a batch's entry in its two halves: the settings it is run under, each `NAME=value` ahead of the path, and the path
+def private entry_parts(entry : string) : tuple<envs : array<tuple<name : string; value : string>>; file : string> {
+    let words <- split(entry, " ")
+    let file = words[length(words) - 1]
+    return <- (envs <- [for (w in words); (name = split(w, "=")[0], value = split(w, "=")[1]); where w != file], file = file)
+}
+
+//! `entry` in a process of its own: how many of its tests did not run, and whether that is off the record of an earlier pass
+def private run_file(entry, flags : string) : tuple<code : int; skipped : int; recorded : bool> {
     var skipped = 0
     var recorded = false
-    let cmd = child_cmd_root_leaving("{get_das_root()}/dastest/dastest.das", [], "--test \"modules/dasLLAMA_LLM/tests/{file}\" {flags}",
+    var inscope parts <- entry_parts(entry)
+    let file = parts.file
+    let cmd = child_cmd_root_leaving("{get_das_root()}/dastest/dastest.das", parts.envs, "--test \"modules/dasLLAMA_LLM/tests/{file}\" {flags}",
         "-jit -module-cache {MODULE_CACHE}", left_out(file))
     let code = unsafe(popen(cmd) $(f) {
         while (!feof(f)) {
@@ -44,14 +53,32 @@ def private run_file(file, flags : string) : tuple<code : int; skipped : int; re
     return (code = code, skipped = skipped, recorded = recorded)
 }
 
-//! Runs `files`, paths under this folder, one after another: 0, or 1 if any is red. `models` are the files they open.
+//! a setting ahead of an entry's path that the engine has not; "" = none
+def private unknown_setting(entries : array<string>) : string {
+    var inscope known <- registered_env_names()
+    for (entry in entries) {
+        var inscope parts <- entry_parts(entry)
+        for (e in parts.envs) {
+            return e.name if (!has_value(known, e.name))
+        }
+    }
+    return ""
+}
+
+//! Runs `entries` one after another, each a file's path under this folder: 0, or 1 if any is red. A path may have settings ahead of it,
+//! `NAME=value path`: the file is run under them, its pass on a record of its own. `models` are the files they open.
 //! `--rerun` runs those that passed before too
-def run_batch(name : string; files, models : array<string>) : int {
+def run_batch(name : string; entries, models : array<string>) : int {
     chdir(get_das_root())
     let folder = models_dir_resolved()
     var inscope missing <- [for (model in models); model; where !stat("{folder}{model}").is_valid]
     if (!empty(missing)) {
         print("{name}: RED, nothing run: {folder} has no {join(missing, ", ")}\n")
+        return 1
+    }
+    let unknown = unknown_setting(entries)
+    if (!empty(unknown)) {
+        print("{name}: RED, nothing run: {unknown} is no setting of this engine\n")
         return 1
     }
     let again = has_value(get_command_line_arguments(), "--rerun")
@@ -60,19 +87,19 @@ def run_batch(name : string; files, models : array<string>) : int {
     let flags = "--compile-threads {CHILD_COMPILE_THREADS} --timeout {FILE_SECONDS} --module-cache-dir {child_cache_dir(das_exe(), false)} --pass-stamp {stamp}"
     let begun = ref_time_ticks()
     var inscope red : array<string>
-    for (file in files) {
+    for (entry in entries) {
         let t0 = ref_time_ticks()
-        var ran = run_file(file, again ? flags : "{flags} --skip-fully-cached")
+        var ran = run_file(entry, again ? flags : "{flags} --skip-fully-cached")
         if (ran.recorded && ran.skipped != 0) {     // what was missing then may be here now
-            ran = run_file(file, flags)
+            ran = run_file(entry, flags)
         }
         if (ran.code != 0 || ran.skipped != 0) {
-            red |> push(file)
+            red |> push(entry)
         }
         let verdict = ran.code != 0 ? "RED" : ran.skipped != 0 ? "RED, {ran.skipped} tests did not run" : "green"
-        print("{file}: {verdict}, {get_time_nsec(t0) / 1000000000l} s\n")
+        print("{entry}: {verdict}, {get_time_nsec(t0) / 1000000000l} s\n")
     }
-    print("{name}: {length(files) - length(red)} of {length(files)} files green, {get_time_nsec(begun) / 1000000000l} s\n")
+    print("{name}: {length(entries) - length(red)} of {length(entries)} files green, {get_time_nsec(begun) / 1000000000l} s\n")
     if (!empty(red)) {
         print("red: {join(red, ", ")}\n")
     }
