@@ -45,6 +45,9 @@ def make_wide(v : int) : Wide {
 def total_and_wide(xs : array<int>; w : Wide) : int => total(xs) + w.cells[0]
 
 [never_inline]
+def total_and_number(xs : array<int>; n : int) : int => total(xs) + n
+
+[never_inline]
 def push_one(var xs : array<int>) : int {
     xs |> push(1)
     return length(xs)
@@ -123,6 +126,14 @@ def test_literal_constant_argument(t : T?) {
         let sum = total_of_two([1 + g_no_fold, 2], [3, 4, 5])
         t |> equal(heap_bytes_allocated(), before)
         t |> equal(sum, 312)
+    }
+    t |> run("a sibling argument that splices into the caller") @@(t) {
+        let one = 1 + g_no_fold
+        t |> equal(total_of_two([one, 2], [for (x in range(3)); x + 3]), 312)
+        let both = (total_of_two([one, 2], [for (x in range(3)); x + 3])
+            + always_spliced_ends([one, 2, 3], 7))
+        t |> equal(both, 449)
+        t |> equal(total_and_number([one, 2, 3, 4], always_spliced_ends([5, 6], one)), 571)
     }
     t |> run("a builtin generic") @@(t) {
         let before = heap_bytes_allocated()

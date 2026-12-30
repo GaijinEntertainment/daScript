@@ -1688,6 +1688,14 @@ namespace das {
             return let;
         }
 
+        // src/ast/ARCHITECTURE_LOOP_SOURCE.md#stack-array-argument
+        ExprLet * moveLiteralToTemp ( const TempPolicies & tempPolicies, ExprCall * header, const LineInfo & at, const string & name ) {
+            auto & literal = header->arguments[0];
+            auto let = makeTemp(tempPolicies, at, name, literal, true, false, !literal->type->canCopy());
+            if ( let ) literal = makeLocalRead(at, let->variables[0]);
+            return let;
+        }
+
         ExprLet * makeUninitDecl ( const LineInfo & at, const string & name, const TypeDecl * type ) {
             auto var = new Variable();
             var->name = name;
@@ -2804,25 +2812,24 @@ namespace das {
                 return false;
             }
             const string prefix = INLINE_TEMP_PREFIX + to_string(program->thisModule->inlineTempIndex);
-            auto bindLocal = [&]( const char * kind, Expression * value, bool isConst, bool isRef, bool byMove ) -> Variable * {
-                auto let = makeTemp(tempPolicies, site.callLike->at, joinInlineName(prefix + kind, param->name), value, isConst, isRef, byMove);
-                if ( !let ) {
-                    siteFail(site, "can't inline " + subjName + ": argument '" + param->name
-                        + "' would need a clone of " + value->type->describe() + " into its temporary", site.callLike->at);
-                    return nullptr;
-                }
-                temps.push_back(let);
-                return let->variables[0];
-            };
-            // src/ast/ARCHITECTURE_LOOP_SOURCE.md#stack-array-argument
             if ( auto header = stackArrayHeader(init) ) {
-                auto & literal = header->arguments[0];
-                auto items = bindLocal("_items_", literal, true, false, !literal->type->canCopy());
-                if ( !items ) return false;
-                literal = makeLocalRead(site.callLike->at, items);
+                auto itemsLet = moveLiteralToTemp(tempPolicies, header, site.callLike->at, joinInlineName(prefix + "_items_", param->name));
+                if ( !itemsLet ) {
+                    siteFail(site, "can't inline " + subjName + ": argument '" + param->name + "' is an array literal, and "
+                        + header->arguments[0]->type->describe() + " can't be a local variable", site.callLike->at);
+                    return false;
+                }
+                temps.push_back(itemsLet);
             }
-            sub.temp = bindLocal("_arg_", init, cnst, ref, viaMove);
-            return sub.temp != nullptr;
+            auto let = makeTemp(tempPolicies, site.callLike->at, joinInlineName(prefix + "_arg_", param->name), init, cnst, ref, viaMove);
+            if ( !let ) {
+                siteFail(site, "can't inline " + subjName + ": argument '" + param->name
+                    + "' would need a clone of " + init->type->describe() + " into its temporary", site.callLike->at);
+                return false;
+            }
+            temps.push_back(let);
+            sub.temp = let->variables[0];
+            return true;
         }
 
         // plans how every argument reaches the spliced body - tier A/B substitution or a
@@ -3335,7 +3342,10 @@ namespace das {
                 return;
             }
             int64_t ownBytes = exprBody || flatBody ? 0 : RETURN_FLAG_SLOT_BYTES + slotBytes(in.result);
-            for ( auto pe : prefix ) ownBytes += slotBytes(pe->type);
+            for ( auto pe : prefix ) {
+                ownBytes += slotBytes(pe->type);
+                if ( auto header = stackArrayHeader(pe) ) ownBytes += slotBytes(header->arguments[0]->type);
+            }
             if ( !fitsHeldFrame(site, subj, in, plan, state, ownBytes) ) return;
             state.heldBytes += ownBytes;
             das_hash_set<string> argFreeNames;
@@ -3360,9 +3370,24 @@ namespace das {
             // stamping is gated on calleeFn throughout - an invoke-block literal is
             // caller code with honest lines already
             SpliceAtStamp stamp(callLike->at);
+            auto stampRelocated = [&]( Expression * let ) {
+                if ( !calleeFn ) return;
+                stamp.markGenerated = false;
+                let->visit(stamp);
+                stamp.markGenerated = true;
+            };
             int preIdx = 0;
             for ( auto pe : prefix ) {
                 string tname = INLINE_TEMP_PREFIX + to_string(inlineId) + "_pre" + to_string(preIdx++);
+                if ( auto header = stackArrayHeader(pe) ) {
+                    auto itemsLet = moveLiteralToTemp(tempPolicies, header, callLike->at, tname + "_items");
+                    if ( !itemsLet ) {
+                        error("internal error: prefix array literal can't be declared", callLike->at);
+                        return;
+                    }
+                    stampRelocated(itemsLet);
+                    splice.push_back(itemsLet);
+                }
                 auto peAt = pe->at;                 // the host-side read keeps the real position
                 ExprLet * tl = nullptr;
                 // non-const throughout: a const temp read would stop matching var pointer params downstream
@@ -3379,11 +3404,7 @@ namespace das {
                     error("internal error: prefix temporary can't be declared", callLike->at);
                     return;
                 }
-                if ( calleeFn ) {
-                    stamp.markGenerated = false;    // caller-authored init, only relocated
-                    tl->visit(stamp);
-                    stamp.markGenerated = true;
-                }
+                stampRelocated(tl);
                 splice.push_back(tl);
                 Expression * peRead = makeLocalRead(peAt, tl->variables[0]);
                 ReplaceNode rn(pe, peRef ? peRead : makeValue(peRead));
@@ -3396,11 +3417,7 @@ namespace das {
             }
             InlineBodyRewriter rewriter(plan.paramSub, rename, callLike->at, calleeFn != nullptr);
             ExpressionPtr callReplacement = nullptr;
-            if ( calleeFn ) {
-                stamp.markGenerated = false;    // caller-authored arg inits, only relocated
-                for ( auto & t : temps ) t->visit(stamp);   // arg temps read as the call site too
-                stamp.markGenerated = true;
-            }
+            for ( auto & t : temps ) stampRelocated(t);
             if ( exprBody ) {
                 auto ret = soleReturn(in.body);
                 if ( ret->subexpr ) {
