@@ -89,11 +89,26 @@ def cpu_plane(box : CpuBox; f : KqFmt; d, n : int64; quants, scales : uint8 cons
         packed = kq_sb(f) && kernel_backend_has_kq(), scale = scale)
 }
 
-//! the bytes of a baked plane of `values` weights
-def cpu_plane_bytes(box : CpuBox; f : KqFmt; values : int64) : tuple<quants : int64; scales : int64> {
+def private plane_bytes(f : KqFmt; halves : bool; values : int64) : tuple<quants : int64; scales : int64> {
     let units = values / kq_elems(f)
-    return (f == KqFmt.q8 ? (quants = values, scales = units * (box.halves ? 2l : 4l))
+    return (f == KqFmt.q8 ? (quants = values, scales = units * (halves ? 2l : 4l))
         : (quants = units * kq_qsb(f), scales = kq_sbytes(f, units)))
+}
+
+//! the bytes of a baked plane of `values` weights
+def cpu_plane_bytes(box : CpuBox; f : KqFmt; values : int64) : tuple<quants : int64; scales : int64> => plane_bytes(f, box.halves, values)
+
+//! `d` rows of plane `p` from row `at` on as a plane of their own; both are whole groups of the rows this box's kernels read together
+def cpu_plane_part(p : CpuPlane; at, d : int64) : CpuPlane {
+    verify(at % p.mr == 0l && d % p.mr == 0l && at + d <= p.d, "dasLLAMA: a part of a plane starts or ends inside a group of its rows")
+    let bytes = plane_bytes(p.fmt, p.halves, at * p.n)
+    var part = p
+    part.d = d
+    unsafe {
+        part.quants = p.quants + bytes.quants
+        part.scales = p.scales + bytes.scales
+    }
+    return part
 }
 
 //! rows `r0` to `r1` of a plane in file order, taken from `sq` and `ss`, into this box's order at `q` and `s`, each the plane's start
@@ -211,6 +226,8 @@ def cpu_pass(rows : int64) {
     }
 }
 
+let KQ_SUM_ELEMS = 16l                          //!< the quants each of the sums beside a superblock format's rows is over
+
 //! Rows of x in the forms the planes over them read: 8 bits a value in blocks of 32, or for the superblock formats in blocks of 256
 //! with their sums. The room is made once
 struct CpuRows {
@@ -236,7 +253,7 @@ def cpu_rows(n, most : int64; planes : array<CpuPlane>) : CpuRows {
     x.q8_scales |> reserve_resize(small ? most * n / KQ_B32_ELEMS : 0l)
     x.k8 |> reserve_resize(wide ? most * n : 0l)
     x.k8_scales |> reserve_resize(wide ? most * n / KQ_SB_ELEMS : 0l)
-    x.k8_sums |> reserve_resize(wide ? most * n / 16l : 0l)
+    x.k8_sums |> reserve_resize(wide ? most * n / KQ_SUM_ELEMS : 0l)
     return <- x
 }
 
@@ -296,20 +313,24 @@ def private mul_q8(p : CpuPlane; a : ChainActs; rows : int64; var y : float?) {
 }
 
 //! the rows fed last times the plane: `p.d` floats a row into `y`, one row after another
-[arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale")]
 def cpu_mul(p : CpuPlane; x : CpuRows; var y : float?) {
-    let a = cpu_acts(x, p.fmt)
+    cpu_mul(p, cpu_acts(x, p.fmt), x.rows, y)
+}
+
+//! ... `rows` rows in the form the plane reads
+[arch(at="../ARCHITECTURE_ENGINE_FORMATS_NV4.md#nv4-site-scale")]
+def cpu_mul(p : CpuPlane; a : ChainActs; rows : int64; var y : float?) {
     if (p.fmt == KqFmt.q8) {
-        mul_q8(p, a, x.rows, y)
+        mul_q8(p, a, rows, y)
     } elif (!kq_sb(p.fmt)) {
-        invoke(g_b32[int(p.fmt)].batch, y, p.quants, p.scales, a.xq, a.xs, p.n, p.d, x.rows)
-    } elif (p.packed && x.rows == 1l) {
+        invoke(g_b32[int(p.fmt)].batch, y, p.quants, p.scales, a.xq, a.xs, p.n, p.d, rows)
+    } elif (p.packed && rows == 1l) {
         invoke(g_mm_kq, kq_schema_id(p.fmt), y, p.quants, p.scales, a.xq, a.xs, a.xbs, p.n, p.d)
     } else {
-        matmul_kq_rows_at(kq_schema_id(p.fmt), p.packed, y, p.quants, p.scales, a.xq, a.xs, a.xbs, p.n, p.d, x.rows)
+        matmul_kq_rows_at(kq_schema_id(p.fmt), p.packed, y, p.quants, p.scales, a.xq, a.xs, a.xbs, p.n, p.d, rows)
     }
     if (p.scale != 1.0) {
-        scale_inplace(y, p.scale, x.rows * p.d)
+        scale_inplace(y, p.scale, rows * p.d)
     }
 }
 

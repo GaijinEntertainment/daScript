@@ -5593,6 +5593,9 @@ three parts, one plane of it in BF16.
 `test_cpu_layers.das` - model-free: the CPU drivers' layer steps against plain loops: the one-fork feed-forward step bit for bit
 its three multiplies, every activation; the deltanet by steps and by windows; attention over each kept form of keys and values, on
 the job threads and off them. Both files' compares (`_cpu_planes.das`: `same`, `near`) hold their own control.
+`test_cpu_routed.das` - model-free: rows through made-up routed experts (`dasllama_cpu_routed`), a hundred and fifty at once, five and one,
+on the job threads and off them, bit for bit an expert at a time; the rounds of the threads five and one take, skipped on the portable
+kernels; a factor an expert in NVFP4; experts of no whole group of rows refused.
 `test_kv_codec.das` - stocked suite; the K/V codec's layout invariants and kernel units on synthetic Configs
 (model-free; the nvfp4 codec's are `test_kv_codec_nvfp4.das`'s); `test_kv_stories_cells` - stories15M on one load, its weights quantized: the f16 cache's 24-step greedy
 decode emitting the f32 cache's ids (final logits within 1.0, fused and standard decode under f16 bit for bit), its

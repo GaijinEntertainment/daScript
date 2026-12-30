@@ -18,6 +18,7 @@ def initialize(project_path : string) {
         "dasllama_cpu_deltanet",
         "dasllama_cpu_mul",
         "dasllama_cpu_ffn",
+        "dasllama_cpu_routed",
         "dasllama_cpu_attn",
         "dasllama_cpu_weight_image",
         "dasllama_cuda_common", "dasllama_cuda_dispatch", "dasllama_cuda_classes", "dasllama_cuda_classes_rows", "dasllama_cuda_classes_front", "dasllama_cuda_classes_blocks", "dasllama_cuda_classes_asr", "dasllama_cuda_classes_dflash", "dasllama_cuda_pick", "dasllama_cuda_mul", "dasllama_cuda_weight_image", "dasllama_cuda_rail", "dasllama_cuda_stream", "dasllama_cuda_decode", "dasllama_math_cuda",

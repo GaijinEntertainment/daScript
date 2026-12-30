@@ -1083,12 +1083,16 @@ def matmul_batch(var y : array<float>; w : array<float>; woff : int64; x : array
     matmul_batch_at(y, unsafe(addr<float const?>(w[woff])), x, n, d, ntok)
 }
 
+def matmul_batch_rows(var yp : float?; wp, xp : float const?; n, d, ntok : int64) {
+    batch_rows_core(yp, wp, xp, n, d, ntok)
+}
+
 //! The blob+offset batch through the row nest, no knob and no override seam: every output the
 //! per-token `matmul`'s bits. A batch whose outputs decide something decode decides on the GEMV's
 //! bits - the MoE router's top-k - takes it; the tile's lanes would part a near tie.
 def matmul_batch_rows(var y : array<float>; w : array<float>; woff : int64; x : array<float>; n, d, ntok : int64) {
     unsafe {
-        batch_rows_core(addr(y[0]), addr<float const?>(w[woff]), addr<float const?>(x[0]), n, d, ntok)
+        matmul_batch_rows(addr(y[0]), addr<float const?>(w[woff]), addr<float const?>(x[0]), n, d, ntok)
     }
 }
 
