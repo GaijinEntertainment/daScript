@@ -540,3 +540,53 @@ def test_references_in_a_yielding_loop(t : T?) {
     }
     t |> equal(g_passes, "10 11 20 0 30 31 ")
 }
+
+def private twice(blk : block<(n : int) : int>) : int => invoke(blk, 1) + invoke(blk, 2)
+
+def private comprehension_in_a_yielding_loop() {
+    return <- generator<int> {
+        for (i in range(3)) {
+            var names <- [for (k in range(4)); k + i; where k != 1]
+            yield names[1]
+        } finally {
+            note("f ")
+        }
+        return false
+    }
+}
+
+def private block_returns_in_a_yielding_loop() {
+    return <- generator<int> {
+        var i = 0
+        while (true) {
+            i ++
+            let s = twice() $(n) {
+                if (n == 1) {
+                    return 10
+                }
+                return n * i
+            }
+            if (s > 14) {
+                return false
+            }
+            yield s
+        } finally {
+            note("f ")
+        }
+        return false
+    }
+}
+
+[test(description = "a comprehension and a block with its own returns keep them inside a loop body that yields and has a finally section, beside a return of the generator itself")]
+def test_block_return_in_a_yielding_loop(t : T?) {
+    g_passes = ""
+    for (n in comprehension_in_a_yielding_loop()) {
+        note("{n} ")
+    }
+    t |> equal(g_passes, "2 f 3 f 4 f ")
+    g_passes = ""
+    for (n in block_returns_in_a_yielding_loop()) {
+        note("{n} ")
+    }
+    t |> equal(g_passes, "12 f 14 f f ")
+}
