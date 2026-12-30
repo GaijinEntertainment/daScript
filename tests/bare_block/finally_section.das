@@ -705,3 +705,55 @@ def private loop_over_33_sources() {
 def test_finally_of_a_loop_over_33_sources(t : T?) {
     t |> equal(log_of($ { loop_over_33_sources(); }), "0 f 1 f 2 f ")
 }
+
+def private return_from_an_inner_loop() {
+    return <- generator<int> {
+        for (i in range(5)) {
+            var k = 0
+            while (k < 3) {
+                k ++
+                for (z in range(2)) {
+                    if (i == 1 && k == 2 && z == 1) return false
+                }
+            } finally {
+                note("k{k} ")
+            }
+            yield i
+        } finally {
+            note("i{i} ")
+        }
+        return false
+    }
+}
+
+def private return_past_two_yielding_loops() {
+    return <- generator<int> {
+        for (i in range(3)) {
+            for (k in range(3)) {
+                for (z in range(2)) {
+                    if (i == 1 && k == 1 && z == 1) return false
+                }
+                yield i * 10 + k
+            } finally {
+                note("k{k} ")
+            }
+        } finally {
+            note("i{i} ")
+        }
+        return false
+    }
+}
+
+[test(description = "a return from an inner loop of a generator runs the finally section of every loop around it, whether the loops between yield or not")]
+def test_return_from_an_inner_loop(t : T?) {
+    g_passes = ""
+    for (n in return_from_an_inner_loop()) {
+        note("{n} ")
+    }
+    t |> equal(g_passes, "k1 k2 k3 0 i0 k1 k2 i1 ")
+    g_passes = ""
+    for (n in return_past_two_yielding_loops()) {
+        note("{n} ")
+    }
+    t |> equal(g_passes, "0 k0 1 k1 2 k2 i0 10 k0 k1 i1 ")
+}
