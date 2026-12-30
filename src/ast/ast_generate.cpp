@@ -1135,7 +1135,6 @@ namespace das {
             return new ExprGoto(expr->at, continueGoto);
         }
         virtual ExpressionPtr visit(ExprReturn *expr) override {
-            if ( depth ) return Visitor::visit(expr);
             if ( returnFlag.empty() ) return Visitor::visit(expr);
             // yield-emitted returns are internal control-flow — leave them alone
             if ( expr->fromYield ) return Visitor::visit(expr);
@@ -1177,25 +1176,15 @@ namespace das {
         expr->visit(rbnc);
     }
 
-    class HasTopLevelReturnVisitor : public Visitor {
+    class LoopExitScan : public Visitor {
     public:
         virtual bool canVisitMakeBlockBody ( ExprMakeBlock * ) override { return false; }
-        virtual void preVisit ( ExprWhile * ) override { depth ++; }
-        virtual ExpressionPtr visit ( ExprWhile * expr ) override { depth --; return Visitor::visit(expr); }
-        virtual void preVisit ( ExprFor * ) override { depth ++; }
-        virtual ExpressionPtr visit ( ExprFor * expr ) override { depth --; return Visitor::visit(expr); }
         virtual void preVisit ( ExprReturn * expr ) override {
-            if ( depth == 0 && !expr->fromYield ) found = true;
+            Visitor::preVisit(expr);
+            if ( !expr->fromYield ) returns = true;
         }
-        bool found = false;
-        int  depth = 0;
+        bool returns = false;
     };
-
-    bool bodyHasTopLevelReturn ( Expression * body ) {
-        HasTopLevelReturnVisitor v;
-        body->visit(v);
-        return v.found;
-    }
 
     ExpressionPtr generateYield( ExprYield * expr, const FunctionPtr & func ) {
         const auto & yarg = func->arguments[1];
@@ -1369,8 +1358,10 @@ namespace das {
         string breakFlag, returnFlag, returnValueName;
         bool hasReturn = false;
         if ( hasFinally ) {
+            LoopExitScan exits;
+            expr->body->visit(exits);
             breakFlag = "__broke_while_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
-            hasReturn = bodyHasTopLevelReturn(expr->body);
+            hasReturn = exits.returns;
             if ( hasReturn ) {
                 returnFlag = "__returning_while_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
                 returnValueName = "__return_value_while_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
@@ -1576,9 +1567,11 @@ namespace das {
                                 !static_cast<ExprBlock*>(expr->body)->finalList.empty();
         string breakFlag, returnFlag, returnValueName;
         bool hasReturn = false;
+        LoopExitScan exits;
+        expr->body->visit(exits);
         if ( hasFinally ) {
             breakFlag = "__broke_for_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
-            hasReturn = bodyHasTopLevelReturn(expr->body);
+            hasReturn = exits.returns;
             if ( hasReturn ) {
                 returnFlag = "__returning_for_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
                 returnValueName = "__return_value_for_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
