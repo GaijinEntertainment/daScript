@@ -128,7 +128,8 @@ content-addressed DLL is recorded; one at a pinned output path has no key and is
 exe that uses the object cache is recorded too, under the fold of its partitions' keys, and its
 `.files` names its cached objects and their slot lists. The
 x86-64 JIT of dasAsm records each blob it loads or writes the same way, from the same
-`jit_manifest_record` (`daslib/jit_env.das`), so one sweep tends both JITs' folders. `jit_sweep` (`daslib/llvm_jit_sweep.das`,
+`jit_manifest_record` (`daslib/jit_env.das`), but none under `-output`, so one sweep tends both JITs' cache
+folders. `jit_sweep` (`daslib/llvm_jit_sweep.das`,
 the jit tool's `--sweep`) keeps, in each `_anon_*` folder the manifest names, the files that
 carry a recorded key's prefix and the objects that key's `.files` lists; it deletes the
 folder's other files, and deletes whole every `_anon_*` folder the manifest does not name. A

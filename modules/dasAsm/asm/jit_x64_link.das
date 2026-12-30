@@ -112,7 +112,7 @@ def private save_program(var jit : JitProgram; code : NativeCode; prog : Program
     let key = blob_key(prog)
     return if (key == 0ul)
     var blob <- blob_of(jit, code, key)
-    if (!save_blob(blob)) {
+    if (!save_blob(prog, blob)) {
         to_log(LOG_WARNING, "jit_x64: could not save the native code of the context\n")
     }
 }

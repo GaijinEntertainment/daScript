@@ -273,8 +273,8 @@ implementations describe the same option. `daspkg.das:WASM_HOST_GPU_MODULES`, th
 
 - **`jit_manifest_record` names a cached artifact `<folder>.<name>` in DAS_JIT_MANIFEST, and
   `read_manifest` (`modules/dasLLVM/daslib/llvm_jit_sweep.das`, repo root) splits that name at its
-  first dot.** Both JITs record through it - the LLVM JIT its DLLs and its split exes, dasAsm its blobs - so the
-  sweep tends both JITs' folders; the name's format changes on both sides at once.
+  first dot.** Both JITs record through it - the LLVM JIT its DLLs and split exes, dasAsm its blobs outside
+  `-output` - so the sweep tends both JITs' cache folders; the name's format changes on both sides at once.
 
 ## jit_type_info {#jit-type-info}
 

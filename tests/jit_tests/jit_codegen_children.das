@@ -641,6 +641,43 @@ def test_asm_jit_saves_and_loads_native_code(t : T?) {
     rmdir_rec(at.work, error)
 }
 
+//! how many files match `pattern` in `folder`, 0 when there is no
+//! such folder
+def private files_like(folder, pattern : string) : int {
+    var count = 0
+    return 0 if (!stat(folder).is_valid)
+    glob(folder, pattern) $(_, is_dir) {
+        count += is_dir ? 0 : 1
+    }
+    return count
+}
+
+[test(description = "with -output the x86-64 JIT of dasAsm saves a program's native code in that folder: the next run with the same folder loads it, the run's own .cache/daslang gets no saved code, and neither run leaves a record for the cache sweep", timeout = 1200)]
+def test_asm_jit_saves_under_the_output_folder(t : T?) {
+    if (!asm_jit_host()) {
+        t |> skip("the x86-64 JIT of dasAsm needs an x86_64 host that is not macOS")
+        return
+    }
+    let at = asm_blob_work("asm_blob_output")
+    let out = path_join(at.work, "out")
+    let first <- asm_blob_lines(at.work, at.source, ["-output", out])
+    let answer = line_with(first, "blob=")
+    t |> success(!empty(answer), "the program runs: {join(first, " | ")}")
+    compiles_afresh(t, first, "the first run")
+    t |> equal(files_like(path_join(out, "_anon_jit_x64"), "*.blob"), 1,
+        "the code is saved under -output")
+    t |> success(!stat(path_join(at.work, ".cache/daslang/_anon_jit_x64")).is_valid,
+        "and not under .cache/daslang")
+    let second <- asm_blob_lines(at.work, at.source, ["-output", out])
+    t |> success(has(second, answer), "the loaded code answers the same: {join(second, " | ")}")
+    t |> equal(count_with(second, "jit_x64: loaded"), 1, "the second run loads the saved code")
+    t |> equal(count_with(second, "functions native"), 0, "and compiles nothing")
+    t |> equal(files_like(path_join(at.work, "manifest"), "_anon_jit_x64.*"), 0,
+        "neither the save nor the load is recorded")
+    var error : string
+    rmdir_rec(at.work, error)
+}
+
 [test(description = "under -jit-self the x86-64 JIT of dasAsm saves the native code of its own macro context too: the run after the one that saves it loads both that and the program's, and compiles neither", timeout = 1200)]
 def test_asm_jit_self_loads_its_own_saved_code(t : T?) {
     if (!asm_jit_host()) {
