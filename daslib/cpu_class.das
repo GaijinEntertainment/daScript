@@ -37,6 +37,8 @@ bitfield public CpuFeatures {
     amx_int8
     amx_bf16
     amx_fp16
+    lzcnt
+    bmi
     neon
     dotprod
     i8mm
@@ -109,7 +111,7 @@ def public cpu_arch_features(c : CpuClass) : CpuFeatures {
             CpuFeatures.avx512f | CpuFeatures.avx512bw | CpuFeatures.avx512vl |
             CpuFeatures.avx512vnni | CpuFeatures.avx512vbmi | CpuFeatures.avx512bf16 |
             CpuFeatures.amx_tile | CpuFeatures.amx_int8 | CpuFeatures.amx_bf16 |
-            CpuFeatures.amx_fp16)
+            CpuFeatures.amx_fp16 | CpuFeatures.lzcnt | CpuFeatures.bmi)
     }
     if (arch == CpuClass.arm_generic) {
         return (CpuFeatures.neon | CpuFeatures.dotprod | CpuFeatures.i8mm |
@@ -134,9 +136,9 @@ struct public JitCpuClass {
 }
 
 let public JIT_CPU_CLASSES = [
-    // the cpu is the arch's bare baseline on every row: a level like x86-64-v3 implies features
-    // the set does not name (bmi2, lzcnt, movbe; v4 adds avx512cd/dq), which the backend would emit
-    // and cpuid is never asked for - the set alone is what the box is tested for and what LLVM enables
+    // the cpu is the arch's bare baseline on every row: a cpu level
+    // implies features the set does not name, and the set alone is
+    // what a box is tested for and what LLVM enables
     JitCpuClass(klass = CpuClass.x86_generic, cpu = "", features = CpuFeatures(0u)),
     JitCpuClass(klass = CpuClass.x86_base, cpu = "x86-64", features = CpuFeatures.sse4_2),
     JitCpuClass(klass = CpuClass.x86_avx, cpu = "x86-64",
@@ -263,7 +265,7 @@ def public cpu_features_pass(set : CpuFeatures; requires : string) : bool {
 //! The features the dasAsm JIT has encodings for. A compile under it
 //! is built for these of its target's set and none above them.
 let public ASM_JIT_FEATURES = (CpuFeatures.sse4_2 | CpuFeatures.avx | CpuFeatures.avx2 |
-    CpuFeatures.f16c | CpuFeatures.fma)
+    CpuFeatures.f16c | CpuFeatures.fma | CpuFeatures.lzcnt | CpuFeatures.bmi)
 
 //! The features a compile under the dasAsm JIT is built for: of the
 //! class `--jit-target-arch` or `env_baseline` names, else of this

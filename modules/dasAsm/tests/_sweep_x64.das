@@ -394,6 +394,10 @@ def private sweep_count_and_hint(var a : Asm; mems : array<Mem>;
             for (si in GP_IDX) {
                 a |> popcnt(gp(bits, di), gp(bits, si))
                 report(a, "popcnt {gp(bits, di)}, {gp(bits, si)}", blk)
+                a |> tzcnt(gp(bits, di), gp(bits, si))
+                report(a, "tzcnt {gp(bits, di)}, {gp(bits, si)}", blk)
+                a |> lzcnt(gp(bits, di), gp(bits, si))
+                report(a, "lzcnt {gp(bits, di)}, {gp(bits, si)}", blk)
             }
         }
     }

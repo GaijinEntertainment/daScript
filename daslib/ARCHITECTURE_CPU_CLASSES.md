@@ -31,6 +31,14 @@ cycle on Neoverse and on one NEON pipe on Apple, so one profile cannot serve bot
 reports no SVE (its SME is the streaming mode only). A vnni512 part without vbmi - the pre-Ice-Lake Xeons - is not in `x86-vnni512` and
 runs as `x86-avx2`, because the set is the contract and a subset of it is not.
 
+Every bit of `CpuFeatures` is a name `das_cpu_supports` (`src/simulate/cpu_supports.cpp`, repo
+root) has a line for: `cpu_features_native` asks it by the bit's LLVM spelling, and a name it does
+not know answers false on every box. Two hand-written lists hold bits of the bitfield:
+`cpu_arch_features`, which `target_features` cuts every set to, and `ASM_JIT_FEATURES`, the bits
+the dasAsm emitter reads (`modules/dasAsm/asm`, repo root). `lzcnt` and `bmi` are bits no class row
+names: that JIT reads them for `clz` and `ctz`, and code built for a named class is built without
+them.
+
 `DAS_JIT_BASELINE=<class>` builds for a class instead of the running box. It is one truth on
 every rail - the DLL, the standalone exe, the AOT object: the class's set reads as forced
 (`forced_plus_features` puts it before the force env's names), so the tier
