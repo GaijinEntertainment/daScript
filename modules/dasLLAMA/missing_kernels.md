@@ -66,3 +66,7 @@ one: 96 values on Metal, 128 on CUDA and Vulkan.
 # CPU
 
 An nvfp4 cache has plain loops alone. f16, q8_0 and tq4 have fast kernels, and tq4 is as small as nvfp4.
+
+Routed experts in Q8_0: the multiply of many rows by one expert is there (`g_mm_q8q8_batch`), but not the loop that hands a list of
+experts, each with its rows, to the job threads in one round; every other format has it (`batch_groupn`). A prompt's rows go through
+the list kernel that takes one row an expert, each by itself, so an expert's weights are read once a row.
