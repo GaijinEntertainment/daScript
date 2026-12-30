@@ -967,6 +967,72 @@ namespace das {
         return rename.ready;
     }
 
+    static ExpressionPtr makeInitAssignment ( const VariablePtr & var, const LineInfo & at ) {
+        ExpressionPtr left = new ExprVar(at, var->name);
+        static_cast<ExprVar *>(left)->variable = var;
+        if ( var->type->constant ) {
+            auto plainType = new TypeDecl(*var->type);
+            plainType->constant = false;
+            auto plain = new ExprCast(at, left, plainType);
+            plain->reinterpret = true;
+            plain->alwaysSafe = true;
+            left = plain;
+        }
+        auto right = var->init->clone();
+        ExpressionPtr assign = nullptr;
+        if ( var->init_via_move ) {
+            auto move = new ExprMove(at, left, right, true);
+            move->allowConstantLValue = true;
+            assign = move;
+        } else {
+            auto copy = new ExprCopy(at, left, right, true);
+            copy->allowConstantLValue = true;
+            assign = copy;
+        }
+        assign->alwaysSafe = true;
+        assign->generated = true;
+        return assign;
+    }
+
+    vector<ExpressionPtr> detachInits ( ExprLet * let ) {
+        vector<ExpressionPtr> assignments;
+        for ( auto & var : let->variables ) {
+            if ( var->init ) assignments.push_back(makeInitAssignment(var, let->at));
+            var->init = nullptr;
+        }
+        let->alwaysSafe = true;
+        return assignments;
+    }
+
+    // a generator local is a field: unless re-declared, a skipped one keeps the previous pass's value
+    static bool hoistSkippedLocals ( ExprBlock * body ) {
+        vector<ExpressionPtr> onTop, list;
+        for ( auto & e : body->list ) {
+            auto let = e->rtti_isLet() ? static_cast<ExprLet *>(e) : nullptr;
+            bool finallyReadsSkipped = let && any_of(let->variables.begin(), let->variables.end(), [](auto & var) {
+                return var->early_out && var->used_in_finally;
+            });
+            if ( !finallyReadsSkipped ) {
+                list.push_back(e);
+                continue;
+            }
+            bool inferred = all_of(let->variables.begin(), let->variables.end(), [](auto & var) {
+                return !var->type->isAutoOrAlias() && !var->init_via_clone;
+            });
+            if ( !inferred ) return false;
+            for ( auto & assignment : detachInits(let) ) list.push_back(assignment);
+            onTop.push_back(let);
+        }
+        onTop.insert(onTop.end(), list.begin(), list.end());
+        body->list = das::move(onTop);
+        // the finally becomes plain code; a loop around this one must not hoist these again
+        for ( auto & e : body->list ) {
+            if ( !e->rtti_isLet() ) continue;
+            for ( auto & var : static_cast<ExprLet *>(e)->variables ) var->used_in_finally = false;
+        }
+        return true;
+    }
+
     // rename variable
     class RenameBlockArgument : public Visitor {
     public:
@@ -1312,6 +1378,7 @@ namespace das {
             bodyBlock = static_cast<ExprBlock*>(expr->body->clone());
             giveBlockVariablesUniqueNames(bodyBlock);
             if ( hasFinally ) {
+                if ( !hoistSkippedLocals(bodyBlock) ) return nullptr;
                 // break -> set flag, goto iter_end (runs finally, then exits via flag check)
                 // continue -> iter_end (runs finally, flag=false, loops back)
                 // return -> spill value, set flag, goto iter_end (runs finally, then real return)
@@ -1521,6 +1588,7 @@ namespace das {
             if ( !giveBlockVariablesUniqueNames(forCopy) ) {
                 return nullptr;
             }
+            if ( hasFinally && !hoistSkippedLocals(bodyBlock) ) return nullptr;
             if ( hasFinally ) {
                 // break -> set flag, goto mid (finally runs, flag check -> end, iterator_close runs)
                 // continue -> mid (finally runs, advances iterator, re-checks)

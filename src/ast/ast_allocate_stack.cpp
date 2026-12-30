@@ -1,6 +1,7 @@
 #include "daScript/misc/platform.h"
 
 #include "daScript/ast/ast.h"
+#include "daScript/ast/ast_generate.h"
 #include "daScript/ast/ast_visitor.h"
 
 namespace das {
@@ -1771,41 +1772,9 @@ namespace das {
                 if ( anyNeedRelocate ) {
                     anyWork = true;
                     if ( func ) func->notInferred();
-                    vector<ExpressionPtr> afterThisExpression;
-                    for ( auto & var : expr->variables ) {
-                        if ( var->init ) {
-                            auto left = new ExprVar(expr->at, var->name);
-                            left->variable = var;
-                            auto right = var->init->clone();
-                            ExpressionPtr assign = nullptr;
-                            if ( var->init_via_move ) {
-                                assign = new ExprMove(expr->at, left, right, true);
-                                ((ExprMove *)assign)->allowConstantLValue = true;
-                            } else {
-                                assign = new ExprCopy(expr->at, left, right, true);
-                                ((ExprCopy *)assign)->allowConstantLValue = true;
-                            }
-                            assign->alwaysSafe = true;
-                            assign->generated = true;
-                            if ( var->type->constant ) {
-                                auto exprOp2 = (ExprOp2 *)(assign);
-                                auto pLeft = exprOp2->left->clone();
-                                auto pLeftType = new TypeDecl(*var->type);
-                                pLeftType->constant = false;
-                                auto pLeftCast = new ExprCast(exprOp2->left->at, pLeft, pLeftType);
-                                pLeftCast->reinterpret = true;
-                                pLeftCast->alwaysSafe = true;
-                                exprOp2->left = pLeftCast;
-                            }
-                            afterThisExpression.push_back(assign);
-                        }
-                    }
+                    auto afterThisExpression = detachInits(expr);
                     auto elet = static_cast<ExprLet*>(expr->clone());
-                    elet->alwaysSafe = true;
                     elet->variables = das::move(expr->variables);
-                    for ( auto & evar : elet->variables ) {
-                        evar->init = nullptr;
-                    }
                     onTopOfTheBlock.back().push_back(elet);
                     // lets see if we have anything to return
                     if ( afterThisExpression.size()==1 ) {

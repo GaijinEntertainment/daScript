@@ -570,8 +570,6 @@ A local whose declaration a ``return``, ``break``, ``continue`` or ``goto`` skip
 zero in ``finally``, or as the value it already had when a ``goto`` went back over the
 declaration first. A reference and a block have no zero, so a ``finally`` that uses one whose
 declaration such a jump may skip is an error; declare it before the first such jump.
-In a generator, the ``finally`` of a loop body that yields sees the value from the previous
-pass instead of zero.
 
 The ``defer`` macro from ``daslib/defer`` provides a convenient way to add cleanup code
 to the current scope's ``finally`` block:
