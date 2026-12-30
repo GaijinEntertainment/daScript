@@ -139,10 +139,25 @@ def private emit_narrow(var out : array<ExpressionPtr>; name : string; term : Ex
     }
 }
 
-def private is_user_call(e : ExpressionPtr) : bool {
-    if (!(e is ExprCall)) return false
-    let c = e as ExprCall
-    return c.func != null && !c.func.flags.builtIn && c.func.body != null
+def private program_callee(e : ExpressionPtr) : Function? {
+    var callee = (e is ExprCall ? (e as ExprCall).func
+        : e is ExprOp1 ? (e as ExprOp1).func
+        : e is ExprOp2 ? (e as ExprOp2).func : null)
+    return callee == null || callee.flags.builtIn || callee.body == null ? null : callee
+}
+
+def private as_user_call(e : ExpressionPtr) : ExprCall? {
+    var callee = program_callee(e)
+    var copy = clone_expression(e)
+    if (copy is ExprCall) return copy as ExprCall
+    var call = new ExprCall(at = e.at, name := callee.name, func = callee)
+    if (copy is ExprOp1) {
+        call.arguments |> push((copy as ExprOp1).subexpr)
+    } else {
+        call.arguments |> push((copy as ExprOp2).left)
+        call.arguments |> push((copy as ExprOp2).right)
+    }
+    return call
 }
 
 def private bind_indices(var ctx : FlatCtx?; var place : ExpressionPtr; structPred : ExpressionPtr;
@@ -317,6 +332,10 @@ def private lift_operands(var ctx : FlatCtx?; operands : array<ExpressionPtr>;
 
 def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr {   // nolint:STYLE037,STYLE038 - exact-type `is` ladder, one arm per expression kind
     if (e == null) return null
+    let callee = program_callee(e)
+    if (callee != null && !key_exists(ctx.whitelist, simple_name(string(callee.name)))) {
+        return inline_call(ctx, as_user_call(e), structPred, out)
+    }
     if (e is ExprCall) {
         let c = e as ExprCall
         let bname = string(c.name)
@@ -334,9 +353,6 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
                 o.arguments[ai] = values[ai]
             }
             return n
-        }
-        if (is_user_call(e)) {
-            return inline_call(ctx, c, structPred, out)
         }
         if (is_all_const(e) && eval_to_const_supported(e._type)) {
             var n = clone_expression(e)
@@ -565,6 +581,8 @@ def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : Ex
     } elif (stmt is ExprMove || stmt is ExprClone) {
         ctx.ok = false
         ctx.err = "flatten: move (<-) / clone (:=) cannot be predicated; only copyable-value assignment is supported"
+    } elif (program_callee(stmt) != null) {
+        lower_value(ctx, stmt, structPred, out)
     } elif (stmt is ExprOp2 && key_exists(ASSIGN_BASE, "{(stmt as ExprOp2).op}")) {
         let o = stmt as ExprOp2
         let bop = ASSIGN_BASE?["{o.op}"] ?? ""
@@ -853,10 +871,11 @@ class private FlatVerify : AstVisitor {
     def override preVisitExprIfThenElse(expr : ExprIfThenElse?) : void {
         sawBranch = true
     }
-    def override preVisitExprCall(expr : ExprCall?) : void {
-        if (expr.func != null && !expr.func.flags.builtIn && expr.func.body != null) {
+    def override preVisitExpression(e : ExpressionPtr) : void {
+        let callee = program_callee(e)
+        if (callee != null) {
             sawCall = true
-            callName = "{expr.name}"
+            callName = "{callee.name}"
         }
     }
 }

@@ -2085,3 +2085,88 @@ def test_flatten_guarded_calls(t : T?) {
         t |> equal(element_picks_a_call_flat(i), element_picks_a_call(i), "a[{i}] ? call : 7")
     }
 }
+
+struct Gate {
+    on : bool
+}
+
+// each one gives a value the language's own operator never does
+def operator *(a : Half; b : float) : Half => Half(v = a.v * b * 0.5)
+def operator *(a : float; b : Half) : float => a * b.v + 1000.0
+def operator +(a : Half; b : float) : Half => Half(v = a.v + b + 7.0)
+def operator -(a : Half; b : float) : Half => Half(v = a.v - b + 9.0)
+def operator &&(a : bool; g : Gate) : bool => a != g.on
+def operator ||(a : bool; g : Gate) : bool => a == g.on
+def operator !(g : Gate) : bool => g.on
+def operator +=(var a : Half; b : float) {
+    a.v += b * 100.0
+}
+def operator -=(var a : float&; b : Half) {
+    a = b.v * 2.0
+}
+def ++ operator(var a : Half) {
+    a.v += 50.0
+}
+
+[flatten]
+def own_mul_one(h : Half) : float => (h * 1.0).v
+
+[flatten]
+def own_add_zero(h : Half) : float => (h + 0.0).v
+
+[flatten]
+def own_sub_zero(h : Half) : float => (h - 0.0).v
+
+[flatten]
+def own_chain(h : Half) : float => (h * 2.0 * 3.0).v
+
+[flatten]
+def own_and(g : Gate) : bool => true && g
+
+[flatten]
+def own_or(g : Gate) : bool => false || g
+
+[flatten]
+def own_not_twice(g : Gate) : bool => !(!g)
+
+[flatten]
+def own_lanes(x : float3; h : Half) : float3 => float3(x.x * h, x.y * h, x.z * h)
+
+[flatten]
+def own_statement(x : float) : float {
+    var h = Half(v = x)
+    ++h
+    if (x > 0.0) {
+        h += 1.0
+        ++h
+    }
+    return h.v
+}
+
+[flatten]
+def own_writes_a_number(x : float) : float {
+    var a = x
+    a -= Half(v = x + 1.0)
+    return a
+}
+
+[test(description = "a program's own operator, in an expression or as a statement, is inlined by its body and never folded as the language's own")]
+def test_flatten_own_operators(t : T?) {
+    for (v in [-3.0, 0.0, 1.0, 8.0]) {
+        let h = Half(v = v)
+        t |> equal(own_mul_one_flat(h), own_mul_one(h), "* 1.0 at {v}")
+        t |> equal(own_add_zero_flat(h), own_add_zero(h), "+ 0.0 at {v}")
+        t |> equal(own_sub_zero_flat(h), own_sub_zero(h), "- 0.0 at {v}")
+        t |> equal(own_chain_flat(h), own_chain(h), "two constants at {v}")
+        t |> equal(own_statement_flat(v), own_statement(v), "++ and += at {v}")
+        t |> equal(own_writes_a_number_flat(v), own_writes_a_number(v), "-= at {v}")
+        let x = float3(v, v + 1.0, v + 2.0)
+        t |> equal(own_lanes_flat(x, h), own_lanes(x, h), "three lanes at {v}")
+    }
+    for (on in [false, true]) {
+        let g = Gate(on = on)
+        t |> equal(own_and_flat(g), own_and(g), "true && {on}")
+        t |> equal(own_or_flat(g), own_or(g), "false || {on}")
+        t |> equal(own_not_twice_flat(g), own_not_twice(g), "!! {on}")
+    }
+}

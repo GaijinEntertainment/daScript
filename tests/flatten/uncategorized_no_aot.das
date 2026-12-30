@@ -44,6 +44,11 @@ def test_flatten_boundaries(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_ref_select.das").issues
         t |> success(find(issues, "'raised' writes through by-reference argument") >= 0, issues)
     }
+    t |> run("a program's own operator in the target of an assignment is rejected") @(t : T?) {
+        let issues = compile_issues(
+            "{get_das_root()}/tests/flatten/_err_own_operator_in_target.das").issues
+        t |> success(find(issues, "user call '+' survived lowering") >= 0, issues)
+    }
     t |> run("a pointer is rejected, in the function and in one it calls") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_pointer.das").issues
         t |> success(find(issues, "'reads_one_flat' uses the pointer 'p'") >= 0, issues)

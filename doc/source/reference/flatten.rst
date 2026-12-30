@@ -381,6 +381,8 @@ Supported subset
      - function live mask + a single tail return of the result temp
    * - user function call
      - inlined transitively; by-value parameters bound to value temps
+   * - a program's own operator
+     - inlined like a user function call
    * - fixed-count ``for``
      - unrolled — ``range(CONST)``, ``range(A, B)``, ``urange(…)``, or an array literal ``[a, b, c]``
    * - parallel multi-source ``for (a, b in xs, ys)``
