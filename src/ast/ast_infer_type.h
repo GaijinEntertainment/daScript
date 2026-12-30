@@ -959,7 +959,14 @@ namespace das {
         ExpressionPtr tryPromoteConstInt(const ExpressionPtr &expr, const TypeDeclPtr &targetType, bool &rangeError, bool requireConstLiteral = false);
         ExpressionPtr promoteOp2Operand(const ExpressionPtr &operand, const TypeDeclPtr &targetType, bool &rangeError, bool foldedToo);
         bool op2LookupMisses(ExprOp2 *expr) const;
+        struct OperatorCandidates {
+            MatchingFunctions functions, generics;
+            bool pending = false;
+            bool none() const { return functions.empty() && generics.empty() && !pending; }
+        };
+        OperatorCandidates findOperatorCandidates(const string &name, const Expression *left, const Expression *right) const;
         bool op2HasNoOverload(ExprOp2 *expr) const;
+        bool canSwapOp2Sides(ExprOp2 *expr) const;
         ExpressionPtr bindCompoundOperands(ExprOp2 *expr, const vector<ExpressionPtr *> &operands);
         string moveErrorInfo(ExprMove *expr) const;
         virtual void preVisit(ExprMove *expr) override;

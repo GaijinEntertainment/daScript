@@ -56,7 +56,7 @@ namespace das {
             && !fn->init && !fn->shutdown && !fn->lateInit && !fn->macroFunction;
     }
 
-    static bool isLanguageFunction ( const Function * fn ) {
+    bool isLanguageFunction ( const Function * fn ) {
         return !fn || (fn->builtIn && fn->module->name=="$");
     }
 

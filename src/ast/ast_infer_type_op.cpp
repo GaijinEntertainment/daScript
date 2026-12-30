@@ -1,6 +1,7 @@
 #include "daScript/misc/platform.h"
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_generate.h"
+#include "ast_effects.h"
 #include "ast_generate_typed.h"
 #include "ast_infer_type.h"
 #include "ast_inscope_pod.h"
@@ -361,12 +362,20 @@ namespace das {
         if (!leftType->isNumeric() || !rightType->isNumeric() || leftType->baseType == rightType->baseType) return false;
         return op2HasNoOverload(expr);
     }
-    bool InferTypes::op2HasNoOverload(ExprOp2 *expr) const {
-        vector<TypeDeclPtr> types = {expr->left->type, expr->right->type};
-        MatchingFunctions functions, generics;
+    InferTypes::OperatorCandidates InferTypes::findOperatorCandidates(const string &name, const Expression *left, const Expression *right) const {
+        OperatorCandidates found;
         const auto pendingMark = pendingCandidateCount;
-        findMatchingFunctionsAndGenerics(functions, generics, "_::" + expr->op, types, false, true);
-        return functions.empty() && generics.empty() && !pendingSince(pendingMark);
+        findMatchingFunctionsAndGenerics(found.functions, found.generics, "_::" + name, {left->type, right->type}, false, true);
+        found.pending = pendingSince(pendingMark);
+        return found;
+    }
+    bool InferTypes::op2HasNoOverload(ExprOp2 *expr) const {
+        return findOperatorCandidates(expr->op, expr->left, expr->right).none();
+    }
+    bool InferTypes::canSwapOp2Sides(ExprOp2 *expr) const {
+        const auto found = findOperatorCandidates(expr->op, expr->left, expr->right);
+        if (found.functions.empty() || !expr->right->type->isNumericComparable()) return found.none();
+        return !found.pending && all_of(found.functions.begin(), found.functions.end(), isLanguageFunction);
     }
     bool InferTypes::isAssignmentOperator(const string &op) {
         return (op == "+=") || (op == "-=") || (op == "*=") || (op == "/=") || (op == "%=") || (op == "&=") || (op == "|=") || (op == "^=") || (op == "||=") || (op == "&&=") || (op == "^^=") || (op == "<<=") || (op == ">>=") || (op == "<<<=") || (op == ">>>=");
@@ -542,8 +551,7 @@ namespace das {
             return Visitor::visit(expr); // failed to infer
         // flippling commutative operations, if the constant is on the left
         if (expr->left->rtti_isConstant() && !expr->right->rtti_isConstant()) {               // if left is const, but right is not
-            if (expr->left->type->isNumericComparable() && isCommutativeOperator(expr->op) &&
-                (expr->right->type->isNumericComparable() || op2HasNoOverload(expr))) {
+            if (expr->left->type->isNumericComparable() && isCommutativeOperator(expr->op) && canSwapOp2Sides(expr)) {
                 auto flip = flipCommutativeOperatorSide(expr->op);                            // we swap left and right, and change the op
                 swap(expr->left, expr->right);
                 expr->op = flip;
@@ -1029,10 +1037,8 @@ namespace das {
     }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool InferTypes::userCloneReplacesBuiltin(ExprClone *expr) const {
-        MatchingFunctions fns, generics;
-        vector<TypeDeclPtr> argTypes = { expr->left->type, expr->right->type };
-        findMatchingFunctionsAndGenerics(fns, generics, "_::clone", argTypes, false, true);
-        for (auto & list : { &fns, &generics }) {
+        const auto found = findOperatorCandidates("clone", expr->left, expr->right);
+        for (auto & list : { &found.functions, &found.generics }) {
             for (auto & fn : *list) {
                 const bool builtinClone = fn->builtIn || fn->generated || fn->module->name == "$" || fn->module->name == "builtin";
                 if (!builtinClone) return true;
