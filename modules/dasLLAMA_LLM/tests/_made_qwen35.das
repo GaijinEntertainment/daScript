@@ -207,9 +207,6 @@ def refused_by(t : T?; metal : bool; refuses : lambda<(f : Qwen35File) : string>
         f.layers[1].deltanet = true
         t |> success(find(invoke(refuses, f), "a last layer") >= 0)
         f.layers[1].deltanet = false
-        f.weights.planes[f.layers[1].k_norm].shard++
-        t |> success(find(invoke(refuses, f), "in two files") >= 0)
-        f.weights.planes[f.layers[1].k_norm].shard--
         f.layers[0].later_scale = 0.5
         let scaled = invoke(refuses, f)
         t |> success(metal ? find(scaled, "gate has a scale of its own") >= 0 : empty(scaled), "a gate's own scale: '{scaled}'")

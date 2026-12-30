@@ -186,17 +186,17 @@ def private open_after(t : T?; path : string; all : array<MadeTensor>; drafts : 
     return <- open_qwen35(path, false, true, beside)
 }
 
-[test(description = "a Qwen3.5 file this family cannot run is refused by the name of the tensor or the key: cut short, gates apart, a number of the layers' own not in F32, a tensor missing, a rope, a scaling, sizes or layers that do not fit")]
+[test(description = "a Qwen3.5 file this family cannot run is refused by the name of the tensor or the key: cut short, gates in two formats, a number of the layers' own not in F32, a tensor missing, a rope, a scaling, sizes or layers that do not fit")]
 def test_qwen35_file_refused(t : T?) {
     with_a_made_path(t) $(path) {
         var inscope all <- made_tensors()
         var inscope cut <- opened(t, path, all, 1l)
         t |> success(find(cut.why, "blk.1.ffn_down.weight runs past") >= 0, cut.why)
         unmap(cut.weights)
-        var inscope apart := all
-        apart[0].off = apart[3].off
-        var inscope gates <- opened(t, path, apart)
-        t |> success(find(gates.why, "do not lie side by side") >= 0, gates.why)
+        var inscope mixed := all
+        mixed[1].kind = GGML_TYPE_Q4_0
+        var inscope gates <- opened(t, path, mixed)
+        t |> success(find(gates.why, "are not in one format") >= 0, gates.why)
         unmap(gates.weights)
         var inscope halves := all
         for (x in halves) {
@@ -292,6 +292,88 @@ def test_qwen35_file_split_gates(t : T?) {
     }
 }
 
+//! the bytes of `values` values of plane `i`, from value `at` on
+def private plane_bytes(f : WeightFile; i : int; at, values : int64) : array<uint8> {
+    let p = f.planes[i]
+    var out : array<uint8>
+    out |> resize(int64(disk_bytes(p, values)))
+    unsafe {
+        memcpy(addr(out[0]), reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off + disk_bytes(p, at)), long_length(out))
+    }
+    return <- out
+}
+
+//! layer 0's decay gate, or its write gate, wherever the file's planes have it
+def private gate_bytes(f : Qwen35File; decay : bool) : array<uint8> {
+    let one = HEADS * DIM
+    let y = f.layers[0]
+    let first = decay == y.decay_first
+    return <- y.later > 0 ? plane_bytes(f.weights, first ? y.v : y.later, 0l, one) : plane_bytes(f.weights, y.v, first ? 0l : one, one)
+}
+
+[test(description = "a model in two parts has the weights of the whole one wherever it is cut: its two gates as one run, or a plane each for a home that takes them apart, and a layer's head norms in one part")]
+def test_qwen35_file_cut(t : T?) {
+    with_a_made_path(t) $(path) {
+        let first = path_join(dir_name(path), "cut-00001-of-00002.gguf")
+        let second = path_join(dir_name(path), "cut-00002-of-00002.gguf")
+        for (kind, last, split in [GGML_TYPE_Q8_0, GGML_TYPE_Q8_0, GGML_TYPE_F32], ["ssm_beta", "ssm_alpha", "ssm_beta"], [false, true, true]) {
+            var inscope all <- made_tensors(kind, last)
+            for (x, i in all, count(1)) {
+                x.value = float(i)
+            }
+            write_made(t, path, all)
+            var inscope whole <- open_qwen35(path, false, false, "", split)
+            t |> equal(whole.why, "")
+            for (at in range(1, length(all))) {
+                for (part, from, to in [first, second], [0, at], [at, length(all)]) {
+                    var inscope some <- [for (i in range(from, to)); clone_to_move(all[i])]
+                    place(some)
+                    write_made(t, part, some)
+                }
+                var inscope f <- open_qwen35(first, false, false, "", split)
+                t |> equal(f.why, "", "cut ahead of {all[at].name}")
+                let y = f.layers[0]
+                t |> equal(gate_bytes(f, true), gate_bytes(whole, true), "the decay gate, cut ahead of {all[at].name}")
+                t |> equal(gate_bytes(f, false), gate_bytes(whole, false), "the write gate, cut ahead of {all[at].name}")
+                t |> equal(f.weights.planes[f.layers[1].q_norm].shard, f.weights.planes[f.layers[1].k_norm].shard, "the head norms, cut ahead of {all[at].name}")
+                for (p, i in whole.weights.planes, count()) {
+                    continue if (i == y.v || y.later > 0 && i == y.later)
+                    t |> equal(plane_bytes(f.weights, i, 0l, p.values), plane_bytes(whole.weights, i, 0l, p.values), "plane {i}, cut ahead of {all[at].name}")
+                }
+                unmap(f.weights)     // Windows does not rewrite a file that is mapped
+            }
+            unmap(whole.weights)
+        }
+    }
+}
+
+[test(description = "a file with something between a layer's two gates, or with the gates last in it, has the weights of one that has them side by side")]
+def test_qwen35_file_gates_apart(t : T?) {
+    with_a_made_path(t) $(path) {
+        var inscope plain <- made_tensors()
+        for (x, i in plain, count(1)) {
+            x.value = float(i)
+        }
+        write_made(t, path, plain)
+        var inscope whole <- open_qwen35(path, false, false)
+        t |> equal(whole.why, "")
+        let decay <- gate_bytes(whole, true)
+        let write <- gate_bytes(whole, false)
+        unmap(whole.weights)
+        let n = length(plain)
+        for (what, order in ["a tensor between them", "both last"], [[for(i in range(n)); i == 1 ? 2 : i == 2 ? 1 : i], [for (i in range(n)); (i + 2) % n]]) {
+            var inscope all <- [for (i in order); clone_to_move(plain[i])]
+            place(all)
+            write_made(t, path, all)
+            var inscope f <- open_qwen35(path, false, false)
+            t |> equal(f.why, "", what)
+            t |> equal(gate_bytes(f, true), decay, "the decay gate, {what}")
+            t |> equal(gate_bytes(f, false), write, "the write gate, {what}")
+            unmap(f.weights)
+        }
+    }
+}
+
 [test(description = "a file whose every layer is an attention is refused by name: the drivers lay out the deltanets' states")]
 def test_qwen35_file_attentions_alone(t : T?) {
     with_a_made_path(t) $(path) {
@@ -308,7 +390,7 @@ def test_qwen35_file_attentions_alone(t : T?) {
     }
 }
 
-[test(description = "a file the reader takes and a card's kernels do not is refused for what the kernels lack: a head, a state, taps, value heads, the last layer, a growing state, two files, a format")]
+[test(description = "a file the reader takes and a card's kernels do not is refused for what the kernels lack: a head, a state, taps, value heads, the last layer, a growing state, a format")]
 def test_qwen35_card_refuses(t : T?) {
     refused_by(t, false, @(f : Qwen35File) => refuse_qwen35_card(f, "home"))
 }

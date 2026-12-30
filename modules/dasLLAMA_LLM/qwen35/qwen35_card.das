@@ -241,7 +241,6 @@ def refuse_qwen35_card(f : Qwen35File; home : string; unit : int64 = 1l) : strin
     if (f.layers[s.layers - 1l].deltanet) return "a last layer that is a deltanet"
     for (y in f.layers) {
         if (y.deltanet && any(f32_values(f.weights, y.decay)) $(a) => a > 0.0) return "a deltanet whose state grows: it is kept in half floats"
-        if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
     }
     return refuse_dev_planes(f.weights, home, unit)
 }

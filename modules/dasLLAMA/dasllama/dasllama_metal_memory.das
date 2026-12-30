@@ -6,6 +6,7 @@ options _metal_manual_dispatch = true   // a driver's own buffers: no `g_pso_*` 
 module dasllama_metal_memory shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_metal_common   // metal_buffer_from
 require dasllama/dasllama_metal_mul public
 require dasllama/dasllama_weight_file public
 require daslib/linq
@@ -86,7 +87,7 @@ let private PAGE = 16384ul
 def private end_of(p : FilePlane) : uint64 =>
     p.scales > 0ul ? p.scales + uint64(metal_plane_bytes(p.fmt, p.values, p.book).scales) : p.off + stored_bytes(p)
 
-//! the pages of each shard its planes lie in, from the first to the last: what a file holds around them nobody reads
+//! the pages of each shard its planes lie in, from the first to the last: what a file holds around them nobody reads. Of a made one, all of it
 def private pages_of(f : WeightFile) : array<tuple<first : uint64; end : uint64>> {
     var pages <- [for (s in f.shards); (first = s.bytes - 1ul, end = s.bytes)]
     var inscope ends <- [for (_ in f.shards); 0ul]
@@ -94,7 +95,11 @@ def private pages_of(f : WeightFile) : array<tuple<first : uint64; end : uint64>
         pages[p.shard].first = min(pages[p.shard].first, p.off)
         ends[p.shard] = max(ends[p.shard], end_of(p))
     }
-    for (at, end in pages, ends) {
+    for (at, end, s in pages, ends, f.shards) {
+        if (s.made) {
+            at = (first = 0ul, end = s.bytes)
+            continue
+        }
         at.first = at.first / PAGE * PAGE
         at.end = ((end > 0ul ? end : at.end) + PAGE - 1ul) / PAGE * PAGE
     }
@@ -112,7 +117,7 @@ def map_weights(var w : MetalWeights; dev : MetalDevice?; f : WeightFile) : stri
         var buf : MetalBuffer?
         unsafe {
             var pages = reinterpret<uint8?>(s.base) + int64(at.first)
-            buf = metal_new_buffer_no_copy_untracked(dev, pages, bytes)
+            buf = s.made ? metal_buffer_from(dev, bytes, s.base) : metal_new_buffer_no_copy_untracked(dev, pages, bytes)    // a made shard starts on no page: copied
         }
         return "the GPU cannot map the weight file" if (buf == null)
         w.bufs |> push(buf)

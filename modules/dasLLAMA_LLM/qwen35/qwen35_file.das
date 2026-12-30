@@ -115,8 +115,14 @@ struct Qwen35File {
     words : ModelText = ModelText()
 }
 
-//! the weights of a deltanet's decay and write gates as one plane of `gate_rows`: every converter writes the two side by side, and
-//! a folder's are put so by the bake
+//! planes `a` and `b` lie side by side in the file, and as many bytes as `values` take from the first of them on are there
+def private one_run(f : WeightFile; a, b : FilePlane; values : int64) : bool {
+    let one = disk_bytes(a, a.values)
+    return a.shard == b.shard && (a.off + one == b.off || b.off + one == a.off) && min(a.off, b.off) + disk_bytes(a, values) <= f.shards[a.shard].bytes
+}
+
+//! the weights of a deltanet's decay and write gates as one plane of `gate_rows`: a folder's are put side by side by the bake, and a GGUF's, where they
+//! do not lie so with the plane's bytes behind them, by a copy
 def private read_gates(var f : Qwen35File; var r : PlaneReader; layer : string; var y : Qwen35Layer) {
     let s = f.shape
     let decay = gguf_find_tensor(r.meta, "{layer}ssm_alpha.weight")
@@ -126,30 +132,30 @@ def private read_gates(var f : Qwen35File; var r : PlaneReader; layer : string; 
     let at = plane(f.weights, r, "{layer}ssm_alpha.weight", s.value_heads, s.dim, norm)
     let to = plane(f.weights, r, "{layer}ssm_beta.weight", s.value_heads, s.dim, norm)
     return if (!empty(r.why))
+    if (r.meta.tensors[decay].ggml_type != r.meta.tensors[write].ggml_type) {
+        r.why = "{layer}ssm_alpha.weight and {layer}ssm_beta.weight are not in one format"
+        return
+    }
+    let values = gate_rows(s) * s.dim
+    if (!folder && !one_run(f.weights, f.weights.planes[at], f.weights.planes[to], values)) {
+        bring_together(f.weights, at, to, values)
+    }
     let a = f.weights.planes[at]
     let b = f.weights.planes[to]
-    let one = uint64(ggml_type_bytes(r.meta.tensors[decay].ggml_type, a.values))
     y.v = at
     y.decay_first = a.off < b.off
     y.later_scale = y.decay_first ? b.scale : a.scale
-    if (folder && r.meta.tensors[decay].ggml_type == r.meta.tensors[write].ggml_type) {
+    if (folder) {
         y.decay_first = true
         y.later_scale = b.scale
-        join_rows(f.weights, at, to, gate_rows(s) * s.dim)
-        return
-    }
-    if (a.shard != b.shard || r.meta.tensors[decay].ggml_type != r.meta.tensors[write].ggml_type || a.off + one != b.off && b.off + one != a.off) {
-        r.why = "{layer}ssm_alpha.weight and {layer}ssm_beta.weight do not lie side by side in one format"
+        join_rows(f.weights, at, to, values)
         return
     }
     f.weights.planes |> pop()
     var both & = unsafe(f.weights.planes[at])
     both.off = min(a.off, b.off)
     both.scale = y.decay_first ? a.scale : b.scale
-    both.values = gate_rows(s) * s.dim
-    if (both.off + uint64(ggml_type_bytes(r.meta.tensors[decay].ggml_type, both.values)) > f.weights.shards[both.shard].bytes) {
-        r.why = "the file ends too soon after {layer}ssm_beta.weight"
-    }
+    both.values = values
 }
 
 //! for a home that bakes the two gates apart: quantized ones become a plane each, F32 ones stay the one run their kernels read
@@ -270,6 +276,9 @@ def private read_layer(var f : Qwen35File; var r : PlaneReader; l : int64) : Qwe
         y.o = plane(f.weights, r, "{b}attn_output.weight", s.dim, q_dim(s))
         y.q_norm = plane(f.weights, r, "{b}attn_q_norm.weight", 1l, s.head, true)
         y.k_norm = plane(f.weights, r, "{b}attn_k_norm.weight", 1l, s.head, true)
+        if (empty(r.why) && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) {
+            bring_together(f.weights, y.q_norm, y.k_norm, 2l * s.head)
+        }
     }
     let suffix = s.experts > 0l ? "_shexp" : ""
     y.gate = plane(f.weights, r, "{b}ffn_gate{suffix}.weight", s.ffn, s.dim)

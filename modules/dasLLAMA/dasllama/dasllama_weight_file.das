@@ -62,7 +62,7 @@ def stored_bytes(p : FilePlane) : uint64 =>
 struct MappedShard {
     @do_not_delete base : void?
     bytes : uint64
-    made : bool                 //!< it is `WeightFile.made`, no file's
+    made : bool                 //!< it is one of `WeightFile.made`, no file's
 }
 
 struct WeightFile {
@@ -70,7 +70,7 @@ struct WeightFile {
     planes : array<FilePlane>
     apart : int64               //!< the planes from this one on can be left out of a load, and an image for a card with memory of its own has them last; 0 = none
     folder : array<GGUFMeta>    //!< a safetensors folder's tensors, one record of them until its image is mapped in place of it; empty = a GGUF
-    made : array<uint8>         //!< ... and what its reader made of its config and its small tensors
+    made : array<array<uint8>>  //!< bytes that are nowhere in a file so: what its reader made of a folder's config and small tensors, and planes brought together
 }
 
 def unmap(var f : WeightFile) {
@@ -220,6 +220,32 @@ def join_rows(var f : WeightFile; first, later : int; values : int64) {
     f.planes |> resize(later)
 }
 
+//! `bytes` as the last of the shards
+def private add_made(var f : WeightFile; var bytes : array<uint8>) {
+    f.shards |> push(MappedShard(base = unsafe(addr<void?>(bytes[0])), bytes = uint64(long_length(bytes)), made = true))
+    f.made |> emplace(bytes)
+}
+
+//! A GGUF's planes `a` and `b`, copied side by side into memory of their own, `a`'s rows first, and zeros behind them up to `values`: for kernels
+//! that read both off one address. A model in several files may be cut between them, or right behind
+def bring_together(var f : WeightFile; a, b : int; values : int64) {
+    let first = disk_bytes(f.planes[a], f.planes[a].values)
+    let later = disk_bytes(f.planes[b], f.planes[b].values)
+    var inscope @exact_size both : array<uint8>
+    let bytes = int64(max(first + later, disk_bytes(f.planes[a], values)))
+    both |> reserve(bytes)
+    both |> resize(bytes)
+    for (i, at, n in [a, b], [0ul, first], [first, later]) {
+        var p & = unsafe(f.planes[i])
+        unsafe {
+            memcpy(addr(both[at]), reinterpret<uint8 const?>(f.shards[p.shard].base) + int64(p.off), int64(n))
+        }
+        p.shard = length(f.shards)
+        p.off = at
+    }
+    add_made(f, both)
+}
+
 def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; norm, exact : bool) : int {
     let i = take(r, name)
     return 0 if (i < 0)
@@ -348,9 +374,10 @@ def private read_folder(var f : WeightFile; path : string; body : block<(var r :
                 for (s in f.shards) {
                     gguf_release_arm(s.base)
                 }
-                r.meta <- hf_snapshot_meta(path, bases, sizes, f.made, true)
-                f.shards |> push(MappedShard(base = unsafe(addr<void?>(f.made[0])), bytes = uint64(long_length(f.made)), made = true))
-                invoke(body, r, f.made)
+                var inscope small : array<uint8>
+                r.meta <- hf_snapshot_meta(path, bases, sizes, small, true)
+                add_made(f, small)
+                invoke(body, r, f.made[0])
                 f.folder |> emplace(r.meta)
             }
         } recover {

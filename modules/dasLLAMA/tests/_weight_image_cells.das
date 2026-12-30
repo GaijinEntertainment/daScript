@@ -111,6 +111,21 @@ def private parts_on_device(t : T?; k : MetalKit; f : WeightFile) {
     vast.shards |> clear()     // not mapped: nothing to close
 }
 
+//! two norms of two parts, brought together: they lie in one buffer, one behind the other, with the bytes they have in their files
+def private brought_on_device(t : T?; k : MetalKit; path, more : string) {
+    var inscope was <- open_planes(path, more)
+    var inscope f <- open_planes(path, more)
+    bring_together(f, 4, 0, 250l)
+    t |> equal(f.shards[2].bytes, 1000ul, "zeros behind the two")
+    var inscope w = MetalWeights()
+    t |> equal(map_weights(w, k.dev, f), "")
+    for (i, off in [4, 0], [0ul, 400ul]) {
+        let at = norm_at(w, i)
+        t |> success(at.buf == w.bufs[2] && at.off == off, "norm {i}")
+        t |> equal(unsafe(memcmp(host_at(at), f32_at(was, i), 400l)), 0, "norm {i}, byte for byte")
+    }
+}
+
 def private planes_refused(t : T?) {
     for (p, want in [FilePlane(fmt = KqFmt.mx4, values = WEIGHTS, n = 1024l), FilePlane(fmt = KqFmt.nv4, values = WEIGHTS, n = 1024l, scale = 2.0),
             FilePlane(values = 576l * 64l, n = 576l), FilePlane(values = 256l * 32l, n = 256l), FilePlane(fmt = KqFmt.k4, values = WEIGHTS, n = 1024l, scale = 2.0, book = true)],
@@ -216,6 +231,7 @@ def image_round(t : T?) {
     let device = empty(k.err)
     if (device) {
         parts_on_device(t, k, f)
+        brought_on_device(t, k, source, more)
     }
     t |> equal(image_path(source, KIND), image)
     var beside := KIND
