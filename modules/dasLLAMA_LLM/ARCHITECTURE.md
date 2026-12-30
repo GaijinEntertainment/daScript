@@ -53,6 +53,8 @@ below know no family; they stand beside the families, not in the platform, while
   deltanets read in a round waits on a tape, and the rows that were kept are folded into the state ahead of the next pass.
   A pass over more than four streams is a plain step, where a round gives less; it keeps the head's own rows current for
   the streams that are left.
+  A GPU with no matrix unit is served too, by other kernels for the same passes. Where a round's rows cost those kernels
+  nearly a step each, only a stream that decodes alone has drafts, three at most, unless the settings say how many.
 - **`qwen35/qwen35_dflash.das`** - a block drafter's file (DFlash2) mapped and read, what of it this family does not run, and
   which of a stream's rows its window still holds. No device.
 - **`qwen35/qwen35_dflash_metal.das`** - the block drafter on Metal. Where a file of one is named it drafts a round in place of
@@ -142,6 +144,8 @@ below know no family; they stand beside the families, not in the platform, while
   driver alone, and `run_<family>.das` beside it is the batch: that file and the family's tests of its files and its tower,
   `bin/daslang modules/dasLLAMA_LLM/tests/<home>/run_<family>.das`. Each file has a process
   of its own, without the device modules it has no use for. One that passed and has not changed is not run again; `--rerun` runs it.
+  Metal's batch of Qwen3.5 runs its driver's file twice: as the GPU is, and as one whose races and probes all went against the
+  matrix unit (`DASLLAMA_METAL_TENSOR=0`, `DASLLAMA_METAL_ROWS_MT=0`, `DASLLAMA_METAL_ATTN_ALL=0`).
   An image a test bakes of a model stands beside that model, as the server's does, so two runs of one file do not share a box.
   A home's file takes `persistent_heap` and the large stack for all its tests, those that load no model among them.
 - **`tests/_qwen35_rig.das`**, **`_qwen35_chats.das`**, **`_qwen35_drafts.das`** - what Qwen3.5's homes are all asked: a model

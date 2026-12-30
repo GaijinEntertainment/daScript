@@ -35,7 +35,7 @@ require daslib/math_boost   // round_up
 require daslib/strings_boost
 require math
 
-//! Qwen3.5 on a Metal box with a matrix unit. The weights are the mapped pages of the file, or of the image baked from it; every
+//! Qwen3.5 on a Metal box, with a matrix unit or without. The weights are the mapped pages of the file, or of the image baked from it; every
 //! stream's K/V rows, deltanet states and checkpoints, and every scratch byte, are allocated at load. A prompt goes in windows,
 //! several streams side by side; a decode call steps up to `ROWS_A_PASS` streams through the layers together. A stream's state
 //! stands after its last row alone, so a prompt takes up another's rows only where a state was left: there, or at a checkpoint.
@@ -44,10 +44,10 @@ let private IMAGE = ImageKind(family = "qwen35", home = "metal", version = 1ul) 
 let private WINDOW = 4096l              //! the rows of one prefill pass
 let private SEGMENTS = 8l               //! the streams of one
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
-let private TILE_KEYS = 16l             //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
 let private HEAD = 256l                 //! the one width of an attention head this family has
 let private HALVES = HEAD / 128l        //! the attention's partial sums are kept in heads of 128
 let private DRAFTS = 3l                 //! the tokens a round drafts for a stream off the file's head, where the settings do not say
+let private LONE_DRAFTS = 3l            //! ... and at most, for one stream alone, where each row of a round costs near a step
 let private WORTH = 0.15                //! a draft that stands less often than this costs a round more than it gives
 let private BLOCK_WORTH = 0.02          //! ... where a block of them costs the same however many are asked for
 let private ROUND_ROWS = 2l * ROWS_A_PASS //! the rows of a round of three streams or four that a block drafter drafts for: the head's drafts come one pass each, and more of them give nothing
@@ -59,7 +59,7 @@ struct private Segment {
     row0 : int64
     rows : int64
     start : int64                       //! the position of its first row
-    route : int64                       //! its first row's route, where its keys are under `TILE_KEYS`
+    route : int64                       //! its first row's route, where its keys are under `tile_keys`
     ends : bool                         //! its last row ends the prompt: that row's logits are the answer
     save : int64 = -1l                  //! the checkpoint to leave after its last row
     marks : range                       //! the checkpoints to leave between its rows: these of the driver's `marks`
@@ -264,12 +264,13 @@ let private GROUPS = SEGMENTS * (2l + 2l * KEEP_INSIDE)     //! a window's: its 
 let private GROUP_BYTES = 48ul          //! a group's words as the deltanet kernels read them
 let private OWES_BYTES = 16ul           //! ... and those of what it is still owed
 
-def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed : bool; var tower : Qwen35TowerMetal?; kv : KVDtype) : WindowSpans {
+def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed : bool; var tower : Qwen35TowerMetal?; kv : KVDtype; back : AttnSplitBackEnd) : WindowSpans {
+    let tile_keys = attn_flash_step(back)
     var w : WindowSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(WINDOW) * 4ul)
     w.cosines = take_floats(b, WINDOW, s.rope / 2l)
     w.sines = take_floats(b, WINDOW, s.rope / 2l)
-    w.route = take(b, uint64(SEGMENTS * TILE_KEYS) * ROUTE_ROW_BYTES)
+    w.route = take(b, uint64(SEGMENTS * tile_keys) * ROUTE_ROW_BYTES)
     w.groups = take(b, uint64(GROUPS) * GROUP_BYTES)
     w.x = take_floats(b, WINDOW, s.dim)
     if (headed && tower != null) {      // a picture's rows are the head's to read past the layers
@@ -299,8 +300,8 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
     w.q_gate = take_floats(b, WINDOW, q_dim(s))
     w.k = take_floats(b, WINDOW, kv_dim(s))
     w.v = take_floats(b, WINDOW, kv_dim(s))
-    w.part_bytes = max(attn_flash_split_bytes_max(AttnSplitBackEnd.matrix_unit, kv, s.head, s.heads, WINDOW, ctx),
-        uint64(attn_d_part_floats(TILE_KEYS, s.heads, s.head, 1l)) * 4ul) + 255ul & ~255ul
+    w.part_bytes = max(attn_flash_split_bytes_max(back, kv, s.head, s.heads, WINDOW, ctx),
+        uint64(attn_d_part_floats(tile_keys, s.heads, s.head, 1l)) * 4ul) + 255ul & ~255ul
     w.parts = take(b, w.part_bytes * uint64(SEGMENTS))
     b.at = sorts
     w.qkv = take_floats(b, WINDOW, conv_dim(s))
@@ -439,6 +440,7 @@ class Qwen35Metal : LlmModel {
     turned : bool                               //! they are tq4's, turned by its rotation: Q is turned with them, and an attention's rows back
     signs : MetalSpan                           //! ... whose signs these are
     kernels : RowKernels
+    tiles : TileKernel                          //! the attention of a prefill window's rows over many keys
     said : Qwen35Text?
     book : SlotBook = SlotBook()
     live : array<int64>                         //! which of a slot's two states stands after its last row: a step reads one and writes the other
@@ -455,6 +457,7 @@ class Qwen35Metal : LlmModel {
     drafts : int64                              //! the most tokens a round drafts for a stream, whoever drafts them; 0 = no rounds
     depths : array<DraftDepth>                  //! ... in each slot's next round
     worth : float                               //! `DraftDepth`'s
+    team_most : int64 = TEAM                    //! the most streams that draft together
     likely : int64                              //! the lowest token ids a draft is picked from
     block_drafter : Qwen35DflashMetal?          //! the DFlash file's; null = none, and the file's drafting head drafts where there is one
     tower : Qwen35TowerMetal?                   //! what makes a picture into rows; null = the model takes none
@@ -792,7 +795,7 @@ class Qwen35Metal : LlmModel {
                 let start = long_length(st.rows)
                 let mark0 = length(marks)
                 let save = feed_prompt(st, n, a.keep_at, marks)
-                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, route = long_length(segs) * TILE_KEYS, ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(marks))))
+                segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, route = long_length(segs) * tile_keys(), ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(marks))))
                 left -= n
                 used += n
                 if (used == WINDOW || long_length(segs) == SEGMENTS) {
@@ -824,7 +827,7 @@ class Qwen35Metal : LlmModel {
                 rope_into(w.head_cosines, w.head_sines, g.row0, g.slot, max(g.start - 1l, 0l), 1l)
                 rope_into(w.head_cosines, w.head_sines, g.row0 + 1l, g.slot, g.start, g.rows - 1l) if (g.rows > 1l)
             }
-            if (g.start + g.rows < TILE_KEYS) {
+            if (g.start + g.rows < tile_keys()) {
                 for (j in range64(g.rows)) {
                     route_into(w.route, g.route + j, g.slot, g.start + j + 1l)
                 }
@@ -1165,7 +1168,7 @@ class Qwen35Metal : LlmModel {
     def window_attend(l : int64; at : array<Segment>) {
         for (g, i in at, count()) {
             let part = w.parts + uint64(i) * w.part_bytes
-            if (g.start + g.rows < TILE_KEYS) {
+            if (g.start + g.rows < tile_keys()) {
                 routed_attention(l, w.q + uint64(g.row0 * q_dim(shape)) * 4ul, q_dim(shape), part, w.route + uint64(g.route) * ROUTE_ROW_BYTES, g.rows, 1l, false)
             } else {
                 tiled_attention(l, g, part)
@@ -1175,7 +1178,7 @@ class Qwen35Metal : LlmModel {
         for (g, i in at, count()) {
             let part = w.parts + uint64(i) * w.part_bytes
             let rows_at = w.att.f32 + uint64(g.row0 * q_dim(shape)) * 4ul
-            if (g.start + g.rows < TILE_KEYS) {
+            if (g.start + g.rows < tile_keys()) {
                 use_kernel(enc, k, "metal_sq_attn_comb_d")
                 bind_merge(part, rows_at, w.route + uint64(g.route) * ROUTE_ROW_BYTES, 1l)
                 go(enc, 128l, shape.heads * HALVES, 1l, g.rows)
@@ -1220,10 +1223,13 @@ class Qwen35Metal : LlmModel {
         go(enc, 64l, shape.heads, 1l, slices, rows)
     }
 
-    def split_of(g : Segment) : AttnFlashSplitPlan =>
-        attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, kept_as, shape.head, shape.heads, g.rows, g.start + g.rows, 0l)
+    //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
+    def const tile_keys : int64 => attn_flash_step(tiles.back)
 
-    //! ... on the matrix unit: into the rows where one piece takes the keys, else into partial sums
+    def split_of(g : Segment) : AttnFlashSplitPlan =>
+        attn_flash_split_plan(tiles.back, kept_as, shape.head, shape.heads, g.rows, g.start + g.rows, 0l)
+
+    //! ... in tiles of rows by keys: into the rows where one piece takes the keys, else into partial sums
     def tiled_attention(l : int64; g : Segment; part : MetalSpan) {
         let qd = q_dim(shape)
         let sp = split_of(g)
@@ -1231,15 +1237,14 @@ class Qwen35Metal : LlmModel {
         let ka = AttnArgs(qd = uint(qd), kv_dim = uint(kv_dim(shape)), head_size = uint(shape.head), kv_mul = uint(shape.heads / shape.kv_heads),
             npos = nk, np32 = (nk + 31u) / 32u * 32u, scale = 1.0 / sqrt(float(shape.head)), qoff = uint(g.start), qrows = uint(g.rows))
         let at = MetalSpan(buf = arena, off = k_at(g.slot, layers[l].nth))
-        use_kernel(enc, k, kernels.tiles)
+        use_kernel(enc, k, tiles.entry)
         bind(enc, 0, (w.q_half + uint64(g.row0 * qd) * 2ul, at, at + sizes.plane,
             sp.nsplit == 1l ? w.att.f32 + uint64(g.row0 * qd) * 4ul : part,
             attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))))
-        let blocks = kv_block_codec(kept_as)
-        if (blocks) {
-            bind(enc, 6, (at, at + sizes.plane))
+        if (kv_block_codec(kept_as)) {
+            bind(enc, tiles.bytes_at, (at, at + sizes.plane))
         }
-        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(blocks ? 256u : 128u, 1u, 1u))
+        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(tiles.threads, 1u, 1u))
     }
 
     def add_norm_half(x, add, norm : MetalSpan; to : MulX; rows : int64; threads : int64 = 256l) {
@@ -1890,7 +1895,7 @@ class Qwen35Metal : LlmModel {
     def drafting(asks : array<DecodeAsk>; fed : array<int64>) : array<Drafting> {
         var team : array<Drafting>
         let streams = long_length(fed)
-        return <- team if (drafts == 0l || streams > TEAM)
+        return <- team if (drafts == 0l || streams > team_most)
         team <- [for (i in fed); Drafting(ask = i, slot = held(book, asks[i].id))]
         var left = (streams > 2l ? pass_rows : ROWS_A_PASS) - streams
         for (nth in range64(1l, drafts + 1l)) {
@@ -2285,20 +2290,19 @@ class Qwen35Metal : LlmModel {
 struct private RowKernels {
     window_store : string
     step_store : string
-    tiles : string              //! a window's rows over many keys
     walk : string               //! each row over the keys its route names
     shared_walk : string        //! a round's rows over one reading of their stream's keys
     stores_bind_twice : bool    //! the stores take each plane as halves and as bytes
 }
 
 def private row_kernels(kv : KVDtype) : RowKernels {
-    if (kv == KVDtype.q8_0) return RowKernels(window_store = "MetalPfKvStoreQ8_metal_pf_kv_store", step_store = "metal_rope_store_b_q8", tiles = "metal_attn_flash_q8256",
+    if (kv == KVDtype.q8_0) return RowKernels(window_store = "MetalPfKvStoreQ8_metal_pf_kv_store", step_store = "metal_rope_store_b_q8",
         walk = "MetalSqAttnDWQ8_metal_sq_attn_d", shared_walk = "metal_sq_attn_all_q8", stores_bind_twice = true)
-    if (kv == KVDtype.tq4) return RowKernels(window_store = "MetalPfKvStoreTq4_metal_pf_kv_store", step_store = "metal_rope_store_b_tq4", tiles = "metal_attn_flash_tq4256",
+    if (kv == KVDtype.tq4) return RowKernels(window_store = "MetalPfKvStoreTq4_metal_pf_kv_store", step_store = "metal_rope_store_b_tq4",
         walk = "MetalSqAttnDWTq4_metal_sq_attn_d", shared_walk = "metal_sq_attn_all_tq4", stores_bind_twice = true)
-    if (kv == KVDtype.nvfp4) return RowKernels(window_store = "MetalPfKvStoreNv4_metal_pf_kv_store", step_store = "metal_rope_store_b_nv4", tiles = "metal_attn_flash_nv4256",
+    if (kv == KVDtype.nvfp4) return RowKernels(window_store = "MetalPfKvStoreNv4_metal_pf_kv_store", step_store = "metal_rope_store_b_nv4",
         walk = "MetalSqAttnDWNv4_metal_sq_attn_d", shared_walk = "metal_sq_attn_all_nv4")
-    return RowKernels(window_store = "MetalPfKvStoreF16_metal_pf_kv_store", step_store = "metal_qkn_rope_b16", tiles = "metal_attn_flash_split256",
+    return RowKernels(window_store = "MetalPfKvStoreF16_metal_pf_kv_store", step_store = "metal_qkn_rope_b16",
         walk = "MetalSqAttnDWF16_metal_sq_attn_d", shared_walk = "metal_sq_attn_all")
 }
 
@@ -2306,30 +2310,54 @@ def private add_row_kernels(var k : MetalKit; kv : KVDtype) {
     if (kv == KVDtype.q8_0) {
         race_stems(kit_add, k, MetalPfKvStoreQ8_metal_pf_kv_store_msl)
         race_stems(kit_add, k, metal_rope_store_b_q8_msl)
-        race_stems(kit_add, k, metal_attn_flash_q8256_msl)
         race_stems(kit_add, k, MetalSqAttnDWQ8_metal_sq_attn_d_msl)
     } elif (kv == KVDtype.tq4) {
         race_stems(kit_add, k, MetalPfKvStoreTq4_metal_pf_kv_store_msl)
         race_stems(kit_add, k, metal_rope_store_b_tq4_msl)
-        race_stems(kit_add, k, metal_attn_flash_tq4256_msl)
         race_stems(kit_add, k, MetalSqAttnDWTq4_metal_sq_attn_d_msl)
         race_stems(kit_add, k, metal_fwht_sign_msl)
         race_stems(kit_add, k, metal_fwht_unsign_msl)
     } elif (kv == KVDtype.nvfp4) {
         race_stems(kit_add, k, MetalPfKvStoreNv4_metal_pf_kv_store_msl)
         race_stems(kit_add, k, metal_rope_store_b_nv4_msl)
-        race_stems(kit_add, k, metal_attn_flash_nv4256_msl)
         race_stems(kit_add, k, MetalSqAttnDWNv4_metal_sq_attn_d_msl)
     } else {
         race_stems(kit_add, k, MetalPfKvStoreF16_metal_pf_kv_store_msl)
         race_stems(kit_add, k, metal_qkn_rope_b16_msl)
-        race_stems(kit_add, k, metal_attn_flash_split256_msl)
         race_stems(kit_add, k, MetalSqAttnDWF16_metal_sq_attn_d_msl)
         race_stems(kit_add, k, metal_sq_attn_tile_pk_msl)
     }
     if (kv_block_codec(kv)) {
         race_stems(kit_add, k, metal_qk_norm_msl)
     }
+}
+
+//! the kernel of a window's rows over many keys, and how it is called
+struct private TileKernel {
+    back : AttnSplitBackEnd
+    entry : string
+    threads : uint
+    bytes_at : int              //! the slot from which it takes the two planes as bytes too; 0 = it reads halves alone
+}
+
+def private take_tiles(var k : MetalKit; back : AttnSplitBackEnd; threads : uint; bytes_at : int; source, entry : string; fastmath : bool; tgmem : uint64) : TileKernel {
+    kit_add(k, source, entry, fastmath, tgmem)
+    return TileKernel(back = back, entry = entry, threads = threads, bytes_at = bytes_at)
+}
+
+//! the attention of a window's rows over a cache kept as `kv`, by the box's race of its two back ends
+def private add_tile_kernel(var k : MetalKit; kv : KVDtype) : TileKernel {
+    let back = attn_back_end(k, kv, HEAD)
+    if (back == AttnSplitBackEnd.simdgroup) {
+        if (kv == KVDtype.q8_0) return race_stems(take_tiles, k, back, 128u, 5, metal_attn_flash_sg_q8256_msl)
+        if (kv == KVDtype.tq4) return race_stems(take_tiles, k, back, 128u, 5, metal_attn_flash_sg_tq4256_msl)
+        if (kv == KVDtype.nvfp4) return race_stems(take_tiles, k, back, 128u, 5, metal_attn_flash_sg_nv4256_msl)
+        return race_stems(take_tiles, k, back, 128u, 0, metal_attn_flash_sg256_msl)
+    }
+    if (kv == KVDtype.q8_0) return race_stems(take_tiles, k, back, 256u, 6, metal_attn_flash_q8256_msl)
+    if (kv == KVDtype.tq4) return race_stems(take_tiles, k, back, 256u, 6, metal_attn_flash_tq4256_msl)
+    if (kv == KVDtype.nvfp4) return race_stems(take_tiles, k, back, 256u, 6, metal_attn_flash_nv4256_msl)
+    return race_stems(take_tiles, k, back, 128u, 0, metal_attn_flash_split256_msl)
 }
 
 //! the walk of a round's rows over one reading of the keys; false = this GPU does not run it, or not over such rows
@@ -2404,13 +2432,10 @@ def refuse_qwen35_metal(f : Qwen35File) : string {
     return refuse_planes(f.weights)
 }
 
-//! what keeps this driver from serving a file on this box
+//! what keeps this driver from serving a file; behind it the box's races are in place, which `box_picks` reads
 def private refuse_file(f : Qwen35File; how : LlmSettings) : string {
-    if (!empty(f.why)) return f.why
-    let headless = refuse_headless(f, without_dflash(how))
-    if (!empty(headless)) return headless
     apply_box_profile_runtime()
-    return box_has_matrix_unit() ? "" : "this GPU has no matrix unit"
+    return empty(f.why) ? refuse_headless(f, without_dflash(how)) : f.why
 }
 
 def private lay_weights(var m : Qwen35Metal) : string {
@@ -2496,7 +2521,7 @@ def private lay_scratch(var m : Qwen35Metal; var b : MetalBump; ctx : int64; mul
     if (m.turned) {
         m.signs = take_floats(b, 1l, HEAD)
     }
-    m.w = lay_window(b, m.shape, ctx, headed, m.tower, m.kept_as)
+    m.w = lay_window(b, m.shape, ctx, headed, m.tower, m.kept_as, m.tiles.back)
     m.d = lay_step(b, m.shape, m.pass_rows, m.drafts > 0l)
     if (m.drafts > 0l) {
         m.h = lay_head(b, m.shape, m.pass_rows, layers_of(m.file, true), headed)
@@ -2620,7 +2645,7 @@ def private mul_scratch_most(m : Qwen35Metal; var why : string&) : uint64 {
     if (m.tower != null) {
         m.tower.each_plans() $(plans) {
             if (empty(why) && !muls_served(plans)) {
-                why = "no kernel multiplies the tower's rows"
+                why = m.box.half_tiles ? "no kernel multiplies the tower's rows" : "this model's pictures cannot be read here: {refuse_halves(m.box)}"
             }
             most = max(most, muls_scratch(plans))
         }
@@ -2631,16 +2656,20 @@ def private mul_scratch_most(m : Qwen35Metal; var why : string&) : uint64 {
 //! what this model goes the slow way for, a line each: a kernel its weights' format has none of
 def private slow_paths(m : Qwen35Metal) : array<string> {
     var inscope gaps : table<KqFmt; MulHas>
-    let together = min(m.plan.streams, TEAM)
+    let together = min(m.plan.streams, m.team_most)
     each_plans(m, clamp(m.plan.streams, together * (m.drafts + 1l), m.pass_rows)) $(plans, _what) {
         note_missing(gaps, plans)
     }
     var out <- missing_lines(formats_of(m.file.weights), gaps)
     if (m.block_drafter != null && together > 2l && m.pass_rows < ROUND_ROWS) {
-        out |> push("no kernel multiplies {ROUND_ROWS} rows of every format at once: {together} streams that draft share {m.pass_rows}")
+        out |> push("no kernel here multiplies {ROUND_ROWS} rows of every format at once: {together} streams that draft share {m.pass_rows}")
+    }
+    if (m.drafts > 0l && m.team_most < TEAM) {
+        out |> push("with these weights this GPU takes nearly as long to check several drafted tokens as to decode them one by one: only a chat that decodes alone has drafts, {m.drafts} at a time at most, unless the settings say how many (the server's --mtp-depth)")
     }
     if (m.drafts > 0l && !m.all_queries) {
-        out |> push("the attention that reads a round's keys once is not for this GPU: from {ATTN_TILE_FAR} keys on, a round reads them again for every eight queries")
+        let why = g_env_metal.attn_all > 0 ? "not for this GPU" : "off by DASLLAMA_METAL_ATTN_ALL=0"
+        out |> push("the attention that reads a round's keys once is {why}: from {ATTN_TILE_FAR} keys on, a round reads them again for every eight queries")
     }
     if (m.kept_as != KVDtype.f16 && m.plan.ctx > ATTN_TILE_FAR) {
         out |> push("no kernel reads {m.kept_as} rows eight queries at a time: from {ATTN_TILE_FAR} keys on, a step's rows walk them one by one")
@@ -2664,13 +2693,25 @@ def private slow_paths(m : Qwen35Metal) : array<string> {
 def private open_block_drafter(var m : Qwen35Metal; how : LlmSettings) : string {
     var inscope f <- open_dflash_metal(how, m.shape)
     return f.why if (!empty(f.why) || empty(f.path))
-    let why = serve_dflash(f)
+    var why = refuse_join(f, m.box)
+    if (empty(why)) {
+        settle_few_tiles(m.box, formats_of(f.weights))
+        why = serve_dflash(f)
+    }
     return why if (!empty(why))
     m.drafts = drafts_of(f.shape, how)
     m.worth = BLOCK_WORTH
     m.block_drafter = new Qwen35DflashMetal(shape = f.shape, k = unsafe(addr(m.k)), box = m.box, likely = m.likely)
     m.block_drafter.file <- f
     return ""
+}
+
+//! how much is drafted where the settings do not say and each row of a round costs near a step: the plain step of several streams gives more there
+def private draft_less(var m : Qwen35Metal; how : LlmSettings) {
+    if (how.drafts < 0l && any(formats_of(m.file.weights)) $(f) => !rows_share(f, mul_has(f), m.box)) {
+        m.drafts = min(m.drafts, LONE_DRAFTS)
+        m.team_most = 1l
+    }
 }
 
 //! the tower of the file the settings name; "" with none too
@@ -2703,6 +2744,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
         why = open_block_drafter(*m, how)
     }
     if (empty(why)) {
+        draft_less(*m, how)
         why = open_tower(*m, how)
     }
     if (empty(why) && needs_image(m.file.weights)) {
@@ -2714,6 +2756,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     if (empty(why)) {
         add_kernels(m.k, m.file, m.drafts > 0l)
         add_row_kernels(m.k, m.kept_as)
+        m.tiles = add_tile_kernel(m.k, m.kept_as)
         if (m.block_drafter != null) {
             add_row_kernels(m.k, KVDtype.f16)           // what a drafter keeps of its own is in halves, whatever the model's cache is
             add_dflash_kernels(m.k, m.block_drafter.file)

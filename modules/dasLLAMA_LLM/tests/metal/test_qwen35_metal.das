@@ -9,6 +9,8 @@ require ../_made_qwen35.das
 require ../_made_tower.das
 require ../_qwen35_chats.das
 require ../_qwen35_drafts.das
+require ../../../dasLLAMA/tests/_metal_boxes.das
+require dasllama/dasllama_common   // apply_box_profile_runtime
 require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_math   // with_dasllama_jobque_
@@ -23,6 +25,7 @@ require qwen35/qwen35_metal
 require qwen35/qwen35_tower
 require qwen35/qwen35_tower_metal
 require daslib/f16_cvt   // f16_to_f32
+require daslib/strings_boost
 require math
 
 // Qwen3.5 on Metal: the checks every home answers to, and what this driver alone has. No other driver is compiled here.
@@ -148,7 +151,7 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
     let d = own.block_drafter
     let row = wide_dim(d.file)
     let all = long_length(wide) / row
-    t |> equal(d.blocks, f.shape.rank == 256l ? 4l : 1l, "the blocks that go through the layers at once: one where a plane is in Q4_0")
+    t |> equal(d.blocks, own.k.rows8 && f.shape.rank == 256l ? 4l : 1l, "the blocks that go through the layers at once: one where a plane is in Q4_0, or the GPU has no matrix unit")
     read_metal(m, 0l, wide, start, fed)
     var inscope back <- [for (i in range64(all * row)); wide[(all - 1l - i / row) * row + i % row]]
     read_metal(m, 1l, back, start + PAST, fed)
@@ -189,6 +192,81 @@ def test_eight_streams(t : T?) {
 [test(description = "a file in Q4_K_M says what each of eight streams says alone, whatever the windows", timeout = 120)]
 def test_another_format(t : T?) {
     eight_of_q4_k(t)
+}
+
+//! out of two Macs' records in `modules/dasLLAMA/performance/records`, some of the races each crowned: an M4 Pro's, and an M1 Max's, where the walks over
+//! half floats won. The records are older than the attention's race: its loss is put in here
+let private OTHER_MACS = fixed_array("mulmm_bf16,kq_mvb2_k4_r2,kq_rows_k6,kq_rows_iq4xs,kq_rows_iq4nl,kq_rows_q40,-attn_flash_f16_256",
+    "hmm_tall,attn_dev,kq_mvb2_k4_r2,kq_rows_iq4xs,kq_rows_half_k4,kq_rows_half_k6,-attn_flash_f16_256")
+
+[test(description = "with the kernels an M4 Pro's and an M1 Max's races chose, a file in Q4_K_M says what each of eight streams says alone", timeout = 240)]
+def test_other_macs(t : T?) {
+    let crowns = get_metal_tensor_crowns()
+    for (own in OTHER_MACS) {
+        pin_metal_tensor_crowns(own)
+        t |> success(!box_has_matrix_unit())
+        eight_of_q4_k(t)
+    }
+    unpin_metal_tensor_crowns()
+    set_metal_tensor_crowns(crowns)
+}
+
+//! a stream of rounds past eight thousand tokens reads the keys once a round where the race's floor is met, and not where it is not
+def private rounds_by_floor(t : T?; var m : LlmModel?; words : ModelText) {
+    var own = unsafe(reinterpret<Qwen35Metal?>(m))
+    t |> equal(own.all_queries, g_env_metal.attn_all > 0, "on a GPU whose lanes these kernels take")
+    return if (!own.all_queries)
+    t |> equal(own.all_queries_floor, max(metal_shared_walk_rows(KVDtype.f16), int64(g_env_metal.attn_all)))
+    var inscope tale <- encode_(words, STORY)
+    var inscope prompt <- [for (i in range64(8300l)); tale[i % long_length(tale)]]
+    let raced = own.all_queries_floor
+    for (floor, other in [1l, SHARED_WALK_NEVER], ["metal_sq_attn_tile_pk", "metal_sq_attn_all_q"]) {
+        own.all_queries_floor = floor
+        var away = own.k.kernels?[other] ?? MetalKernel()
+        t |> success(away.pso != null, other)
+        own.k.kernels |> erase(other)       // a round that asks for it panics
+        t |> success(alone(m, prompt, 30l, 16l).drafted > 0l, "from {floor} rows on, without {other}")
+        own.k.kernels[other] = away
+    }
+    own.all_queries_floor = raced
+}
+
+[test(description = "a prompt's attention goes by the kernels the box's race of them names, and a round reads its keys once from as many rows as another race says", timeout = 120)]
+def test_raced_attention(t : T?) {
+    let crowns = get_metal_tensor_crowns()
+    let race = attn_flash_crown(KVDtype.f16, 256l)
+    for (won in [false, true]) {
+        continue if (won && !g_env_metal.tensor)        // the setting drops what the race says
+        pin_metal_tensor_crowns("mulmm_q8,{won ? "" : "-"}{race}")
+        with_model(t, DRAFTING, LlmSettings(ctx = 8600l, streams = 1l)) $(var m; words) {
+            let own = unsafe(reinterpret<Qwen35Metal?>(m))
+            let unit = won && own.k.flash
+            t |> equal(own.tiles.back, unit ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup)
+            t |> equal(own.tiles.entry, unit ? "metal_attn_flash_split256" : "metal_attn_flash_sg256")
+            t |> equal(own.k.flash_asked, won, "a race that was lost asks for no probe")
+            if (!won) {
+                rounds_by_floor(t, m, words)
+            }
+        }
+    }
+    unpin_metal_tensor_crowns()
+    set_metal_tensor_crowns(crowns)
+}
+
+[test(description = "under the settings of a GPU with no matrix unit no race's winner and no probe names one of the unit's kernels")]
+def test_the_unit_off(t : T?) {
+    apply_box_profile_runtime()
+    var inscope kit <- make_kit()
+    let box = box_picks(kit)
+    let unit = [for (f in metal_formats()); f; where unit_tiles(f, box)]
+    if (g_env_metal.tensor) {
+        t |> equal(has_value(unit, KqFmt.q8), metal_tensor_crowned("mulmm_q8"), "the GPU as it is, by its races")
+    } else {
+        t |> equal(length(unit), 0)
+        t |> success(!kit.rows8, "DASLLAMA_METAL_ROWS_MT=0 goes with it")
+        t |> equal(attn_back_end(kit, KVDtype.f16, 256l), AttnSplitBackEnd.simdgroup)
+        t |> equal(g_env_metal.attn_all, 0, "DASLLAMA_METAL_ATTN_ALL=0 goes with it")
+    }
 }
 
 [test(description = "twenty streams, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
@@ -306,6 +384,26 @@ def test_blocks_and_formats(t : T?) {
     blocks_and_formats(t, [("rounds have eight rows, and a block goes through at a time", @@one_block_a_pass)])
 }
 
+[test(description = "where each row of a round costs the GPU near a step, one stream alone has drafts and three at most, unless the settings say how many; on a system that multiplies no half floats a block drafter is refused, and told why", timeout = 120)]
+def test_lone_drafts(t : T?) {
+    apply_box_profile_runtime()         // the races' winners
+    var inscope kit <- make_kit()
+    let share = kit.rows8 || metal_tensor_crowned("kq_mulmm_k4") || metal_tensor_crowned("kq_rows_half_k4")
+    for ((drafts, most, two_draft) in [(-1l, share ? 8l : 4l, share), (7l, 8l, true)]) {
+        with_made_drafter(t, MODEL_K, made_shape(1024l, 0l), MadeWrong(), 0l, false, LlmSettings(ctx = 512l, streams = 2l, drafts = drafts)) $(var m; words; drafter) {
+            var inscope f <- open_dflash_metal(LlmSettings(drafter = drafter), unsafe(reinterpret<Qwen35Metal?>(m)).shape)
+            with_crowns("") {
+                let refusal = refuse_join(f, box_picks(false, false))
+                t |> success(find(refusal, "macOS 26") >= 0, "'{refusal}'")
+            }
+            var inscope prompts <- [for (_ in range(2)); encode_(words, OVER_AND_OVER)]
+            t |> equal(alone(m, prompts[0], 40l, 16l).most, most, "one stream, {drafts} in the settings")
+            var inscope said <- together_as_steps(t, m, prompts, [40l, 40l], [16l, 16l], "two streams, {drafts} in the settings")
+            t |> equal(said[0].drafted > 0l, two_draft, "two streams: {said[0].drafted} drafts, {drafts} in the settings")
+        }
+    }
+}
+
 [test(description = "a block drafter drafts as many as the settings say, is not loaded where they say none, and is refused where the home has no kernels for it", timeout = 120)]
 def test_blocks_asked_for(t : T?) {
     blocks_asked_for(t, [most_of_16 = 0l, unserved_head = 64l, unserved_window = 100l, unserved_rows = 16l])
@@ -356,8 +454,8 @@ def private image_values(f : WeightFile; at : int) : array<float> {
     return <- out
 }
 
-//! the made tower on the card against the same math in floats
-def private run_metal_tower(t : T?; path : string; s : TowerShape; large : bool) {
+//! the made tower on the card against the same math in floats; `unit_attention` = the attention's race went to the matrix unit's kernel, which this GPU has to run
+def private run_metal_tower(t : T?; path : string; s : TowerShape; large, unit_attention : bool) {
     let how = LlmSettings(home = "metal", tower = path, picture_cap = 512l)
     var inscope f <- open_tower_metal(how, Qwen35Shape(dim = s.out, rope = 64l))
     t |> equal(f.why, "")
@@ -375,6 +473,7 @@ def private run_metal_tower(t : T?; path : string; s : TowerShape; large : bool)
     var tower = new Qwen35TowerMetal(shape = f.shape, cap = cap_of(how), k = unsafe(addr(k)), box = box_picks(k))
     tower.file <- f
     tower.lay_weights(w, 0)
+    t |> equal(tower.back, unit_attention ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup, "the race's winner")
     var most = 0ul
     tower.each_plans() $(plans) {
         most = max(most, muls_scratch(plans))
@@ -403,9 +502,19 @@ def private run_metal_tower(t : T?; path : string; s : TowerShape; large : bool)
 
 [test(description = "on Metal a picture's rows are those plain floats make of the same file, for a head the attention's kernel takes as it is and for one it takes with zeros behind it, a feed-forward narrower than a row, small pictures, larger ones, and one that is no whole blocks", timeout = 120)]
 def test_made_tower_rows(t : T?) {
+    apply_box_profile_runtime()         // the races' winners
     with_dasllama_jobque_() {
         each_made_tower(t) $(path; s; large) {
-            run_metal_tower(t, path, s, large)
+            let unit = box_has_matrix_unit()
+            let races = [attn_flash_crown(KVDtype.f16, 64l), attn_flash_crown(KVDtype.f16, 96l)]
+            with_crowns(join([for (r in races); "-{r}"], ",")) {
+                run_metal_tower(t, path, s, large, false)
+            }
+            if (unit) {
+                with_crowns(join(races, ",")) {
+                    run_metal_tower(t, path, s, large, true)
+                }
+            }
         }
     }
 }
