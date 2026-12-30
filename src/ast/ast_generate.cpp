@@ -6,6 +6,19 @@
 
 namespace das {
 
+    // src/ast/ARCHITECTURE_GENERATORS.md#builtin-operator
+    static ExprOp1 * builtinOp1 ( const LineInfo & at, const string & op, Expression * subexpr ) {
+        auto res = new ExprOp1(at, op, subexpr);
+        res->builtinOperator = true;
+        return res;
+    }
+
+    static ExprOp2 * builtinOp2 ( const LineInfo & at, const string & op, Expression * left, Expression * right ) {
+        auto res = new ExprOp2(at, op, left, right);
+        res->builtinOperator = true;
+        return res;
+    }
+
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool isPromotedInitCall ( Expression * init ) {
         if ( !init || !init->rtti_isCall() ) return false;
@@ -452,7 +465,7 @@ namespace das {
         pFunc->name = "finalize";
         auto THIS0 = new ExprVar(at, "__this");
         auto NULLP0 = new ExprConstPtr(at);
-        auto NEQ = new ExprOp2(at, "!=", THIS0, NULLP0);
+        auto NEQ = builtinOp2(at, "!=", THIS0, NULLP0);
         auto ifb = new ExprBlock();
         ifb->at = at;
         if ( ptrType->firstType && ptrType->firstType->isClass() ) {
@@ -1103,7 +1116,7 @@ namespace das {
     }
 
     static Expression * whenTargetIs ( const LineInfo & at, const string & target, int32_t label, ExprBlock * then ) {
-        auto same = new ExprOp2(at, "==", new ExprVar(at, target), new ExprConstInt(at, label));
+        auto same = builtinOp2(at, "==", new ExprVar(at, target), new ExprConstInt(at, label));
         return new ExprIfThenElse(at, same, then, nullptr);
     }
 
@@ -1437,7 +1450,7 @@ namespace das {
         bool hasElse = expr->if_false != nullptr;
         auto else_label = hasElse ? func->totalGenLabel ++ : 0;
         auto end_label = func->totalGenLabel ++;
-        auto ncnd = new ExprOp1(expr->cond->at, "!", expr->cond->clone());
+        auto ncnd = builtinOp1(expr->cond->at, "!", expr->cond->clone());
         blk->list.push_back(new ExprIfThenElse(expr->at, ncnd, makeGotoBlock(expr->at, hasElse ? else_label : end_label), nullptr));
         pushCollapsedBranch(blk, expr->if_true);
         if ( hasElse ) {
@@ -1549,7 +1562,7 @@ namespace das {
         auto btel = new ExprBlock();
         btel->at = expr->at;
         btel->list.push_back(gtel);
-        auto ncnd = new ExprOp1(expr->cond->at, "!", expr->cond->clone());
+        auto ncnd = builtinOp1(expr->cond->at, "!", expr->cond->clone());
         auto ifnc = new ExprIfThenElse(expr->at, ncnd, btel, nullptr);
         blk->list.push_back(ifnc);
         if ( bodyBlock ) {
@@ -1873,10 +1886,10 @@ namespace das {
             if ( plainRange ) {
                 blk->list.push_back(new ExprCopy(expr->at, makeCounterRef(expr->at, pVarName, iterv->type),
                     new ExprField(expr->at, new ExprVar(expr->at, srcName), "x"), true));
-                auto rlt = new ExprOp2(expr->at, "<", new ExprVar(expr->at, srcVarName),
+                auto rlt = builtinOp2(expr->at, "<", new ExprVar(expr->at, srcVarName),
                     new ExprField(expr->at, new ExprVar(expr->at, srcName), "y"));
                 blk->list.push_back(new ExprCopy(expr->at, new ExprVar(expr->at, loopVar),
-                    new ExprOp2(expr->at, "&&", rlt, new ExprVar(expr->at, loopVar)), true));
+                    builtinOp2(expr->at, "&&", rlt, new ExprVar(expr->at, loopVar)), true));
                 continue;
             }
             // loop = _builtin_iterator_first(it0,pvar0) && loop
@@ -1887,7 +1900,7 @@ namespace das {
             cbif->generated = true;
             cbif->arguments.push_back(new ExprVar(expr->at, srcName));
             cbif->arguments.push_back(new ExprVar(expr->at, pVarName));
-            auto land = new ExprOp2(expr->at,"&&",
+            auto land = builtinOp2(expr->at,"&&",
                                               cbif,new ExprVar(expr->at,loopVar));
             auto lande = new ExprCopy(expr->at,
                                               new ExprVar(expr->at,loopVar),land, true);
@@ -1897,7 +1910,7 @@ namespace das {
         auto bll = new ExprLabel(expr->at, begin_loop_label,
                                           "begin for at line " + to_string(expr->at.line));
         blk->list.push_back(bll);
-        auto ncnd = new ExprOp1(expr->at, "!", new ExprVar(expr->at,loopVar));
+        auto ncnd = builtinOp1(expr->at, "!", new ExprVar(expr->at,loopVar));
         auto ifnc = new ExprIfThenElse(expr->at, ncnd, btel, nullptr);
         blk->list.push_back(ifnc);
         if ( bodyBlock ) {
@@ -1939,17 +1952,17 @@ namespace das {
                     }
                 }();
                 blk->list.push_back(new ExprCopy(expr->at, makeCounterRef(expr->at, pVarName, iterv->type),
-                    new ExprOp2(expr->at, "+", new ExprVar(expr->at, expr->iterators[si]), typedOne), true));
-                auto rne = new ExprOp2(expr->at, "!=", new ExprVar(expr->at, expr->iterators[si]),
+                    builtinOp2(expr->at, "+", new ExprVar(expr->at, expr->iterators[si]), typedOne), true));
+                auto rne = builtinOp2(expr->at, "!=", new ExprVar(expr->at, expr->iterators[si]),
                     new ExprField(expr->at, new ExprVar(expr->at, srcName), "y"));
-                blk->list.push_back(new ExprOp2(expr->at, "&&=", new ExprVar(expr->at, loopVar), rne));
+                blk->list.push_back(builtinOp2(expr->at, "&&=", new ExprVar(expr->at, loopVar), rne));
                 continue;
             }
             auto cbif = new ExprCall(expr->at, "_builtin_iterator_next");
             cbif->generated = true;
             cbif->arguments.push_back(new ExprVar(expr->at, srcName));
             cbif->arguments.push_back(new ExprVar(expr->at, pVarName));
-            auto lande = new ExprOp2(expr->at,"&&=",
+            auto lande = builtinOp2(expr->at,"&&=",
                                               new ExprVar(expr->at,loopVar),cbif);
             blk->list.push_back(lande);
         }
@@ -2091,7 +2104,7 @@ namespace das {
                 auto mzb = new ExprBlock();
                 mzb->at = at;
                 mzb->list.push_back(mz);
-                cb->list.push_back(new ExprIfThenElse(at, new ExprOp1(at, "!", disv), mzb, nullptr));
+                cb->list.push_back(new ExprIfThenElse(at, builtinOp1(at, "!", disv), mzb, nullptr));
             }
             auto vd = new ExprVar(at, "dest");
             auto vi = new ExprConstInt(at, int32_t(argi));

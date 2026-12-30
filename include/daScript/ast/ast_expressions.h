@@ -447,6 +447,7 @@ namespace das
             struct {
                 bool            genericFunction : 1;    // do not clone, do not serialize. used only for infer
                 bool            write : 1;              // result of this function is written to via copy or move
+                bool            builtinOperator : 1;    // src/ast/ARCHITECTURE_GENERATORS.md#builtin-operator
             };
             uint32_t    callFlags = 0;
         };

@@ -3,6 +3,7 @@ options no_unused_function_arguments = false
 options no_unused_block_arguments = false
 require dastest/testing_boost public
 require daslib/coroutines
+require _own_operators
 
 [sideeffects]
 def checkIt(t : T?; var gen : iterator<int>) {
@@ -1327,4 +1328,19 @@ def test_generator_finalizes_moved_and_cloned_captures(t : T?) {
         delete it
         t |> equal(g_captured_finalized, 3)
     }
+}
+
+[test(description = "the loops and branches of a generator run the built-in operators on their own flags and counters when the program has overloads for bool and int, one of them with the built-in's own signature")]
+def test_generator_among_own_operators(t : T?) {
+    g_own_operator_calls = 0
+    t |> equal([for (x in loops_among_own_operators()); x], [0, 1, 2, 10, 11, 20, 21, 30, 50])
+    t |> equal(g_own_operator_calls, 0)
+}
+
+[test(description = "a goto leaves a loop that yields only when the program takes it, when the program has its own == for int")]
+def test_generator_goto_among_own_operators(t : T?) {
+    g_own_operator_calls = 0
+    t |> equal([for (x in goto_out_of_a_loop_among_own_operators(false)); x], [0, 1, 10, 20])
+    t |> equal([for (x in goto_out_of_a_loop_among_own_operators(true)); x], [0, 20])
+    t |> equal(g_own_operator_calls, 0)
 }

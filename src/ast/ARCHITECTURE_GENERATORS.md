@@ -57,3 +57,14 @@ error or the panic comes from the statement itself, before anything of the loop 
 A jump out of the `finally` section would enter the section again. Such a loop is not flattened
 (`finallyJumpsOut`), and the error its block reports stands. A jump that stays in the section,
 such as those a flattened loop leaves there, is no exit.
+
+## The operators of generated code (`ast_generate.cpp`, `ast_infer_type_op.cpp`) {#builtin-operator}
+
+The code the compiler makes uses `!`, `==`, `!=`, `<`, `+`, `&&` and `&&=`: on its own flags, counters
+and labels, on the condition of a flattened `if` or `while`, on the pointer a generated finalizer
+tests and on the case of a variant. The program may have its own overload of any of these, and that
+overload is for the expressions the program wrote. So a node the compiler makes carries
+`builtinOperator`, and inference looks its operator up in the builtin module only, where an operator
+the program wrote is looked up as `_::`. A clone of the node keeps the flag. The module cache does
+not: the operator's function is resolved by then. For a copy or a move the flag is `no_promotion`
+(`ARCHITECTURE_INFER.md#assign-operator-lookup`).

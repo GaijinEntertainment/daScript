@@ -304,7 +304,7 @@ namespace das {
                 }
             }
         }
-        auto opName = "_::" + expr->op;
+        auto opName = (expr->builtinOperator ? "$::" : "_::") + expr->op;
         auto tempCall = new ExprLooksLikeCall(expr->at, opName);
         tempCall->arguments.push_back(expr->subexpr);
         expr->func = inferFunctionCall(tempCall);
@@ -669,7 +669,7 @@ namespace das {
         // distinct types borrow == and != from the underlying type when no operator is defined for them
         bool canBorrowDistinct = (expr->op == "==" || expr->op == "!=") && expr->left->type->isDistinct() &&
             expr->left->type->isSameType(*expr->right->type, RefMatters::no, ConstMatters::no, TemporaryMatters::no);
-        auto opName = "_::" + expr->op;
+        auto opName = (expr->builtinOperator ? "$::" : "_::") + expr->op;
         auto tempCall = new ExprLooksLikeCall(expr->at, opName);
         tempCall->arguments.push_back(expr->left);
         tempCall->arguments.push_back(expr->right);
