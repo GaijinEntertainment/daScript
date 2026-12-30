@@ -757,3 +757,58 @@ def test_return_from_an_inner_loop(t : T?) {
     }
     t |> equal(g_passes, "0 k0 1 k1 2 k2 i0 10 k0 k1 i1 ")
 }
+
+def private closes_with(id, count : int) {
+    return <- generator<int> capture(= id, = count) {
+        for (i in range(count)) {
+            yield i
+        }
+        return false
+    } finally {
+        for (k in range(3)) {
+            continue if (k == 0)
+            note("{id}{k} ")
+            break if (k == 1)
+        }
+    }
+}
+
+def private leave_by_break() {
+    for (a, b in closes_with(1, 9), closes_with(2, 9)) {
+        break if (a + b == 2)
+    }
+    note("end")
+}
+
+def private leave_by_return() : int {
+    for (a, b in closes_with(1, 9), closes_with(2, 9)) {
+        if (a + b == 2) return a + b
+    }
+    return 0
+}
+
+def private leave_by_goto_past_two() {
+    for (a, b in closes_with(1, 9), closes_with(2, 9)) {
+        if (a + b == 2) {
+            goto label 1
+        }
+    }
+    note("not here ")
+    label 1:
+    note("end")
+}
+
+def private leave_one_source() {
+    for (a in closes_with(1, 9)) {
+        break if (a == 1)
+    }
+    note("end")
+}
+
+[test(description = "a loop left by a break, a return or a goto closes its generators last to first, and the finally section of each runs in full, loops and jumps of its own included")]
+def test_early_exit_closes_the_generators(t : T?) {
+    t |> equal(log_of($ { leave_one_source(); }), "11 end")
+    t |> equal(log_of($ { leave_by_break(); }), "21 11 end")
+    t |> equal(log_of($ { leave_by_goto_past_two(); }), "21 11 end")
+    t |> equal(log_of($ { note("{leave_by_return()}"); }), "21 11 2")
+}
