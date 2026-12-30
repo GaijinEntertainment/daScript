@@ -451,12 +451,10 @@ class public CollectExternVisitor : AstVisitor {
         }
     }
 
-    // `new [[Handle...]]` allocates through the annotation the same way ExprNew does, and the
-    // emitter names that slot after the ascend node - so it needs its own resolution.
     def override preVisitExprAscend(expr : ExprAscend?) {
         assume subT = expr.subexpr._type
         if (subT.isHandle) {
-            let name = uid.get_ascend_new(expr)
+            let name = uid.get_new(subT)
             if (initialize(name)) {
                 register_new_from_annotation(name, subT.annotation)
             }
@@ -481,7 +479,7 @@ class public CollectExternVisitor : AstVisitor {
                     elemT = elemT.firstType
                 }
                 if (elemT.baseType == Type.tHandle) {
-                    let name = uid.get_new(expr.typeexpr)
+                    let name = uid.get_new(elemT)
                     if (initialize(name)) {
                         register_new_from_annotation(name, elemT.annotation)
                     }

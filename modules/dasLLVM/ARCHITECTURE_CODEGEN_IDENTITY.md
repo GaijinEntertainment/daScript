@@ -149,10 +149,21 @@ operand, `const` and `&` included - a `var` local turned `let` keeps every funct
 renaming its `at` slot. A DLL keyed the same but exporting the old name would keep that slot's
 codegen-time address, from a process long gone. So `fold_extern_slot_names` runs the resolver
 itself in a fold-only walk, which takes each slot's name and stops before any address is
-computed - `UidNodes.hints_only` returns the raw hint, without the per-node id - and
+computed - `UidNodes.hints_only` returns the hint without the namespace - and
 `fold_jit_only_inputs` brings the fold into both keys. The walk folds a call's slot whether or not
 the callee is jitted: which callees are is decided after the key, and a link that falls back to
 the emitter plans again with that selection set, so a key that read it would differ between the
 two plans of one program. The fold is therefore a superset of the slots any load binds, and the
 same for every plan. Each hint names its subject by mangled name, mangled-name hash or table key
 `Type`; an interpolated node's text changes every run, which would re-key every run.
+
+A name says only what the slot binds, never which function or node uses it (`UidNodes.get_slot`),
+so every use of one name shares its slot. A number given to a node follows the program's other
+functions, and a split partition's key does not cover the modules after its own: a number left out
+of the fold makes a hit look for a name the object does not export, and the slot keeps its
+codegen-time address; a number taken into the fold recompiles the partition for nothing. The hint
+of every `UidNodes` slot but a call target's starts with its kind between backticks, so `@@foo` and
+a function named `addr_foo` keep two slots. A call target's mangled name can start with a backtick
+too: `` `is`Foo `` for an `operator is`, `` `ctor`<hash> `` for an instance of a generic `ctor` the
+program declares. That hash is a number and no function's name starts with one, so the hint is
+never a constructor's.

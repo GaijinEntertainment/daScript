@@ -63,12 +63,20 @@ answers to it wherever the diff puts it under this module, and to this checklist
   (`daslib/llvm_jit_plan.das`)** (`ARCHITECTURE.md#codegen-tier`). A key that does not change
   serves the old machine code back, and an edit of an emitter source moves the DLL key alone.
 
-- **A diff that adds or changes an extern slot name - one a `UidNodes` getter
-  (`daslib/llvm_dll_utils.das`) or an `FN_JIT_*` name function (`daslib/llvm_jit_plan.das`)
-  builds - names the callee or type the slot binds by its mangled name, its mangled-name hash, or
-  the key `Type` of the table a table helper serves, never by interpolating an AST node**
-  (`ARCHITECTURE_CODEGEN_IDENTITY.md#extern-slot-names-key`). Every slot name folds into the cache
-  key, and a node's text changes every run.
+- **A diff that adds or changes an extern slot name - one `DllExternResolver`
+  (`daslib/llvm_jit_plan.das`) binds a slot through, from a `UidNodes` getter
+  (`daslib/llvm_dll_utils.das`) or an `FN_JIT_*` name function (`daslib/llvm_jit_plan.das`) -
+  builds it only from fixed text and what the slot binds: the mangled name or mangled-name hash of
+  the callee or type, or the key `Type` of the table a table helper serves**
+  (`ARCHITECTURE_CODEGEN_IDENTITY.md#extern-slot-names-key`). An AST node's printed text, its
+  address or a number a walk gave it can change while the code stays the same, and the cache then
+  recompiles that code or serves an object without the name the load looks up.
+
+- **A diff that adds or changes an extern slot name - one `DllExternResolver`
+  (`daslib/llvm_jit_plan.das`) binds a slot through - gives two slots that can hold different
+  addresses two names** (`ARCHITECTURE_CODEGEN_IDENTITY.md#extern-slot-names-key`). Every use of
+  one name shares one slot, so an `at` slot named without its index type calls one index type's
+  function for the other.
 
 - **A diff that adds a kind of extern slot - a `UidNodes` getter (`daslib/llvm_dll_utils.das`) or
   `FN_JIT_*` name function (`daslib/llvm_jit_plan.das`) that `DllExternResolver` binds a slot

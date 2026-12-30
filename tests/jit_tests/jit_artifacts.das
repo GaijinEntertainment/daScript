@@ -214,13 +214,9 @@ def write_clone_init_script() : bool {
     return ok
 }
 
-// A function-pointer global initialized with `@@fn` (an ExprAddr) is
-// a UID-bearing node inside a global-variable initializer. A
-// standalone -exe codegens those
-// (generate_globals_initialization_fn), unlike -jit where the
-// interpreter runs global inits. Without the fix, create_uid_nodes
-// never gave the ExprAddr an id and get_base panicked "Key not
-// found"; with it, the exe runs and prints 42.
+// a standalone -exe emits the initializers of globals, where -jit
+// leaves them to the interpreter: the slot of an `@@fn` in one must
+// be filled when the exe loads
 def write_fnptr_global_script() : bool {
     var ok = false
     mkdir_rec(OUTPUT_DIR)

@@ -18,7 +18,17 @@ def by_let(f : FunctionPtr) : bool {
     return blk.list[0] is ExprReturn
 }
 
+def by_let_after_a_call(f : FunctionPtr) : bool {
+    let blk = f.body as ExprBlock
+    let count = length(blk.list)
+    return count > 0 && blk.list[0] is ExprBlock
+}
+
 def twin_a() : int => 7
+
+def addr_twin_a() : int => 9
+
+def takes_an_address() : function<() : int> => @@twin_a
 
 def twin_b() : int => 7
 

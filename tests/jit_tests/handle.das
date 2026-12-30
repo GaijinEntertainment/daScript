@@ -78,6 +78,19 @@ def handle_fields_ptr(var m : float4x4?) {
     return m.y
 }
 
+def cloned_corner(m : float4x4) : float {
+    var c : float4x4
+    c := m  // nolint:STYLE011 - the clone is the case
+    return c[0].x
+}
+
+def cloned_twice(m : float4x4) : float {
+    var c, d : float4x4
+    c := m  // nolint:STYLE011 - the clone is the case
+    d := c
+    return d[1].y
+}
+
 def handle_index(var m : float4x4) {
     m[0] = float4(1, 0, 0, 0)
     m[1] = float4(0, 2, 0, 0)
@@ -102,6 +115,17 @@ def handle_vector_at(arr : Point3Array) {
         sum += arr[i].y * float(i + 1)
     }
     return int(sum)
+}
+
+[test(description = "two functions that clone one handled type, one of them twice, each get the value under JIT")]
+def test_handle_clones(t : T?) {
+    t |> success(!jit_enabled() || is_jit_function(@@cloned_corner))
+    t |> success(!jit_enabled() || is_jit_function(@@cloned_twice))
+    var m : float4x4
+    m[0].x = 2.0
+    m[1].y = 5.0
+    t |> equal(cloned_corner(m), 2.0)
+    t |> equal(cloned_twice(m), 5.0)
 }
 
 [test(description = "JIT-compiled handled-type values, operators, functions, fields and indexing return the interpreter's results")]

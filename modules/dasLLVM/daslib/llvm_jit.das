@@ -331,7 +331,7 @@ class public LlvmJitVisitor : AstVisitor {
     ffunc, wfunc : LLVMOpaqueValue?
     ite2blocks : table<Expression?; IteBlock>
     thisFunc : Function?
-    uid : UidNodes? // function counter. Use it to create uid's for different names in dll.
+    uid : UidNodes?
     thisBlock : ExprBlock?
     subblocks : table<LLVMOpaqueBasicBlock?; LLVMOpaqueBasicBlock?>
     loop_stack : array<LoopBlock>
@@ -1765,7 +1765,8 @@ class public LlvmJitVisitor : AstVisitor {
         return LLVMBuildPointerCast(g_builder, new_ptr, dim_element_type_to_llvm_type(expr._type), "new")
     }
 
-    def get_new_handle_function(t : TypeDeclPtr; obj_name : DllName) : tuple<LLVMOpaqueValue?; LLVMOpaqueType?> {
+    def get_new_handle_function(t : TypeDeclPtr) : tuple<LLVMOpaqueValue?; LLVMOpaqueType?> {
+        let obj_name = uid.get_new(t)
         var new_handle = LLVMGetNamedGlobal(g_mod, obj_name.glob())
         let fn_type = LLVMFunctionType(types.LLVMVoidPtrType(),
                     fixed_array<LLVMTypeRef>(types.LLVMVoidPtrType()))
@@ -1784,20 +1785,20 @@ class public LlvmJitVisitor : AstVisitor {
             }
             // void * new_handle ( Context * ) {
             new_handle = save_address_global(obj_name, new_handle_ptr, LLVMPointerType(fn_type, 0u))
-            g_fn_types[obj_name.publ()] = fn_type
         } else {
             new_handle = get_address_global(obj_name, LLVMPointerType(fn_type, 0u))
         }
+        g_fn_types[obj_name.publ()] = fn_type
         return tuple(new_handle, fn_type)
     }
 
-    def alloc_handle_type(typeexpr : TypeDeclPtr; obj_name_hint : DllName = DllName()) : LLVMOpaqueValue? {
+    def alloc_handle_type(typeexpr : TypeDeclPtr) : LLVMOpaqueValue? {
         assert(typeexpr.isHandle)
-        let obj_name = obj_name_hint.publ() |> empty() ? uid.get_new(typeexpr) : obj_name_hint
-        let (fn_new_handle, typ) = get_new_handle_function(typeexpr, obj_name)
+        let (fn_new_handle, typ) = get_new_handle_function(typeexpr)
         if (fn_new_handle == null) return LLVMConstNull(types.LLVMVoidPtrType())
         var params = [get_context_param()]
-        var ccall = LLVMBuildCall2(g_builder, typ, fn_new_handle, params, "call_{obj_name.publ()}")
+        let call_name = "call_{uid.get_new(typeexpr).publ()}"
+        var ccall = LLVMBuildCall2(g_builder, typ, fn_new_handle, params, call_name)
 
         LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.willreturn)
         LLVMAddCallSiteAttribute(ccall, -1 |> uint(), attributes.nounwind)
@@ -1834,7 +1835,7 @@ class public LlvmJitVisitor : AstVisitor {
                         elemT = clone_type(elemT.firstType)
                     }
                     if (elemT.baseType == Type.tHandle) {
-                        new_ptr = alloc_handle_type(elemT, uid.get_new(expr.typeexpr))
+                        new_ptr = alloc_handle_type(elemT)
                         check_ptr_zero(new_ptr, expr.at, "new returned null")
                         new_ptr = LLVMBuildPointerCast(g_builder, new_ptr, LLVMPointerType(type_to_llvm_type(elemT), 0u), "")
                     } else {
@@ -2244,17 +2245,32 @@ class public LlvmJitVisitor : AstVisitor {
                 set_private_linkage(global_addr)
                 LLVMSetInitializer(global_addr, LLVMConstPointerNull(nonnull_type))
             } else {
-                // interp-call / interop globs are mangled-name-keyed - shared across split
-                // partitions (linkonce_odr dedup); uid-keyed names dedup to themselves
+                // every slot is named by what it binds, so split partitions share it
+                // (linkonce_odr dedup)
                 set_shared_export_linkage(global_addr, name.glob())
                 LLVMSetInitializer(global_addr, types.ConstPtr(address |> intptr, nonnull_type))
             }
         } elif (mode == LlvmJitMode.JIT) {
-            // JIT codegens each function once, so a duplicate is a real bug (exe/object modes
-            // legitimately re-encounter a slot via init_globals + init_globals_clone).
+            // every caller looks the slot up first
             failed("Name duplicate {name.glob()}\n")
         }
         return load_local_const(global_addr, nonnull_type)
+    }
+
+    //! the SimFunction of a function the interpreter runs
+    def load_function_slot(fn : Function?; slot : DllName;
+                           typ : LLVMOpaqueType? = null) : LLVMOpaqueValue? {
+        if (g_emit_aot_object_globals) {
+            // a SimFunction belongs to one context, and a global of the
+            // object serves every context that links it: look it up per
+            // use
+            var found = build_aot_get_func_by_mnh(g_builder, types, fn.getMangledNameHash,
+                get_context_param())
+            return typ == null ? found : LLVMBuildPointerCast(g_builder, found, typ, "")
+        }
+        var held = get_address_global(slot, typ)
+        return held if (held != null)
+        return save_address_global(slot, get_function_addr(jit_context, fn), typ)
     }
 
     def set_meta_cconv(instr : LLVMOpaqueValue?; conv : string) {
@@ -2458,16 +2474,7 @@ class public LlvmJitVisitor : AstVisitor {
                 }
             } else {
                 var args = build_array_of_arguments(expr.arguments)
-                var glob_fn_ptr : LLVMOpaqueValue?
-                if (g_emit_aot_object_globals) {
-                    glob_fn_ptr = build_aot_get_func_by_mnh(g_builder, types, expr.func.getMangledNameHash, get_context_param())
-                } else {
-                    glob_fn_ptr = get_address_global(uid.get_dll_fn_name_ptr(expr.func))
-                    if (glob_fn_ptr == null) {
-                        var MNH_ADDR = get_function_addr(jit_context, expr.func)
-                        glob_fn_ptr = save_address_global(uid.get_dll_fn_name_ptr(expr.func), MNH_ADDR)
-                    }
-                }
+                var glob_fn_ptr = load_function_slot(expr.func, uid.get_dll_fn_name_ptr(expr.func))
                 var cmresPtr : LLVMOpaqueValue?
                 if (cmresEval != null) {
                     cmresPtr = LLVMBuildPointerCast(g_builder, cmresEval, types.LLVMVoidPtrType(), "")
@@ -5046,17 +5053,7 @@ class public LlvmJitVisitor : AstVisitor {
             let (func, typ) = get_or_declare_impl(expr_func, fmna)
             let ccall = LLVMBuildCall2(g_builder, typ, func, params, "")
         } else {
-            let name = uid.get_ctor(expr)
-            var ctor : LLVMOpaqueValue?
-            if (g_emit_aot_object_globals) {
-                ctor = build_aot_get_func_by_mnh(g_builder, types, expr_func.getMangledNameHash, get_context_param())
-            } else {
-                ctor = get_address_global(name)
-                if (ctor == null) {
-                    var MNH_ADDR = get_function_addr(jit_context, expr_func)
-                    ctor = save_address_global(name, MNH_ADDR)
-                }
-            }
+            var ctor = load_function_slot(expr_func, uid.get_ctor(expr))
             let ccall = build_call_helper(ctor,
                 LLVMConstPointerNull(LLVMPointerType(types.LLVMFloat4Type(), 0u)),
                 LLVMBuildPointerCast(g_builder, cmresEval, types.LLVMVoidPtrType(), ""))
@@ -5638,17 +5635,7 @@ class public LlvmJitVisitor : AstVisitor {
 // ExprAddr
     def override preVisitExprAddr(expr : ExprAddr?) : void {
         let simfn_t = LLVMPointerType(g_t_simFunction, 0u)
-        var fn_ptr : LLVMOpaqueValue?
-        if (g_emit_aot_object_globals) {
-            // A Func is a SimFunction*, which belongs to one context, so an object global shared by
-            // every context that links the object can only ever hold one of them - and it dangles
-            // once that context dies. Look it up per use, the way a call target does.
-            let raw = build_aot_get_func_by_mnh(g_builder, types, expr.func.getMangledNameHash, get_context_param())
-            fn_ptr = LLVMBuildPointerCast(g_builder, raw, simfn_t, "")
-        } else {
-            var MNH_ADDR = get_function_addr(jit_context, expr.func)
-            fn_ptr = save_address_global(uid.get_addr(expr), MNH_ADDR, simfn_t)
-        }
+        var fn_ptr = load_function_slot(expr.func, uid.get_addr(expr), simfn_t)
         var rfun = LLVMGetUndef(g_t_function)
         rfun = LLVMBuildInsertValue(g_builder, rfun, fn_ptr, 0u, "")
         setE(expr, rfun)
@@ -6133,7 +6120,7 @@ class public LlvmJitVisitor : AstVisitor {
         var needMemset = true
         let onStack = expr.ascendFlags.allocate_on_stack && !needTypeInfo
         if (expr.subexpr._type.isHandle) {
-            mks_ptr = alloc_handle_type(expr.subexpr._type, uid.get_ascend_new(expr))
+            mks_ptr = alloc_handle_type(expr.subexpr._type)
             needMemset = false
             check_ptr_zero(mks_ptr, expr.at, "new [[...]] returned null")
         } elif (onStack) {
@@ -6251,10 +6238,10 @@ class public LlvmJitVisitor : AstVisitor {
             }
             // void delete_handle ( void *; Context * ) {
             delete_handle = save_address_global(func_name, delete_handle_ptr, LLVMPointerType(fn_type, 0u))
-            g_fn_types[func_name.publ()] = fn_type
         } else {
             delete_handle = get_address_global(func_name, LLVMPointerType(fn_type, 0u))
         }
+        g_fn_types[func_name.publ()] = fn_type
         return delete_handle
     }
 
@@ -6278,10 +6265,10 @@ class public LlvmJitVisitor : AstVisitor {
             }
             // void clone_handle ( void * dst, void * src )
             clone_handle = save_address_global(func_name, clone_handle_ptr, LLVMPointerType(fn_type, 0u))
-            g_fn_types[func_name.publ()] = fn_type
         } else {
             clone_handle = get_address_global(func_name, LLVMPointerType(fn_type, 0u))
         }
+        g_fn_types[func_name.publ()] = fn_type
         return clone_handle
     }
 
