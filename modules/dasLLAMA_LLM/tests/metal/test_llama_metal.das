@@ -8,6 +8,8 @@ require dasllama/dasllama_common   // pin_metal_tensor_crowns
 require dasllama/dasllama_chat_template   // ModelText, encode_, decode_
 require dasllama/dasllama_env   // models_dir_resolved
 require dasllama/dasllama_math   // with_dasllama_jobque_
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_metal_mul   // step_tile_crown
 require dasllama/dasllama_metal_prefill   // AttnSplitBackEnd, attn_flash_crown
 require dasllama/dasllama_sampler   // sel_served
 require dasllama_llm/dasllama_llm
@@ -333,10 +335,11 @@ def test_another_format(t : T?) {
 
 def private by_simdgroups(t : T?; var m : LlmModel?; words : ModelText) {
     t |> equal(unsafe(reinterpret<LlamaMetal?>(m)).back, AttnSplitBackEnd.simdgroup, "the attention whose race the matrix unit lost")
+    t |> equal(metal_tensor_raced(step_tile_crown(KqFmt.q8, 32l)), tune_policy_keeps_crowns(tune_policy_env()), "a load runs the races of a step's rows the tune file lacks")
     in_any_windows(t, m, words)
 }
 
-[test(description = "where the matrix unit's attention lost its race the family attends by simdgroups, and eight streams say what each says alone, whatever the windows", timeout = 120)]
+[test(description = "where the matrix unit's attention lost its race the family attends by simdgroups, a load runs the races of a step's rows the tune file lacks, and eight streams say what each says alone, whatever the windows", timeout = 120)]
 def test_lost_attention(t : T?) {
     let crowns = get_metal_tensor_crowns()
     pin_metal_tensor_crowns("mulmm_q8,-{attn_flash_crown(KVDtype.f16, 64l)}")
@@ -345,19 +348,38 @@ def test_lost_attention(t : T?) {
     set_metal_tensor_crowns(crowns)
 }
 
-def private twenty_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
+def private many_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope eight <- [for (p in PROMPTS); encode_(words, p)]
-    var inscope twenty <- [for (i in range(20)); clone_to_move(eight[(i * 3) % 8])]
     var inscope want <- greedy(m, eight, 24l, 2048l)
-    var inscope said <- greedy(m, twenty, 24l, 2048l)
-    for (x, i in said, count()) {
-        t |> equal(x, want[(i * 3) % 8], "stream {i} of twenty")
+    for (many in [20, 35]) {
+        var inscope all <- [for (i in range(many)); clone_to_move(eight[(i * 3) % 8])]
+        var inscope said <- greedy(m, all, 24l, 2048l)
+        for (x, i in said, count()) {
+            t |> equal(x, want[(i * 3) % 8], "stream {i} of {many}")
+        }
     }
 }
 
-[test(description = "twenty streams at once, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
-def test_twenty_streams(t : T?) {
-    ask_model(t, MODEL, LlmSettings(home = "metal", ctx = 512l, streams = 20l), [("each says what it says among eight", @@twenty_as_eight)])
+//! twenty streams drawn from the largest logits the GPU picks out say what they say drawn from whole rows, and their steps go ahead of the asking
+def private twenty_drawn(t : T?; var m : LlmModel?; words : ModelText) {
+    var inscope prompts <- [for (i in range(20)); encode_(words, PROMPTS[(i * 3) % 8])]
+    let chat = SamplingParams(temp = 0.7, top_k = 20l, top_p = 0.95, min_p = 0.3)
+    set_select_landing(false)
+    var inscope want <- replies(m, prompts, 12l, 2048l, [chat])
+    set_select_landing(true)
+    let served = sel_served()
+    let ahead = m->stats().steps_ahead
+    var inscope said <- replies(m, prompts, 12l, 2048l, [chat])
+    t |> success(sel_served() - served >= 20l * 9l, "{sel_served() - served} tokens drawn from the largest logits")
+    t |> success(m->stats().steps_ahead - ahead >= 9l, "{m->stats().steps_ahead - ahead} steps went ahead")
+    for (x, y, i in said, want, count()) {
+        t |> equal(x, y, "stream {i} of twenty")
+    }
+}
+
+[test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, and twenty drawn by a sampler what they say drawn from whole rows, their steps sent ahead of the asking", timeout = 120)]
+def test_many_streams(t : T?) {
+    ask_model(t, MODEL, LlmSettings(home = "metal", ctx = 512l, streams = 35l), [("each says what it says among eight", @@many_as_eight), ("twenty drawn by a sampler", @@twenty_drawn)])
 }
 
 def private far_into_a_context(t : T?; var m : LlmModel?; words : ModelText) {

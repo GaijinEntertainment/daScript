@@ -7,6 +7,10 @@ module _metal_boxes shared public
 require dasllama/dasllama_common
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_metal_pick
+require daslib/strings_boost
+
+//! the parts of a plan, for a message or an answer
+def forms(p : MulPlan) : string => join([for (q in p.parts); "{q.form} {q.rows}"], ", ")
 
 //! `box` where every race of tiles and the probe of the eight-row kernels went against the matrix unit
 def off_the_unit(box : BoxPicks) : BoxPicks {
@@ -22,6 +26,16 @@ def off_the_unit(box : BoxPicks) : BoxPicks {
 def raced_box(box : BoxPicks; f : KqFmt; raced : FormatRace) : BoxPicks {
     var b = box
     b.raced[int(f)] = raced | (box.raced[int(f)] & FormatRace.plain_tiles)
+    return b
+}
+
+//! `box` where `least` to `most` rows of a step in `f` go in one tile, and no others
+def tiles_box(box : BoxPicks; f : KqFmt; least, most : int64) : BoxPicks {
+    var b = box
+    b.one_tile_rows[int(f)] = 0u
+    for (rows in range64(least, most + 1l)) {
+        b.one_tile_rows[int(f)] |= 1u << uint(rows - 1l)
+    }
     return b
 }
 

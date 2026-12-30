@@ -30,9 +30,9 @@ below know no family; they stand beside the families, not in the platform, while
   `dasllama_metal_memory`, `dasllama_metal_weight_image`, `dasllama_cuda_weight_image`,
   `dasllama_vulkan_weight_image`, `dasllama_cpu_weight_image`, each told of planes and never of a layer or a stream.
 - **`llama/llama_metal.das`** - Llama on Metal: weights read where they are mapped, one K and V buffer for every stream,
-  prefill windows over several streams, one batched decode step. A step whose tokens the GPU finds by itself - the best one, or
-  the host's own draw from the largest logits - is sent before the one ahead of it is waited for. A prompt starts from any row
-  of the slot that shares the longest opening with it.
+  prefill windows over several streams, one batched decode step of up to thirty-two of them. A step whose tokens the GPU finds
+  by itself - the best one, or the host's own draw from the largest logits - is sent before the one ahead of it is waited for.
+  A prompt starts from any row of the slot that shares the longest opening with it.
 - **`qwen35/qwen35_file.das`** - a Qwen3.5 file mapped and read; which layers are deltanets, and a deltanet's decay and write
   gates as one plane of 64 rows, the least the kernels multiply. No device. A drafting head, in the file or in one of its
   own, is read for a driver that asks for it. The file is a GGUF or a checkpoint's safetensors folder, whose tensors go by
@@ -51,8 +51,8 @@ below know no family; they stand beside the families, not in the platform, while
   draft stands where
   the stream's own draw from the row ahead of it is that token, so the reply is the one it gives with no drafts. What the
   deltanets read in a round waits on a tape, and the rows that were kept are folded into the state ahead of the next pass.
-  A pass over more than four streams is a plain step, where a round gives less; it keeps the head's own rows current for
-  the streams that are left.
+  A pass over more than four streams, thirty-two at the most, is a plain step, where a round gives less; it keeps the head's
+  own rows current for the streams that are left.
   A GPU with no matrix unit is served too, by other kernels for the same passes. Where a round's rows cost those kernels
   nearly a step each, only a stream that decodes alone has drafts, three at most, unless the settings say how many.
 - **`qwen35/qwen35_dflash.das`** - a block drafter's file (DFlash2) mapped and read, what of it this family does not run, and

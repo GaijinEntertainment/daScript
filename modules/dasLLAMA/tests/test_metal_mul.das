@@ -36,8 +36,6 @@ def private covers(t : T?; a : MulAsk; box : BoxPicks) : MulPlan {
     return <- p
 }
 
-def private forms(p : MulPlan) : string => join([for (q in p.parts); "{q.form} {q.rows}"], ", ")
-
 //! a GPU with no matrix unit
 let private PLAIN_BOX = off_the_unit(BoxPicks(tall = false))
 //! ... on a system whose compiler lacks the tiles over unpacked weights
@@ -66,10 +64,46 @@ def test_pick_covers(t : T?) {
         let p <- covers(t, MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = r, decode = true), PLAIN_BOX)
         t |> equal(p.parts[0].form, r == 1l ? MulForm.gemv : r == 2l ? MulForm.rows2 : MulForm.plain8)
     }
-    for (r in range64(1l, TILED_ROWS + 1l)) {
+    for (r in range64(1l, METAL_STEP_ROWS + 1l)) {
         let p <- covers(t, MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = r, decode = true), BoxPicks())
         t |> equal(p.parts[0].form, r == 1l ? MulForm.gemv : r == 2l ? MulForm.rows2 : MulForm.rows8)
     }
+}
+
+[test(description = "A step's race speaks for the row counts whose last group past whole eights goes by the same kernel: one row, two, up to four or up to eight, and all as eight where the eight-row table takes them")]
+def test_step_rungs(t : T?) {
+    for ((by_table, rung, least, most) in [(false, 4l, 3l, 4l), (false, 8l, 5l, 8l), (false, 9l, 9l, 9l), (false, 10l, 10l, 10l), (false, 12l, 11l, 12l), (false, 16l, 13l, 16l), (false, 17l, 17l, 17l),
+                                           (false, 32l, 29l, 32l), (true, 8l, 3l, 8l), (true, 16l, 9l, 16l), (true, 24l, 17l, 24l), (true, 32l, 25l, 32l)]) {
+        let bits = step_rung_bits(rung, by_table)
+        for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
+            let spoken = rows >= least && rows <= most
+            t |> equal(step_rung(rows, by_table) == rung, spoken, "{rows} rows, the race of {rung}, the table {by_table}")
+            t |> equal((bits >> uint(rows - 1l) & 1u) != 0u, spoken, "{rows} rows, the bits of the race of {rung}, the table {by_table}")
+        }
+    }
+}
+
+[test(description = "Nine to thirty-two rows of a step go by eights, or in a window's tile at the row counts whose races crowned it")]
+def test_pick_wide_steps(t : T?) {
+    for ((least, most) in [(9l, 9l), (10l, 12l), (13l, 16l), (17l, 24l), (25l, 32l)]) {
+        for ((f, has, box, eights) in [(KqFmt.q8, Q8_HAS, BoxPicks(), MulForm.rows8), (KqFmt.q8, Q8_HAS, PLAIN_BOX, MulForm.plain8), (KqFmt.k3, MulHas.two_half, BoxPicks(), MulForm.walk),
+                                       (KqFmt.k3, MulHas.two_half, PLAIN_BOX, MulForm.walk)]) {
+            for (r in range64(ROWS_A_PASS + 1l, METAL_STEP_ROWS + 1l)) {
+                let step = MulAsk(fmt = f, has = has, d = 512l, n = 2048l, rows = r, decode = true)
+                let p <- covers(t, step, tiles_box(box, f, least, most))
+                let whole <- covers(t, MulAsk(fmt = f, has = has, d = 512l, n = 2048l, rows = r), box)
+                let tiled = r >= least && r <= most
+                t |> equal(forms(p) == forms(whole), tiled, "{f}, {r} rows, a tile from {least} to {most}: {forms(p)}")
+                t |> equal(p.parts[0].form == eights, !tiled, "{f}, {r} rows, a tile from {least} to {most}: {forms(p)}")
+                t |> equal(p.missing.matrix8, box.rows8 && f != KqFmt.q8 && !tiled)
+            }
+        }
+    }
+    let by_rest <- covers(t, MulAsk(fmt = KqFmt.k3, d = 512l, n = 2048l, rows = 19l, decode = true), BoxPicks())
+    t |> equal(forms(by_rest), "walk 8, walk 8, walk 3")
+    t |> equal([step_room(1l), step_room(8l), step_room(9l), step_room(16l), step_room(40l)], [8l, 8l, 32l, 32l, 32l], "the rows a multiply may write")
+    t |> success(read_once([for (_ in range(2)); pick_mul(MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 16l, decode = true), BoxPicks())]))
+    t |> success(!read_once([for (rows in [8l, 16l]); pick_mul(MulAsk(fmt = KqFmt.k3, d = 512l, n = 2048l, rows = rows, decode = true), BoxPicks())]))
 }
 
 [test(description = "A window over a big k plane: slices that fit the unpack room, 128-row tiles first for k4 to k6, a left-over row by itself")]
@@ -128,28 +162,25 @@ def test_pick_races(t : T?) {
     t |> equal(forms(pick_mul(MulAsk(fmt = KqFmt.k6, d = 512l, n = 2048l, rows = 32l), lost)), "split 32")
     t |> equal(forms(pick_mul(MulAsk(fmt = KqFmt.k4, has = MulHas.matrix8, d = 512l, n = 2048l, rows = 3l, decode = true), lost)), "rows8 8", "the eight-row kernels have a probe of their own")
     t |> equal(forms(pick_mul(MulAsk(fmt = KqFmt.k4, has = MulHas.matrix8, d = 512l, n = 2048l, rows = 3l), lost)), "walk 3", "... and a window has no table for them")
-    t |> equal(decode_rows(MulHas.matrix8, lost), TILED_ROWS)
-    t |> equal(decode_rows(MulHas.matrix8, PLAIN_BOX), ROWS_A_PASS)
     t |> success(!rows_share(KqFmt.k4, MulHas(), lost) && rows_share(KqFmt.k4, MulHas.matrix8, lost) && rows_share(KqFmt.k6, MulHas(), lost))
     let q8_lost = raced_box(BoxPicks(), KqFmt.q8, FormatRace.plain_tiles)
     t |> equal(forms(pick_mul(MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 32l), q8_lost)), "plain_split 32")
     t |> equal(forms(pick_mul(MulAsk(fmt = KqFmt.k4, d = 512l, n = 2048l, rows = 32l), q8_lost)), "split 32", "the q8 race speaks for q8 alone")
     let unlike = BoxPicks(rows8 = false)
-    t |> equal(decode_rows(Q8_HAS, unlike), ROWS_A_PASS)
     for ((d, want) in [(512l, "split8 8"), (192l, "plain8 3")]) {
         t |> equal(forms(covers(t, MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = d, n = 2048l, rows = 3l, decode = true), unlike)), want, "{d} values a row")
     }
     let tiles8 = MulHas.tiles8 | MulHas.walk_half | MulHas.two_half
-    for ((race, four, eight) in [(FormatRace(), "walk 4", "walk 5"), (FormatRace.tile_four, "split8 8", "walk 5"), (FormatRace.tile_eight, "walk 4", "split8 8")]) {
+    for ((least, most, four, eight) in [(1l, 0l, "walk 4", "walk 5"), (3l, 4l, "split8 8", "walk 5"), (5l, 8l, "walk 4", "split8 8")]) {
         for ((rows, want) in [(4l, four), (5l, eight)]) {
             let step = MulAsk(fmt = KqFmt.k4, has = tiles8, d = 512l, n = 2048l, rows = rows, decode = true)
-            t |> equal(forms(covers(t, step, raced_box(BoxPicks(), KqFmt.k4, race))), want)
-            t |> equal(forms(covers(t, step, raced_box(PLAIN_BOX, KqFmt.k4, race))), want, "a box whose tiles of 32 lost: they answer for themselves")
-            t |> equal(forms(covers(t, step, raced_box(BoxPicks(few_tiles = false), KqFmt.k4, race))), "walk {rows}", "the knob is off")
+            t |> equal(forms(covers(t, step, tiles_box(BoxPicks(), KqFmt.k4, least, most))), want)
+            t |> equal(forms(covers(t, step, tiles_box(PLAIN_BOX, KqFmt.k4, least, most))), want, "a box whose tiles of 32 lost: they answer for themselves")
+            t |> equal(forms(covers(t, step, tiles_box(BoxPicks(few_tiles = false), KqFmt.k4, least, most))), "walk {rows}", "the knob is off")
         }
     }
     t |> success(!rows_share(KqFmt.k4, tiles8, PLAIN_BOX) && rows_share(KqFmt.k4, tiles8, raced_box(PLAIN_BOX, KqFmt.k4, FormatRace.few_half)), "a walk over halves that won")
-    t |> success(rows_share(KqFmt.k4, tiles8, raced_box(PLAIN_BOX, KqFmt.k4, FormatRace.tile_eight)), "a tile of eight that won")
+    t |> success(rows_share(KqFmt.k4, tiles8, tiles_box(PLAIN_BOX, KqFmt.k4, 5l, 8l)), "a tile of eight that won")
 }
 
 [test(description = "Off the matrix unit a window's x is made halves by a dispatch of its own only from as many rows as the box's knee says, and a step of a format with no such tile says what it goes without")]
@@ -167,11 +198,11 @@ def test_pick_paid_halves(t : T?) {
 [test(description = "A shape no kernel serves gets no part, a system without the tiles over half floats is told which one has them, and x is held in halves only where such a tile reads them")]
 def test_pick_refuses(t : T?) {
     for (a in [MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 100l, n = 2048l, rows = 1l), MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 300l, rows = 1l),
-               MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 33l, decode = true), MulAsk(fmt = KqFmt.k2, d = 512l, n = 2048l, rows = 9l, decode = true),
+               MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 33l, decode = true), MulAsk(fmt = KqFmt.k2, d = 512l, n = 2048l, rows = 33l, decode = true),
                MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l)]) {
         t |> success(empty(pick_mul(a, BoxPicks()).parts))
     }
-    t |> success(empty(pick_mul(MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 9l, decode = true), PLAIN_BOX).parts))
+    t |> success(empty(pick_mul(MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 33l, decode = true), PLAIN_BOX).parts))
     t |> success(empty(pick_half_mul(1024l, 768l, 48l, OLD_BOX).parts) && !empty(pick_half_mul(1024l, 768l, 48l, PLAIN_BOX).parts))
     t |> success(find(refuse_halves(OLD_BOX), "macOS 26") >= 0 && empty(refuse_halves(PLAIN_BOX)))
     let halves = MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 1024l, n = 2048l, rows = 48l, halves = true)
@@ -246,7 +277,7 @@ def test_probes(t : T?) {
     }
 }
 
-[test(description = "The picks read a box's races under the names its tune profile keeps the winners by")]
+[test(description = "The picks read a box's races under the names its tune profile keeps the winners by, and none a run under other settings left")]
 def test_race_names(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         run_race_names(t)
@@ -255,10 +286,19 @@ def test_race_names(t : T?) {
     }
 }
 
-[test(description = "Of a format's two races of a step's few rows, the one a tune file lacks is run, a race that could not be run is neither won nor lost, and a tile that does not build has lost")]
+[test(description = "Of the races of a step's rows a format has, those a tune file lacks are run at a load, a race that could not be run is neither won nor lost, and a tile that does not build has lost")]
 def test_owed_races(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         run_owed_races(t)
+    } else {
+        t->skip("a build with no Metal")
+    }
+}
+
+[test(description = "A race of a step's rows times eights against one tile, and both give the same sums, in formats of the eight-row table and in one without")]
+def test_step_races(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        run_step_races(t)
     } else {
         t->skip("a build with no Metal")
     }

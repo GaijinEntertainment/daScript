@@ -172,6 +172,9 @@ def test_first_start_race_writes_the_section_the_apply_reads(t : T?) {
                         t |> success(metal_tensor_raced("attn_flash_{race}"), "attn_flash_{race} was raced")
                     }
                     t |> success(metal_tensor_raced("kq_tile4_k3") && metal_tensor_raced("kq_tile8_k3"), "a step's few rows were raced, whatever the tiles of 32 did")
+                    for ((f, rows) in [("q8", 16), ("q8", 32), ("k4", 16), ("k3", 9), ("k3", 24)]) {
+                        t |> success(metal_tensor_raced("kq_tile{rows}_{f}"), "{rows} rows of {f} in one tile were raced")
+                    }
                 }
             }
             put_back(before)

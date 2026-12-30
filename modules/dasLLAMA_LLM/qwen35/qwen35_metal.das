@@ -37,7 +37,7 @@ require math
 
 //! Qwen3.5 on a Metal box, with a matrix unit or without. The weights are the mapped pages of the file, or of the image baked from it; every
 //! stream's K/V rows, deltanet states and checkpoints, and every scratch byte, are allocated at load. A prompt goes in windows,
-//! several streams side by side; a decode call steps up to `ROWS_A_PASS` streams through the layers together. A stream's state
+//! several streams side by side; a decode call steps up to `METAL_STEP_ROWS` streams through the layers together. A stream's state
 //! stands after its last row alone, so a prompt takes up another's rows only where a state was left: there, or at a checkpoint.
 
 let private IMAGE = ImageKind(family = "qwen35", home = "metal", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
@@ -135,7 +135,7 @@ struct private WindowSpans {
     pairs : MulX
 }
 
-//! the scratch of a decode step or a round, a row each of `pass_rows`
+//! the scratch of a decode step or a round, `step_rows` rows each
 struct private StepSpans {
     x : MetalSpan
     normed : MulX
@@ -187,7 +187,7 @@ struct private Drafting {
     from : Draws
 }
 
-//! A round's scratch, `pass_rows` rows in all: each stream's next token and the ones drafted behind it. The head drafts a token
+//! A round's scratch, room for `step_rows` rows (a tape's for `round_rows`): each stream's next token and the ones drafted behind it. The head drafts a token
 //! for every stream at a time: its ids and its rows of the tables lie draft by draft, a stream's rows one behind the trunk's
 struct private HeadSpans {
     tok : MetalSpan                     //! each stream's token fed, then its drafts as the GPU finds them
@@ -323,7 +323,8 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
 //! the values a deltanet's tape has of a row: its projected row, its keys, what it changed the state by, its decays
 def private tape_floats(s : Qwen35Shape) : int64 => conv_dim(s) + s.key_heads * s.state + value_dim(s) + s.value_heads
 
-def private lay_head(var b : MetalBump; s : Qwen35Shape; n, deltanets : int64; headed : bool) : HeadSpans {
+//! room for `n` rows, a tape's for `round_rows`
+def private lay_head(var b : MetalBump; s : Qwen35Shape; n, round_rows, deltanets : int64; headed : bool) : HeadSpans {
     var w : HeadSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(n) * 4ul)
     w.line = take(b, uint64(n + TEAM) * 4ul)
@@ -342,7 +343,7 @@ def private lay_head(var b : MetalBump; s : Qwen35Shape; n, deltanets : int64; h
         w.logits = take_floats(b, round_up(TEAM, ROWS_A_PASS), s.vocab)     // a multiply writes whole tiles of rows
     }
     for (tape in w.tapes) {
-        tape = take_floats(b, deltanets * n, tape_floats(s))
+        tape = take_floats(b, deltanets * round_rows, tape_floats(s))
     }
     return w
 }
@@ -351,17 +352,18 @@ def private lay_head(var b : MetalBump; s : Qwen35Shape; n, deltanets : int64; h
 def private all_queries_pieces(s : Qwen35Shape; rows, keys : int64) : int64 =>
     attn_step_pieces(keys, metal_attn_all_tgs(), s.kv_heads * attn_all_rgroups(rows, s.heads / s.kv_heads))
 
-//! the most values a step's partial sums take, a row a stream or, from two rows up, one stream's drafts
-def private step_parts(s : Qwen35Shape; n : int64; drafts : bool) : int64 {
+//! the most values the partial sums take: a step's of `n` streams, a row each, or one stream's drafts, a round of up to `round_rows`
+def private step_parts(s : Qwen35Shape; n, round_rows : int64) : int64 {
     var most = max(attn_d_part_floats(n, s.heads, s.head, attn_d_groups(1l << 40l)), attn_d_part_floats(1l, s.heads, s.head, attn_tile_pieces(1l << 30l)))
-    for (rows in range64(2l, drafts ? n + 1l : 2l)) {
+    for (rows in range64(2l, max(round_rows + 1l, 2l))) {
         most = max(most, attn_d_part_floats(rows, s.heads, s.head, attn_tile_far_pieces(rows, 1l, s.heads, s.kv_heads, HEAD, 1l << 30l, true)))
         most = max(most, attn_d_part_floats(rows, s.heads, s.head, all_queries_pieces(s, rows, 1l << 30l)))
     }
     return most
 }
 
-def private lay_step(var b : MetalBump; s : Qwen35Shape; n : int64; drafts : bool) : StepSpans {
+//! `n` rows of a step, and what a round of up to `round_rows` of them takes beside; 0 = no rounds
+def private lay_step(var b : MetalBump; s : Qwen35Shape; n, round_rows : int64) : StepSpans {
     let wide = max(q_dim(s), value_dim(s))
     var w : StepSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.x = take_floats(b, n, s.dim)
@@ -369,9 +371,9 @@ def private lay_step(var b : MetalBump; s : Qwen35Shape; n : int64; drafts : boo
     w.qkv = take_floats(b, n, max(2l * (q_dim(s) + kv_dim(s)), conv_dim(s)))
     w.z = take_floats(b, n, wide)
     w.gates = take_floats(b, n, gate_rows(s))
-    w.parts = take_floats(b, 1l, step_parts(s, n, drafts))
-    if (drafts) {
-        w.queries = take(b, uint64(attn_all_q_halves(n, s.kv_heads, s.heads / s.kv_heads)) * 2ul)
+    w.parts = take_floats(b, 1l, step_parts(s, n, round_rows))
+    if (round_rows > 0l) {
+        w.queries = take(b, uint64(attn_all_q_halves(round_rows, s.kv_heads, s.heads / s.kv_heads)) * 2ul)
     }
     w.att = take_rows(b, n, wide, true)
     w.gate = take_rows(b, n, s.ffn, true)
@@ -485,7 +487,8 @@ class Qwen35Metal : LlmModel {
     turns : array<int64>                //! a scan's launches over a window: the pieces of each, one a segment
     all_queries : bool                          //! this GPU runs the attention that reads a round's keys once for all its queries
     all_queries_floor : int64                   //! ... and the fewest rows of a round that go through it (`attn_all_floor`)
-    pass_rows : int64 = ROWS_A_PASS             //! the most rows of a step or a round
+    step_rows : int64 = ROWS_A_PASS             //! the most rows of a step, and the room of a round's (`step_room`)
+    round_rows : int64 = ROWS_A_PASS            //! the most rows of a round
     round_streams : int64                            //! the rows being encoded are a round's of so many streams, a stream's one behind another; 0 = a step's
     gpu : MetalPass
     @do_not_delete enc : MetalComputeEncoder?   //! the open pass's
@@ -1389,7 +1392,7 @@ class Qwen35Metal : LlmModel {
             } else {
                 st.s.recent |> push(a.feed)
                 fed |> push(int64(i))
-                if (long_length(fed) == ROWS_A_PASS) {
+                if (long_length(fed) == step_rows) {
                     step_or_round(asks, fed, out)
                     fed |> clear()
                 }
@@ -1403,7 +1406,7 @@ class Qwen35Metal : LlmModel {
     def step_or_round(asks : array<DecodeAsk>; fed : array<int64>; var out : array<DecodeAnswer>) {
         var inscope team <- drafting(asks, fed)
         if (empty(team)) {
-            step(asks, fed, long_length(asks) <= ROWS_A_PASS, out)
+            step(asks, fed, long_length(asks) <= step_rows, out)
         } else {
             round(asks, team, out)
         }
@@ -1434,7 +1437,7 @@ class Qwen35Metal : LlmModel {
         }
         land(now.cbs)
         let picks = unsafe(reinterpret<uint?>(host_at(desks[now.desk].pick)))
-        let top = sel_landing_at(host_at(desks[now.desk].top), pass_rows, long_length(fed))
+        let top = sel_landing_at(host_at(desks[now.desk].top), step_rows, long_length(fed))
         for (i, slot, r in fed, slots, count()) {
             var st & = unsafe(book.slots[slot])
             live[slot] ^= 1l
@@ -1897,7 +1900,7 @@ class Qwen35Metal : LlmModel {
         let streams = long_length(fed)
         return <- team if (drafts == 0l || streams > team_most)
         team <- [for (i in fed); Drafting(ask = i, slot = held(book, asks[i].id))]
-        var left = (streams > 2l ? pass_rows : ROWS_A_PASS) - streams
+        var left = (streams > 2l ? round_rows : ROWS_A_PASS) - streams
         for (nth in range64(1l, drafts + 1l)) {
             for (g in team) {
                 if (left > 0l && drafts_for(asks[g.ask]) >= nth) {
@@ -1936,7 +1939,7 @@ class Qwen35Metal : LlmModel {
         }
         owed |> clear()
         tape = 1l - tape
-        let top = sel_landing_at(host_at(seat.top), pass_rows, rows_of(team))
+        let top = sel_landing_at(host_at(seat.top), step_rows, rows_of(team))
         for (g in team) {
             var st & = unsafe(book.slots[g.slot])
             var ans & = unsafe(out[g.ask])
@@ -2176,7 +2179,7 @@ class Qwen35Metal : LlmModel {
         let y & = unsafe(layers[l])
         let whole = MetalSpan(buf = arena)
         let ka = deltanet_args(l, rows, rows > 0l)
-        let own = uint64(y.nth * pass_rows * tape_floats(shape)) * 4ul
+        let own = uint64(y.nth * round_rows * tape_floats(shape)) * 4ul
         use_kernel(enc, k, "MetalDnRowsFoldSt16_metal_dn_rows_fold")
         bind(enc, 0, (d.qkv, whole, y.conv, whole, d.gates + y.write_at, d.gates + y.decay_at, y.decay, y.decay_bias, d.att.f32, whole,
             groups, ka, whole, d.z, y.out_norm))
@@ -2231,7 +2234,7 @@ class Qwen35Metal : LlmModel {
     }
 
     //! a plane (`SEL_PLANE_*`) of what the kernel that picks the largest logits leaves
-    def const top_plane(k : int64) : MetalSpan => seat.top + uint64(cls_sel_plane_off(k, pass_rows))
+    def const top_plane(k : int64) : MetalSpan => seat.top + uint64(cls_sel_plane_off(k, step_rows))
 
     //! the largest logits of each row, for the host to draw from
     def step_top(rows : int64) {
@@ -2452,7 +2455,7 @@ def private lay_weights(var m : Qwen35Metal) : string {
         let from = length(m.weights.planes)
         let other = map_weights(m.weights, m.k.dev, m.block_drafter.file.weights)
         return other if (!empty(other))
-        m.block_drafter.lay_weights(m.weights, from)
+        m.block_drafter.lay_weights(m.weights, from, m.table_out.fmt)
     }
     if (m.tower != null) {
         let from = length(m.weights.planes)
@@ -2522,16 +2525,16 @@ def private lay_scratch(var m : Qwen35Metal; var b : MetalBump; ctx : int64; mul
         m.signs = take_floats(b, 1l, HEAD)
     }
     m.w = lay_window(b, m.shape, ctx, headed, m.tower, m.kept_as, m.tiles.back)
-    m.d = lay_step(b, m.shape, m.pass_rows, m.drafts > 0l)
+    m.d = lay_step(b, m.shape, m.step_rows, m.drafts > 0l ? m.round_rows : 0l)
     if (m.drafts > 0l) {
-        m.h = lay_head(b, m.shape, m.pass_rows, layers_of(m.file, true), headed)
+        m.h = lay_head(b, m.shape, m.step_rows, m.round_rows, layers_of(m.file, true), headed)
     }
     for (desk in m.desks) {
-        desk = lay_desk(b, m.shape, m.pass_rows, headed)
+        desk = lay_desk(b, m.shape, m.step_rows, headed)
     }
     m.muls = take(b, muls)
     if (m.block_drafter != null) {
-        m.block_drafter.lay_scratch(b, WINDOW, m.pass_rows)
+        m.block_drafter.lay_scratch(b, WINDOW, m.step_rows)
         m.block_drafter.muls = m.muls
     }
     if (m.tower != null) {
@@ -2544,10 +2547,10 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
     var why = ""
     let headed = m.head >= 0l
     let ring = m.block_drafter == null ? 0ul : m.block_drafter.ring_bytes()
-    if (m.block_drafter != null && (mem_ask(how).streams == AUTO || how.streams > 2l)) {
-        let wide = serves_rows(m, ROUND_ROWS) && m.block_drafter.serves_rows(m.table_out.fmt, ROUND_ROWS)
-        m.pass_rows = wide ? ROUND_ROWS : ROWS_A_PASS
+    if (m.block_drafter != null && (mem_ask(how).streams == AUTO || how.streams > 2l) && rows_read_once(m, ROUND_ROWS)) {
+        m.round_rows = ROUND_ROWS
     }
+    m.step_rows = step_room(max(m.round_rows, how.streams))
     let muls = mul_scratch_most(m, why)
     if (!empty(why)) return why
     var count = MetalBump()
@@ -2615,27 +2618,27 @@ def private each_decode_plan(m : Qwen35Metal; rows : int64; blk : block<(plans :
     }
 }
 
-//! a decode pass of so many rows has a kernel for its every multiply
-def private serves_rows(m : Qwen35Metal; rows : int64) : bool {
-    var served = true
+//! a round of so many rows reads the weights once, the trunk's and the block drafter's
+def private rows_read_once(m : Qwen35Metal; rows : int64) : bool {
+    var once = m.block_drafter.rows_read_once(m.table_out.fmt, rows)
     each_decode_plan(m, rows) $(plans, _what) {
-        served &&= muls_served(plans)
+        once &&= read_once(plans)
     }
-    return served
+    return once
 }
 
 //! the most scratch any pass's multiplies take, and whether every pass has a kernel for each
 def private mul_scratch_most(m : Qwen35Metal; var why : string&) : uint64 {
     var most = 0ul
     let s & = unsafe(m.shape)
-    each_plans(m, m.pass_rows) $(plans, what) {
+    each_plans(m, m.step_rows) $(plans, what) {
         if (empty(why) && !muls_served(plans)) {
             why = "no kernel multiplies {what}: {s.dim}, {s.ffn}, {q_dim(s)}, {kv_dim(s)}, {conv_dim(s)}, {value_dim(s)}, {s.vocab}"
         }
         most = max(most, muls_scratch(plans))
     }
     if (m.block_drafter != null) {
-        m.block_drafter.each_plans(m.table_out.fmt, m.pass_rows) $(plans) {
+        m.block_drafter.each_plans(m.table_out.fmt, m.step_rows) $(plans) {
             if (empty(why) && !muls_served(plans)) {
                 why = "no kernel multiplies the block drafter's rows"
             }
@@ -2657,12 +2660,14 @@ def private mul_scratch_most(m : Qwen35Metal; var why : string&) : uint64 {
 def private slow_paths(m : Qwen35Metal) : array<string> {
     var inscope gaps : table<KqFmt; MulHas>
     let together = min(m.plan.streams, m.team_most)
-    each_plans(m, clamp(m.plan.streams, together * (m.drafts + 1l), m.pass_rows)) $(plans, _what) {
+    let a_step = min(m.plan.streams, m.step_rows)
+    let a_round = min(together * (m.drafts + 1l), m.round_rows)
+    each_plans(m, max(a_step, a_round)) $(plans, _what) {
         note_missing(gaps, plans)
     }
     var out <- missing_lines(formats_of(m.file.weights), gaps)
-    if (m.block_drafter != null && together > 2l && m.pass_rows < ROUND_ROWS) {
-        out |> push("no kernel here multiplies {ROUND_ROWS} rows of every format at once: {together} streams that draft share {m.pass_rows}")
+    if (m.block_drafter != null && together > 2l && m.round_rows < ROUND_ROWS) {
+        out |> push("{ROUND_ROWS} rows take more than one reading of some weights here: {together} streams that draft share {m.round_rows}")
     }
     if (m.drafts > 0l && m.team_most < TEAM) {
         out |> push("with these weights this GPU takes nearly as long to check several drafted tokens as to decode them one by one: only a chat that decodes alone has drafts, {m.drafts} at a time at most, unless the settings say how many (the server's --mtp-depth)")
@@ -2675,7 +2680,7 @@ def private slow_paths(m : Qwen35Metal) : array<string> {
         out |> push("no kernel reads {m.kept_as} rows eight queries at a time: from {ATTN_TILE_FAR} keys on, a step's rows walk them one by one")
     }
     if (m.block_drafter != null) {
-        out |> push_from(m.block_drafter.slow_paths(m.table_out.fmt, m.pass_rows))
+        out |> push_from(m.block_drafter.slow_paths(m.table_out.fmt, m.round_rows))
     }
     if (!empty(m.file.headless)) {
         out |> push("nothing is drafted: {m.file.headless}")
@@ -2695,7 +2700,7 @@ def private open_block_drafter(var m : Qwen35Metal; how : LlmSettings) : string 
     return f.why if (!empty(f.why) || empty(f.path))
     var why = refuse_join(f, m.box)
     if (empty(why)) {
-        settle_few_tiles(m.box, formats_of(f.weights))
+        settle_step_tiles(m.box, formats_of(f.weights))
         why = serve_dflash(f)
     }
     return why if (!empty(why))
@@ -2737,7 +2742,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     if (empty(why)) {
         m.k <- make_kit()
         m.box = box_picks(m.k)
-        settle_few_tiles(m.box, formats_of(m.file.weights))
+        settle_step_tiles(m.box, formats_of(m.file.weights))
         why = m.k.err
     }
     if (empty(why)) {

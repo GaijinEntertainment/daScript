@@ -81,6 +81,8 @@ last write: the chain production runs, where each layer's residual step reads th
 before it wrote. The select race (`select_ds_race`) and the side rows' projection
 (`ple_proj_race`) rewrite one output a dispatch: a decode step's select and projection each feed a
 stage that reads their output, so production runs them as a dependent chain too.
+A step's races (`race_step_tiles`) give each multiply of a set a place of its own and every set the places of the set before it,
+behind the fence a step has between its layers.
 
 The operands stand against each box's last-level cache: the M5 Max's SLC is 48 MB (Apple's
 figure), the RTX PRO 4500 Blackwell's L2 64 MiB (the CUDA driver's

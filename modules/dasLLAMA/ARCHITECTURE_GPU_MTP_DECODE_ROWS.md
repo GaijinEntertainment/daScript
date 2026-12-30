@@ -84,11 +84,22 @@ tile count, one tile the eight-row site), and
 the step's recurrent projections, rows sites of their own tier, follow under the same scope (`g_rows_tiled`): on the
 M5 Max the 27B's plain batch of twelve streams runs 161 tok/s on tiles against 66 off them.
 
-**The families of `modules/dasLLAMA_LLM` race the K-quant tile of eight against the row forms** (`race_few_tiles`, crowns
-`kq_tile4_<fmt>` for three and four rows, `kq_tile8_<fmt>` for five to eight), where no rows8 kernel takes the format, whether its
-32-row tensor tile won or lost. Both sides are what `pick_mul` names under the box's other races and knees, so these races run last. An arm multiplies two
-planes at once, as a step's gate and up go, and walks more weights than the GPU's last-level cache keeps. On an M5 Max the tile
-takes 0.36-0.92 of the row forms' time at eight rows, and at four rows loses in every format but the one- and two-bit `q10` and `q20`.
+**The families of `modules/dasLLAMA_LLM` race one tile over a step's rows against the row forms** (`race_step_tiles`, crowns
+`kq_tile<rows>_<fmt>`). Three to eight rows of a K-quant go in the matrix unit's tile of eight or by the row forms, where no rows8
+kernel takes the format, whether its 32-row tensor tile won or lost. Nine to thirty-two rows of any format go in one tile of a
+window's, a single reading of the weights, or eight at a time by what takes eight; a GPU with no matrix unit runs these races over
+its own tiles. The rows past whole eights go by a kernel for one row, for two, for up to four or for up to eight, so each of these
+has a race of its own and speaks for no other count (`step_rung`); the rows8 kernels take any rest as eight, so their formats
+race at sixteen, twenty-four and thirty-two rows alone.
+
+Both sides are what `pick_mul` names under the box's other races and knees, so these races run last. An arm multiplies what a step
+does: the vocabulary's plane, too wide to be cut; a gate and an up side by side; an output whose x is there as floats alone, the
+conversion it takes included; and the narrow keys and values. It walks more weights than the GPU's last-level cache keeps. On an
+M5 Max the tile of eight takes 0.35-0.88 of the row forms' time at eight rows, and at four rows wins by more than 0.05 of it in
+`q10` and `q20` alone. Past eight rows one tile wins from nine on in `iq4xs` and in every format with no rows8 kernel, from
+seventeen on in `k6`, and from twenty-five on in the other formats. With the unit off it wins from nine to thirteen rows on in
+most formats, from seventeen in `q51` and from twenty-five in Q8_0. A window's tile writes thirty-two rows, so what a step past
+eight rows writes has that room (`step_room`).
 
 ### The rows8 matrix-unit form {#rows8-matrix-unit}
 

@@ -183,7 +183,7 @@ unit's Q8_0 tiles, `kq_mulmm_<fmt>` a format's, `attn_flash_<cache format>_<head
 lanes, which is the GPU's own choice. An M1 Max's race crowned the staged attention `attn_dev` and no tiles, so one result does not
 stand for another. `make_kit` runs the eight-row probe, `attn_back_end` the attention's race where the tune file has none and its
 probe where the race was won, `kit_add_all_queries` the all-queries one; `box_picks` reads the crowns and knees, and
-`settle_few_tiles` runs the races of few rows the tune file has none of.
+`settle_step_tiles` runs the races of a step's rows the tune file has none of.
 
 **A format whose tiles lost goes by the simdgroup ones** (`FormatRace.plain_tiles`, `pick_plain_window`): over x in floats, split
 along K under `metal_split_k_tgs_base` and `metal_split_k_tgs_kq_base`, and from 64 rows on (`DEVW_SCRATCH_ROWS`) the tiles over
@@ -193,8 +193,9 @@ attention by simdgroup matrices.
 
 **Three groups of races decide nothing for a family, which never makes their choice**: `attn_qkmm`, `attn_avmm` and
 `metal_attn_tile_tgs` are of the staged attention and the f16 tile form, and a family's window attends in one pass, its rows in the
-packed tile or the fused form; `gemmb_*` and `gemm64b_*` are of the old batched decode's GEMM, whose rows a family sends in
-tiles of eight; `mulmm_bf16` is of BF16 weights, which a family bakes to Q8_0.
+packed tile or the fused form; `gemmb_*` and `gemm64b_*` are of the old batched decode's Q8_0 GEMM, where a family's step has races
+of its own (`ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown`) and, on an M5 Max with the matrix unit off, takes 0.50-0.65 of that
+decode's time at sixteen to thirty-two streams of a 0.8B; `mulmm_bf16` is of BF16 weights, which a family bakes to Q8_0.
 
 ### The k6 dequant's one spelling {#k6-dequant-sign}
 

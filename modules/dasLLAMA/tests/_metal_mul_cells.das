@@ -102,7 +102,7 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
     var p1 <- make_plane(f, d, n, 99u)
     var x <- make_rows(rows, n, 5u)
     x |> resize(pad * n)
-    var spans <- [for (b in [uint64(pad * n) * 4ul, uint64(pad * n) * 2ul, uint64(TILED_ROWS * n) * 2ul, uint64(n) * 4ul]); span_of(k, b)]
+    var spans <- [for (b in [uint64(pad * n) * 4ul, uint64(pad * n) * 2ul, uint64(METAL_STEP_ROWS * n) * 2ul, uint64(n) * 4ul]); span_of(k, b)]
     let mx = MulX(f32 = spans[0], half = spans[1], grouped = spans[2], sums = spans[3])
     fill(mx.f32, x)
     let stride = decode ? d * 2l : d
@@ -195,7 +195,8 @@ def run_q8_forms(t : T?) {
         run_cell(t, k, f, 3l, 512l, 1024l, true, true, box, [MulForm.rows8])
         run_cell(t, k, f, 8l, 576l, 768l, true, false, box, [MulForm.rows8])
         run_cell(t, k, f, 9l, 512l, 1024l, true, true, box, [MulForm.rows8])
-        run_cell(t, k, f, TILED_ROWS, 576l, 768l, true, false, box, [MulForm.rows8])
+        run_cell(t, k, f, METAL_STEP_ROWS, 576l, 768l, true, false, box, [MulForm.rows8])
+        run_wide(t, k, f, box, [MulForm.rows8], [MulForm.split16], [MulForm.split])
         for (free in [true, false]) {
             run_cell(t, k, f, 5l, 512l, 2048l, false, free, box, [MulForm.split16])
             run_cell(t, k, f, 40l, 512l, 1024l, false, free, box, [MulForm.split])
@@ -350,6 +351,27 @@ def private run_few(t : T?; k : MetalKit; f : KqFmt; box : BoxPicks; most : int6
     }
 }
 
+//! nine to thirty-two rows of a step by `eights`, and in one tile where the box's races crowned it: `short` up to sixteen rows, `tile` past them
+def private run_wide(t : T?; k : MetalKit; f : KqFmt; box : BoxPicks; eights, short, tile : array<MulForm>) {
+    let won = tiles_box(box, f, ROWS_A_PASS + 1l, METAL_STEP_ROWS)
+    for (free in [true, false]) {
+        run_cell(t, k, f, 24l, 576l, 768l, true, free, box, eights)
+        run_cell(t, k, f, 12l, 512l, 1024l, true, free, won, short)
+        run_cell(t, k, f, 20l, 512l, 1024l, true, free, won, tile)
+        run_cell(t, k, f, 32l, 512l, 2048l, true, free, won, tile)
+    }
+    run_cell(t, k, f, 17l, 512l, 1024l, true, true, won, tile)
+    let has = mul_has(f)
+    if (has.walk_half && !takes_rows8(has, box)) {     // eights of unlike kinds: a walk reads halves, a tile of eight and one row floats
+        let halves = raced_box(box, f, FormatRace.few_half)
+        run_cell(t, k, f, 9l, 576l, 768l, true, true, halves, [MulForm.walk, MulForm.gemv])
+        run_cell(t, k, f, 13l, 576l, 768l, true, true, halves, [MulForm.walk, MulForm.walk])
+        if (has.tiles8 && unit_tiles(f, box)) {
+            run_cell(t, k, f, 12l, 576l, 768l, true, true, tiles_box(halves, f, 5l, 8l), [MulForm.split8, MulForm.walk])
+        }
+    }
+}
+
 //! every form the picker names for any other format, its slower ways where a kernel is missing
 def run_forms(t : T?; f : KqFmt) {
     with_kit(t, f, true) $(k) {
@@ -374,10 +396,10 @@ def run_forms(t : T?; f : KqFmt) {
             run_cell(t, k, f, 8l, 576l, 768l, true, free, box, [few])
             if (has.matrix8) {
                 run_cell(t, k, f, 13l, 2048l, 256l, true, free, box, [few])
-                run_cell(t, k, f, TILED_ROWS, 512l, 1024l, true, free, box, [few])
+                run_cell(t, k, f, METAL_STEP_ROWS, 512l, 1024l, true, free, box, [few])
             } else {
-                let four = raced_box(box, f, FormatRace.tile_four)
-                let eight = raced_box(box, f, FormatRace.tile_eight)
+                let four = tiles_box(box, f, 3l, 4l)
+                let eight = tiles_box(box, f, 5l, 8l)
                 run_cell(t, k, f, 3l, 2048l, 256l, true, free, four, [MulForm.tile8])
                 run_cell(t, k, f, 4l, 576l, 768l, true, free, four, [MulForm.split8])
                 run_cell(t, k, f, 5l, 576l, 768l, true, free, four, [few])
@@ -412,6 +434,7 @@ def run_forms(t : T?; f : KqFmt) {
             run_cell(t, k, f, 66l, 512l, 256l, false, free, grid, [MulForm.tile, MulForm.rows2])
         }
         run_few(t, k, f, box, has.matrix8 ? 2l : 8l)
+        run_wide(t, k, f, box, [for (_ in range(has.matrix8 ? 1 : 3)); few], [MulForm.split16], [MulForm.split])
         run_cell(t, k, f, 66l, 512l, 256l, false, true, raced_box(grid, f, FormatRace.few_half), [MulForm.tile, MulForm.rows2])
         set_metal_tensor_crowns(crowns)
         run_table_rows(t, k, f)
@@ -442,6 +465,7 @@ def run_plain_forms(t : T?; f : KqFmt) {
             }
         }
         run_few(t, k, f, box, 8l)
+        run_wide(t, k, f, box, [for (_ in range(3)); few], [MulForm.plain_split], [MulForm.plain_split])
         let whole = off_the_unit(BoxPicks(half_tiles = false, tall = false, split_q8_plain = 0l, split_kq_plain = 0l))
         run_cell(t, k, f, 90l, 576l, 768l, false, true, whole, [MulForm.plain])
         run_cell(t, k, f, 66l, 512l, 256l, false, false, whole, [MulForm.plain, MulForm.rows2])
@@ -483,7 +507,7 @@ def private unlike_unit(t : T?; f : KqFmt; won, few : bool; crowns : string) {
             kit_add_format(k, f)
             t |> equal(k.err, "")
             let own = box_picks(k)
-            let box = BoxPicks(rows8 = own.rows8, half_tiles = own.half_tiles, raced = own.raced)       // the races as read, the knees as the forms below want them
+            let box = BoxPicks(rows8 = own.rows8, half_tiles = own.half_tiles, raced = own.raced, one_tile_rows = own.one_tile_rows)       // the races as read, the knees as the forms below want them
             let q8 = f == KqFmt.q8
             let unit = won != q8        // the races are each a format's own
             let plain = q8 ? MulForm.plain8 : MulForm.walk
@@ -502,24 +526,53 @@ def private unlike_unit(t : T?; f : KqFmt; won, few : bool; crowns : string) {
     }
 }
 
-//! a tune file with one of a format's two races has the other run at a load, and a race that could not be run is neither won nor lost
+//! a tune file with one of a step's races has the others run at a load, and a race that could not be run is neither won nor lost
 def run_owed_races(t : T?) {
-    with_crowns("mulmm_q8,kq_mulmm_k3,-kq_tile4_k3") {
-        hold_race(MetalTensorRaceResult(family = "kq_tile8_k3", note = "a kernel that does not build"), "walks", "a tile")
-        t |> success(!metal_tensor_raced("kq_tile8_k3"), "a race that could not be run")
-        hold_race(untimed_race("kq_tile8_k5", "a walk that does not build", "a walk that does not build"), "walks", "a tile")
+    let four = step_tile_crown(KqFmt.k3, 4l)
+    let eight = step_tile_crown(KqFmt.k3, 8l)
+    with_crowns("mulmm_q8,kq_mulmm_k3,-{four}") {
+        hold_race(MetalTensorRaceResult(family = eight, note = "a kernel that does not build"), "up to eight rows at a time", "one tile")
+        t |> success(!metal_tensor_raced(eight), "a race that could not be run")
+        hold_race(untimed_race("kq_tile8_k5", "a walk that does not build", "a walk that does not build"), "up to eight rows at a time", "one tile")
         t |> success(!metal_tensor_raced("kq_tile8_k5"), "walks that do not build")
-        hold_race(untimed_race("kq_tile8_k5", "", "a tile that does not build"), "walks", "a tile")
+        hold_race(untimed_race("kq_tile8_k5", "", "a tile that does not build"), "up to eight rows at a time", "one tile")
         t |> success(metal_tensor_raced("kq_tile8_k5") && !metal_tensor_crowned("kq_tile8_k5"), "a tile that does not build has lost")
         var inscope k <- make_kit()
         if (k.dev == null || !metal4_tensor_available(k.dev)) {
             t->skip("no device that compiles the matrix unit's kernels")
         } else {
             var box = box_picks(k)
-            settle_few_tiles(box, [KqFmt.k3])
-            t |> success(metal_tensor_raced("kq_tile8_k3"), "the race the file lacks was run")
-            t |> success(!metal_tensor_crowned("kq_tile4_k3") && metal_tensor_raced("kq_tile4_k3"), "the one it has was not")
-            t |> equal(box.raced[int(KqFmt.k3)].tile_eight, metal_tensor_crowned("kq_tile8_k3"), "the box goes by it")
+            settle_step_tiles(box, [KqFmt.k3])
+            if (tune_policy_keeps_crowns(tune_policy_env())) {
+                t |> equal(metal_tensor_raced(eight), g_env_metal.tensor, "the race the file lacks was run, unless DASLLAMA_METAL_TENSOR=0 has the unit's tile of eight off")
+                for (rows in [9l, 10l, 12l, 16l, 17l, 18l, 20l, 24l, 25l, 26l, 28l, 32l]) {
+                    t |> success(metal_tensor_raced(step_tile_crown(KqFmt.k3, rows)), "{rows} rows were raced")
+                }
+            } else {
+                t |> success(!metal_tensor_raced(eight) && !metal_tensor_raced(step_tile_crown(KqFmt.k3, 32l)), "a policy that keeps no crowns has no races run")
+            }
+            t |> success(!metal_tensor_crowned(four) && metal_tensor_raced(four), "the one it has was not")
+        }
+    }
+}
+
+//! a step's races time two plans apart, and either gives the sums the other does: in formats whose rows8 kernel reads the eight-row table, in one whose kernel
+//! reads halves and in one with none
+def run_step_races(t : T?) {
+    var inscope k <- make_kit()
+    if (k.dev == null) {
+        t->skip("no Metal device")
+        return
+    }
+    let box = box_picks(k)
+    for (f in [KqFmt.q8, KqFmt.k4, KqFmt.k6, KqFmt.k3]) {
+        for (rows in [9l, 24l, 32l]) {
+            let eights <- pick_mul(mul_ask(f, 512l, 2048l, rows, true), tiles_box(box, f, 1l, 0l))
+            let tile <- pick_mul(mul_ask(f, 512l, 2048l, rows, true), tiles_box(box, f, rows, rows))
+            t |> success(length(tile.parts) == 1 && tile.parts[0].form != eights.parts[0].form, "{f}, {rows} rows: {forms(eights)} against {forms(tile)}")
+        }
+        for (r in race_step_tiles(f, [9l, 24l, 32l], box)) {
+            t |> success(find(r.note, "within envelope") >= 0 && !ends_with(r.note, "maxref=0") && !empty(r.winner), "{r.family}: {r.note}")
         }
     }
 }
@@ -566,17 +619,30 @@ def run_race_names(t : T?) {
     t |> equal([own.split_q8_plain, own.split_kq_plain], [77l, 99l])
     set_metal_split_k_tgs_base(knees[0])
     set_metal_split_k_tgs_kq_base(knees[1])
-    with_crowns("mulmm_q8,kq_mulmm_k4,kq_mvb2_k4_r2,kq_rows_k6,kq_rows_half_iq3s,kq_tile4_k4,-kq_tile8_k4,kq_tile8_iq3s") {
+    let tiles = join([for ((f, rows, won) in [(KqFmt.k5, 4l, true), (KqFmt.k5, 8l, false), (KqFmt.iq3s, 8l, true), (KqFmt.k4, 16l, true), (KqFmt.k4, 24l, false), (KqFmt.k4, 32l, true),
+                                             (KqFmt.k3, 9l, true), (KqFmt.k3, 12l, true)]); "{won ? "" : "-"}{step_tile_crown(f, rows)}"], ",")
+    with_crowns("mulmm_q8,kq_mulmm_k4,kq_mvb2_k4_r2,kq_rows_k6,kq_rows_half_iq3s,{tiles}") {
         let box = box_picks()
-        t |> equal(box.raced[int(KqFmt.k4)], FormatRace.two_tile | FormatRace.tile_four)
+        t |> equal(box.raced[int(KqFmt.k4)], FormatRace.two_tile)
         t |> equal(box.raced[int(KqFmt.k6)], FormatRace.few_alone | FormatRace.plain_tiles)
-        t |> equal(box.raced[int(KqFmt.iq3s)], FormatRace.few_half | FormatRace.plain_tiles | FormatRace.tile_eight)
+        t |> equal(box.raced[int(KqFmt.iq3s)], FormatRace.few_half | FormatRace.plain_tiles)
         t |> equal(box.raced[int(KqFmt.q8)], FormatRace())
+        // rows from the least bit up
+        t |> equal([box.one_tile_rows[int(KqFmt.k5)], box.one_tile_rows[int(KqFmt.iq3s)]], [0xCu, 0xF0u])
+        t |> equal([box.one_tile_rows[int(KqFmt.k4)], box.one_tile_rows[int(KqFmt.k3)], box.one_tile_rows[int(KqFmt.q8)]], [0xFF00FF00u, 0xD00u, 0u])
     }
     with_crowns("kq_mulmm_k4") {
         let box = box_picks()
         t |> equal(box.raced[int(KqFmt.q8)], FormatRace.plain_tiles)
         t |> equal(box.raced[int(KqFmt.k4)], FormatRace())
+    }
+    t |> equal(step_tile_crown(KqFmt.q8, 16l, true, true, true), "kq_tile16_q8")
+    let (mt, mm8, half) = (g_env_metal.rows_mt, g_env_metal.rows_mm8, g_env_metal.kq_half)
+    for (other in [step_tile_crown(KqFmt.q8, 32l, !mt, mm8, half), step_tile_crown(KqFmt.q8, 32l, mt, !mm8, half), step_tile_crown(KqFmt.q8, 32l, mt, mm8, !half)]) {
+        with_crowns("mulmm_q8,{other}") {
+            t |> success(!metal_tensor_raced(step_tile_crown(KqFmt.q8, 32l)), "{other} is the race of a run under other settings")
+            t |> equal(box_picks().one_tile_rows[int(KqFmt.q8)], 0u, other)
+        }
     }
 }
 

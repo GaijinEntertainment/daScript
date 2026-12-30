@@ -18827,11 +18827,11 @@ def private race_attn_flash(dev : MetalDevice?; queue : MetalCommandQueue?; kdt 
 //! `twin` = its two sides, for the log
 def hold_race(r : MetalTensorRaceResult; base, twin : string) {
     if (empty(r.winner)) {
-        to_log(LOG_WARNING, "dasLLAMA metal: this box's tune file has no race {r.family}, and it could not be run now ({r.note}): it goes by {base}\n")
+        to_log(LOG_WARNING, "dasLLAMA metal: no race {r.family} of this box's is in force, and it could not be run now ({r.note}): it goes by {base}\n")
         return
     }
     hold_metal_tensor_race(r.family, r.winner == "tensor")
-    to_log(LOG_WARNING, "dasLLAMA metal: this box's tune file has no race {r.family} - raced now, for this process alone: {base} {r.base_ms} ms, {twin} {r.twin_ms} ms {r.note}\n")
+    to_log(LOG_WARNING, "dasLLAMA metal: no race {r.family} of this box's is in force - raced now, for this process alone: {base} {r.base_ms} ms, {twin} {r.twin_ms} ms {r.note}\n")
 }
 
 //! Whether the matrix unit's kernel of the pair won its race on this box: raced now for this process where the box's tune file is older than the race

@@ -14,7 +14,7 @@ require daslib/module_path   // get_this_module_dir, is_standalone_exe - the eng
 require daslib/tune
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_tensor_race (Apple static_if half)
 require ?das_metal dasllama/dasllama_metal_kernels  // metal_tensor_race_decode (Apple static_if half)
-require ?das_metal dasllama/dasllama_metal_mul      // metal_few_tiles_race (Apple static_if half)
+require ?das_metal dasllama/dasllama_metal_mul      // metal_step_tiles_race (Apple static_if half)
 
 //! What a program with no tune sidecar of its own knows of its box: the per-box file of the Metal twin crowns and knees, raced
 //! into where none valid for these kernels stands. A Metal driver that serves by the crowns requires this module for its
@@ -48,7 +48,7 @@ def public hold_crowns(crowns : string) {
     if (g_env_metal.tensor) {
         set_metal_tensor_crowns(crowns)
     } else {
-        to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_METAL_TENSOR=0 - the raced crowns NOT applied; every family serves its base form\n")
+        to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_METAL_TENSOR=0 - the raced crowns NOT applied; every family serves its base form, and a model of dasLLAMA_LLM runs the races of its steps' rows on what is left\n")
     }
 }
 
@@ -67,7 +67,7 @@ def public dasllama_metal_crown_race() : CrownRace {
         // under the crowns won above, and the knees `dasllama_metal_knee_race` set: a caller runs that one first
         let own = get_metal_tensor_crowns()
         set_metal_tensor_crowns(crown_list(race))
-        for (r in metal_few_tiles_race()) {
+        for (r in metal_step_tiles_race()) {
             absorb_twin(race, r)
         }
         set_metal_tensor_crowns(own)

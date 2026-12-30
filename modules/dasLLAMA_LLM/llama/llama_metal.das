@@ -26,7 +26,7 @@ require math
 
 //! Llama on a Metal box with a matrix unit. The weights are the mapped pages of the file, or of the image baked from it; the streams' K/V rows and every
 //! scratch byte are allocated at load. A prompt goes in windows, several streams side by side; a decode call steps up to
-//! `ROWS_A_PASS` streams through the layers together.
+//! `METAL_STEP_ROWS` streams through the layers together.
 
 let private IMAGE = ImageKind(family = "llama", home = "metal", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
 let private WINDOW = 4096l              //! the rows of one prefill pass
@@ -88,7 +88,7 @@ struct private WindowSpans {
     out : MetalSpan
 }
 
-//! a decode step's scratch, `ROWS_A_PASS` rows each
+//! a decode step's scratch, `step_rows` rows each
 struct private StepSpans {
     x : MetalSpan
     normed : MulX
@@ -148,11 +148,11 @@ def private layer_plans(s : LlamaShape; f : LayerFormats; rows : int64; decode, 
 }
 
 //! the most scratch any pass's multiplies take, and whether every pass has a kernel for each
-def private mul_scratch_most(s : LlamaShape; kinds : array<LayerFormats>; head : KqFmt; box : BoxPicks; var why : string&) : uint64 {
+def private mul_scratch_most(s : LlamaShape; kinds : array<LayerFormats>; head : KqFmt; step_rows : int64; box : BoxPicks; var why : string&) : uint64 {
     var most = 0ul
     for (f in kinds) {
         for (decode in [false, true]) {
-            for (rows in range64(1l, (decode ? ROWS_A_PASS : WINDOW) + 1l)) {
+            for (rows in range64(1l, (decode ? step_rows : WINDOW) + 1l)) {
                 var inscope p <- layer_plans(s, f, rows, decode, decode, box)
                 if (!muls_served(p.qkv) || !muls_served(p.out) || !muls_served(p.gate_up) || !muls_served(p.down)) {
                     why = "no kernel multiplies this model's widths: {s.dim}, {s.ffn}, {q_dim(s)}, {kv_dim(s)}"
@@ -162,7 +162,7 @@ def private mul_scratch_most(s : LlamaShape; kinds : array<LayerFormats>; head :
             }
         }
     }
-    for (rows in range64(1l, ROWS_A_PASS + 1l)) {
+    for (rows in range64(1l, step_rows + 1l)) {
         let last <- pick_mul(mul_ask(head, s.vocab, s.dim, rows, true), box)
         if (empty(last.parts)) {
             why = "no kernel multiplies a vocabulary of {s.vocab}"
@@ -199,8 +199,7 @@ def private lay_window(var b : MetalBump; s : LlamaShape; ctx : int64; back : At
     return w
 }
 
-def private lay_step(var b : MetalBump; s : LlamaShape) : StepSpans {
-    let n = ROWS_A_PASS
+def private lay_step(var b : MetalBump; s : LlamaShape; n : int64) : StepSpans {
     var w : StepSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.x = take_floats(b, n, s.dim)
     w.normed = take_rows(b, n, s.dim, true)
@@ -216,8 +215,7 @@ def private lay_step(var b : MetalBump; s : LlamaShape) : StepSpans {
     return w
 }
 
-def private lay_desk(var b : MetalBump; s : LlamaShape) : Desk {
-    let n = ROWS_A_PASS
+def private lay_desk(var b : MetalBump; s : LlamaShape; n : int64) : Desk {
     var w : Desk   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(n) * 4ul)
     w.cosines = take_floats(b, n, s.head / 2l)
@@ -262,6 +260,7 @@ class LlamaMetal : LlmModel {
     ahead : Flight                              //! the step sent before anyone asked for it; no buffers = none
     steps_ahead : int64                         //! the steps sent ahead that were then asked for
     muls : MetalSpan                            //! the multiplies' own scratch
+    step_rows : int64 = ROWS_A_PASS             //! the rows a step has room for (`step_room`)
     box : BoxPicks = BoxPicks()
     back : AttnSplitBackEnd                 //! whose kernel a window's attention runs, by the box's race of the two
     cosines : array<float>                      //! the rope's rows, a position each
@@ -621,14 +620,14 @@ class LlamaMetal : LlmModel {
             } else {
                 st.s.recent |> push(a.feed)
                 fed |> push(int64(i))
-                if (long_length(fed) == ROWS_A_PASS) {
-                    step(asks, fed, long_length(asks) <= ROWS_A_PASS, out)
+                if (long_length(fed) == step_rows) {
+                    step(asks, fed, long_length(asks) <= step_rows, out)
                     fed |> clear()
                 }
             }
         }
         if (!empty(fed)) {
-            step(asks, fed, long_length(asks) <= ROWS_A_PASS, out)
+            step(asks, fed, long_length(asks) <= step_rows, out)
         }
     }
 
@@ -646,7 +645,7 @@ class LlamaMetal : LlmModel {
         }
         land(now.cbs)
         let picks = unsafe(reinterpret<uint?>(host_at(desks[now.desk].pick)))
-        let top = sel_landing_at(host_at(desks[now.desk].top), ROWS_A_PASS, long_length(fed))
+        let top = sel_landing_at(host_at(desks[now.desk].top), step_rows, long_length(fed))
         for (i, slot, r in fed, slots, count()) {
             var st & = unsafe(book.slots[slot])
             feed_token(st, asks[i].feed)
@@ -945,7 +944,7 @@ class LlamaMetal : LlmModel {
 
     //! the largest logits of each row, for the host to draw from
     //! a plane (`SEL_PLANE_*`) of what the kernel that picks the largest logits leaves
-    def const top_plane(k : int64) : MetalSpan => seat.top + uint64(cls_sel_plane_off(k, ROWS_A_PASS))
+    def const top_plane(k : int64) : MetalSpan => seat.top + uint64(cls_sel_plane_off(k, step_rows))
 
     def step_top(rows : int64) {
         use_kernel(enc, k, "metal_cls_select")
@@ -1076,16 +1075,17 @@ def private kind_of(var m : LlamaMetal; y : LayerSpans) : int {
 //! the scratch's bytes, or the spans themselves once `b` has a buffer
 def private lay_scratch(var m : LlamaMetal; var b : MetalBump; ctx : int64; muls : uint64) {
     m.w = lay_window(b, m.shape, ctx, m.back)
-    m.d = lay_step(b, m.shape)
+    m.d = lay_step(b, m.shape, m.step_rows)
     for (desk in m.desks) {
-        desk = lay_desk(b, m.shape)
+        desk = lay_desk(b, m.shape, m.step_rows)
     }
     m.muls = take(b, muls)
 }
 
 def private settle(var m : LlamaMetal; how : LlmSettings) : string {
     var why = ""
-    let muls = mul_scratch_most(m.shape, m.kinds, m.table_out.fmt, m.box, why)
+    m.step_rows = step_room(how.streams)
+    let muls = mul_scratch_most(m.shape, m.kinds, m.table_out.fmt, m.step_rows, m.box, why)
     if (!empty(why)) return why
     var count = MetalBump()
     lay_scratch(m, count, m.shape.max_ctx, muls)
@@ -1110,7 +1110,7 @@ def private slow_paths(m : LlamaMetal) : array<string> {
     var inscope gaps : table<KqFmt; MulHas>
     for (f in m.kinds) {
         for (decode in [false, true]) {
-            for (rows in range64(1l, (decode ? min(m.plan.streams, ROWS_A_PASS) : WINDOW) + 1l)) {
+            for (rows in range64(1l, (decode ? min(m.plan.streams, m.step_rows) : WINDOW) + 1l)) {
                 var inscope p <- layer_plans(m.shape, f, rows, decode, decode, m.box)
                 for (group in [unsafe(addr(p.qkv)), unsafe(addr(p.out)), unsafe(addr(p.gate_up)), unsafe(addr(p.down))]) {
                     note_missing(gaps, *group)
@@ -1140,7 +1140,7 @@ def load_llama_metal(path : string; how : LlmSettings; var why : string&) : Llam
     if (empty(why)) {
         m.k <- make_kit()
         m.box = box_picks(m.k)
-        settle_few_tiles(m.box, formats_of(m.file.weights))
+        settle_step_tiles(m.box, formats_of(m.file.weights))
         m.back = attn_back_end(m.k, KVDtype.f16, m.shape.head)
         add_kernels(m.k, m.file, m.back)
         why = m.k.err

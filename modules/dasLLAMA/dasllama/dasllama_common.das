@@ -2706,9 +2706,10 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     apply_i64_knob(rt, "mtp_depth_assistant") $(v) { set_mtp_depth_assistant(v) }
     let mtc = read_json_field(rt, "metal_tensor", "")
     if (mtc != "" && !g_tensor_crowns_pinned && !g_env_metal.tensor) {
-        to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_METAL_TENSOR=0 - the box profile's metal_tensor crowns NOT applied; every family serves its base form, as a GPU without the tensor lane does\n")
+        to_log(LOG_WARNING, "dasLLAMA: DASLLAMA_METAL_TENSOR=0 - the box profile's metal_tensor crowns NOT applied; every family serves its base form, as a GPU without the tensor lane does, and a model of dasLLAMA_LLM runs the races of its steps' rows on what is left\n")
     } elif (mtc != "" && !g_tensor_crowns_pinned) {
         set_metal_tensor_crowns(mtc)
+        put_back_held_races()
         to_log(LOG_INFO, "dasLLAMA: box profile runtime: metal_tensor crowns = {mtc}\n")
     } elif (mtc != "") {
         to_log(LOG_INFO, "dasLLAMA: box profile metal_tensor crowns NOT applied - pinned via pin_metal_tensor_crowns\n")
@@ -4269,8 +4270,26 @@ def public metal_tensor_crowned(family : string) : bool => key_exists(g_tensor_c
 //! The crown list also names the families whose base form won, behind a minus: a family it names neither way was never raced
 def public metal_tensor_raced(family : string) : bool => metal_tensor_crowned(family) || key_exists(g_tensor_crowns, "-{family}")
 
-//! one race's result, for this process alone
+var private g_held_races : table<string; bool>
+
+//! ... and each that a load ran for want of it in the tune file goes on holding when a later load applies the file again
+def private put_back_held_races {
+    for (family, won in keys(g_held_races), values(g_held_races)) {
+        if (!metal_tensor_raced(family)) {
+            put_race(family, won)
+        }
+    }
+}
+
+//! one race's result, for this process alone; under pinned crowns, for as long as they are
 def public hold_metal_tensor_race(family : string; won : bool) {
+    put_race(family, won)
+    if (!g_tensor_crowns_pinned) {
+        g_held_races |> insert(family, won)
+    }
+}
+
+def private put_race(family : string; won : bool) {
     g_tensor_crowns |> erase(won ? "-{family}" : family)
     g_tensor_crowns |> insert(won ? family : "-{family}")
 }
