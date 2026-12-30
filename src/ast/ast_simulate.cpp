@@ -7,6 +7,7 @@
 #include "ast_parse.h"
 #include "ast_use_cycles.h"
 #include "daScript/ast/ast_expressions.h"
+#include "daScript/ast/ast_generate.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/ast/ast_simulate.h"
 #include "daScript/simulate/simulate_fusion_hooks.h"
@@ -1165,9 +1166,7 @@ namespace das
         vector<int32_t> labels;
         int32_t maxLabel = -1;
         for ( size_t i=labelScopes.empty() ? 0 : labelScopes.back(), is=openBlocks.size(); i!=is; ++i ) {
-            for ( const auto & ex : openBlocks[i]->list ) {
-                if ( !ex->rtti_isLabel() ) continue;
-                auto label = static_cast<const ExprLabel *>(ex)->label;
+            for ( auto label : labelsInBlock(openBlocks[i]) ) {
                 labels.push_back(label);
                 maxLabel = das::max(maxLabel, label);
             }

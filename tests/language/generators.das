@@ -1368,3 +1368,148 @@ def low_numbered_labels() : iterator<int> {
 def test_generator_with_low_numbered_labels(t : T?) {
     t |> equal([1, 2, 10, 3], [for (x in low_numbered_labels()); x])
 }
+
+def private computed_goto_past_a_yield(target : int) : iterator<int> {
+    return <- generator<int> capture(= target) {
+        yield 1
+        goto target
+        yield 2
+        label 77:
+        yield 3
+        return false
+    }
+}
+
+def private computed_goto_in_nested_loops(target : int) : iterator<int> {
+    return <- generator<int> capture(= target) {
+        for (i in range(2)) {
+            if (i == 0) {
+                yield 1
+                label 80:
+                yield 2
+            }
+            for (j in range(2)) {
+                if (j == 1) {
+                    goto target
+                }
+                yield 10 * (i + 1)
+            }
+            label 70:
+            yield 7
+        }
+        label 60:
+        yield 6
+        return false
+    }
+}
+
+let private PANICKED = -1
+let private MAX_VALUES = 12
+
+def private values_until_panic(var source : iterator<int>) : array<int> {
+    var seen : array<int>
+    try {
+        for (x in source) {
+            seen |> push(x)
+            break if (length(seen) == MAX_VALUES)
+        }
+    } recover {
+        seen |> push(PANICKED)
+    }
+    return <- seen
+}
+
+[test(description = "a computed goto in a generator reaches the labels the program wrote around it and panics for any other value, the numbers of the labels made for the yields and the loops included")]
+def test_generator_computed_goto_reaches_only_its_own_labels(t : T?) {
+    t |> equal([1, 3], values_until_panic(computed_goto_past_a_yield(77)))
+    t |> equal([1, 2, 10, 7, 20, 7, 6], values_until_panic(computed_goto_in_nested_loops(70)))
+    t |> equal([1, 2, 10, 6], values_until_panic(computed_goto_in_nested_loops(60)))
+    let into_a_block <- values_until_panic(computed_goto_in_nested_loops(80))
+    t |> equal([1, 2, 10, PANICKED], into_a_block, "a label of a block the goto is not in")
+    for (target in range(-1, 24)) {
+        var inscope past_a_yield <- values_until_panic(computed_goto_past_a_yield(target))
+        t |> equal([1, PANICKED], past_a_yield, "no label {target}")
+        var inscope in_loops <- values_until_panic(computed_goto_in_nested_loops(target))
+        t |> equal([1, 2, 10, PANICKED], in_loops, "no label {target}, in loops")
+    }
+    for (target in range(81, 100)) {
+        var inscope past_a_yield <- values_until_panic(computed_goto_past_a_yield(target))
+        t |> equal([1, PANICKED], past_a_yield, "no label {target}")
+        var inscope in_loops <- values_until_panic(computed_goto_in_nested_loops(target))
+        t |> equal([1, 2, 10, PANICKED], in_loops, "no label {target}, in loops")
+    }
+}
+
+def private computed_goto_back(target : int) : iterator<int> {
+    return <- generator<int> capture(= target) {
+        var n = 0
+        label 4:
+        label 5:
+        n ++
+        yield n
+        if (n == 3) {
+            return false
+        }
+        goto bump(target)
+    }
+}
+
+def private state_machine(state : int) : iterator<int> {
+    return <- generator<int> capture(= state) {
+        yield 1
+        goto state
+        label 0:
+        yield 10
+        return false
+        label 1:
+        yield 11
+        return false
+        label 2:
+        yield 12
+        return false
+    }
+}
+
+[test(description = "labels 0, 1 and 2 that only a computed goto reaches do not meet the labels made for a generator's yields")]
+def test_generator_state_machine_from_label_zero(t : T?) {
+    for (state in range(3)) {
+        var inscope seen <- values_until_panic(state_machine(state))
+        t |> equal([1, 10 + state], seen, "state {state}")
+    }
+}
+
+def private computed_goto_in_a_block_literal(target : int) : iterator<int> {
+    return <- generator<int> capture(= target) {
+        yield 1
+        label 4:
+        var got = 0
+        invoke() {
+            goto target
+            got ++
+            label 5:
+            got += 10
+        }
+        yield got
+        return false
+    }
+}
+
+[test(description = "a computed goto in a block literal inside a generator reaches the labels of that literal, and panics for a label of the generator around it")]
+def test_generator_computed_goto_in_a_block_literal(t : T?) {
+    t |> equal([1, 10], values_until_panic(computed_goto_in_a_block_literal(5)))
+    t |> equal([1, PANICKED], values_until_panic(computed_goto_in_a_block_literal(4)))
+}
+
+[test(description = "the target of a computed goto that ends a generator's body is evaluated once a jump")]
+def test_generator_computed_goto_evaluates_its_target_once(t : T?) {
+    g_bump_count = 0
+    t |> equal([1, 2, 3], values_until_panic(computed_goto_back(5)))
+    t |> equal(2, g_bump_count)
+}
+
+[test(description = "a computed goto in a generator finds its label with the built-in == when the program has its own for int")]
+def test_generator_computed_goto_among_own_operators(t : T?) {
+    g_own_operator_calls = 0
+    t |> equal([for (x in computed_goto_among_own_operators(78)); x], [1, 3])
+    t |> equal(g_own_operator_calls, 0)
+}

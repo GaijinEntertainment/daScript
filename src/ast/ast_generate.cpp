@@ -699,10 +699,51 @@ namespace das {
         return var->capture_as_ref;
     }
 
+    vector<int32_t> labelsInBlock ( const ExprBlock * block ) {
+        vector<int32_t> labels;
+        for ( const auto & e : block->list ) {
+            if ( e->rtti_isLabel() ) labels.push_back(static_cast<const ExprLabel *>(e)->label);
+        }
+        return labels;
+    }
+
+    static void pushGotoByTarget ( ExprBlock * blk, const LineInfo & at, const string & target, const vector<int32_t> & labels );
+
+    static void declareGotoTarget ( ExprBlock * blk, const LineInfo & at, const LineInfo & visibility, const string & target, Expression * init ) {
+        auto let = new ExprLet();
+        let->at = at;
+        let->atInit = at;
+        let->visibility = visibility;
+        auto var = new Variable();
+        var->generated = true;
+        var->at = at;
+        var->name = target;
+        var->type = new TypeDecl(Type::tInt, at);
+        var->init = init;
+        let->variables.push_back(var);
+        blk->list.push_back(let);
+    }
+
     // src/ast/ARCHITECTURE_GENERATORS.md#generator-labels
     class GeneratorLabels : public Visitor {
     public:
         int32_t firstFreeLabel = 0;
+        virtual void preVisit ( ExprBlock * block ) override {
+            Visitor::preVisit(block);
+            scopes.push_back(block);
+        }
+        virtual ExpressionPtr visit ( ExprBlock * block ) override {
+            scopes.pop_back();
+            return Visitor::visit(block);
+        }
+        virtual void preVisitBlockFinal ( ExprBlock * block ) override {
+            Visitor::preVisitBlockFinal(block);
+            finallyDepth ++;
+        }
+        virtual void visitBlockFinal ( ExprBlock * block ) override {
+            finallyDepth --;
+            Visitor::visitBlockFinal(block);
+        }
         virtual void preVisit ( ExprLabel * expr ) override {
             Visitor::preVisit(expr);
             reserveLabel(expr->label);
@@ -711,8 +752,30 @@ namespace das {
             Visitor::preVisit(expr);
             if ( !expr->subexpr ) reserveLabel(expr->label);
         }
+        virtual ExpressionPtr visit ( ExprGoto * expr ) override {
+            bool wrongType = expr->subexpr && expr->subexpr->type && !expr->subexpr->type->isSimpleType(Type::tInt);
+            if ( !expr->subexpr || wrongType || finallyDepth || inBlockLiteral() ) return Visitor::visit(expr);
+            auto blk = new ExprBlock();
+            blk->at = expr->at;
+            const string target = "__goto_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
+            declareGotoTarget(blk, expr->at, expr->at, target, expr->subexpr);
+            for ( auto scope : scopes ) pushGotoByTarget(blk, expr->at, target, labelsInBlock(scope));
+            auto message = new ExprStringBuilder(expr->at);
+            message->elements.push_back(new ExprConstString(expr->at, "invalid label index "));
+            message->elements.push_back(new ExprVar(expr->at, target));
+            auto fail = new ExprCall(expr->at, "$::panic");
+            fail->generated = true;
+            fail->arguments.push_back(message);
+            blk->list.push_back(fail);
+            return blk;
+        }
     protected:
         void reserveLabel ( int32_t label ) { firstFreeLabel = das::max(firstFreeLabel, label + 1); }
+        bool inBlockLiteral () const {
+            return any_of(scopes.begin() + 1, scopes.end(), []( ExprBlock * scope ) { return scope->isClosure; });
+        }
+        vector<ExprBlock *> scopes;
+        int32_t finallyDepth = 0;
     };
 
     FunctionPtr generateLambdaFunction ( const string & lambdaName, ExprBlock * block,
@@ -1158,18 +1221,6 @@ namespace das {
             outerLabels = reached;
         }
         virtual bool canVisitMakeBlockBody ( ExprMakeBlock * ) override { return false; }
-        virtual void preVisit ( ExprBlock * block ) override {
-            Visitor::preVisit(block);
-            innerScopes.push_back(innerLabels.size());
-            for ( auto & e : block->list ) {
-                if ( e->rtti_isLabel() ) innerLabels.push_back(static_cast<ExprLabel *>(e)->label);
-            }
-        }
-        virtual ExpressionPtr visit ( ExprBlock * block ) override {
-            innerLabels.resize(innerScopes.back());
-            innerScopes.pop_back();
-            return Visitor::visit(block);
-        }
         virtual void preVisit ( ExprWhile * expr ) override {
             Visitor::preVisit(expr);
             depth ++;
@@ -1205,24 +1256,12 @@ namespace das {
         }
         // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
         virtual ExpressionPtr visit(ExprGoto *expr) override {
-            if ( expr->subexpr ? outerLabels.empty() : !listsLabel(outerLabels, expr->label) ) return Visitor::visit(expr);
+            if ( expr->subexpr || !listsLabel(outerLabels, expr->label) ) return Visitor::visit(expr);
             auto blk = new ExprBlock();
             blk->at = expr->at;
             blk->isCollapseable = true;
-            auto value = expr->subexpr ? expr->subexpr->clone() : new ExprConstInt(expr->at, expr->label);
-            blk->list.push_back(new ExprCopy(expr->at, new ExprVar(expr->at, gotoTarget), value, true));
-            if ( !expr->subexpr ) {
-                pushBreak(blk);
-                return blk;
-            }
-            pushGotoByTarget(blk, expr->at, gotoTarget, innerLabels);
-            for ( auto label : outerLabels ) {
-                auto leave = new ExprBlock();
-                leave->at = expr->at;
-                pushBreak(leave);
-                blk->list.push_back(whenTargetIs(expr->at, gotoTarget, label, leave));
-            }
-            blk->list.push_back(new ExprGoto(expr->at, new ExprVar(expr->at, gotoTarget)));
+            blk->list.push_back(new ExprCopy(expr->at, new ExprVar(expr->at, gotoTarget), new ExprConstInt(expr->at, expr->label), true));
+            pushBreak(blk);
             return blk;
         }
         virtual ExpressionPtr visit(ExprContinue *expr) override {
@@ -1252,8 +1291,7 @@ namespace das {
         }
     protected:
         string  gotoTarget;
-        vector<int32_t> outerLabels, innerLabels;
-        vector<size_t> innerScopes;
+        vector<int32_t> outerLabels;
         int32_t breakGoto;
         int32_t continueGoto;
         string  breakFlag;
@@ -1291,7 +1329,6 @@ namespace das {
             return computedGoto || any_of(targets.begin(), targets.end(), [&]( int32_t to ) { return !listsLabel(labels, to); });
         }
         vector<int32_t> reachedOf ( const vector<int32_t> & outerLabels ) const {
-            if ( computedGoto ) return outerLabels;
             vector<int32_t> reached;
             for ( auto label : outerLabels ) {
                 if ( listsLabel(targets, label) ) reached.push_back(label);
@@ -1428,21 +1465,6 @@ namespace das {
         return blk;
     }
 
-    static void pushGotoTarget ( ExprBlock * blk, const LineInfo & at, const LineInfo & visibility, const string & target ) {
-        auto let = new ExprLet();
-        let->at = at;
-        let->atInit = at;
-        let->visibility = visibility;
-        auto var = new Variable();
-        var->generated = true;
-        var->at = at;
-        var->name = target;
-        var->type = new TypeDecl(Type::tInt, at);
-        var->init = new ExprConstInt(at, NO_LABEL);
-        let->variables.push_back(var);
-        blk->list.push_back(let);
-    }
-
     static void pushCollapsedBranch ( ExprBlock * blk, Expression * branch ) {
         auto br = branch->clone();
         if ( br->rtti_isBlock() ){
@@ -1573,7 +1595,7 @@ namespace das {
                 blk->list.push_back(lvqt);
             }
         }
-        if ( !gotoTarget.empty() ) pushGotoTarget(blk, expr->at, expr->at, gotoTarget);
+        if ( !gotoTarget.empty() ) declareGotoTarget(blk, expr->at, expr->at, gotoTarget, new ExprConstInt(expr->at, NO_LABEL));
         auto bll = new ExprLabel(expr->at, begin_loop_label,
                                           "begin while at line " + to_string(expr->at.line));
         blk->list.push_back(bll);
@@ -1926,7 +1948,7 @@ namespace das {
                                               new ExprVar(expr->at,loopVar),land, true);
             blk->list.push_back(lande);
         }
-        if ( !gotoTarget.empty() ) pushGotoTarget(blk, expr->at, expr->visibility, gotoTarget);
+        if ( !gotoTarget.empty() ) declareGotoTarget(blk, expr->at, expr->visibility, gotoTarget, new ExprConstInt(expr->at, NO_LABEL));
         auto bll = new ExprLabel(expr->at, begin_loop_label,
                                           "begin for at line " + to_string(expr->at.line));
         blk->list.push_back(bll);

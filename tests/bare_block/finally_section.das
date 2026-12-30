@@ -957,7 +957,7 @@ def test_computed_goto_to_no_label(t : T?) {
             note("{n} ")
         }
     }), "nested 0 f0 n1 nested f1 end ")
-    for (to in [-1, 80, 500]) {
+    for (to in [-1, 0, 1, 5, 80, 81, 90, 500]) {
         t |> equal(log_of($ {
             try {
                 for (n in computed_goto_beside_a_nested_label(to)) {

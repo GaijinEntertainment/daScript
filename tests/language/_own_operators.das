@@ -96,3 +96,15 @@ def goto_out_of_a_loop_among_own_operators(leave : bool) : iterator<int> {
         return false
     }
 }
+
+def computed_goto_among_own_operators(target : int) : iterator<int> {
+    return <- generator<int> capture(= target) {
+        yield 1
+        goto target
+        label 77:
+        yield 2
+        label 78:
+        yield 3
+        return false
+    }
+}

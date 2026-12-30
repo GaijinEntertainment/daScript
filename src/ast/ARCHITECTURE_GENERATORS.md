@@ -46,6 +46,11 @@ only the program's.
 - The compiler's labels start past the largest number the program uses in a label or a `goto`, so
   a missing label stays an error. The entry label is the first of them, and `__yield` starts as
   its number.
+- A computed `goto` becomes a test of its value against each label the program wrote in the blocks
+  around it, and a panic. So it never reaches a label of the compiler's, nor one of a block that
+  flattening moves next to it. Three stay as written: one in a block literal, which reaches only
+  the labels of that literal, and one in a `finally` section or of a value that is not an `int`,
+  for the error it gets.
 
 ## Leaving a loop that yields (`ast_generate.cpp`, `ast_infer_type.cpp`) {#generator-loop-exit}
 
@@ -59,10 +64,8 @@ without a `finally` section sends an outward `goto` through its end label too, b
 iterators to close. Inner loops are flattened first, so the jump an inner loop ends with is an
 outward `goto` of the loop around it.
 
-A `goto` is decided where it stands, from the labels it can reach there: those of the blocks
-around it inside the loop, and those of the blocks around the loop (`labelsInReach`). A computed
-`goto` tests its value against both. A `goto` that reaches none of them stays as written, so the
-error or the panic comes from the statement itself, before anything of the loop is cleaned up.
+A `goto` leaves the loop when its label is in one of the blocks around the loop (`labelsInReach`). One
+to no label at all stays as written, so the error comes from the statement itself.
 
 A jump out of the `finally` section would enter the section again. Such a loop is not flattened
 (`finallyJumpsOut`), and the error its block reports stands. A jump that stays in the section,
