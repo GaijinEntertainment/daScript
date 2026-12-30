@@ -566,9 +566,10 @@ when the block exits. The block's own locals are still in scope there:
 
 A ``finally`` block cannot contain ``break``, ``continue``, or ``return`` statements.
 
-A local whose declaration a ``return``, ``break`` or ``continue`` skipped reads as zero in
-``finally``. A reference and a block have no zero, so a ``finally`` that uses one declared
-after such a jump is an error; declare it before the first jump out of the block.
+A local whose declaration a ``return``, ``break``, ``continue`` or ``goto`` skipped reads as
+zero in ``finally``, or as the value it already had when a ``goto`` went back over the
+declaration first. A reference and a block have no zero, so a ``finally`` that uses one whose
+declaration such a jump may skip is an error; declare it before the first such jump.
 In a generator, the ``finally`` of a loop body that yields sees the value from the previous
 pass instead of zero.
 

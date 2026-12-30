@@ -1138,6 +1138,7 @@ namespace das {
         DAS_ASSERT(with.size() == 0);
         labels.clear();
         blockLabels.clear();
+        pendingForwardLabels.clear();
         blockLets.clear();
         oneReturn = nullptr;
         returnCount = 0;
@@ -1317,14 +1318,37 @@ namespace das {
         }
         return it->second;
     }
+    void InferTypes::noteForwardLabel(ExprBlock *blk, int32_t label) {
+        if (!labels.count(label)) pendingForwardLabels[blk].insert(label);
+    }
     bool InferTypes::leaveScopesToLabel(int32_t label) {
         for (auto it = scopes.rbegin(), its = scopes.rend(); it != its; ++it) {
             auto blk = *it;
-            if (labelsOf(blk).count(label)) return true;
+            if (labelsOf(blk).count(label)) {
+                noteForwardLabel(blk, label);
+                return true;
+            }
             blk->hasEarlyOut = true;
             if (blk->isClosure) break;
         }
         return false;
+    }
+    vector<int32_t> InferTypes::labelsInReach() {
+        vector<int32_t> reach;
+        for (auto it = scopes.rbegin(), its = scopes.rend(); it != its; ++it) {
+            const auto &own = labelsOf(*it);
+            reach.insert(reach.end(), own.begin(), own.end());
+            if ((*it)->isClosure) break;
+        }
+        sort(reach.begin(), reach.end());
+        return reach;
+    }
+    void InferTypes::leaveScopesToAnyLabel() {
+        for (auto label : labelsInReach()) leaveScopesToLabel(label);
+    }
+    bool InferTypes::maySkipNextLet(ExprBlock *blk) const {
+        auto ahead = pendingForwardLabels.find(blk);
+        return blk->hasEarlyOut || (ahead != pendingForwardLabels.end() && !ahead->second.empty());
     }
     ExpressionPtr InferTypes::visit(ExprGoto *expr) {
         if (expr->subexpr) {
@@ -1353,7 +1377,9 @@ namespace das {
         if (labelsOf(scopes.back()).count(expr->label)) {
             scopes.back()->hasExitByLabel = false;
         }
-        if (!expr->subexpr && !leaveScopesToLabel(expr->label)) {
+        if (expr->subexpr) {
+            leaveScopesToAnyLabel();
+        } else if (!leaveScopesToLabel(expr->label)) {
             error("can't find label " + to_string(expr->label), "", "",
                   expr->at, CompilationError::lookup_label);
         }
@@ -1379,6 +1405,7 @@ namespace das {
             error("duplicate label " + to_string(expr->label), "", "",
                   expr->at, CompilationError::already_declared_label);
         }
+        if (!scopes.empty()) pendingForwardLabels[scopes.back()].erase(expr->label);
     }
     ExpressionPtr InferTypes::visit(ExprRef2Value *expr) {
         if (!expr->subexpr->type)
@@ -4246,6 +4273,7 @@ namespace das {
         popVarStack();
         scopes.pop_back();
         blockLabels.erase(block);
+        pendingForwardLabels.erase(block);
         blockLets.erase(block);
         inFinally.pop_back();
         if (block->isClosure && block->returnType) {
@@ -4917,8 +4945,8 @@ namespace das {
             const bool inOwnFinally = isInOwnFinally(var);
             var->used_in_finally |= inOwnFinally;
             if (inOwnFinally && var->early_out && (var->type->ref || var->type->isGoodBlockType())) {
-                error("can't use " + var->name + " in the finally section, a return, break or continue may skip its declaration at line "
-                      + to_string(var->at.line), "", "declare it before the first return, break or continue",
+                error("can't use " + var->name + " in the finally section, a return, break, continue or goto may skip its declaration at line "
+                      + to_string(var->at.line), "", "declare it before the first return, break, continue or goto",
                       expr->at, CompilationError::cant_use_skipped_local_in_finally);
             }
             if (consumeDepth) {
@@ -6319,7 +6347,7 @@ namespace das {
             return blk;
         }
         if (scopes.size()) {
-            setLetEarlyOut(expr, scopes.back()->hasEarlyOut);
+            setLetEarlyOut(expr, maySkipNextLet(scopes.back()));
         }
         if (expr->isTupleExpansion) {
             for (auto &var : expr->variables) {

@@ -229,3 +229,137 @@ def test_skipped_value_in_generator(t : T?) {
     t |> equal(yielded, 2)
     t |> equal(g_trace, 505)
 }
+
+def private reference_after_label(skip : bool) {
+    {
+        if (skip) {
+            goto label 1
+        }
+        g_source ++
+        label 1:
+        var source & = g_source
+    } finally {
+        source += 10
+    }
+}
+
+def private reference_before_a_jump_back(var passes : int) {
+    {
+        label 0:
+        var source & = g_source
+        source += 100
+        passes --
+        if (passes > 0) {
+            goto label 0
+        }
+    } finally {
+        source += 1000
+    }
+}
+
+def private reference_after_a_jump_back(var passes : int) {
+    {
+        label 0:
+        passes --
+        if (passes > 0) {
+            goto label 0
+        }
+        var source & = g_source
+    } finally {
+        source += 100000
+    }
+}
+
+def private reference_in_a_jumped_block(skip : bool) {
+    {
+        if (skip) {
+            goto label 1
+        }
+        {
+            var source & = g_source
+            source ++
+        } finally {
+            source += 10000
+        }
+        label 1:
+        pass
+    }
+}
+
+[test(description = "a finally section uses a reference declared after the label a goto jumps to, one declared before or after a jump back, and one in a block that a goto jumps over whole")]
+def test_reference_a_goto_cannot_skip(t : T?) {
+    g_source = 5
+    reference_after_label(false)
+    t |> equal(g_source, 16)
+    reference_after_label(true)
+    t |> equal(g_source, 26)
+    reference_before_a_jump_back(2)
+    t |> equal(g_source, 1226)
+    reference_in_a_jumped_block(true)
+    t |> equal(g_source, 1226)
+    reference_in_a_jumped_block(false)
+    t |> equal(g_source, 11227)
+    reference_after_a_jump_back(2)
+    t |> equal(g_source, 111227)
+}
+
+def private value_after_goto(skip : bool) {
+    {
+        if (skip) {
+            goto label 1
+        }
+        var x = 7
+        x ++
+        label 1:
+        pass
+    } finally {
+        g_seen_int = x
+    }
+}
+
+def private value_after_computed_goto(to : int) {
+    {
+        goto to
+        label 1:
+        var x = 7
+        x ++
+        label 2:
+        pass
+    } finally {
+        g_seen_int = x
+    }
+}
+
+def private value_kept_by_a_jump_back() {
+    var passes = 0
+    {
+        label 0:
+        passes ++
+        if (passes == 2) {
+            goto label 1
+        }
+        var x = 7
+        x ++
+        if (passes == 1) {
+            goto label 0
+        }
+        label 1:
+        pass
+    } finally {
+        g_seen_int = x
+    }
+}
+
+[test(description = "a finally section sees zero in a local that a goto or a computed goto jumped over, its value when nothing jumped, and the value of the first run when a goto went back before one jumped over")]
+def test_value_a_goto_skipped(t : T?) {
+    value_after_goto(true)
+    t |> equal(g_seen_int, 0)
+    value_after_goto(false)
+    t |> equal(g_seen_int, 8)
+    value_after_computed_goto(2)
+    t |> equal(g_seen_int, 0)
+    value_after_computed_goto(1)
+    t |> equal(g_seen_int, 8)
+    value_kept_by_a_jump_back()
+    t |> equal(g_seen_int, 8)
+}

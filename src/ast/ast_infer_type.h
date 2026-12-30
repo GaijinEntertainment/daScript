@@ -336,6 +336,7 @@ namespace das {
         bool canFoldResult = true;
         das_hash_set<int32_t> labels;
         das_hash_map<ExprBlock *, das_hash_set<int32_t>> blockLabels;
+        das_hash_map<ExprBlock *, das_hash_set<int32_t>> pendingForwardLabels;
         das_hash_map<ExprBlock *, BlockLets> blockLets;
         size_t fieldOffset = 0;
         bool cppLayout = false;
@@ -783,7 +784,11 @@ namespace das {
         virtual ExpressionPtr visit(ExprUnsafe *expr) override;
         // ExprGoto
         const das_hash_set<int32_t> &labelsOf(ExprBlock *blk);
+        vector<int32_t> labelsInReach();
+        void noteForwardLabel(ExprBlock *blk, int32_t label);
         bool leaveScopesToLabel(int32_t label);
+        void leaveScopesToAnyLabel();
+        bool maySkipNextLet(ExprBlock *blk) const;
         virtual ExpressionPtr visit(ExprGoto *expr) override;
         // ExprReader
         virtual ExpressionPtr visit(ExprReader *expr) override;
