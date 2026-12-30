@@ -32,7 +32,7 @@ require ?cuda dasllama/dasllama_cuda_classes   // cud_race_picks: the CUDA home'
 //! queue exists yet - a fat exe's first start runs before the application opens its queue.
 def public dasllama_runtime_snapshot(metal_crowns : string) : JsonValue? {
     let lanes = is_job_que_available() ? get_total_hw_jobs() + 1 : 0
-    return JV((q8_token_block = get_q8_token_block(), q8_l2_budget = get_q8_l2_budget(),
+    var runtime = JV((q8_token_block = get_q8_token_block(), q8_l2_budget = get_q8_l2_budget(),
         matmul_min_chunk_rows = get_matmul_min_chunk_rows(),
         matmul_min_chunk_rows_gemv = get_matmul_min_chunk_rows_gemv(),
         target_chunk_work = get_target_chunk_work(), gemv_lane_cap = get_gemv_lane_cap(),
@@ -48,13 +48,12 @@ def public dasllama_runtime_snapshot(metal_crowns : string) : JsonValue? {
         threads = lanes, metal_tensor = metal_crowns,   // total lanes (workers + computing main), the DAS_JOBQUE_THREADS unit
         mtp_depth_nextn = get_mtp_depth_nextn(), mtp_depth_assistant = get_mtp_depth_assistant(),
         metal_tall_floor = metal_tall_floor(), metal_devw_small_panel_mb = metal_devw_small_panel_mb(),
-        metal_cvt_min_rows = metal_cvt_min_rows(), metal_split_k_tgs = metal_split_k_tgs(), metal_split_k_tgs_kq = metal_split_k_tgs_kq(),
-        metal_q8_n32_rows = metal_q8_n32_rows(), metal_split_k_tgs_base = metal_split_k_tgs_base(),
-        metal_split_k_tgs_kq_base = metal_split_k_tgs_kq_base(), metal_devw_min_tgs = metal_devw_min_tgs(),
-        metal_split_k_tgs_hmm = metal_split_k_tgs_hmm(), metal_attn_tile_tgs = metal_attn_tile_tgs(), metal_attn_tilepk_tgs = metal_attn_tilepk_tgs(),
-        metal_attn_all_tgs = metal_attn_all_tgs(), vk_split_k_tgs = vk_split_k_tgs(), cud_split_k_tgs = cud_split_k_tgs(),
+        metal_cvt_min_rows = metal_cvt_min_rows(),
+        vk_split_k_tgs = vk_split_k_tgs(), cud_split_k_tgs = cud_split_k_tgs(),
         vk_alt_stamps = vk_alt_stamps(), cud_attn_wave = cud_attn_wave(), cud_attn_wave_blk = cud_attn_wave_blk(),
         cud_fa_masked_fp4 = cud_fa_masked_fp4(), cud_mmq_split_tgs = cud_mmq_split_tgs(), cud_raced_nvrtc = cud_raced_nvrtc()))
+    add_metal_knee_rows(runtime)
+    return runtime
 }
 
 //! The Vulkan short window's knee (`vk_split_knee_race`) where the GPU tier is asked for and a device comes up; false = no race
@@ -96,24 +95,14 @@ def public dasllama_cuda_knee_race() : bool {
     }
 }
 
-//! the runtime keys the Metal knee race sets, as this process holds them; none where it did not run
-def private metal_knee_keys(ran : bool) : table<string; JsonValue?> {
-    var none : table<string; JsonValue?>
-    return <- none if (!ran)
-    return <- {
-        "metal_split_k_tgs" => JV(metal_split_k_tgs()), "metal_split_k_tgs_kq" => JV(metal_split_k_tgs_kq()),
-        "metal_q8_n32_rows" => JV(metal_q8_n32_rows()), "metal_split_k_tgs_base" => JV(metal_split_k_tgs_base()),
-        "metal_split_k_tgs_kq_base" => JV(metal_split_k_tgs_kq_base()), "metal_devw_min_tgs" => JV(metal_devw_min_tgs()),
-        "metal_split_k_tgs_hmm" => JV(metal_split_k_tgs_hmm()), "metal_attn_tile_tgs" => JV(metal_attn_tile_tgs()),
-        "metal_attn_tilepk_tgs" => JV(metal_attn_tilepk_tgs()), "metal_attn_all_tgs" => JV(metal_attn_all_tgs())
-    }
-}
-
 //! Every home's knee races, and the runtime keys of the races that ran: what a mint of the knees alone merges into the
 //! runtime section (`--tune-only gpu_knees`), every other key of it left as the sidecar holds it
 [arch(at = "../ARCHITECTURE_MEASUREMENT_FAT_START.md#gpu-knees-mint")]
 def public dasllama_knee_races() : table<string; JsonValue?> {
-    var keys <- metal_knee_keys(dasllama_metal_knee_race())
+    var keys : table<string; JsonValue?>
+    if (dasllama_metal_knee_race()) {
+        keys <- metal_knee_rows()
+    }
     if (dasllama_vulkan_knee_race()) {
         keys |> insert("vk_split_k_tgs", JV(vk_split_k_tgs()))
     }

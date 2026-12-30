@@ -8863,24 +8863,24 @@ class template MetalFcOperandsT {
         let vs = v_slot(gid, r, j)
         if (r < ka.npos) {
             let qval = q[src]
-            qu[gid] = OT(qval + bu[c])   // nolint:PERF020 — the half stamp narrows here; on the f32 stamp the cast is the identity
-            qv[gid] = OT(qval + bv[c])   // nolint:PERF020 — same narrowing
-            kh[gid] = OT(scored(k[src]))   // nolint:PERF020 — same narrowing
-            vo[vs] = OT(v[src])   // nolint:PERF020 — same narrowing
+            qu[gid] = OT(qval + bu[c])
+            qv[gid] = OT(qval + bv[c])
+            kh[gid] = OT(scored(k[src]))
+            vo[vs] = OT(v[src])
         } else {
             if (r < ka.mp) {
-                qu[gid] = OT(0.0)   // nolint:PERF020 — same narrowing
-                qv[gid] = OT(0.0)   // nolint:PERF020 — same narrowing
+                qu[gid] = OT(0.0)
+                qv[gid] = OT(0.0)
             }
             if (r < ka.nkp) {
-                kh[gid] = OT(0.0)   // nolint:PERF020 — same narrowing
-                vo[vs] = OT(0.0)   // nolint:PERF020 — same narrowing
+                kh[gid] = OT(0.0)
+                vo[vs] = OT(0.0)
             }
         }
         if (r < ka.ww) {
-            ph[gid] = OT(scored(posl[src]))   // nolint:PERF020 — same narrowing
+            ph[gid] = OT(scored(posl[src]))
         } else {
-            ph[gid] = OT(0.0)   // nolint:PERF020 — same narrowing
+            ph[gid] = OT(0.0)
         }
     }
 }
@@ -18859,6 +18859,7 @@ struct public MetalSplitKnees {
     attn_tile_tgs : int64   //! the tile-form attention dispatches' threadgroup counts, a stamp each (`metal_attn_tgs_race`)
     attn_tilepk_tgs : int64
     attn_all_tgs : int64
+    shared_walk_rows : int64[4]   //! ... and the rows from which a round takes the all-queries stamp, in the order of `METAL_SHARED_WALK_KV` (`race_shared_walk`)
     ran : bool
 }
 
@@ -19174,6 +19175,9 @@ def public metal_split_knee_race : MetalSplitKnees {
     kn.attn_tile_tgs = attn.tile
     kn.attn_tilepk_tgs = attn.pack
     kn.attn_all_tgs = attn.all
+    for (kdt, floor in METAL_SHARED_WALK_KV, kn.shared_walk_rows) {
+        floor = race_shared_walk(dev, queue, kdt, attn.pack, attn.all)
+    }
     kn.ran = true
     metal_release(queue)
     metal_release(dev)

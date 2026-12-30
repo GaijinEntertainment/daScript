@@ -76,6 +76,10 @@ def public dasllama_metal_knee_race() : bool {
             set_metal_attn_tile_tgs(kn.attn_tile_tgs)
             set_metal_attn_tilepk_tgs(kn.attn_tilepk_tgs)
             set_metal_attn_all_tgs(kn.attn_all_tgs)
+            for (kdt, rows in METAL_SHARED_WALK_KV, kn.shared_walk_rows) {
+                set_metal_shared_walk_rows(kdt, rows)
+                to_log(LOG_INFO, "METAL_SHARED_WALK: metal_shared_walk_rows_{kdt}={rows}\n")
+            }
             to_log(LOG_INFO, "METAL_ATTN_TGS: metal_attn_tile_tgs={kn.attn_tile_tgs} metal_attn_tilepk_tgs={kn.attn_tilepk_tgs} metal_attn_all_tgs={kn.attn_all_tgs}\n")
             to_log(LOG_INFO, "METAL_KNEE: metal_split_k_tgs={kn.q8_tgs} metal_split_k_tgs_kq={kn.kq_tgs} metal_q8_n32_rows={kn.q8_n32_rows} metal_split_k_tgs_base={kn.q8_base_tgs} metal_split_k_tgs_kq_base={kn.kq_base_tgs} metal_devw_min_tgs={kn.devw_min_tgs} metal_split_k_tgs_hmm={kn.hmm_tgs}\n")
             ran = true
@@ -163,21 +167,40 @@ def public dasllama_box_runtime_valid(path, digest : string) : bool {
     return ok
 }
 
+//! The runtime keys of the Metal knee race, as this process holds them: what every writer of a runtime section puts there
+def public metal_knee_rows() : table<string; JsonValue?> {
+    var rows <- {
+        "metal_split_k_tgs" => JV(metal_split_k_tgs()), "metal_split_k_tgs_kq" => JV(metal_split_k_tgs_kq()),
+        "metal_q8_n32_rows" => JV(metal_q8_n32_rows()), "metal_split_k_tgs_base" => JV(metal_split_k_tgs_base()),
+        "metal_split_k_tgs_kq_base" => JV(metal_split_k_tgs_kq_base()), "metal_devw_min_tgs" => JV(metal_devw_min_tgs()),
+        "metal_split_k_tgs_hmm" => JV(metal_split_k_tgs_hmm()), "metal_attn_tile_tgs" => JV(metal_attn_tile_tgs()),
+        "metal_attn_tilepk_tgs" => JV(metal_attn_tilepk_tgs()), "metal_attn_all_tgs" => JV(metal_attn_all_tgs())
+    }
+    for (kdt in METAL_SHARED_WALK_KV) {
+        rows |> insert("metal_shared_walk_rows_{kdt}", JV(metal_shared_walk_rows(kdt)))
+    }
+    return <- rows
+}
+
+def public add_metal_knee_rows(var runtime : JsonValue?) {
+    var rows <- metal_knee_rows()
+    for (k, v in keys(rows), values(rows)) {
+        (runtime.value as _object) |> insert(k, v)
+    }
+}
+
 //! Write the per-box file at `path`: the box identity, `digest`, and a runtime section of the crown list `crowns` and -
-//! where `knees` says the knee race ran - the raced knees as this process holds them. The crowns and the raced knees
+//! where `knees` says the knee race ran - the raced knees as this process holds them (`metal_knee_rows`). The crowns and the raced knees
 //! alone: the knobs a process holds at its first apply are its own, not the box's. True when the file was written, in
 //! one rename, so a reader never sees a half-written file
 def public dasllama_box_runtime_write(path, digest, crowns : string; knees : bool) : bool {
     static_if (typeinfo builtin_module_exists(llvm)) {
+        var runtime = JV((metal_tensor = crowns))
+        if (knees) {
+            add_metal_knee_rows(runtime)
+        }
         var doc = JV((kernel_library = digest, provenance = JV((box = tune_box_identity(),
-            platform = get_platform_name(), arch = get_architecture_name())),
-            runtime = (knees ? JV((metal_tensor = crowns, metal_split_k_tgs = metal_split_k_tgs(),
-                metal_split_k_tgs_kq = metal_split_k_tgs_kq(), metal_q8_n32_rows = metal_q8_n32_rows(),
-                metal_split_k_tgs_base = metal_split_k_tgs_base(), metal_split_k_tgs_kq_base = metal_split_k_tgs_kq_base(),
-                metal_devw_min_tgs = metal_devw_min_tgs(), metal_split_k_tgs_hmm = metal_split_k_tgs_hmm(),
-                metal_attn_tile_tgs = metal_attn_tile_tgs(), metal_attn_tilepk_tgs = metal_attn_tilepk_tgs(),
-                metal_attn_all_tgs = metal_attn_all_tgs()))
-                : JV((metal_tensor = crowns)))))
+            platform = get_platform_name(), arch = get_architecture_name())), runtime = runtime))
         mkdir_rec(dir_name(path))
         let tmp = "{path}.{get_time_usec(0l)}.tmp"   // clock: control - a unique temp name
         var wrote = fwrite(tmp, write_json(doc))

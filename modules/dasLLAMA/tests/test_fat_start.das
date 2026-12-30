@@ -78,6 +78,7 @@ def test_the_snapshot_needs_no_job_queue(t : T?) {
 struct private RacedKnobs {
     crowns : string
     q8, kq, rows, q8b, kqb, hmm, devw, vk, cud, attn_tile, attn_pk, attn_all, cud_wave, cud_wave_blk, cud_masked, cud_mmq, cud_nvrtc, cud_live_nvrtc : int64
+    walks : int64[4]
 }
 
 //! the knobs as stored: the live and the raced NVRTC read first, then pinned to none, so the CUDA picks hold until `put_back`
@@ -86,12 +87,16 @@ def private raced_knobs() : RacedKnobs {
     let raced = cud_raced_nvrtc()
     set_cud_live_nvrtc(0l)
     set_cud_raced_nvrtc(0l)
-    return RacedKnobs(crowns = get_metal_tensor_crowns(), q8 = metal_split_k_tgs(), kq = metal_split_k_tgs_kq(),
+    var knobs = RacedKnobs(crowns = get_metal_tensor_crowns(), q8 = metal_split_k_tgs(), kq = metal_split_k_tgs_kq(),
         rows = metal_q8_n32_rows(), q8b = metal_split_k_tgs_base(), kqb = metal_split_k_tgs_kq_base(),
         hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vk = vk_split_k_tgs(), cud = cud_split_k_tgs(),
         attn_tile = metal_attn_tile_tgs(), attn_pk = metal_attn_tilepk_tgs(), attn_all = metal_attn_all_tgs(),
         cud_wave = cud_attn_wave(), cud_wave_blk = cud_attn_wave_blk(), cud_masked = cud_fa_masked_fp4(), cud_mmq = cud_mmq_split_tgs(),
         cud_nvrtc = raced, cud_live_nvrtc = live)
+    for (kdt, rows in METAL_SHARED_WALK_KV, knobs.walks) {
+        rows = metal_shared_walk_rows(kdt)
+    }
+    return knobs
 }
 
 def private put_back(knobs : RacedKnobs) {
@@ -106,6 +111,9 @@ def private put_back(knobs : RacedKnobs) {
     set_metal_attn_tile_tgs(knobs.attn_tile)
     set_metal_attn_tilepk_tgs(knobs.attn_pk)
     set_metal_attn_all_tgs(knobs.attn_all)
+    for (kdt, rows in METAL_SHARED_WALK_KV, knobs.walks) {
+        set_metal_shared_walk_rows(kdt, rows)
+    }
     set_vk_split_k_tgs(knobs.vk)
     set_cud_split_k_tgs(knobs.cud)
     set_cud_attn_wave(knobs.cud_wave)
@@ -191,6 +199,10 @@ def test_the_knee_race_sets_the_split_knees(t : T?) {
         t |> success(metal_q8_n32_rows() == 0l || has_value(METAL_N32_ROWS, metal_q8_n32_rows()), "the one-way rows are a rung of their race ({metal_q8_n32_rows()})")
         for (tgs, what in [metal_attn_tile_tgs(), metal_attn_tilepk_tgs(), metal_attn_all_tgs()], ["tile", "packed tile", "all-queries"]) {
             t |> success(tgs >= 8l && tgs <= 256l && tgs % 8l == 0l, "the {what} attention's threadgroup count is a rung of its race ({tgs})")
+        }
+        for (kdt in METAL_SHARED_WALK_KV) {
+            let rows = metal_shared_walk_rows(kdt)
+            t |> success((rows >= 2l && rows <= 8l) || rows == SHARED_WALK_NEVER, "the rows a {kdt} round reads its keys once from are a rung of its race, or never ({rows})")
         }
     }
     var js = dasllama_runtime_snapshot("")
@@ -573,6 +585,23 @@ def test_box_runtime_file(t : T?) {
                 t |> success(find(text, "mulmm_q8") >= 0, "... and the crown list it was handed")
                 check_box_file(t, path, wrote)
             }
+            put_back(before)
+        }
+    }
+    t |> run("every floor of the shared walk comes back as it was") @(t : T?) {
+        with_job_que() {
+            let before = raced_knobs()
+            for (kdt, rows in METAL_SHARED_WALK_KV, count(3)) {
+                set_metal_shared_walk_rows(kdt, int64(rows))
+            }
+            let path = box_file_scratch()
+            t |> success(dasllama_box_runtime_write(path, dasllama_kernel_sources_digest(), "mulmm_q8", true))
+            for (kdt in METAL_SHARED_WALK_KV) {
+                set_metal_shared_walk_rows(kdt, 0l)
+            }
+            apply_box_profile_runtime_at(path)
+            t |> equal([for (kdt in METAL_SHARED_WALK_KV); metal_shared_walk_rows(kdt)], [3l, 4l, 5l, 6l])
+            remove(path)
             put_back(before)
         }
     }

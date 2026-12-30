@@ -1600,15 +1600,17 @@ def private attn_tile_keys(t : Model; kdt : KVDtype; keys, nrows : int64; pack :
 }
 
 //! The deepest row's count where the all-queries form serves a step's full-context layers, else 0: its pipelines built and
-//! its probe passed, the model's attention one the packed tile stamp has, the step past the tile form's far count with the
-//! rows of one stream, `DASLLAMA_METAL_ATTN_ALL` of them or more
+//! its probe passed, the model's attention one the packed tile stamp has, and the step past the tile form's far count with rows
+//! enough of one stream: `attn_all_floor` where it has a form the box's race timed, else `DASLLAMA_METAL_ATTN_ALL`
 [arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
 def private attn_all_keys(t : Model; kdt : KVDtype; keys, nrows, streams : int64) : int64 {
     let c = t.config
     let rows_min = g_attn_all_rows >= 0l ? g_attn_all_rows : int64(g_env_metal.attn_all)
     let model = attn_tile_model_ok(attn_all_codec_ok(kdt), c.attn_sinks, c.attn_logit_softcap != 0.0, c.q_gated, qg_direct(c, kdt), true)
-    return (g_attn_all_ok && model && rows_min > 0l && nrows >= rows_min && streams == 1l
-        && g_attn_tile_far >= 0l && keys >= g_attn_tile_far) ? keys : 0l
+    return 0l if (!g_attn_all_ok || !model || rows_min <= 0l || nrows < rows_min || streams != 1l || g_attn_tile_far < 0l || keys < g_attn_tile_far)
+    let plain_tile = attn_tile_keys(t, kdt, keys, nrows) > 0l && attn_tile_layer_ok(c.head_size, c.n_heads / c.n_kv_heads, 0u, 0u)
+    return keys if (g_attn_all_rows >= 0l || plain_tile)   // the box's race timed other forms than the plain tile
+    return nrows >= attn_all_floor(g_dev, g_queue, kdt) ? keys : 0l
 }
 
 //! a tile-form dispatch's pieces under the box's raced threadgroup count: the grid's other dimensions are `factor`
@@ -7142,7 +7144,7 @@ def public get_metal_attn_tile_far() : int64 => g_attn_tile_far
 var private g_attn_all_rows = -1l   //! the all-queries form's row floor as set (`set_metal_attn_all_rows`); under 0, the knob's
 
 //! Test and race lever: the rows from which a one-stream step past the tile form's far count attends on the all-queries form
-//! (0 = never, under 0 = `DASLLAMA_METAL_ATTN_ALL`'s floor)
+//! (0 = never, under 0 = the box's raced floor, or `DASLLAMA_METAL_ATTN_ALL`'s where that is higher)
 [arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
 def public set_metal_attn_all_rows(rows : int64) {
     g_attn_all_rows = rows
@@ -7150,7 +7152,7 @@ def public set_metal_attn_all_rows(rows : int64) {
     discard_batch_pre()
     return if (rows < 0l)
     let what = rows == 0l ? "never takes the all-queries form" : "takes the all-queries form from {rows} rows"
-    to_log(LOG_WARNING, "dasLLAMA metal decode: a one-stream step's attention {what}, as asked (set_metal_attn_all_rows; a negative count restores DASLLAMA_METAL_ATTN_ALL's floor)\n")
+    to_log(LOG_WARNING, "dasLLAMA metal decode: a one-stream step's attention {what}, as asked (set_metal_attn_all_rows; a negative count restores the raced floor)\n")
 }
 
 def public get_metal_attn_all_rows() : int64 => g_attn_all_rows
