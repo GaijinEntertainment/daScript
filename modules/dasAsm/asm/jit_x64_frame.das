@@ -1427,7 +1427,7 @@ class JitFrame : AstConstVisitor {
     fork_stubs : table<uint64; Label>
     return_stubs : array<ReturnStub>
     backs : array<int>      //! where each epilogue's `add rsp` keeps the frame's size
-    last_leave : int = -1   //! where the latest jump to the epilogue is
+    last_leave : int = -1   //! where the latest jump to the epilogue ends
     //! the latest move `result` made of a general scratch register into a
     //! pool one: the two registers, and where the move's bytes start and
     //! end
@@ -3942,7 +3942,7 @@ class JitFrame : AstConstVisitor {
 
     def close() {
         //! a return that ends the function is already at the epilogue
-        if (last_leave >= 0 && last_leave + 5 == length(prog.a.code)) {
+        if (last_leave == length(prog.a.code)) {
             prog.a |> drop_jump(epilogue)
         }
         prog.a |> bind(epilogue)
