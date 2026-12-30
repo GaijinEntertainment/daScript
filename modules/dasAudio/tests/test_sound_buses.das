@@ -29,6 +29,12 @@ def private near(t : T?; got, want : float; what : string) {
     t |> success(abs(got - want) < 0.0005, "{what}: {got}, not {want}")
 }
 
+def private status_gain(box : SeqBox?) : float {
+    var got = AudioChannelStatus()
+    box |> read() $(sample : AudioChannelStatus) { got = sample }
+    return got.gain
+}
+
 def private peak(samples : array<float>) : float {
     var top = 0.0
     for (sample in samples) {
@@ -123,9 +129,9 @@ def test_fades_do_not_cut_each_other(t : T?) {
     }
 }
 
-[test(description = "A set_volume fade of a sound paused by itself, by its bus or by the global pause waits, and goes on from where it stood after the resume; a jump lands at once.", timeout = 1200)]
+[test(description = "A set_volume fade of a sound paused by itself, by its bus, by the global pause or by global pitch 0 waits, and goes on from where it stood after the resume; a jump lands at once.", timeout = 1200)]
 def test_paused_fade_waits(t : T?) {
-    for (kind in range(3)) {
+    for (kind in range(4)) {
         with_manual_mixer() $ {
             let sid = play_constant(0.8, MUSIC)
             level_after(4)
@@ -134,8 +140,10 @@ def test_paused_fade_waits(t : T?) {
                     set_pause(sid, paused)
                 } elif (kind == 1) {
                     set_bus_pause(MUSIC, paused)
-                } else {
+                } elif (kind == 2) {
                     set_global_pause(paused)
+                } else {
+                    set_global_pitch(paused ? 0.0 : 1.0)
                 }
             }
             invoke(hold, true)
@@ -183,9 +191,7 @@ def test_gain_of_a_sound(t : T?) {
         set_volume(sid, 0.5, 0.0)
         set_global_volume(0.5)
         t |> near(level_after(8), 0.05, "sound x bus x master")
-        var got = AudioChannelStatus()
-        status |> read() $(sample : AudioChannelStatus) { got = sample }
-        t |> near(got.gain, 0.125, "the status gain")
+        t |> near(status_gain(status), 0.125, "the status gain")
         set_ignore_global_volume(sid, true)
         t |> near(level_after(4), 0.2, "the sound's own volume alone")
         stop(sid)
@@ -200,5 +206,121 @@ def test_gain_of_a_sound(t : T?) {
         t |> success(half > 0.01, "the 3D sound is heard: {half}")
         t |> near(full, half * 2.0, "its bus at 1 is twice its bus at half")
         status |> seq_box_release
+    }
+}
+
+[test(description = "A fade ends exactly at its target however small its step is: below the float precision per frame, and below it per callback.", timeout = 1200)]
+def test_fine_fade_arrives(t : T?) {
+    for (target, time in [0.50005, 0.5000005], [2.0, 0.5]) {
+        with_manual_mixer() $ {
+            let sid = play_constant(0.8)
+            var status = seq_box_create()
+            set_status_update(sid, status)
+            set_volume(sid, 0.5)
+            level_after(4)
+            set_volume(sid, target, time)
+            // rounding makes the slow fade a few percent late
+            level_after(int(time * 100.0) + 20)
+            let got = status_gain(status)
+            t |> success(abs(got - target) < 1e-7, "to {target}: {got}")
+            status |> seq_box_release
+        }
+    }
+}
+
+[test(description = "A resume and a pause in one callback leave the sound paused.", timeout = 1200)]
+def test_repause_before_the_resume_fades_in(t : T?) {
+    with_manual_mixer() $ {
+        let sid = play_constant(0.5)
+        level_after(4)
+        set_pause(sid, true)
+        t |> near(level_after(4), 0.0, "paused")
+        var status = seq_box_create()
+        set_status_update(sid, status)
+        set_pause(sid, false)
+        set_pause(sid, true)
+        level_after(4)
+        var got = AudioChannelStatus()
+        status |> read() $(sample : AudioChannelStatus) { got = sample }
+        t |> equal(got.state, AudioChannelState.paused, "still paused")
+        status |> seq_box_release
+    }
+}
+
+[test(description = "A paused sound, 2D or 3D, takes a bus volume fade at once, so its resume starts at the new volume; a sound that starts on a paused bus reports gain -1 until it mixes.", timeout = 1200)]
+def test_paused_sound_takes_a_bus_change(t : T?) {
+    for (is3d in [false, true]) {
+        with_manual_mixer() $ {
+            set_hrtf_budget(0)
+            var status = seq_box_create()
+            set_bus_pause(MUSIC, true)
+            var samples <- constant_pcm(0.4)
+            var sid = INVALID_SID
+            if (is3d) {
+                sid = play_3d_sound_loop_from_pcm(float3(1., 0., 0.), default_attenuation(),
+                                                  MA_SAMPLE_RATE, 1, samples, bus = MUSIC)
+            } else {
+                sid = play_sound_loop_from_pcm(MA_SAMPLE_RATE, 1, samples, bus = MUSIC)
+            }
+            set_status_update(sid, status)
+            level_after(4)
+            t |> equal(status_gain(status), -1.0, "3D {is3d}: not mixed yet")
+            set_bus_pause(MUSIC, false)
+            level_after(4)
+            let full = status_gain(status)
+            t |> success(full > 0.01, "3D {is3d}: heard at {full}")
+            set_pause(sid, true)
+            level_after(4)
+            set_bus_volume(MUSIC, 0.5, 0.05)
+            level_after(8)
+            t |> near(status_gain(status), full * 0.5, "3D {is3d}: the gain on hold")
+            status |> seq_box_release
+        }
+    }
+}
+
+[test(description = "A 3D sound whose bus fades to zero during the global pause is silent from the first resumed sample, once the limiter has drained what it held.", timeout = 1200)]
+def test_3d_sound_resumes_at_the_new_gain(t : T?) {
+    with_manual_mixer() $ {
+        set_hrtf_budget(0)
+        var samples <- constant_pcm(0.4)
+        play_3d_sound_loop_from_pcm(float3(1., 0., 0.), default_attenuation(),
+                                    MA_SAMPLE_RATE, 1, samples, bus = MUSIC)
+        t |> success(level_after(8) > 0.01, "heard before the pause")
+        set_global_pause(true)
+        level_after(2)
+        set_bus_volume(MUSIC, 0.0, 0.05)
+        level_after(8)
+        set_global_pause(false)
+        // the limiter holds less than a block; a 3D ramp would span four
+        let resumed <- render(BLOCK * 4)
+        var top = 0.0
+        for (i in range(BLOCK, BLOCK * 4)) {
+            top = max(top, abs(resumed[i]))
+        }
+        t |> equal(top, 0.0, "nothing after the block the limiter held")
+    }
+}
+
+[test(description = "A ramp takes its length in frames whatever the channel count, and every channel of a frame gets the same gain.", timeout = 1200)]
+def test_ramp_counts_frames_not_samples(t : T?) {
+    let frames = 8
+    for (channels in [1, 2, 4, 6]) {
+        var volume_mixer : ma_volume_mixer
+        var inscope input <- [for (_ in range(frames * channels)); 1.0]
+        var inscope output <- [for (_ in range(frames * channels)); 0.0]
+        unsafe {
+            ma_volume_mixer_init(addr(volume_mixer), uint(channels))
+            ma_volume_mixer_set_volume_over_time(addr(volume_mixer), 0.0, uint64(frames))
+            for (i in range(frames)) {
+                ma_volume_mixer_process_pcm_frames(addr(volume_mixer), addr(input[i * channels]),
+                                                   addr(output[i * channels]), 1ul)
+            }
+        }
+        for (i in range(frames * channels)) {
+            let want = 1.0 - float(i / channels) / float(frames)
+            t |> near(output[i], want, "{channels} channels, sample {i}")
+        }
+        t |> equal(volume_mixer.volume, 0.0, "{channels} channels: at the target")
     }
 }

@@ -10,6 +10,7 @@ struct ma_volume_mixer {
     float volume;
     float dvolume;
     float tvolume;
+    uint64_t rampFrames;
     float pan;
     float dpan;
     float tpan;
@@ -55,6 +56,7 @@ void ma_volume_mixer_init ( ma_volume_mixer * mixer, uint32_t nChannels ) {
     mixer->volume = 1.0f;
     mixer->dvolume = 0.0f;
     mixer->tvolume = 1.0f;
+    mixer->rampFrames = 0;
     mixer->linearPan = true;
     mixer->pan = 0.0f;
     mixer->dpan = 0.0f;
@@ -74,6 +76,7 @@ void ma_volume_mixer_set_volume ( ma_volume_mixer * mixer, float volume ) {
     mixer->volume = volume;
     mixer->dvolume = 0.0f;
     mixer->tvolume = volume;
+    mixer->rampFrames = 0;
 }
 
 void ma_volume_mixer_set_pan ( ma_volume_mixer * mixer, float pan ) {
@@ -95,8 +98,23 @@ void ma_volume_mixer_set_pan_immediate ( ma_volume_mixer * mixer, float pan ) {
 }
 
 void ma_volume_mixer_set_volume_over_time ( ma_volume_mixer * mixer, float volume, uint64_t nFrames ) {
+    if ( nFrames == 0 || volume == mixer->volume ) {
+        ma_volume_mixer_set_volume(mixer, volume);
+        return;
+    }
     mixer->dvolume = (volume - mixer->volume) / float(nFrames);
     mixer->tvolume = volume;
+    mixer->rampFrames = nFrames;
+}
+
+// modules/dasAudio/ARCHITECTURE.md#volume-ramp
+static inline float ma_volume_mixer_ramp_next ( uint64_t & left, float dvolume, float tvolume ) {
+    if ( left <= 1 ) {
+        left = 0;
+        return tvolume;
+    }
+    --left;
+    return tvolume - float(left) * dvolume;
 }
 
 static inline void ma_volume_mixer_advance_pan ( ma_volume_mixer * mixer ) {
@@ -168,15 +186,16 @@ void ma_volume_mixer_process_pcm_frames_linear ( ma_volume_mixer * mixer, float 
     }
 }
 
-void ma_volume_mixer_process_pcm_frames_descending ( ma_volume_mixer * mixer, float * InFrames, float * OutFrames, uint64_t nFrames ) {
+void ma_volume_mixer_process_pcm_frames_ramp ( ma_volume_mixer * mixer, float * InFrames, float * OutFrames, uint64_t nFrames ) {
     uint32_t nChannels = mixer->nChannels;
     float volume = mixer->volume;
     float dvolume = mixer->dvolume;
     float tvolume = mixer->tvolume;
+    uint64_t left = mixer->rampFrames;
     if ( nChannels==1 ) {
         for ( uint64_t i=0; i!=nFrames; ++i ) {
             OutFrames[i] += InFrames[i] * volume;
-            volume = ma_max(volume+dvolume,tvolume);
+            volume = ma_volume_mixer_ramp_next(left, dvolume, tvolume);
         }
     } else if ( nChannels==2 ) {
         if ( mixer->dpan == 0.0f ) {
@@ -185,7 +204,7 @@ void ma_volume_mixer_process_pcm_frames_descending ( ma_volume_mixer * mixer, fl
             for ( uint64_t i=0; i!=nFrames; ++i ) {
                 OutFrames[i*2+0] += InFrames[i*2+0] * volume * volumeL;
                 OutFrames[i*2+1] += InFrames[i*2+1] * volume * volumeR;
-                volume = ma_max(volume+dvolume,tvolume);
+                volume = ma_volume_mixer_ramp_next(left, dvolume, tvolume);
             }
         } else {
             for ( uint64_t i=0; i!=nFrames; ++i ) {
@@ -193,7 +212,7 @@ void ma_volume_mixer_process_pcm_frames_descending ( ma_volume_mixer * mixer, fl
                 ma_volume_mixer_pan_lr(mixer->pan, volume, volumeL, volumeR, mixer->linearPan);
                 OutFrames[i*2+0] += InFrames[i*2+0] * volumeL;
                 OutFrames[i*2+1] += InFrames[i*2+1] * volumeR;
-                volume = ma_max(volume+dvolume,tvolume);
+                volume = ma_volume_mixer_ramp_next(left, dvolume, tvolume);
                 ma_volume_mixer_advance_pan(mixer);
             }
         }
@@ -203,76 +222,26 @@ void ma_volume_mixer_process_pcm_frames_descending ( ma_volume_mixer * mixer, fl
             OutFrames[i*4+1] += InFrames[i*4+1] * volume;
             OutFrames[i*4+2] += InFrames[i*4+2] * volume;
             OutFrames[i*4+3] += InFrames[i*4+3] * volume;
-            volume = ma_max(volume+dvolume,tvolume);
+            volume = ma_volume_mixer_ramp_next(left, dvolume, tvolume);
         }
     } else {
         for ( uint64_t i=0; i!=nFrames; ++i ) {
             for ( uint32_t j=0; j!=nChannels; ++j ) {
                 OutFrames[i*nChannels+j] += InFrames[i*nChannels+j] * volume;
-                volume = ma_max(volume+dvolume,tvolume);
             }
+            volume = ma_volume_mixer_ramp_next(left, dvolume, tvolume);
         }
     }
     mixer->volume = volume;
-    mixer->dvolume = volume==tvolume ? 0.0f : dvolume;
-}
-
-void ma_volume_mixer_process_pcm_frames_ascending ( ma_volume_mixer * mixer, float * InFrames, float * OutFrames, uint64_t nFrames ) {
-    uint32_t nChannels = mixer->nChannels;
-    float volume = mixer->volume;
-    float dvolume = mixer->dvolume;
-    float tvolume = mixer->tvolume;
-    if ( nChannels==1 ) {
-        for ( uint64_t i=0; i!=nFrames; ++i ) {
-            OutFrames[i] += InFrames[i] * volume;
-            volume = ma_min(volume+dvolume,tvolume);
-        }
-    } else if ( nChannels==2 ) {
-        if ( mixer->dpan == 0.0f ) {
-            float volumeL, volumeR;
-            ma_volume_mixer_pan_lr(mixer->pan, 1.0f, volumeL, volumeR, mixer->linearPan);
-            for ( uint64_t i=0; i!=nFrames; ++i ) {
-                OutFrames[i*2+0] += InFrames[i*2+0] * volume * volumeL;
-                OutFrames[i*2+1] += InFrames[i*2+1] * volume * volumeR;
-                volume = ma_min(volume+dvolume,tvolume);
-            }
-        } else {
-            for ( uint64_t i=0; i!=nFrames; ++i ) {
-                float volumeL, volumeR;
-                ma_volume_mixer_pan_lr(mixer->pan, volume, volumeL, volumeR, mixer->linearPan);
-                OutFrames[i*2+0] += InFrames[i*2+0] * volumeL;
-                OutFrames[i*2+1] += InFrames[i*2+1] * volumeR;
-                volume = ma_min(volume+dvolume,tvolume);
-                ma_volume_mixer_advance_pan(mixer);
-            }
-        }
-    } else if ( nChannels==4 ) {
-        for ( uint64_t i=0; i!=nFrames; ++i ) {
-            OutFrames[i*4+0] += InFrames[i*4+0] * volume;
-            OutFrames[i*4+1] += InFrames[i*4+1] * volume;
-            OutFrames[i*4+2] += InFrames[i*4+2] * volume;
-            OutFrames[i*4+3] += InFrames[i*4+3] * volume;
-            volume = ma_min(volume+dvolume,tvolume);
-        }
-    } else {
-        for ( uint64_t i=0; i!=nFrames; ++i ) {
-            for ( uint32_t j=0; j!=nChannels; ++j ) {
-                OutFrames[i*nChannels+j] += InFrames[i*nChannels+j] * volume;
-                volume = ma_min(volume+dvolume,tvolume);
-            }
-        }
-    }
-    mixer->volume = volume;
-    mixer->dvolume = volume==tvolume ? 0.0f : dvolume;
+    mixer->rampFrames = left;
+    mixer->dvolume = left ? dvolume : 0.0f;
 }
 
 void ma_volume_mixer_process_pcm_frames ( ma_volume_mixer * mixer, float * InFrames, float * OutFrames, uint64_t nFrames ) {
-    if ( mixer->dvolume==0.0f ) {
+    if ( mixer->rampFrames==0 ) {
         ma_volume_mixer_process_pcm_frames_linear(mixer,InFrames,OutFrames,nFrames);
-    } else if ( mixer->dvolume<0.0f ) {
-        ma_volume_mixer_process_pcm_frames_descending(mixer,InFrames,OutFrames,nFrames);
     } else {
-        ma_volume_mixer_process_pcm_frames_ascending(mixer,InFrames,OutFrames,nFrames);
+        ma_volume_mixer_process_pcm_frames_ramp(mixer,InFrames,OutFrames,nFrames);
     }
 }
 
