@@ -121,7 +121,7 @@ namespace das {
         bool unescape = false;
         bool embed = false;
         bool optional = false; // if true, we do not write zero values, only non-zero ones
-        bool inTableKey = false; // vec/range emit as array form here to fit inside the outer "..." quote
+        bool inTableKey = false;
         struct Frame {
             const VarInfo * parent;
             uint32_t index;
@@ -232,18 +232,12 @@ namespace das {
             ss << "{";
         }
         virtual void beforeTableKey ( Table *, TypeInfo *, char *, TypeInfo * ki, uint64_t, bool ) override {
-            if ( ki->type!=Type::tString ) {
-                ss << "\"";
-                inTableKey = true;
-            }
+            inTableKey = true;
+            if ( ki->type!=Type::tString ) ss << "\"";
         }
         virtual void afterTableKey ( Table *, TypeInfo *, char *, TypeInfo * ki, uint64_t, bool ) override {
-            if ( ki->type!=Type::tString ) {
-                ss << "\":";
-                inTableKey = false;
-            } else {
-                ss << ":";
-            }
+            inTableKey = false;
+            ss << (ki->type!=Type::tString ? "\":" : ":");
         }
         virtual void afterTableValue ( Table *, TypeInfo *, char *, TypeInfo *, uint64_t, bool last ) override {
             if ( !last ) ss << ",";
@@ -277,9 +271,9 @@ namespace das {
             ss << value;
         }
         virtual void String ( char * & value ) override {
-            if ( unescape ) {
+            if ( unescape && !inTableKey ) {
                 ss << "\"" << value << "\"";
-            } else if ( embed ) {
+            } else if ( embed && !inTableKey ) {
                 ss << (value && *value ? value : "null");
             } else {
                 ss << "\"" << escapeString(value ? value : "",false) << "\"";
