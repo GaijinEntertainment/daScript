@@ -56,6 +56,7 @@ namespace das {
         void * das_get_jit_simnode_interop ();
         void * das_get_jit_free_simnode_interop ();
         void * das_get_jit_init_extern_function ();
+        void * das_get_jit_init_strict_extern_function ();
         void * das_get_jit_bind_late_extern ();
         void * das_get_jit_new ( TypeAnnotation * annotation );
         void * das_get_jit_delete ( TypeAnnotation * annotation );
@@ -85,9 +86,6 @@ namespace das {
         return true;
     }
 
-    static const char * linkable_or_null ( const char * name ) {
-        return name && is_linkable_symbol(name) ? name : nullptr;
-    }
     const char * das_get_jit_new_link_name ( TypeAnnotation * ann ) { return linkable_or_null(ann->jitGetNew().linkName); }
     const char * das_get_jit_delete_link_name ( TypeAnnotation * ann ) { return linkable_or_null(ann->jitGetDelete().linkName); }
     const char * das_get_jit_clone_link_name ( TypeAnnotation * ann ) { return linkable_or_null(ann->jitGetClone().linkName); }
@@ -738,6 +736,8 @@ namespace das {
                 SideEffects::none, "das_get_jit_free_simnode_interop");
             addExternInline<DAS_BIND_FUN(das_get_jit_init_extern_function)>(*this, lib, "get_jit_init_extern_function",
                 SideEffects::none, "get_jit_init_extern_function");
+            addExternInline<DAS_BIND_FUN(das_get_jit_init_strict_extern_function)>(*this, lib,
+                "get_jit_init_strict_extern_function", SideEffects::none, "das_get_jit_init_strict_extern_function");
             addExternInline<DAS_BIND_FUN(das_get_jit_bind_late_extern)>(*this, lib, "get_jit_bind_late_extern",
                 SideEffects::none, "das_get_jit_bind_late_extern");
             addExternInline<DAS_BIND_FUN(das_get_jit_get_global_mnh)>(*this, lib, "get_jit_get_global_mnh",

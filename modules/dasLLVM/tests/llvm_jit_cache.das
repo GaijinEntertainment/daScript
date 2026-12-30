@@ -219,11 +219,12 @@ def private dll_key(prog : Program?; funcs : array<FunctionPtr>) : string =>
         CpuClass.none, false, false, JitSanitize())
 
 //! the fixture's keys and folds, read from one compiled and simulated program
-def private fixture_keys() : FixtureKeys {
+def private fixture_keys(strict_math : bool = false) : FixtureKeys {
     var res : FixtureKeys
     var inscope access <- make_file_access("")
     using() $(var mg : ModuleGroup) {
         using() $(var cop : CodeOfPolicies) {
+            cop.strict_math = strict_math
             let fixture = "{get_das_root()}/{SLOT_NAMES_FIXTURE}"
             compile_file(fixture, access, unsafe(addr(mg)), cop) $(compiled; var program; _issues) {
                 return if (!compiled)
@@ -263,7 +264,7 @@ def private fixture_keys() : FixtureKeys {
     return res
 }
 
-[test(description = "a local turning let moves the JIT DLL key but not the AOT hash, two functions with one body and two names key two DLLs, the extern-slot fold ignores the jit selection, and another process folds the same slot names", timeout = 1200)]
+[test(description = "a local turning let moves the JIT DLL key but not the AOT hash, two functions with one body and two names key two DLLs, the extern-slot fold ignores the jit selection and names a builtin's strict body apart, and another process folds the same slot names", timeout = 1200)]
 def test_slot_names_key(t : T?) {
     let keys = fixture_keys()
     if (!keys.compiled) {
@@ -281,6 +282,11 @@ def test_slot_names_key(t : T?) {
     t |> run("the fold does not read the jit selection, so every plan of one program keys the same") @(t : T?) {
         t |> success(keys.var_fold != 0ul, "the walk folded by_var's slots")
         t |> equal(keys.var_fold, keys.var_fold_selected)
+    }
+    t |> run("a strict compile names the slot of a builtin's strict body apart") @(t : T?) {
+        let strict = fixture_keys(true)
+        t |> success(strict.compiled, "the fixture compiles under the policy strict_math")
+        t |> success(strict.other_fold != keys.other_fold, "sincos folds one name strict and plain")
     }
     t |> run("another process folds the same names") @(t : T?) {
         let args <- get_command_line_arguments()

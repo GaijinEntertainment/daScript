@@ -1253,7 +1253,7 @@ class JitVisitor : JitVec {
     //! (a dasbind extern of the program's own module) keeps its address,
     //! and the program is never saved
     def builtin_id(func : Function const?) : ExternId {
-        let id = builtin_extern(func)
+        let id = builtin_extern(func, strict_math)
         return id if (extern_address(prog.ctx, id) != null)
         prog.holds_process_address = true
         let target = get_builtin_function_address(unsafe(reinterpret<Function?>(func)))

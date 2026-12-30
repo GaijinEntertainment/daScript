@@ -6,6 +6,8 @@ require dastest/testing_boost public
 require math
 require jit
 require daslib/math_bits
+require daslib/ast_boost
+require daslib/rtti
 require _strict_math_helper
 
 //! g_a * g_b rounds to -g_c: a `mad` that rounds the product gives 0
@@ -121,4 +123,83 @@ def test_strict_lane_sums_have_one_order(t : T?) {
     t |> equal(hadd(sq), sum4)
     t |> equal(hadd(g_cancels), 1.0)
     t |> equal(hadd(float4(16777216.0, 1.0, -16777216.0, 1.0)), 1.0)
+}
+
+//! the dot product is 0 in strict math's order, 1 with x + z first
+var g_ray = float3(4096.0, 1.0, 4096.0)
+var g_normal = float3(4096.0, 1.0, -4096.0)
+//! a fused sincos rounds the sine of this angle one bit down
+var g_angle = -4.0
+
+let STRICT_SINE_BITS = 0x3f41bdd0
+let FUSED_SINE_BITS = 0x3f41bdcf
+//! a fused tanh rounds each of these another way
+var g_tanh_angles = float4(0.29, 0.44, 0.53, 1.92)
+let STRICT_TANH_BITS = uint4(0x3e9073f9, 0x3ed3c934, 0x3ef883de, 0x3f753a11)
+
+[test(description = "under strict_math a function the JITs call in the runtime takes its strict body: sincos gives the bits of sin and cos, sin, cos, tan and tanh of eight and of sixteen the bits of their float4 forms over angles a fused runtime rounds another way, and inv_length_sq, reflect and refract of float3 and hadd of a wide vector add the lanes in strict math's order; refract answers zero past the critical angle and for a NaN ratio; sincos in a module without the option in the same program calls the body of the box")]
+def test_strict_calls_take_the_strict_body(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    for (i in range(48)) {
+        let x = float(i) * 0.37 - 4.0
+        var s, c : float
+        sincos(x, s, c)
+        t |> equal(float2(s, c), float2(sin(x), cos(x)), "sincos of {x}")
+        let lo = float4(x, x + 0.1, x + 0.2, x + 0.3)
+        let hi = float4(x + 0.4, x + 0.5, x + 0.6, x + 0.7)
+        let wide = vfloat8(lo, hi)
+        t |> equal(sin(wide), vfloat8(sin(lo), sin(hi)), "sin of eight from {x}")
+        t |> equal(cos(wide), vfloat8(cos(lo), cos(hi)), "cos of eight from {x}")
+        t |> equal(tan(wide), vfloat8(tan(lo), tan(hi)), "tan of eight from {x}")
+        t |> equal(tanh(wide), vfloat8(tanh(lo), tanh(hi)), "tanh of eight from {x}")
+        let wider = vfloat16(wide, wide)
+        t |> equal(sin(wider), vfloat16(sin(wide), sin(wide)), "sin of sixteen from {x}")
+        t |> equal(cos(wider), vfloat16(cos(wide), cos(wide)), "cos of sixteen from {x}")
+        t |> equal(tan(wider), vfloat16(tan(wide), tan(wide)), "tan of sixteen from {x}")
+        t |> equal(tanh(wider), vfloat16(tanh(wide), tanh(wide)), "tanh of sixteen from {x}")
+    }
+    let curve = uint_bits_to_float(STRICT_TANH_BITS)
+    t |> equal(tanh(vfloat8(g_tanh_angles, g_tanh_angles)), vfloat8(curve, curve))
+    var sine, cosine : float
+    sincos(g_angle, sine, cosine)
+    t |> equal(float_bits_to_uint(sine), STRICT_SINE_BITS)
+    t |> equal(float_bits_to_uint(called_sine(g_angle)),
+        math_is_fused() ? FUSED_SINE_BITS : STRICT_SINE_BITS)
+    let v = g_lanes3
+    let vv = v * v
+    let sum = (vv.x + vv.y) + vv.z
+    t |> equal(inv_length_sq(v), 1.0 / sum)
+    let twice = v * sum + v * sum
+    t |> equal(reflect(v, v), v - twice)
+    t |> equal(dot(g_ray, g_normal), 0.0)
+    t |> equal(reflect(g_ray, g_normal), g_ray)
+    let ratio = 0.75
+    let bent = g_ray * ratio - g_normal * sqrt(1.0 - ratio * ratio)
+    t |> equal(refract(g_ray, g_normal, ratio), bent)
+    t |> equal(refract(g_ray, g_normal, 1.5), float3(0.0))
+    t |> equal(refract(g_ray, g_normal, uint_bits_to_float(0x7fc00000)), float3(0.0))
+    t |> equal(hadd(vfloat8(g_cancels, g_cancels)), 2.0)
+    t |> equal(hadd(vfloat16(vfloat8(g_cancels, g_cancels), vfloat8(g_cancels, g_cancels))), 4.0)
+}
+
+[test(description = "get_strict_builtin_function_address answers the strict body of sincos of a float, apart from the address of its plain one in a build that fuses, and null for sincos of a double, which has no strict body and no strict link name")]
+def test_strict_body_getters(t : T?) {
+    var seen = 0
+    get_module("math") |> for_each_function("sincos") $(fn) {
+        let strict = get_strict_builtin_function_address(fn)
+        if (get_mangled_name(fn) == "@math::sincos Cf &If &If") {
+            t |> success(strict != null, "sincos of a float has a strict body")
+            if (math_is_fused()) {
+                t |> success(strict != get_builtin_function_address(fn), "it is not the plain one")
+            }
+        } else {
+            t |> success(strict == null, "sincos of a double has no strict body")
+            t |> success(empty(get_strict_builtin_function_link_name(fn)), "and no name for one")
+        }
+        seen ++
+    }
+    t |> equal(seen, 2)
 }

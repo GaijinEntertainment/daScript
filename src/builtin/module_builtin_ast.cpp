@@ -927,17 +927,28 @@ namespace das {
         return module->findEnum(name);
     }
 
-    void * das_get_builtin_function_address ( Function * fn, Context * context, LineInfoArg * at ) {
+    static BuiltInFunction * builtinOf ( Function * fn, Context * context, LineInfoArg * at ) {
         if ( !fn ) context->throw_error_at(at, "expecting function");
         if ( !fn->builtIn ) context->throw_error_at(at, "expecting built-in interop function");
-        return ((BuiltInFunction *)fn)->getBuiltinAddress();
+        return (BuiltInFunction *) fn;
+    }
+
+    void * das_get_builtin_function_address ( Function * fn, Context * context, LineInfoArg * at ) {
+        return builtinOf(fn, context, at)->getBuiltinAddress();
     }
 
     const char * das_get_builtin_function_link_name ( Function * fn, Context * context, LineInfoArg * at ) {
-        if ( !fn ) context->throw_error_at(at, "expecting function");
-        if ( !fn->builtIn ) context->throw_error_at(at, "expecting built-in interop function");
-        auto name = ((BuiltInFunction *)fn)->builtinLinkName;
-        return name && is_linkable_symbol(name) ? name : nullptr;
+        return linkable_or_null(builtinOf(fn, context, at)->builtinLinkName);
+    }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+    void * das_get_strict_builtin_function_address ( Function * fn, Context * context, LineInfoArg * at ) {
+        return builtinOf(fn, context, at)->strictJit.address;
+    }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+    const char * das_get_strict_builtin_function_link_name ( Function * fn, Context * context, LineInfoArg * at ) {
+        return linkable_or_null(builtinOf(fn, context, at)->strictJit.linkName);
     }
 
     TypeInfo * das_make_type_info_structure ( Context & ctx, TypeDeclPtr ptr, Context * context, LineInfoArg * at ) {
@@ -2142,6 +2153,12 @@ namespace das {
                 ->args({"func"});
         addExtern<DAS_BIND_FUN(das_get_builtin_function_link_name)>(*this, lib,  "get_builtin_function_link_name",
             SideEffects::none, "das_get_builtin_function_link_name")
+                ->args({"fn","context","at"});
+        addExtern<DAS_BIND_FUN(das_get_strict_builtin_function_address)>(*this, lib,  "get_strict_builtin_function_address",
+            SideEffects::none, "das_get_strict_builtin_function_address")
+                ->args({"fn","context","at"});
+        addExtern<DAS_BIND_FUN(das_get_strict_builtin_function_link_name)>(*this, lib,  "get_strict_builtin_function_link_name",
+            SideEffects::none, "das_get_strict_builtin_function_link_name")
                 ->args({"fn","context","at"});
         addExtern<DAS_BIND_FUN(get_mangled_name_v)>(*this, lib,  "get_mangled_name",
             SideEffects::none, "get_mangled_name_v")

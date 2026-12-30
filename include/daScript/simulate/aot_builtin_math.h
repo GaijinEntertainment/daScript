@@ -327,14 +327,16 @@ namespace das {
 
     // def reflect(v,n:float3)
     //  return v - float(2.) * dot(v, n) * n
-    __forceinline vec4f reflect ( vec4f v, vec4f n ) {
-        vec4f t = v_mul(v_dot3(v,n),n);
+    __forceinline vec4f reflect_over ( vec4f v, vec4f n, vec4f dt ) {
+        vec4f t = v_mul(dt,n);
         return v_sub(v, v_add(t,t));
     }
 
-    __forceinline vec4f reflect2 ( vec4f v, vec4f n ) {
-        vec4f t = v_mul(v_dot2(v,n),n);
-        return v_sub(v, v_add(t,t));
+    __forceinline vec4f reflect ( vec4f v, vec4f n ) { return reflect_over(v, n, v_dot3(v,n)); }
+    __forceinline vec4f reflect2 ( vec4f v, vec4f n ) { return reflect_over(v, n, v_dot2(v,n)); }
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+    __forceinline vec4f strict_reflect3 ( vec4f v, vec4f n ) {
+        return reflect_over(v, n, v_splat_x(v_dot3_x_strict(v,n)));
     }
 
 
@@ -345,30 +347,22 @@ namespace das {
     //     outRefracted = nint*(v-n*dt)-n*sqrt(discr)
     //     return true
     // return false
-    __forceinline vec4f refract(vec4f v, vec4f n, float nint) {
-        vec4f dtv = v_dot3(v, n);
-        float dt = v_extract_x(dtv);
-        float discr = 1.0f - nint*nint*(1.0f - dt*dt);
-        if (discr >= 0.0f) {
-            vec4f nintv = v_splats(nint);
-            vec4f sqrt_discr = v_perm_xxxx(v_sqrt_x(v_set_x(discr)));
+    __forceinline vec4f refract_over(vec4f v, vec4f n, float nint, vec4f dtv) {
+        vec4f nintv = v_splats(nint);
+        vec4f discr = v_sub_x(V_C_ONE, v_mul_x(v_mul_x(nintv, nintv), v_sub_x(V_C_ONE, v_mul_x(dtv, dtv))));
+        if (v_extract_x(discr) >= 0.0f) {
+            vec4f sqrt_discr = v_perm_xxxx(v_sqrt_x(discr));
             return v_sub(v_mul(nintv, v_sub(v, v_mul(n, dtv))), v_mul(n, sqrt_discr));
         } else {
             return v_zero();
         }
     }
 
-    __forceinline vec4f refract2(vec4f v, vec4f n, float nint) {
-        vec4f dtv = v_dot2(v, n);
-        float dt = v_extract_x(dtv);
-        float discr = 1.0f - nint*nint*(1.0f - dt*dt);
-        if (discr >= 0.0f) {
-            vec4f nintv = v_splats(nint);
-            vec4f sqrt_discr = v_perm_xxxx(v_sqrt_x(v_set_x(discr)));
-            return v_sub(v_mul(nintv, v_sub(v, v_mul(n, dtv))), v_mul(n, sqrt_discr));
-        } else {
-            return v_zero();
-        }
+    __forceinline vec4f refract(vec4f v, vec4f n, float nint) { return refract_over(v, n, nint, v_dot3(v, n)); }
+    __forceinline vec4f refract2(vec4f v, vec4f n, float nint) { return refract_over(v, n, nint, v_dot2(v, n)); }
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+    __forceinline vec4f strict_refract3(vec4f v, vec4f n, float nint) {
+        return refract_over(v, n, nint, v_splat_x(v_dot3_x_strict(v, n)));
     }
 
     // include/daScript/simulate/ARCHITECTURE_WIDE_EXTERNS.md#wide-externs
@@ -439,11 +433,20 @@ namespace das {
     template <typename WT>
     __forceinline float wide_inv_distance_sq ( WT a, WT b ) { return v_extract_x(v_rcp_x(wide_distance_sq_x(a, b))); }
 
-    template <typename WT>
-    __forceinline float wide_hadd ( WT a ) {
-        vec4f sum = v_hadd4_x(wide_quarter(a,0));
-        for ( size_t q=1; q!=wide_quarters<WT>(); ++q ) sum = v_add_x(sum, v_hadd4_x(wide_quarter(a,q)));
+    template <typename WT, typename HaddT>
+    __forceinline float wide_hadd_of ( const WT & a, HaddT && hadd4 ) {
+        vec4f sum = hadd4(wide_quarter(a,0));
+        for ( size_t q=1; q!=wide_quarters<WT>(); ++q ) sum = v_add_x(sum, hadd4(wide_quarter(a,q)));
         return v_extract_x(sum);
+    }
+
+    template <typename WT>
+    __forceinline float wide_hadd ( WT a ) { return wide_hadd_of(a, [] ( vec4f q ) { return v_hadd4_x(q); }); }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+    template <typename WT>
+    __forceinline float strict_wide_hadd ( WT a ) {
+        return wide_hadd_of(a, [] ( vec4f q ) { return v_hadd4_x_strict(q); });
     }
 
     template <typename WT>

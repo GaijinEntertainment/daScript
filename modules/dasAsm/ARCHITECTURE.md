@@ -61,7 +61,9 @@ to it differs from the interpreter's; the runtime compares descriptions by hash.
 ## What a slot stands for {#extern-identity}
 
 Each slot records what its address stands for (`ExternId`): a runtime helper by name, a builtin
-by module and mangled name, a handled type's helper by operation and type, a table helper by
+by module and mangled name and by whether it is the strict body, which a call of a module with
+`options strict_math` takes where the builtin has one, a handled type's helper by operation and
+type, a table helper by
 operation and key type, a function's record by mangled name hash. The emitter takes every address
 through `extern_address` of that identity, so the identity and the address cannot name different
 things, and a load asks the same identity again in its own process. The runtime's helpers are

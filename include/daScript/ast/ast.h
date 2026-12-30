@@ -1068,6 +1068,8 @@ namespace das
         void constructInterop (const vector<TypeDeclPtr> & args );
     public:
         string cppName;
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+        JitTarget strictJit;
     };
 
     typedef vector<TypeDeclPtr> (*BuiltinArgMaker) ( const ModuleLibrary & lib );
@@ -2010,7 +2012,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 25
+    #define DAS_ABI_VERSION 26
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),
