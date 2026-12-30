@@ -118,7 +118,7 @@ the raw form is reported as an error instead of re-entering the overload
 A copy or move the compiler manufactures carries the flag: the inliner's return store and its
 split-ternary arm stores, a `let` the stack allocator relocates into an assignment, a generator's
 yield and loop-finally return stores, loop counters and control flags, a generator-local store
-whose initializer the compiler already promoted or that holds the value of a move, and the copy
+whose initializer the compiler already promoted or whose variable it made, and the copy
 into a field of a lambda or a generator (`visitMakeStructureField` skips the fields of both). A
 generated variable's initializer is never promoted, and neither is an initializer that reads a
 generated variable - the inliner's result temp, which stands where a promoted call already ran

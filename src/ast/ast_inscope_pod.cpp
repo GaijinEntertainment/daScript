@@ -161,6 +161,7 @@ namespace das {
                     auto podVar = new Variable();
                     podVar->at = expr->sources[i]->at;
                     podVar->name = "`pod`source`" + expr->iterators[i];
+                    podVar->generated = true;
                     podVar->type = new TypeDecl(Type::autoinfer, podVar->at);
                     auto sourceSize = uint32_t(expr->sources[i]->type->getSizeOf());
                     podVar->init = move(expr->sources[i]);

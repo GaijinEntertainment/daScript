@@ -103,6 +103,10 @@ the node it rewrites (`ARCHITECTURE_INFER.md#assign-operator-lookup`).** A compi
 reaches the user's `operator =` runs it at a site the user never wrote, and only in the build
 configuration that builds the store.
 
+**A diff that makes a local or global `Variable` the user did not declare, and gives it an
+initializer, marks that variable `generated`.** Without the mark the initializer runs the user's
+`operator =` or `operator <-` (`ARCHITECTURE_INFER.md#assign-operator-lookup`).
+
 **A diff that builds the stores that perform a user-written `:=` one field at a time passes `false`
 as their `no_promo` and leaves `no_promotion` clear.** Each of those stores stands in for the user's
 `:=`, so the field type's own operators must run.

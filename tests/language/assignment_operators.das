@@ -595,3 +595,12 @@ def test_scalar_capture_skips_the_assign_operator(t : T?) {
     t |> equal(invoke(peek), 7)
     t |> equal(g_scalar_assigns, 0, "calls of the operator")
 }
+
+[test(description = "the locals the compiler makes for a generator's loops and gotos and for the delete of a class do not run an operator = for int or bool that the module declares")]
+def test_compiler_made_locals_skip_the_assign_operator(t : T?) {
+    g_scalar_assigns = 0
+    t |> equal([0, 1, 2, 10], values_without_assigns(t, generator_with_loops()))
+    t |> equal([0, 1, 4], values_without_assigns(t, generator_with_a_goto_out_of_loops()))
+    make_and_delete_a_class()
+    t |> equal(g_scalar_assigns, 0, "calls of the operator")
+}

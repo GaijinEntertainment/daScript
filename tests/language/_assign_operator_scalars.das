@@ -21,3 +21,50 @@ def lambda_with_a_capture(value : int) : lambda<() : int> {
         return value
     }
 }
+
+def private operator =(var dst : bool&; src : bool) {
+    g_scalar_assigns ++
+    dst !== !src
+}
+
+def generator_with_loops() : iterator<int> {
+    return <- generator<int> {
+        for (i in range(3)) {
+            yield i
+        }
+        while (true) {
+            yield 10
+            break
+        }
+        return false
+    }
+}
+
+def generator_with_a_goto_out_of_loops() : iterator<int> {
+    return <- generator<int> {
+        for (i in range(3)) {
+            for (j in range(3)) {
+                yield i * 10 + j
+                if (j == 1) {
+                    goto label 50
+                }
+            }
+        }
+        yield 99
+        label 50:
+        yield 4
+        return false
+    }
+}
+
+class DeletedClass {
+    first : int
+    second : int64
+}
+
+def make_and_delete_a_class() {
+    var made = new DeletedClass()
+    unsafe {
+        delete made
+    }
+}

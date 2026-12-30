@@ -462,6 +462,7 @@ namespace das {
             auto vsiz = new Variable();
             vsiz->at = at;
             vsiz->name = "__size";
+            vsiz->generated = true;
             vsiz->type = new TypeDecl(Type::autoinfer, vsiz->at);
             if ( !vsiz->type->at.fileInfo ) vsiz->type->at = vsiz->at;
             vsiz->type->constant = true;
@@ -1373,7 +1374,7 @@ namespace das {
                 }
                 // src/ast/ARCHITECTURE_LOOP_SOURCE.md#move-collect
                 const bool podValue = var->generated && var->pod_delete_gen;
-                const bool rawStore = podValue || isPromotedInitCall(var->init);
+                const bool rawStore = var->generated || isPromotedInitCall(var->init);
                 if ( var->init_via_clone ) {
                     auto cln = new ExprClone(var->at, lvar, rini, rawStore);
                     blk->list.push_back(cln);

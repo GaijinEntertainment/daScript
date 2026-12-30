@@ -210,3 +210,35 @@ def test_move_in_a_generator(t : T?) {
     t |> equal(expected, 5)
     t |> equal(heap_bytes_allocated(), before)
 }
+
+var g_moves_by_the_operator = 0
+
+def operator <-(var dst : array<Wide>&; var src : array<Wide>) {
+    g_moves_by_the_operator ++
+    dst !<- src
+}
+
+def totals_of_rows(n : int) {
+    return <- generator<int> {
+        for (i in range(n)) {
+            var sum = 0
+            for (w in wide_row(i)) {
+                sum += w.cells[0]
+            }
+            yield sum
+        }
+        return false
+    }
+}
+
+[test(description = "holding the array a loop runs over, in a function and in a generator, does not run the operator <- the program has for that array; in a function the array is collected after the loop")]
+def test_held_loop_source_skips_the_move_operator(t : T?) {
+    g_no_fold = 0
+    g_moves_by_the_operator = 0
+    let before = heap_bytes_allocated()
+    t |> equal(total_of_row(3 + g_no_fold), 6)
+    t |> equal(heap_bytes_allocated(), before)
+    let totals <- [for (got in totals_of_rows(4 + g_no_fold)); got]
+    t |> equal([0, 1, 3, 6], totals)
+    t |> equal(g_moves_by_the_operator, 0)
+}
