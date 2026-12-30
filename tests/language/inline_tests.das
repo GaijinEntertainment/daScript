@@ -311,3 +311,183 @@ def test_inline_shadow_nested_query(t : T?) {
         }
     }
 }
+
+var g_step = 1
+
+[never_inline]
+def next_step() : int {
+    g_step ++
+    return g_step
+}
+
+struct Stamped {
+    id : int = next_step()
+    after : int
+}
+
+[try_inline]
+def step_times(x : int) : int {
+    let step = g_step
+    return step * x
+}
+
+[try_inline]
+def doubled_square(x : int) : int {
+    let y = x * x
+    return y + y
+}
+
+[try_inline]
+def hundredfold(x : int&) : int {
+    let y = x
+    return y * 100
+}
+
+[inline, marker(no_coverage)]
+def must_inline_doubled_square(x : int) : int {
+    let y = x * x
+    return y + y
+}
+
+struct Numbered {
+    id : int = 7
+    after : int
+}
+
+[inline]
+def must_inline_step_times(x : int) : int {
+    let step = g_step
+    return step * x
+}
+
+def after_a_step(n : int) : int {
+    return Stamped(after = must_inline_doubled_square(n)).after
+}
+
+[test(description = "a call in a struct literal runs after the field initializers: a body, a value argument and a reference argument that read a global one of them changes see the new value, directly, under a ternary, in a sum and in a nested literal; an [inline] call still splices over private locals, and past an initializer with no effect")]
+def test_call_after_field_initializer(t : T?) {
+    g_step = 1
+    t |> equal(Stamped(after = step_times(10)).after, 20)
+    t |> equal(Stamped(after = doubled_square(g_step)).after, 18)
+    t |> equal(Stamped(after = hundredfold(g_step)).after, 400)
+    t |> equal(Stamped(after = g_step > 0 ? step_times(10) : 0).after, 50)
+    t |> equal(Stamped(after = 1 + step_times(10)).after, 61)
+    let both = [Stamped(after = 1), Stamped(after = step_times(10))]
+    t |> equal(both[1].after, 80)
+    t |> equal(after_a_step(3), 18)
+    g_step = 4
+    t |> equal(Numbered(after = must_inline_step_times(10)).after, 40)
+}
+
+[try_inline]
+def quotient(a, b : int) : int {
+    let q = a / b
+    return q
+}
+
+def divided_after_a_step(by : int) : int => Stamped(after = quotient(10, by)).after
+
+[test(description = "the field initializers of a struct literal run before a call in it panics")]
+def test_panicking_call_after_field_initializer(t : T?) {
+    g_step = 1
+    t |> equal(divided_after_a_step(5), 2)
+    var recovered = false
+    try {
+        feint("{divided_after_a_step(0)}")
+    } recover {
+        recovered = true
+    }
+    t |> equal(recovered, true)
+    t |> equal(g_step, 3)
+}
+
+[never_inline]
+def tripled(x : int) : int => x * 3
+
+struct Pair {
+    id : int = next_step()
+    left : int
+    right : int
+}
+
+def sum_after_a_step(n : int) : int {
+    let s = Stamped(after = next_step() + doubled_square(n))
+    return s.id * 100 + s.after
+}
+
+def pair_after_a_step(n : int) : int {
+    let s = Pair(left = next_step(), right = doubled_square(n))
+    return s.id * 1000 + s.left * 100 + s.right
+}
+
+[test(description = "a value to the left of an inlined call in a struct literal stays behind the field initializers: a call with an effect in a sum, in an argument and in a field before it, a read of a global one of them changes, directly and through a pointer, under new and in an array; a read of a local on the left, or a call left of the literal, lets the call splice")]
+def test_value_left_of_a_call_after_field_initializer(t : T?) {
+    g_step = 1
+    t |> equal(sum_after_a_step(3), 221)
+    g_step = 1
+    t |> equal(pair_after_a_step(3), 2318)
+    g_step = 1
+    t |> equal(Stamped(after = tripled(next_step()) + doubled_square(3)).after, 27)
+    g_step = 1
+    t |> equal(Stamped(after = g_step + doubled_square(3)).after, 20)
+    g_step = 1
+    let both = [Stamped(after = 1), Stamped(after = next_step() + doubled_square(3))]
+    t |> equal(both[1].after, 22)
+    g_step = 1
+    var made = new Stamped(after = next_step() + doubled_square(3))
+    t |> equal(made.after, 21)
+    unsafe {
+        delete made
+    }
+    g_step = 1
+    let step = unsafe(addr(g_step))
+    t |> equal(Stamped(after = *step + doubled_square(3)).after, 20)
+    g_step = 1
+    t |> equal(next_step() * 100 + Stamped(after = must_inline_doubled_square(3)).after, 218)
+    let local = t.name |> length
+    t |> equal(Stamped(after = local + must_inline_doubled_square(3)).after, local + 18)
+}
+
+[never_inline]
+def element(i : int) : int {
+    let values = fixed_array(1, 2, 3)
+    return values[i]
+}
+
+struct Checked {
+    id : int = element(3)
+    after : int
+}
+
+[try_inline]
+def count_step(x : int) : int {
+    let step = x + 1
+    g_step ++
+    return step
+}
+
+[test(description = "a call with an effect to the left of an inlined call in a struct literal does not run when a field initializer panics")]
+def test_value_left_of_a_call_after_panicking_initializer(t : T?) {
+    g_step = 1
+    var recovered = false
+    try {
+        feint("{Checked(after = next_step() + doubled_square(3)).after}")
+    } recover {
+        recovered = true
+    }
+    t |> equal(recovered, true)
+    t |> equal(g_step, 1)
+}
+
+[test(description = "a call with an effect in a struct literal does not run when a field initializer panics")]
+def test_call_after_panicking_initializer(t : T?) {
+    g_step = 1
+    var recovered = false
+    try {
+        feint("{Checked(after = count_step(1)).after}")
+    } recover {
+        recovered = true
+    }
+    t |> equal(recovered, true)
+    t |> equal(g_step, 1)
+}

@@ -1597,6 +1597,19 @@ namespace das {
         }
 
         // src/ast/ARCHITECTURE_INLINE.md#inline-statement-order
+        bool passesConstructorEffect ( Expression * root, Expression * moved ) {
+            if ( !root->rtti_isMakeStruct() ) return false;
+            auto ctor = static_cast<ExprMakeStruct *>(root)->constructor;
+            if ( !ctor ) return false;
+            auto made = ctor->classParent || !ctor->body ? nullptr : soleReturn(static_cast<ExprBlock *>(ctor->body), true);
+            bool writes = ctor->hasObservableEffects() && !(made && isReorderSafe(made->subexpr, true, true));
+            bool completes = callCompletes(ctor) || (made && !evaluationMayRaise(made->subexpr));
+            if ( !writes && completes ) return false;
+            bool readsPrivate = moved->rtti_isCallLikeExpr() && everyOperand(moved, argReadsOnlyPrivateLocals);
+            return (writes && !readsPrivate) || !isReorderSafe(moved) || evaluationMayRaise(moved);
+        }
+
+        // src/ast/ARCHITECTURE_INLINE.md#inline-statement-order
         bool collectSideEffectPrefix ( Expression * root, Expression * call, vector<Expression *> & prefix,
                 AssignmentOrder & order ) {
             if ( root==call ) return true;
@@ -1604,8 +1617,10 @@ namespace das {
             childrenInEvalOrder(root, kids, &order);
             auto next = find_if(kids.begin(), kids.end(), [&]( auto & k ) { return k.first && exprContains(k.first, call); });
             if ( next==kids.end() ) return true;
+            if ( passesConstructorEffect(root, call) ) return false;
             bool quiet = quietUpTo(root, call, order);
             bool placesMustStay = root->rtti_isMakeLocal() && !quiet;
+            size_t savedAbove = prefix.size();
             for ( auto k = kids.begin(); k!=next; ++k ) {
                 auto e = k->first;
                 if ( !e || e->rtti_isMakeBlock() ) continue;
@@ -1615,7 +1630,8 @@ namespace das {
                 bool canStay = quiet || rootsInVar(e) || (fixed && !evaluationMayRaise(e));
                 if ( !canStay || !isReorderSafe(e) ) prefix.push_back(e);
             }
-            return collectSideEffectPrefix(next->first, call, prefix, order);
+            return collectSideEffectPrefix(next->first, call, prefix, order)
+                && none_of(prefix.begin() + savedAbove, prefix.end(), [&]( auto saved ) { return passesConstructorEffect(root, saved); });
         }
 
         // shapes that always produce a fresh value, never a view of caller storage. a
@@ -2395,7 +2411,9 @@ namespace das {
             // a MUST site that can't splice fails the compile; a best-effort site
             // declines silently (counted, logged under log_optimization)
             void siteFail ( const PlannedSite & site, const string & what, const LineInfo & at ) {
-                if ( site.kind==SiteKind::MustCall ) {
+                bool authored = !site.callLike->generated;
+                if ( !authored ) keptCalls.insert(site.callLike);
+                if ( site.kind==SiteKind::MustCall && authored ) {
                     error(what, at);
                 } else {
                     decline(site, what, at);
@@ -3168,7 +3186,7 @@ namespace das {
                 if ( !rootVar ) {
                     vector<Expression *> prefix;
                     if ( !collectSideEffectPrefix(site.stmt, condOp, prefix, assignOrder) || !prefix.empty() ) {
-                        siteFail(site, "can't inline " + subjName + " here: it would run before the values to its left - hoist the call into its own statement", callLike->at);
+                        siteFail(site, "can't inline " + subjName + " here: it would run before something its statement evaluates first - hoist the call into its own statement", callLike->at);
                         return true;
                     }
                     int64_t loweredBytes = slotBytes(condOp->type);
@@ -3280,7 +3298,7 @@ namespace das {
             auto & temps = plan.temps;
             vector<Expression *> prefix;
             if ( !collectSideEffectPrefix(site.stmt, callLike, prefix, assignOrder) ) {
-                siteFail(site, "can't inline " + subjName + " here: it would run before the values to its left - hoist the call into its own statement", callLike->at);
+                siteFail(site, "can't inline " + subjName + " here: it would run before something its statement evaluates first - hoist the call into its own statement", callLike->at);
                 return;
             }
             for ( auto pe : prefix ) {

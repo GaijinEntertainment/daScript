@@ -12,7 +12,9 @@ a round changes nothing and reports nothing, every `[inline]` call still in a bo
 pass skipped without a reason. `reportUnsplicedCalls` turns each into a compile error, which is
 the contract of the annotation: a call splices, or the compile says why not.
 
-Five things are left alone, because their calls stay calls by rule: a caller or a callee in an
+Six things are left alone, because their calls stay calls by rule: a call the compiler wrote
+(`Expression::generated`) that cannot splice where it stands, since no author can hoist it, such as
+the `copy_to_move` of a field that goes through an `operator =`; a caller or a callee in an
 `options never_inline` module, a build with `options disable_inline`, an initializer of a
 global variable or a structure field, which the lint pass reports on its own, a call of a
 forwarding function a pass instrumented (`ARCHITECTURE_INLINE.md#inline-forwarding-body`), and a

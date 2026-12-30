@@ -546,3 +546,28 @@ typedef LateMovedValue = LateMoved
 typedef LateClonedValue = LateCloned
 
 typedef LateDeletedValue = LateDeleted
+
+var g_step_assignments = 0
+
+struct StepValue {
+    value : int
+}
+
+def operator =(var dst : StepValue&; src : int) {
+    g_step_assignments ++
+    dst.value = src * 10 + g_step_assignments
+}
+
+struct WithStepValue {
+    hit : uint
+    current : StepValue = 5
+}
+
+[test(description = "a struct literal names a field that goes through an operator = with a side effect: the field's default is assigned first, then the value the literal names")]
+def test_assign_operator_with_an_effect_in_a_struct_literal(t : T?) {
+    g_step_assignments = 0
+    let made = WithStepValue(hit = 1u, current = 9)
+    t |> equal(made.hit, 1u)
+    t |> equal(made.current.value, 92)
+    t |> equal(g_step_assignments, 2)
+}
