@@ -166,6 +166,13 @@ def test_first_start_race_writes_the_section_the_apply_reads(t : T?) {
         with_temp_sidecar(t) $(path) {
             let before = raced_knobs()
             check_runtime_section(t, path, dasllama_race_runtime_section())
+            static_if (typeinfo builtin_module_exists(das_metal)) {
+                if (metal_tensor_raced("mulmm_q8")) {       // a device ran the races: each has left its name, won or lost
+                    for (race in ["f16_64", "f16_96", "f16_128", "f16_256", "q8_0_256", "tq4_256", "nvfp4_256"]) {
+                        t |> success(metal_tensor_raced("attn_flash_{race}"), "attn_flash_{race} was raced")
+                    }
+                }
+            }
             put_back(before)
         }
     }
@@ -601,6 +608,21 @@ def test_box_runtime_file(t : T?) {
             }
             apply_box_profile_runtime_at(path)
             t |> equal([for (kdt in METAL_SHARED_WALK_KV); metal_shared_walk_rows(kdt)], [3l, 4l, 5l, 6l])
+            remove(path)
+            put_back(before)
+        }
+    }
+    t |> run("each race comes back as it ended, won, lost or not run") @(t : T?) {
+        with_job_que() {
+            let before = raced_knobs()
+            let path = box_file_scratch()
+            t |> success(dasllama_box_runtime_write(path, dasllama_kernel_sources_digest(), "mulmm_q8,-attn_flash_f16_64", false))
+            set_metal_tensor_crowns("")
+            apply_box_profile_runtime_at(path)
+            for ((race, won, ran) in [("mulmm_q8", true, true), ("attn_flash_f16_64", false, true), ("attn_flash_f16_96", false, false)]) {
+                t |> equal(metal_tensor_crowned(race), won, "{race} won")
+                t |> equal(metal_tensor_raced(race), ran, "{race} ran")
+            }
             remove(path)
             put_back(before)
         }

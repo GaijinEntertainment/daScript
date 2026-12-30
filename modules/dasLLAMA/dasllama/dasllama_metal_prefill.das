@@ -10501,10 +10501,9 @@ def attn_flash_split_bytes_max(be : AttnSplitBackEnd; kdt : KVDtype; hs, heads, 
 
 //! The key-split stamp of a codec region at head `hs` on back end `be`: a codec's stamps at a head share one encoder, the q8_0
 //! stamp's, through the codec's pipeline
-def private pf_enc_split_codec(enc : MetalComputeEncoder?; be : AttnSplitBackEnd; kdt : KVDtype; hs : int64; bqh : MetalBuffer?; qhoff : uint64;
+def private pf_enc_split_codec(enc : MetalComputeEncoder?; pso : MetalComputePipeline?; be : AttnSplitBackEnd; hs : int64; bqh : MetalBuffer?; qhoff : uint64;
                                bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?; voff : uint64; bout : MetalBuffer?; ooff : uint64;
                                var sa : AttnFlashArgs; sp : AttnFlashSplitPlan; heads : int64) {
-    let pso = pf_attn_split_pso(be, kdt, hs)
     if (be == AttnSplitBackEnd.simdgroup) {
         if (hs == 64l) {
             enc_attn_flash_sg_q864_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, bk, koff, bv, voff, sp.tiles, heads, sp.nsplit)
@@ -10531,31 +10530,53 @@ def private pf_enc_split_codec(enc : MetalComputeEncoder?; be : AttnSplitBackEnd
 }
 
 //! The key-split stamp of an f16 region at head `hs` on back end `be`
-def private pf_enc_split_f16(enc : MetalComputeEncoder?; be : AttnSplitBackEnd; hs : int64; bqh : MetalBuffer?; qhoff : uint64;
+def private pf_enc_split_f16(enc : MetalComputeEncoder?; pso : MetalComputePipeline?; be : AttnSplitBackEnd; hs : int64; bqh : MetalBuffer?; qhoff : uint64;
                              bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?; voff : uint64; bout : MetalBuffer?; ooff : uint64;
                              var sa : AttnFlashArgs; sp : AttnFlashSplitPlan; heads : int64) {
     if (be == AttnSplitBackEnd.simdgroup) {
         if (hs == 64l) {
-            enc_attn_flash_sg64_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+            enc_attn_flash_sg64_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
         } elif (hs == 96l) {
-            enc_attn_flash_sg96_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+            enc_attn_flash_sg96_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
         } elif (hs == 128l) {
-            enc_attn_flash_sg128_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+            enc_attn_flash_sg128_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
         } elif (hs == 256l) {
-            enc_attn_flash_sg256_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+            enc_attn_flash_sg256_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
         } else {
-            enc_attn_flash_sg512_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+            enc_attn_flash_sg512_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
         }
     } elif (hs == 64l) {
-        enc_attn_flash_split64_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        enc_attn_flash_split64_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     } elif (hs == 96l) {
-        enc_attn_flash_split96_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        enc_attn_flash_split96_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     } elif (hs == 128l) {
-        enc_attn_flash_split128_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        enc_attn_flash_split128_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     } elif (hs == 256l) {
-        enc_attn_flash_split256_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        enc_attn_flash_split256_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
     } else {
-        enc_attn_flash_split512_c(enc, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+        enc_attn_flash_split512_c_pso(enc, pso, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp.tiles, heads, sp.nsplit)
+    }
+}
+
+//! `ka`'s rows by the split `sp` through `pso` into `bpart`, and merged into `bxb` at `xoff` through `merge` - or, where one split takes every
+//! key, right into `bxb`: no partial plane, no merge
+def private enc_attn_split(enc : MetalComputeEncoder?; pso, merge : MetalComputePipeline?; sp : AttnFlashSplitPlan; bqh : MetalBuffer?; qhoff : uint64;
+                           bk : MetalBuffer?; koff : uint64; bv : MetalBuffer?; voff : uint64; bpart, bxb : MetalBuffer?; xoff : uint64; ka : AttnArgs;
+                           heads : int64; bsnk : MetalBuffer?; be : AttnSplitBackEnd; kdt : KVDtype) {
+    let hs = int64(ka.head_size)
+    var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))
+    let writes_rows = sp.nsplit == 1l && ka.hass == 0u
+    let bout = writes_rows ? bxb : bpart
+    let ooff = writes_rows ? xoff : 0ul
+    if (kdt != KVDtype.f16) {
+        pf_enc_split_codec(enc, pso, be, hs, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp, heads)
+    } else {
+        pf_enc_split_f16(enc, pso, be, hs, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp, heads)
+    }
+    if (!writes_rows) {
+        let lay = attn_flash_split_layout(be, kdt, hs)
+        var cka = SqAttnCombDArgs(nchmax = uint(sp.nsplit), nheads = uint(heads * lay.head_parts), hs = uint(lay.part_dims), hass = ka.hass, hdiv = uint(lay.head_parts))
+        enc_attn_flash_comb_c_pso(enc, merge, bpart, bxb, xoff, cka, bsnk, heads * lay.head_parts, int64(ka.qrows))
     }
 }
 
@@ -10567,23 +10588,12 @@ def private pf_enc_attn_split(enc : MetalComputeEncoder?; bqh : MetalBuffer?; qh
                               be : AttnSplitBackEnd; kdt : KVDtype) {
     let hs = int64(ka.head_size)
     let sp = attn_flash_split_plan(be, kdt, hs, heads, int64(ka.qrows), int64(ka.npos), attn_flash_plan_window(ka))
-    var sa = attn_flash_split_args(ka, uint(sp.split_keys), uint(sp.nsplit))
-    let writes_rows = sp.nsplit == 1l && ka.hass == 0u   //! the stamp writes the rows: no partial plane, no merge
-    let bout = writes_rows ? bxb : bpart
-    let ooff = writes_rows ? xoff : 0ul
+    enc_attn_split(enc, pf_attn_split_pso(be, kdt, hs), g_pf_pso_attn_flash_comb, sp, bqh, qhoff, bk, koff, bv, voff, bpart, bxb, xoff, ka, heads, bsnk, be, kdt)
     if (kdt != KVDtype.f16) {
-        pf_enc_split_codec(enc, be, kdt, hs, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp, heads)
         g_pf_attn_codec_served++
-    } else {
-        pf_enc_split_f16(enc, be, hs, bqh, qhoff, bk, koff, bv, voff, bout, ooff, sa, sp, heads)
     }
     if (be == AttnSplitBackEnd.simdgroup) {
         g_pf_attn_sg_served++
-    }
-    if (!writes_rows) {
-        let lay = attn_flash_split_layout(be, kdt, hs)
-        var cka = SqAttnCombDArgs(nchmax = uint(sp.nsplit), nheads = uint(heads * lay.head_parts), hs = uint(lay.part_dims), hass = ka.hass, hdiv = uint(lay.head_parts))
-        enc_attn_flash_comb_c(enc, bpart, bxb, xoff, cka, bsnk, heads * lay.head_parts, int64(ka.qrows))
     }
     g_pf_attn_split_served++
     g_pf_attn_flash_served++   // the one-pass form's witness counts its split stamps too
@@ -18750,6 +18760,63 @@ def private race_attn_dev(dev : MetalDevice?; queue : MetalCommandQueue?) : Meta
     return res
 }
 
+//! the race between the two back ends of the one-pass attention over a `kdt` region at a head of `hs`, as the tune profile names it
+def attn_flash_crown(kdt : KVDtype; hs : int64) : string => "attn_flash_{kdt}_{hs}"
+
+//! the kernels the families of `dasLLAMA_LLM` take: a tower's heads and a trunk's, and the formats a trunk's cache is kept in
+let private ATTN_FLASH_RACES = fixed_array((KVDtype.f16, 64l), (KVDtype.f16, 96l), (KVDtype.f16, 128l), (KVDtype.f16, 256l),
+    (KVDtype.q8_0, 256l), (KVDtype.tq4, 256l), (KVDtype.nvfp4, 256l))
+
+def private attn_flash_pair(dev : MetalDevice?; kdt : KVDtype; hs : int64) : RacePsoPair {
+    let name = attn_flash_crown(kdt, hs)
+    if (kdt == KVDtype.q8_0 && hs == 256l) return race_pso_pair_stamp(dev, name, metal_attn_flash_sg_q8256_msl, metal_attn_flash_q8256_msl)
+    if (kdt == KVDtype.tq4 && hs == 256l) return race_pso_pair_stamp(dev, name, metal_attn_flash_sg_tq4256_msl, metal_attn_flash_tq4256_msl)
+    if (kdt == KVDtype.nvfp4 && hs == 256l) return race_pso_pair_stamp(dev, name, metal_attn_flash_sg_nv4256_msl, metal_attn_flash_nv4256_msl)
+    if (kdt == KVDtype.f16 && hs == 64l) return race_pso_pair_stamp(dev, name, metal_attn_flash_sg64_msl, metal_attn_flash_split64_msl)
+    if (kdt == KVDtype.f16 && hs == 96l) return race_pso_pair_stamp(dev, name, metal_attn_flash_sg96_msl, metal_attn_flash_split96_msl)
+    if (kdt == KVDtype.f16 && hs == 128l) return race_pso_pair_stamp(dev, name, metal_attn_flash_sg128_msl, metal_attn_flash_split128_msl)
+    if (kdt == KVDtype.f16 && hs == 256l) return race_pso_pair_stamp(dev, name, metal_attn_flash_sg256_msl, metal_attn_flash_split256_msl)
+    panic("dasLLAMA metal: no race of a prompt's attention over a {kdt} cache at a head of {hs}")
+}
+
+//! The one-pass attention on simdgroup matrices against the matrix unit's, each on its own split and with its merge: the heads a picture's
+//! tower has over a picture, every row over all of them, a wider one over a prompt's window at the end of a long conversation
+[arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
+def private race_attn_flash(dev : MetalDevice?; queue : MetalCommandQueue?; kdt : KVDtype; hs : int64) : MetalTensorRaceResult {
+    var p = attn_flash_pair(dev, kdt, hs)
+    return p.verdict if (!p.ok)
+    var err = ""
+    var merge = pso_from_source(dev, metal_attn_flash_comb_msl, metal_attn_flash_comb_msl_entry, metal_attn_flash_comb_msl_fastmath, err)
+    let picture = hs < 128l
+    let heads = 16l
+    let kv_heads = picture ? heads : 4l
+    let rows = picture ? 2048l : 1024l
+    let keys = picture ? rows : race_long_keys(kdt, kv_heads * hs)
+    let ka = AttnArgs(qd = uint(heads * hs), kv_dim = uint(kv_heads * hs), head_size = uint(hs), kv_mul = uint(heads / kv_heads), npos = uint(keys), np32 = uint(keys),
+        scale = 1.0 / sqrt(float(hs)), qoff = uint(keys - rows), qrows = uint(rows), uend = picture ? uint(rows) : 0u)
+    let tgs = picture ? 1l : PF_ATTN_SPLIT_TGS
+    let base = attn_flash_split_plan(AttnSplitBackEnd.simdgroup, kdt, hs, heads, rows, keys, 0l, tgs)
+    let twin = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, kdt, hs, heads, rows, keys, 0l, tgs)
+    var bq = race_kv_rows(dev, KVDtype.f16, rows, heads * hs, 0x1234567u)
+    var bk = race_kv_rows(dev, kdt, keys, kv_heads * hs, 0x89abcdeu)
+    var bv = race_kv_rows(dev, kdt, keys, kv_heads * hs, 0x3141592u)
+    var inscope ones <- [for (_ in range64(heads)); 1.0]
+    var bsink = metal_buffer_from(dev, uint64(heads) * 4ul, unsafe(addr<void?>(ones[0])))
+    var part_base = metal_new_buffer(dev, base.part_bytes)
+    var part_twin = metal_new_buffer(dev, twin.part_bytes)
+    var by_base = metal_new_buffer(dev, uint64(rows * heads * hs) * 4ul)
+    var by_twin = metal_new_buffer(dev, uint64(rows * heads * hs) * 4ul)
+    race_pair_ms(queue, 5, p.verdict.base_ms, p.verdict.twin_ms, $(enc) {
+        enc_attn_split(enc, p.base_pso, merge, base, bq, 0ul, bk, 0ul, bv, 0ul, part_base, by_base, 0ul, ka, heads, bsink, AttnSplitBackEnd.simdgroup, kdt)
+    }, $(enc) {
+        enc_attn_split(enc, p.twin_pso, merge, twin, bq, 0ul, bk, 0ul, bv, 0ul, part_twin, by_twin, 0ul, ka, heads, bsink, AttnSplitBackEnd.matrix_unit, kdt)
+    })
+    kq_race_verdict(p.verdict, by_base, by_twin, int(rows * heads * hs))
+    release_handles(bq, bk, bv, bsink, part_base, part_twin, by_base, by_twin)
+    release_handles(p.base_pso, p.twin_pso, merge)
+    return p.verdict
+}
+
 //! a format's quant words a race superblock: its stride units of a 256-element superblock, kq_qsb bytes each, four bytes a word
 
 //! the per-32 formats' dense races, one `kq_mulmm_<fmt>` verdict a format: the simdgroup tile against the f32-X twin
@@ -18805,7 +18872,7 @@ def private race_moe_mulmm_formats(dev : MetalDevice?; queue : MetalCommandQueue
 //! takes the family's crown. Empty when there is no Metal device.
 def metal_tensor_race : array<MetalTensorRaceResult> {
     var results : array<MetalTensorRaceResult>
-    results |> reserve(48)
+    results |> reserve(96)
     var dev = metal_create_system_default_device()
     if (dev == null) {
         return <- results
@@ -18821,6 +18888,7 @@ def metal_tensor_race : array<MetalTensorRaceResult> {
         results |> emplace(r)
     }
     results |> emplace(race_attn_dev(dev, queue))
+    results |> push_from([for ((kdt, hs) in ATTN_FLASH_RACES); race_attn_flash(dev, queue, kdt, hs)])
     results |> emplace(race_stems(race_kq_mulmm, dev, queue, "kq_mulmm_k4", MetalKqMulMmK4_metal_kq_mulmm_msl, MetalKqMulMmK4T_metal_kq_mulmm_t_msl, race_qu(KqFmt.k4), KqRaceScaleForm.compact))
     results |> emplace(race_stems(race_kq_mulmm, dev, queue, "kq_mulmm_k5", MetalKqMulMmK5_metal_kq_mulmm_msl, MetalKqMulMmK5T_metal_kq_mulmm_t_msl, race_qu(KqFmt.k5), KqRaceScaleForm.compact))
     results |> emplace(race_stems(race_kq_mulmm, dev, queue, "kq_mulmm_k6", MetalKqMulMmK6_metal_kq_mulmm_msl, MetalKqMulMmK6T_metal_kq_mulmm_k6_t_msl, race_qu(KqFmt.k6), KqRaceScaleForm.split_d))

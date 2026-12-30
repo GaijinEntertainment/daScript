@@ -19,15 +19,25 @@ require ?das_metal dasllama/dasllama_metal_kernels  // metal_tensor_race_decode 
 //! into where none valid for these kernels stands. A Metal driver that serves by the crowns requires this module for its
 //! `[init]`, or it reads no crown and every tensor twin stays unserved. Nothing here loads a model or spawns a child.
 
-// one METAL_TWIN race row: log it and bank the family when the tensor twin won. Untyped `r` on
+struct public CrownRace {
+    wins : array<string>        //!< the families whose tensor twin won
+    lost : array<string>        //!< ... whose base form won
+    ran : bool                  //!< a device raced at all: false = no Metal device, or a build without the Metal module
+}
+
+def public crown_list(race : CrownRace) : string => metal_crown_list(race.wins, race.lost)
+
+// one METAL_TWIN race row: log it and bank the family. Untyped `r` on
 // purpose: the two race halves come through different require paths and their element types
 // do not unify into one typed parameter
-def private absorb_twin(var wins : array<string>; var ran : bool&; r) {
-    ran = true
+def private absorb_twin(var race : CrownRace; r) {
+    race.ran = true
     let note = empty(r.note) ? "" : " ({r.note})"
     to_log(LOG_INFO, "METAL_TWIN {r.family}: base={r.base_ms}ms tensor={r.twin_ms}ms -> {r.winner}{note}\n")
     if (r.winner == "tensor") {
-        wins |> push(r.family)
+        race.wins |> push(r.family)
+    } elif (r.winner == "simdgroup") {
+        race.lost |> push(r.family)
     }
 }
 
@@ -42,21 +52,19 @@ def public hold_crowns(crowns : string) {
 }
 
 //! The Metal-4 tensor twin race: each tensor pso twin against its shipped simdgroup kernel on
-//! this box's GPU, prefill and decode halves. `wins` is the families whose twin won - the
-//! `"metal_tensor"` crown list - and `ran` says a device raced at all (false = no Metal device,
-//! or a build without the Metal module). Synthetic: no model, no child process.
-def public dasllama_metal_crown_race() : tuple<wins : array<string>; ran : bool> {
-    var wins : array<string>
-    var ran = false   // nolint:LINT003,LINT019 — written by the das_metal arm
+//! this box's GPU, prefill and decode halves; `crown_list` is what the tune file keeps of it as `"metal_tensor"`.
+//! Synthetic: no model, no child process
+def public dasllama_metal_crown_race() : CrownRace {
+    var race : CrownRace   // nolint:LINT003,LINT019 — written by the das_metal arm
     static_if (typeinfo builtin_module_exists(das_metal)) {
         for (r in metal_tensor_race()) {
-            absorb_twin(wins, ran, r)
+            absorb_twin(race, r)
         }
         for (r in metal_tensor_race_decode()) {
-            absorb_twin(wins, ran, r)
+            absorb_twin(race, r)
         }
     }
-    return <- (wins <- wins, ran = ran)
+    return <- race
 }
 
 //! The box's split-K knees (`metal_split_knee_race`), applied to this process so the snapshot after it records them; `ran` false
@@ -227,8 +235,8 @@ def public dasllama_box_runtime_race(path, digest : string) : bool {
         tune_progress_plan("dasllama_box_start", 1)
         tune_progress_kernel_begin("metal_crowns", 0)
         var race <- dasllama_metal_crown_race()
-        let crowns = join(race.wins, ",")
-        tune_progress_kernel_end("metal_crowns", crowns, !race.ran ? "skipped" : (empty(crowns) ? "holds" : "beats"))
+        let crowns = crown_list(race)
+        tune_progress_kernel_end("metal_crowns", join(race.wins, ","), !race.ran ? "skipped" : (empty(race.wins) ? "holds" : "beats"))
         tune_progress_finish()
         let wrote = dasllama_box_runtime_write(path, digest, crowns, dasllama_metal_knee_race())
         let secs = get_clock() - t0

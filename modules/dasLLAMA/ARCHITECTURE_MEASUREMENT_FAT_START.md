@@ -73,7 +73,7 @@ the records cells set the manifest, and the suite runner sets it on a box whose
 `performance/<box>.tune.json` is committed; a runner on a box with no committed manifest reaches
 the file like any other script.
 
-The file holds the runtime section alone - the Metal twin crowns and the Metal knees the races
+The file holds the runtime section alone - the Metal twin races, won and lost, and the Metal knees the races
 picked (`metal_knee_rows`), no knob that was not raced - beside the box identity and `kernel_library`, the digest of the
 Metal driver sources this process compiles its kernels from (`dasllama_kernel_sources_digest`: the
 name and content hash of every `dasllama_metal*.das`, `dasllama_gpu_kernels_common.das` and

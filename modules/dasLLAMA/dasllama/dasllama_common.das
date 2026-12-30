@@ -4251,7 +4251,7 @@ def eval_segments_(t : Model; var sessions : array<Session?>; toks : array<array
 // ===== Per-app runtime profile (the tune sidecar's "runtime" section) =====
 
 // ===== Metal-4 tensor-lane crowns (the sidecar's "runtime"."metal_tensor" knob) =====
-// Comma-list of families whose TENSOR twin won this box's tune race; consulted once per
+// Comma-list of families whose TENSOR twin won this box's tune race, those whose twin lost behind a minus; consulted once per
 // family at pso build. Default empty = simdgroup; a DAS_TUNE_MANIFEST copy force-crowns.
 var private g_tensor_crowns : table<string>
 
@@ -4265,6 +4265,16 @@ def public set_metal_tensor_crowns(list : string) {
 }
 
 def public metal_tensor_crowned(family : string) : bool => key_exists(g_tensor_crowns, family)
+
+//! The crown list also names the families whose base form won, behind a minus: a family it names neither way was never raced
+def public metal_tensor_raced(family : string) : bool => metal_tensor_crowned(family) || key_exists(g_tensor_crowns, "-{family}")
+
+//! the crown list of a race's winners and of the families whose base form won
+def public metal_crown_list(wins, lost : array<string>) : string {
+    var inscope all := wins
+    all |> push_from([for (f in lost); "-{f}"])
+    return join(all, ",")
+}
 
 //! The comma-list form of the current crowns — what a cell captures to restore on exit.
 def public get_metal_tensor_crowns : string {
