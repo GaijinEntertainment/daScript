@@ -176,6 +176,10 @@ DSL's register-left forms (`tmm2d_rxp_begin`, `tmm2d_rxp_run`).
   and on the M5 Max under `DASLLAMA_METAL_TENSOR=0`, at 64 to 4096 rows behind 8K to 120K keys, it runs 0.24 to 0.62 of the
   staged trio at heads of 64 to 256 and 0.48 to 0.73 at 512, before the f32 panel copy the trio also needs
   (`harness/flash_sg_race.das`); the layouts it beat are in `refuted_ideas.md`.
+- **The two back ends race on the box, for the families of `modules/dasLLAMA_LLM`** (`race_attn_flash`, crowns
+  `attn_flash_<cache format>_<head>`): a pair per head and cache format those families run, heads of 64 and 96 over a picture's rows,
+  wider ones over a prompt's window at the end of a conversation whose keys no cache of the GPU's holds (`race_long_keys`); the race
+  times one segment, where a window sends all of its own at once. The drivers here still go by `attn_dev`.
 
 ### The region-fed window {#prefill-kv-region}
 

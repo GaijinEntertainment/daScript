@@ -2103,31 +2103,23 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
     }
 
     // Metal-4 tensor twin race (dasllama_box_runtime owns the race; the confirms below are the
-    // harness's alone): winners join the runtime "metal_tensor" crown list (empty = simdgroup
-    // everywhere — the pre-M5 expectation). Skips cleanly with no Metal device.
+    // harness's alone): winners join the runtime "metal_tensor" crown list, losers behind a minus
+    // (no winner = simdgroup everywhere — the pre-M5 expectation). Skips cleanly with no Metal device.
     var metal_crowns : string   // nolint:LINT003,LINT019 — written by the das_metal arm
     static_if (typeinfo builtin_module_exists(das_metal)) {
-        var mt_wins : array<string>
-        var mt_ran = false
         tune_progress_kernel_begin("metal_crowns", 0)
-        if (!partialMint) {   // a filtered mint leaves "runtime" untouched - no crowns to record
-            var race <- dasllama_metal_crown_race()
-            delete mt_wins
-            mt_wins <- race.wins
-            mt_ran = race.ran
-            if (mt_ran) {
-                confirm_serving_crown("kq_gemv_iq2xxs_f4", mt_wins)
+        var race <- partialMint ? CrownRace() : dasllama_metal_crown_race()   // a filtered mint leaves "runtime" untouched - no crowns to record
+        if (!partialMint) {
+            if (race.ran) {
+                confirm_serving_crown("kq_gemv_iq2xxs_f4", race.wins)
+            } else {
+                tune_detail("METAL_TWIN: no Metal device - tensor race skipped\n")
             }
-            {
-                confirm_mtp_depth_assistant(mt_wins)
-            }
+            confirm_mtp_depth_assistant(race.wins)
         }
-        if (!mt_ran && !partialMint) {
-            tune_detail("METAL_TWIN: no Metal device - tensor race skipped\n")
-        }
-        metal_crowns = join(mt_wins, ",")
-        tune_progress_kernel_end("metal_crowns", metal_crowns, !mt_ran ? "skipped" : (empty(mt_wins) ? "holds" : "beats"))
-        delete mt_wins
+        metal_crowns = crown_list(race)
+        tune_progress_kernel_end("metal_crowns", join(race.wins, ","), !race.ran ? "skipped" : (empty(race.wins) ? "holds" : "beats"))
+        delete race
     }
 
     // softmax_sink shares softmax's loop shape exactly (one extra scalar joins the reduction), so it
