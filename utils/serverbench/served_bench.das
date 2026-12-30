@@ -678,7 +678,7 @@ def short_rows(plan : Plan; run, sizes : string) : Tally {
     return tally
 }
 
-//! A copy of `clip` no server has heard - one sample, picked off the clock, moved - as a 16-bit temp file;
+//! A copy of `clip` no server has heard - two samples, picked off the clock, moved - as a 16-bit temp file;
 //! "" when `clip` is no PCM WAV or the copy cannot be written.
 def unseen_clip(clip : string) : string {
     var samples : array<float>
@@ -687,8 +687,11 @@ def unseen_clip(clip : string) : string {
     var path = ""
     if (read_wav(clip, samples, rate, channels) && !empty(samples)) {
         let ticks = ref_time_ticks()
-        let at = ticks % long_length(samples)
-        samples[at] += samples[at] < 0.5 ? 2.0 / 32767.0 : -2.0 / 32767.0   // two steps: write_wav truncates, and one would round back
+        let picked = hash(ticks)        // the clock goes in steps, and by itself lands on few of the samples
+        let n = uint64(long_length(samples))
+        for (at in [picked % n, picked / n % n]) {
+            samples[at] += samples[at] < 0.5 ? 2.0 / 32767.0 : -2.0 / 32767.0   // two steps: write_wav truncates, and one would round back
+        }
         var err = ""
         path = path_join(temp_directory(err), "served_bench_{ticks}.wav")
         if (!write_wav(path, samples, uint(rate), channels)) {
