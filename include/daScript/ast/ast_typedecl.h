@@ -315,7 +315,7 @@ namespace das {
                                                 //  binding (set by typeFactory<EnumStub*[u]>). Used together with
                                                 //  enumStubIsUnsigned to dispatch enum→int casts by underlying signedness.
                 bool    enumStubIsUnsigned : 1; // when enumStubBinding is set: true if the binding expects an
-                                                //  unsigned-underlying enum (uint8/uint16/uint64). Lets `int(uint8Enum)`
+                                                //  unsigned-underlying enum (uint8/uint16/uint/uint64). Lets `int(uint8Enum)`
                                                 //  resolve to enum8u_to_int instead of enum8_to_int so the byte
                                                 //  zero-extends instead of sign-extending.
                 bool    aliasCacheValid : 1;    // findAlias subtree cache validity flag

@@ -1052,9 +1052,9 @@ def intrinsic_builtin_float(var ctx : JitCtx; expr : ExprCallFunc?; arguments : 
 // ===== 16/8-bit lattice ctors / converts =====
 
 def lattice_scalar_to_elem(var ctx : JitCtx; val : LLVMOpaqueValue?; srcBt : Type; dstBt : Type) : LLVMOpaqueValue? {
-    // one ctor/splat scalar argument -> one lattice lane, matching SVecConv semantics
+    // one scalar argument -> one lattice lane, as svec_lane does
     if (dstBt == Type.tFloat16) {
-        // SVecConv<float16_t> is float16_t(float(v)) — always promote through float32
+        // svec_lane<float16_t> always goes through float32
         if (srcBt == Type.tFloat16) {
             return val
         }
