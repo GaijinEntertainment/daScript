@@ -758,6 +758,225 @@ def test_return_from_an_inner_loop(t : T?) {
     t |> equal(g_passes, "0 k0 1 k1 2 k2 i0 10 k0 k1 i1 ")
 }
 
+def private closes_loudly(count : int) {
+    return <- generator<int> capture(= count) {
+        for (i in range(count)) {
+            yield i
+        }
+        return false
+    } finally {
+        note("closed ")
+    }
+}
+
+def private goto_out_of_a_yielding_for() {
+    return <- generator<int> {
+        for (i in closes_loudly(4)) {
+            if (i == 1) {
+                goto label 77
+            }
+            yield i
+        } finally {
+            note("f{i} ")
+        }
+        note("not here ")
+        label 77:
+        note("end ")
+        return false
+    }
+}
+
+def private goto_out_of_a_yielding_while() {
+    return <- generator<int> {
+        var i = 0
+        while (i < 4) {
+            if (i == 1) {
+                goto label 77
+            }
+            yield i
+            i ++
+        } finally {
+            note("f{i} ")
+        }
+        note("not here ")
+        label 77:
+        note("end ")
+        return false
+    }
+}
+
+def private goto_past_two_yielding_loops() {
+    return <- generator<int> {
+        for (i in range(3)) {
+            var k = 0
+            while (k < 3) {
+                for (z in range(2)) {
+                    if (i == 1 && k == 1 && z == 1) {
+                        goto label 77
+                    }
+                }
+                yield i * 10 + k
+                k ++
+            } finally {
+                note("k{k} ")
+            }
+        } finally {
+            note("i{i} ")
+        }
+        note("not here ")
+        label 77:
+        note("end ")
+        return false
+    }
+}
+
+[test(description = "a goto out of a yielding loop runs the finally section of every loop it leaves and closes the iterator before the code after the label")]
+def test_goto_leaves_a_yielding_loop(t : T?) {
+    t |> equal(log_of($ {
+        for (n in goto_out_of_a_yielding_for()) {
+            note("{n} ")
+        }
+    }), "0 f0 f1 closed end ")
+    t |> equal(log_of($ {
+        for (n in goto_out_of_a_yielding_while()) {
+            note("{n} ")
+        }
+    }), "0 f1 f1 end ")
+    t |> equal(log_of($ {
+        for (n in goto_past_two_yielding_loops()) {
+            note("{n} ")
+        }
+    }), "0 k1 1 k2 2 k3 i0 10 k1 k1 i1 end ")
+}
+
+def private goto_back_before_a_yielding_loop() {
+    return <- generator<int> {
+        var round = 0
+        label 70:
+        round ++
+        for (i in closes_loudly(3)) {
+            if (i == 1 && round < 3) {
+                goto label 70
+            }
+            yield i
+        }
+        note("end ")
+        return false
+    }
+}
+
+[test(description = "a goto back to before a yielding loop with no finally section closes the iterator of every round it leaves")]
+def test_goto_back_closes_the_iterator(t : T?) {
+    t |> equal(log_of($ {
+        for (n in goto_back_before_a_yielding_loop()) {
+            note("{n} ")
+        }
+    }), "0 closed 0 closed 0 1 2 closed end ")
+}
+
+def private computed_goto_in_a_yielding_loop(to : int) {
+    return <- generator<int> capture(= to) {
+        for (i in range(3)) {
+            for (z in range(2)) {
+                if (i == 1) {
+                    goto to
+                }
+                yield i * 10 + z
+            } finally {
+                note("z{z} ")
+            }
+            label 95:
+            note("five ")
+        } finally {
+            note("i{i} ")
+        }
+        note("fell ")
+        label 77:
+        note("end ")
+        return false
+    }
+}
+
+[test(description = "a computed goto in a yielding loop reaches a label in the loop around it and one past both loops, and runs the finally sections of the loops it leaves")]
+def test_computed_goto_in_a_yielding_loop(t : T?) {
+    t |> equal(log_of($ {
+        for (n in computed_goto_in_a_yielding_loop(95)) {
+            note("{n} ")
+        }
+    }), "0 z0 1 z1 five i0 z0 five i1 20 z0 21 z1 five i2 fell end ")
+    t |> equal(log_of($ {
+        for (n in computed_goto_in_a_yielding_loop(77)) {
+            note("{n} ")
+        }
+    }), "0 z0 1 z1 five i0 z0 i1 end ")
+}
+
+def private computed_goto_beside_a_nested_label(to : int) {
+    return <- generator<int> capture(= to) {
+        for (i in range(3)) {
+            if (i < 9) {
+                if (i == 0) {
+                    goto label 80
+                }
+                note("n{i} ")
+                label 80:
+                note("nested ")
+            }
+            if (i == 1) {
+                goto to
+            }
+            yield i
+        } finally {
+            note("f{i} ")
+        }
+        note("fell ")
+        label 77:
+        note("end ")
+        return false
+    }
+}
+
+def private computed_goto_in_a_plain_loop(to : int) {
+    for (i in range(3)) {
+        if (i == 1) {
+            goto to
+        }
+        note("{i} ")
+    } finally {
+        note("f{i} ")
+    }
+    note("fell ")
+    label 77:
+    note("end ")
+}
+
+[test(description = "a computed goto in a yielding loop leaves the loop beside a label of a block it is not in; a value that is no label in its reach, minus one and the label of that block included, panics before the finally section runs, as it does in a plain loop")]
+def test_computed_goto_to_no_label(t : T?) {
+    t |> equal(log_of($ {
+        for (n in computed_goto_beside_a_nested_label(77)) {
+            note("{n} ")
+        }
+    }), "nested 0 f0 n1 nested f1 end ")
+    for (to in [-1, 80, 500]) {
+        t |> equal(log_of($ {
+            try {
+                for (n in computed_goto_beside_a_nested_label(to)) {
+                    note("{n} ")
+                }
+            } recover {
+                note("panic")
+            }
+        }), "nested 0 f0 n1 nested panic")
+        t |> equal(log_of($ {
+            try {
+                computed_goto_in_a_plain_loop(to)
+            } recover {
+                note("panic")
+            }
+        }), "0 f0 panic")
+    }
+}
+
 def private closes_with(id, count : int) {
     return <- generator<int> capture(= id, = count) {
         for (i in range(count)) {

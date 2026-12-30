@@ -36,3 +36,20 @@ so inference reports them:
 - `with (module foo) { }` with optimizations off: `cant_yield_in_module_with`. Its body
   resolves names through the module scope on every pass, so inference cannot flatten it;
   only block folding removes it, after inference.
+
+## Leaving a loop that yields (`ast_generate.cpp`, `ast_infer_type.cpp`) {#generator-loop-exit}
+
+A loop that yields is flattened into labels, so a jump that leaves it does by hand what a loop does
+when it ends. Every jump goes to the label in front of the loop's `finally` section. `continue`
+falls through the section into the next pass. `break` sets a flag; the test after the section goes
+to the end label, where the iterators are closed, last to first. `return` saves its value, and the
+section is followed by the real return. A `goto` to a label outside the loop is a `break` that
+remembers its label: it stores the number, and the code after the end label jumps there. A `for`
+without a `finally` section sends an outward `goto` through its end label too, because it has
+iterators to close. Inner loops are flattened first, so the jump an inner loop ends with is an
+outward `goto` of the loop around it.
+
+A `goto` is decided where it stands, from the labels it can reach there: those of the blocks
+around it inside the loop, and those of the blocks around the loop (`labelsInReach`). A computed
+`goto` tests its value against both. A `goto` that reaches none of them stays as written, so the
+error or the panic comes from the statement itself, before anything of the loop is cleaned up.
