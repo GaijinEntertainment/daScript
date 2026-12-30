@@ -1344,3 +1344,27 @@ def test_generator_goto_among_own_operators(t : T?) {
     t |> equal([for (x in goto_out_of_a_loop_among_own_operators(true)); x], [0, 20])
     t |> equal(g_own_operator_calls, 0)
 }
+
+def low_numbered_labels() : iterator<int> {
+    return <- generator<int> {
+        yield 1
+        goto label 1
+        yield 99
+        label 1:
+        yield 2
+        for (i in range(3)) {
+            if (i == 1) {
+                goto label 0
+            }
+            yield 10 + i
+        }
+        label 0:
+        yield 3
+        return false
+    }
+}
+
+[test(description = "a generator's own labels 0 and 1 do not meet the labels its yields and loops are flattened into")]
+def test_generator_with_low_numbered_labels(t : T?) {
+    t |> equal([1, 2, 10, 3], [for (x in low_numbered_labels()); x])
+}

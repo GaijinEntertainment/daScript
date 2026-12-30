@@ -37,6 +37,16 @@ so inference reports them:
   resolves names through the module scope on every pass, so inference cannot flatten it;
   only block folding removes it, after inference.
 
+## The labels of a generator (`ast_generate.cpp`) {#generator-labels}
+
+A flattened generator holds two kinds of labels in one set of numbers: those the program wrote,
+and those the compiler makes for the entry, the `yield`s, the loops and the branches. They are
+told apart once, when the generator is made (`GeneratorLabels`), because its body then holds
+only the program's.
+- The compiler's labels start past the largest number the program uses in a label or a `goto`, so
+  a missing label stays an error. The entry label is the first of them, and `__yield` starts as
+  its number.
+
 ## Leaving a loop that yields (`ast_generate.cpp`, `ast_infer_type.cpp`) {#generator-loop-exit}
 
 A loop that yields is flattened into labels, so a jump that leaves it does by hand what a loop does
