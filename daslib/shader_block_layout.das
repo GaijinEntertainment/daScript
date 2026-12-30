@@ -182,10 +182,26 @@ def public block_member_align(t : TypeDecl?; rules : BlockLayoutRules) : int {
     return block_scalar_align(value_base_type(t), rules)
 }
 
+//! True for a struct that stands for a shader resource: a
+//! sampler, an image or an acceleration structure. Its field is
+//! a placeholder, so a shader can't hold one as a value.
+def public is_opaque_resource(st : Structure?) : bool {
+    if (st == null || (st._module.name != "shader_lingua_franca" &&
+        st._module.name != "spirv_builtins")) return false
+    let n = "{st.name}"
+    return (n == "sampler2D" || n == "sampler3D" || n == "samplerCube" || n == "sampler2DArray" ||
+        n == "samplerCubeArray" || n == "sampler2DShadow" || n == "image2D" || n == "image3D" ||
+        n == "image2DArray" || n == "imageCubeArray" || n == "accelerationStructureEXT")
+}
+
 //! Compute the std140 layout of one interface block. Pure: takes a Structure?, fills `fields` with per-field offsets / sizes / matrix and composite flags, returns the block total size and max member alignment. Used by build_block_struct (SPIR-V type emit), the OpenGL UBO pack binder, and dasVulkan's mapped-memory binder. Rejects bool and non-numeric fields fail-closed (no physical std140 layout). `sname` is only used in error messages. `fields` is cleared at entry so reuse across calls and partial-failure returns can't bleed. Supported field shapes (PR-G complete):
 [macro_function]
 def public compute_block_layout(sname : string; st : Structure?; var fields : array<BlockField>; var errors : array<string>; rules : BlockLayoutRules = BlockLayoutRules.std140) : tuple<ok : bool; size : int; align : int> {  // nolint:STYLE038 - one arm per field shape, each advancing the shared offset/alignment cursor and fail-closing the whole layout
     fields |> clear
+    if (is_opaque_resource(st)) {
+        errors |> push("'{sname}': shader resource '{st.name}' can't be stored in a buffer")
+        return (ok = false, size = 0, align = 0)
+    }
     if (st == null || empty(st.fields)) {
         errors |> push("interface block '{sname}' must be a struct with at least one field")
         return (ok = false, size = 0, align = 0)

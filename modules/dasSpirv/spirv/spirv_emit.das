@@ -835,6 +835,10 @@ def private classify_mesh_output(var m : SpirvModule; var ctx : EmitCtx; v : Var
 // field_pointee_type the is_block member-access path uses. Fields must be emittable (scalar / vector /
 // matrix / fixed array); returns 0 + a pushed error otherwise.
 def private build_plain_struct(var m : SpirvModule; sname : string; st : Structure?; var errors : array<string>) : uint {
+    if (is_opaque_resource(st)) {
+        errors |> push("'{sname}': shader resource '{st.name}' can't be passed or stored by value")
+        return 0u
+    }
     if (st == null || empty(st.fields)) {
         errors |> push("plain struct '{sname}' must be a struct with at least one field")
         return 0u
@@ -4748,6 +4752,11 @@ class SpirvEmit : AstVisitor {
         let k = intptr(expr)
         // a self-method invoke's method-field read is consumed structurally by the invoke arm
         if (key_exists(ctx.invoke_fields, k)) {
+            return expr
+        }
+        let resource = expr.value._type.structType
+        if (is_opaque_resource(resource)) {
+            errs |> push("'.{expr.name}': shader resource '{resource.name}' has no fields")
             return expr
         }
         // kernel-class member access (`self.member`): seed the member's OpVariable pointer exactly
