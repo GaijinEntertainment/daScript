@@ -2204,6 +2204,7 @@ namespace das {
         ExprCallFunc::clone(cexpr);
         cexpr->op = op;
         cexpr->func = func;
+        cexpr->builtinOperator = builtinOperator;
         cexpr->at = at;
         return cexpr;
     }
