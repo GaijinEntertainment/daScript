@@ -5,12 +5,15 @@ options gen2
 
 [sideeffects]
 def with_two(work : block<(var from, to : das_string) : void>) : int {
-    unsafe {
-        var from, to : das_string
-        from := "hello!"
-        invoke(work, from, to)
-        return length(string(to))
+    var same = 0
+    using() $(var from : das_string) {
+        using() $(var to : das_string) {
+            from := "hello!"
+            invoke(work, from, to)
+            same = to == "hello!" ? 6 : 0
+        }
     }
+    return same
 }
 
 def in_a_body(n : int) : int {
