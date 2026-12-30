@@ -33,11 +33,11 @@ struct FilePlane {
     shard : int
     off : uint64
     scales : uint64             //!< an image alone keeps them apart
-    floats : int = -1           //!< the ggml type of weights the file has in floats: an image has them as Q8_0, on Metal as half floats where the plane is `wide`, and on the CPU whole where it is `exact`; the file itself is not served; -1 = in `fmt`
+    floats : int = -1           //!< the ggml type the file has these weights in where that is not `fmt`: floats, or for a `wide` plane of a folder MLX's codes; -1 = in `fmt`. Served from an image alone: as Q8_0, on Metal as half floats where `wide`, on the CPU whole where `exact`
     scale : float = 1.0         //!< the tensor's own factor over all of its values; a home that has no place for one refuses the file
     book : bool                 //!< a codebook, whose rows are looked up and never multiplied: an image keeps its scales as the file's reader leaves them
     wide : bool                 //!< an image has its rows, and the values of a row, up to a multiple of `WIDE` with zeros
-    exact : bool                //!< weights the CPU's image has as whole floats, for `matmul_batch` off `f32_at`: 8 bits lose too much of them
+    exact : bool                //!< weights the CPU's image has as whole floats and with no zeros beside them, for `matmul_batch` off `f32_at`: 8 bits lose too much of them
     tensor : int = -1           //!< of a folder alone: the tensor of `WeightFile.folder` the bake makes these weights from
     after : int = -1            //!< ... and the one whose rows come behind it; what neither has is zeros
 }
@@ -124,12 +124,17 @@ def private lies_in_shard(f : WeightFile; m : GGUFMeta; t : GGUFTensorInfo) : bo
     return t.offset >= 0l && off >= 0l && off <= all && ggml_type_bytes(t.ggml_type, values) <= all - off
 }
 
-//! the factor tensor `name` has beside it, 1 = it has none; the activations' own calibration there is nobody's to read
-def private own_scale(f : WeightFile; var r : PlaneReader; name : string; parts : int64) : float {
-    let beside = gguf_scale_name(name)
-    for (kind in ["input_scale", "scales", "biases", "block_scale"]) {      // the last three: a folder's, beside its codes
+//! what lies beside the codes of tensor `name` goes with it: a folder's scales and biases, and the activations' own calibration, nobody's to read
+def private take_beside(var r : PlaneReader; name : string) {
+    for (kind in ["input_scale", "scales", "biases", "block_scale"]) {
         r.taken |> insert("{trim_suffix(name, ".weight")}.{kind}")
     }
+}
+
+//! the factor tensor `name` has beside it, 1 = it has none
+def private own_scale(f : WeightFile; var r : PlaneReader; name : string; parts : int64) : float {
+    let beside = gguf_scale_name(name)
+    take_beside(r, name)
     let i = gguf_find_tensor(r.meta, beside)
     return 1.0 if (i < 0 || parts > 0l)         // of the parts, `part_scales` takes them
     r.taken |> insert(beside)
@@ -168,7 +173,7 @@ def private take_whole(f : WeightFile; var r : PlaneReader; i : int) : bool {
     for (at in pieces) {
         let t & = unsafe(r.meta.tensors[at])
         r.taken |> insert(t.name)
-        r.taken |> insert("{trim_suffix(t.name, ".weight")}.block_scale")
+        take_beside(r, t.name)
         whole &&= lies_in_shard(f, r.meta, t)
     }
     return whole
@@ -181,7 +186,7 @@ def plane(var f : WeightFile; var r : PlaneReader; name : string; d, n : int64; 
     return 0 if (i < 0)
     let whole = take_whole(f, r, i)
     let t & = unsafe(r.meta.tensors[i])
-    let codes = r.meta.hf_snapshot && t.ggml_type == GGML_TYPE_FP4_CODES
+    let codes = r.meta.hf_snapshot && (t.ggml_type == GGML_TYPE_FP4_CODES || t.ggml_type == GGML_TYPE_A4G32_CODES)
     var fmt = gguf_kq_fmt_of_type(t.ggml_type)
     let floats = !norm && ggml_float_type(t.ggml_type)
     let coded = codes || (kq_fmt_of_disk(t.ggml_type, fmt) && (r.meta.hf_snapshot || !kq_mlx_affine(fmt)))
@@ -254,17 +259,18 @@ def private wide(var f : WeightFile; var r : PlaneReader; name : string; d, n : 
     let i = take(r, name)
     return 0 if (i < 0)
     let t & = unsafe(r.meta.tensors[i])
-    if (t.n_elem != d * n || (!norm && (length(t.dims) < 2 || t.dims[length(t.dims) - 1] != d))) {
+    if (t.n_elem != d * n || (!norm && d > 1l && (length(t.dims) < 2 || t.dims[length(t.dims) - 1] != d))) {
         refuse(r, "{name} is not {n} by {d}")
-    } elif (r.meta.hf_snapshot) {
-        refuse(r, "{name} is read from a GGUF alone")
-    } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !ggml_float_type(t.ggml_type)) {
+    } elif (r.meta.hf_snapshot && !norm && length(t.dims) > 2) {
+        refuse(r, "{name}, of {length(t.dims)} dimensions, is read from a GGUF alone")
+    } elif (norm ? t.ggml_type != GGML_TYPE_F32 : !ggml_float_type(t.ggml_type) && !(r.meta.hf_snapshot && mlx_affine_bits(t.ggml_type) > 0l)) {
         refuse(r, "{name} is stored as {ggml_type_name(t.ggml_type)}, and this family reads {norm ? "F32" : "floats"} there")
     } elif (!lies_in_shard(f, r.meta, t)) {
         refuse(r, "the file is cut short: {name} runs past its end")
     }
     f.planes |> push(FilePlane(norm = norm, values = d * n, n = n, shard = t.shard, off = uint64(r.meta.shard_data_off[t.shard] + t.offset),
-        floats = norm ? -1 : t.ggml_type, wide = true, exact = exact))
+        floats = norm ? -1 : t.ggml_type, wide = true, exact = exact, tensor = r.meta.hf_snapshot && !norm ? i : -1))
+    take_beside(r, name)
     return length(f.planes) - 1
 }
 

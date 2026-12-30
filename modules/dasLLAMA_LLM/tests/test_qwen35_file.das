@@ -625,7 +625,9 @@ def private from_folder(t : T?; f : WeightFile; kind : FolderKind; at : int; nam
     if (f.planes[at].floats >= 0) {
         t |> equal(row_by_row(f, at), have, "{kind}, {names[0]}: a row at a time")
     }
-    var inscope all <- folder_tensors(kind, !empty(f.folder[0].runs))
+    var inscope all <- folder_tensors(kind)
+    var inscope routed <- folder_tensors(kind, true)
+    all |> push_from(routed)
     var inscope over <- factors >= 0 ? f32_values(f, factors) : [for (_x in names); 1.0]
     let n = f.planes[at].n
     let piece = empty(pieces) ? n : n / long_length(pieces)
@@ -700,27 +702,41 @@ def test_qwen35_file_folder(t : T?) {
     }
 }
 
-[test(description = "a folder in NVFP4 that has every expert's weights in tensors of its own reads as a file does: one plane of all their rows, and a row of their factors")]
+[test(description = "a folder with routed experts reads as a file does, in NVFP4 with a tensor an expert and in MLX's 4 bits with one for all, its routers in codes: one plane of every expert's rows, a row of the factors they have, and the router's floats. A drafting head's experts, a tensor an expert in 4 bits by 32s, read alike, and opening converts none of them")]
 def test_qwen35_file_folder_routed(t : T?) {
     let kept : array<int64>
-    let kind = FolderKind.nvfp4
     in_a_made_folder(t) $(path) {
-        write_folder(t, path, kind, FolderWrong(), true)
-        t |> equal(weights_arch(path), "qwen35moe")
-        var inscope f <- open_qwen35moe(path, false)
-        t |> equal(f.why, "")
-        return if (!empty(f.why))
-        t |> equal([f.shape.layers, f.shape.experts, f.shape.picked, f.shape.expert_ffn], [2l, FOLDER_EXPERTS, FOLDER_PICKED, 64l])
-        for (y, l in f.layers, count()) {
-            let p = "model.language_model.layers.{l}.mlp."
-            from_folder(t, f.weights, kind, y.router, ["{p}gate"], kept, kept)
-            from_folder(t, f.weights, kind, y.shared_gate, ["{p}shared_expert_gate"], kept, kept)
-            from_folder(t, f.weights, kind, y.up, ["{p}shared_expert.up_proj"], kept, kept)
-            for (at, factors, name in [y.expert_gate, y.expert_up, y.expert_down], [y.expert_gate_scales, y.expert_up_scales, y.expert_down_scales], ["gate_proj", "up_proj", "down_proj"]) {
-                from_folder(t, f.weights, kind, at, [for (e in range64(FOLDER_EXPERTS)); "{p}experts.{e}.{name}"], kept, kept, factors)
+        for (kind in [FolderKind.nvfp4, FolderKind.affine]) {
+            write_folder(t, path, kind, FolderWrong(), true)
+            t |> equal(weights_arch(path), "qwen35moe")
+            let headed = kind == FolderKind.affine
+            var inscope f <- open_qwen35(path, false, headed, "", false, ARCH_ROUTED)
+            t |> equal(f.why, "")
+            return if (!empty(f.why))
+            t |> equal([f.shape.layers, f.shape.experts, f.shape.picked, f.shape.expert_ffn], [2l, FOLDER_EXPERTS, FOLDER_PICKED, FOLDER_EXPERT])
+            if (headed) {
+                let own = f.drafter.layer
+                for (at, name in [own.expert_gate, own.expert_up, own.expert_down], ["gate_proj", "up_proj", "down_proj"]) {
+                    let q & = unsafe(f.weights.planes[at])
+                    t |> equal(q.fmt, KqFmt.q51)
+                    t |> success(!f.weights.shards[q.shard].made, "{name}: where the folder has it")
+                    from_folder(t, f.weights, kind, at, [for (e in range64(FOLDER_EXPERTS)); "mtp.layers.0.mlp.experts.{e}.{name}"], kept, kept)
+                }
             }
+            for (y, l in f.layers, count()) {
+                let p = "{kind == FolderKind.affine ? "language_model.model." : "model.language_model."}layers.{l}.mlp."
+                t |> equal([for (at in [y.router, y.shared_gate]); f.weights.planes[at].exact], [true, true], "whole floats where a home has them so")
+                from_folder(t, f.weights, kind, y.router, ["{p}gate"], kept, kept)
+                from_folder(t, f.weights, kind, y.shared_gate, ["{p}shared_expert_gate"], kept, kept)
+                from_folder(t, f.weights, kind, y.up, ["{p}shared_expert.up_proj"], kept, kept)
+                for (at, factors, name in [y.expert_gate, y.expert_up, y.expert_down], [y.expert_gate_scales, y.expert_up_scales, y.expert_down_scales], ["gate_proj", "up_proj", "down_proj"]) {
+                    t |> equal(factors >= 0, kind == FolderKind.nvfp4)
+                    var inscope names <- kind == FolderKind.affine ? ["{p}switch_mlp.{name}"] : [for (e in range64(FOLDER_EXPERTS)); "{p}experts.{e}.{name}"]
+                    from_folder(t, f.weights, kind, at, names, kept, kept, factors)
+                }
+            }
+            unmap(f.weights)
         }
-        unmap(f.weights)
     }
 }
 
@@ -782,7 +798,8 @@ def test_qwen35_file_routed(t : T?) {
             let p & = unsafe(f.weights.planes)
             t |> equal([p[y.gate].values, p[y.down].n, p[y.router].values, p[y.shared_gate].values], [DIM * DIM, DIM, MADE_EXPERTS * DIM, DIM])
             t |> equal([p[y.expert_gate].values, p[y.expert_up].n, p[y.expert_down].values, p[y.expert_down].n], [MADE_EXPERTS * MADE_EXPERT_FFN * DIM, DIM, MADE_EXPERTS * MADE_EXPERT_FFN * DIM, MADE_EXPERT_FFN])
-            t |> success(p[y.router].norm && p[y.shared_gate].norm)
+            t |> equal([p[y.router].floats, p[y.shared_gate].floats], [GGML_TYPE_F32, GGML_TYPE_F32])
+            t |> success(p[y.router].exact && p[y.shared_gate].exact)
             t |> equal([y.expert_gate_scales, y.expert_up_scales, y.expert_down_scales], [-1, -1, -1])
         }
         unmap(f.weights)

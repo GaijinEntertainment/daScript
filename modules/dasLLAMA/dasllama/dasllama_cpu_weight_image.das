@@ -41,7 +41,8 @@ def private lay_cpu_image(box : CpuBox; f : WeightFile) : ImageLayout {
     var lay = ImageLayout(version = fnv1a("{VERSION} {PACK_VERSION}", layout_stamp(box)), bytes = IMAGE_HEAD)
     lay.planes |> reserve(length(f.planes))
     for (p in f.planes) {
-        var at = as_stored(p)
+        var at = p.exact ? p : as_stored(p)
+        at.wide = false
         at.shard = 0
         at.off = lay.bytes
         if (p.norm || p.exact) {
@@ -76,14 +77,14 @@ def bake_cpu_image(box : CpuBox; f : WeightFile; source : string; kind : ImageKi
                 put_at(w, to.off, unsafe(temp_array(plane_blocks(f, p, room), p.values * 4l, type<uint8>)))
                 continue
             }
-            let n = to.n
             if (p.exact) {
-                plane_rows(f, p, 0l, to.values / n, wide)
+                plane_floats(f, p, 0l, p.values, wide)
                 unsafe {
                     put_at(w, to.off, temp_array(addr<uint8 const?>(wide[0]), to.values * 4l, type<uint8>))
                 }
                 continue
             }
+            let n = to.n
             if (p.floats >= 0) {
                 bake_cpu_floats(box, to.values / n, n, max(FLOATS_AT_ONCE / n, 1l) * n, quants, scales) $(at, count) {
                     plane_rows(f, p, at / n, count / n, wide)

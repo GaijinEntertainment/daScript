@@ -532,6 +532,7 @@ let GGML_TYPE_MLX6B = 1106   //! 6-bit codes under BF16 scales: no F16 6-bit mem
 //! then its biases; no member serves it - only the n-gram row gather reads it
 let GGML_TYPE_NGRAM_A4G32 = 1132
 let GGML_TYPE_FP4_CODES = 1040   //! ModelOpt NVFP4 codes, their block scales a tensor apart (`GGUFMeta.fp4_block_scales`): the nv4 member serves the pair
+let GGML_TYPE_A4G32_CODES = 1032   //! 4-bit affine codes in 32-groups, their half scales and biases a tensor apart each (`.scales`, `.biases`): the q51 member serves the three
 let FP4_BYTE_CODES = 2l          //! the e2m1 codes a byte of such a tensor holds, the even element's in the low nibble
 //! the bytes one 32-group of an n-gram table row takes across the three planes: 16 code bytes, a BF16 scale, a BF16 bias
 let NGRAM_A4G32_BLOCK = 20l

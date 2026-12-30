@@ -2311,3 +2311,51 @@ def cvt_f32_to_f16_sat_array(src : array<float>) : array<uint16> {
     }
     return <- out
 }
+
+let Q51_BLOCK = 24l   //! a Q5_1 block's bytes: the scale and the offset as halves, four bytes of fifth bits, sixteen of nibbles
+
+//! where Q5_1 values go: whole blocks, or the q51 member's two planes; a block's codes are 16 bytes of nibbles and 4 of fifth bits
+struct Q51Places {
+    scales : uint8?
+    nibbles : uint8?
+    fifths : uint8?
+    scale_step : int64
+    code_step : int64
+}
+
+//! 4-bit affine codes `q` in 32-groups under halves `s` and `b` (bf16 under `bf`) as `blocks` blocks of Q5_1: the scale its d,
+//! the bias its m, code j the low nibble of byte j (the first sixteen) or the high nibble of byte j - 16, the fifth bits clear.
+//! Returns how many scales and biases a half does not hold, and the most a weight moves for it
+[mint_only(description = "this converts 4-bit affine codes in 32-groups into Q5_1 blocks")]
+def q51_from_affine4(var places : Q51Places; q, s, b : uint8 const?; blocks : int64; bf : bool) : tuple<lossy : int64; moved : float> {
+    var lossy = 0l
+    var moved = 0.0
+    unsafe {
+        for (g in range64(blocks)) {
+            var scale = places.scales + g * places.scale_step
+            var nibbles = places.nibbles + g * places.code_step
+            var fifths = places.fifths + g * places.code_step
+            for (plane, src in [0l, 1l], [s, b]) {
+                var h = uint(src[g * 2l]) | (uint(src[g * 2l + 1l]) << 8u)
+                if (bf) {
+                    let x = uint_bits_to_float(h << 16u)
+                    h = f32_to_f16(x)
+                    let gap = abs(f16_to_f32(h) - x) * (plane == 0l ? 15.0 : 1.0)   //! a scale moves its largest code's weight
+                    lossy += gap != 0.0 ? 1l : 0l
+                    moved = max(moved, gap)
+                }
+                scale[plane * 2l] = uint8(h & 0xffu)
+                scale[plane * 2l + 1l] = uint8(h >> 8u)
+            }
+            for (j in range64(4l)) {
+                fifths[j] = 0u8
+            }
+            let c = q + g * 16l
+            for (j in range64(16l)) {
+                let sh = uint((j & 1l) * 4l)
+                nibbles[j] = uint8(((uint(c[j / 2l]) >> sh) & 15u) | (((uint(c[8l + j / 2l]) >> sh) & 15u) << 4u))
+            }
+        }
+    }
+    return (lossy = lossy, moved = moved)
+}

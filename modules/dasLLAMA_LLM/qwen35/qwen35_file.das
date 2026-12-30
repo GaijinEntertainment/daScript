@@ -286,8 +286,8 @@ def private read_layer(var f : Qwen35File; var r : PlaneReader; l : int64) : Qwe
     y.up = plane(f.weights, r, "{b}ffn_up{suffix}.weight", s.ffn, s.dim)
     y.down = plane(f.weights, r, "{b}ffn_down{suffix}.weight", s.dim, s.ffn)
     if (s.experts > 0l) {
-        y.router = plane(f.weights, r, "{b}ffn_gate_inp.weight", s.experts, s.dim, true)
-        y.shared_gate = plane(f.weights, r, "{b}ffn_gate_inp_shexp.weight", 1l, s.dim, true)
+        y.router = exact_plane(f.weights, r, "{b}ffn_gate_inp.weight", s.experts, s.dim)
+        y.shared_gate = exact_plane(f.weights, r, "{b}ffn_gate_inp_shexp.weight", 1l, s.dim)
         y.expert_gate = plane(f.weights, r, "{b}ffn_gate_exps.weight", s.experts * s.expert_ffn, s.dim, false, s.experts)
         y.expert_up = plane(f.weights, r, "{b}ffn_up_exps.weight", s.experts * s.expert_ffn, s.dim, false, s.experts)
         y.expert_down = plane(f.weights, r, "{b}ffn_down_exps.weight", s.experts * s.dim, s.expert_ffn, false, s.experts)
