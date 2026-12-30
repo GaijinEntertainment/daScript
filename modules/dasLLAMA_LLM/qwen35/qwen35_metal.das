@@ -2399,10 +2399,7 @@ def refuse_qwen35_metal(f : Qwen35File) : string {
     for (y in f.layers) {
         if (y.deltanet && any(f32_values(f.weights, y.decay)) $(a) => a > 0.0) return "a deltanet whose state grows: it is kept in half floats"
         if (y.later_scale != 1.0) return "a deltanet's gate has a scale of its own beside it, which this home's planes have no place for"
-        if (!y.deltanet && f.weights.planes[y.q_norm].shard != f.weights.planes[y.k_norm].shard) return "a layer's two head norms in two files"
     }
-    let own & = unsafe(f.drafter.layer)
-    if (s.drafts && f.weights.planes[own.q_norm].shard != f.weights.planes[own.k_norm].shard) return "the drafting head's two head norms in two files"
     return refuse_planes(f.weights)
 }
 

@@ -162,7 +162,10 @@ table one a row shard. The meta's own buffer holds what it synthesizes: the 1 + 
 deltanet's smalls and the joined head projection in the checkpoint's dtype. All of it lives for the load alone - the meta is
 freed when the load, or the mint, returns; a family's folder keeps meta and buffer (`WeightFile.folder`, `.made`) until its
 image is mapped in their place. That buffer is its norms, about `8 x layers x dim` bytes: 2.6 MB on Qwen3.8-27B, 0.2 MB on
-Qwen3.5-0.8B.
+Qwen3.5-0.8B. Of a model split over several GGUF files, `.made` also holds the planes a kernel reads as one and the cut
+parts, for as long as the file is served: a layer's two head norms, `8 x head` bytes, and its two gates, `2 x heads x dim`
+weights rounded up to whole tiles of rows - 0.7 MB in Q8_0 on Qwen3.8-27B, for each layer that is cut there, and as much
+again in a buffer on Metal.
 
 ### A discrete home's device-home session holds a key a layer for its recurrent state {#device-home-session-host-bytes}
 

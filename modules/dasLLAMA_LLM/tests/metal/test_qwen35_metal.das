@@ -326,7 +326,7 @@ def test_extra_host_refused(t : T?) {
     extra_host_refused(t)
 }
 
-[test(description = "a file the reader takes and Metal's kernels do not is refused for what the kernels lack: a head, a state, taps, key heads, the last layer, a growing state, two files, a gate's own scale, a format")]
+[test(description = "a file the reader takes and Metal's kernels do not is refused for what the kernels lack: a head, a state, taps, key heads, the last layer, a growing state, a gate's own scale, a format")]
 def test_made_files_refused(t : T?) {
     refused_by(t, true, @(f : Qwen35File) => refuse_qwen35_metal(f))
 }
