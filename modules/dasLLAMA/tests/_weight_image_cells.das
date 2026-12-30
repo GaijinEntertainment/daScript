@@ -234,6 +234,7 @@ def image_round(t : T?) {
         brought_on_device(t, k, source, more)
     }
     t |> equal(image_path(source, KIND), image)
+    t |> equal(image_path(path_join(dir_, "a-00002-of-00003.gguf"), KIND), path_join(dir_, "a-00001-of-00003.made-metal.dlim"), "one image whichever part a split model is opened by")
     var beside := KIND
     beside.beside = path_join(dir_, "mtp-made.gguf")
     t |> equal(image_path(source, beside), path_join(dir_, "made.up.made-metal-mtp-made.dlim"), "one name a file beside")

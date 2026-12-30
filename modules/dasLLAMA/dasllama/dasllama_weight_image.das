@@ -41,11 +41,11 @@ let IMAGE_LINE = 256ul
 
 def image_line(at : uint64) : uint64 => (at + IMAGE_LINE - 1ul) / IMAGE_LINE * IMAGE_LINE
 
-//! the image beside `source`. Its name does not start with the whole of `source`'s: the engine of dasLLAMA removes images of
-//! that shape it cannot read
+//! the image beside `source`, one whichever part of a split model that is. Its name does not start with the whole of the file's: the
+//! engine of dasLLAMA removes images of that shape it cannot read
 def image_path(source : string; kind : ImageKind) : string {
     let beside = empty(kind.beside) ? "" : "-{trim_suffix(base_name(kind.beside), ".gguf")}"
-    return "{trim_suffix(trim_suffix(source, "/"), ".gguf")}.{kind.family}-{kind.home}{beside}.dlim"
+    return "{trim_suffix(gguf_head_part(trim_suffix(source, "/")), ".gguf")}.{kind.family}-{kind.home}{beside}.dlim"
 }
 
 def private image_head(source : string; kind : ImageKind; lay : ImageLayout) : array<uint64> {

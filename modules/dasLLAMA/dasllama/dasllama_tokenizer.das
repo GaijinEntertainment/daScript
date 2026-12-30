@@ -30,7 +30,7 @@ struct Tokenizer {
 
 //! Load the tokenizer from a GGUF, auto-selecting the backend: "gpt2" -> byte-level BPE (Llama-3,
 //! Qwen2), "gemma4" -> SPM-style BPE (raw-UTF-8 ranked merges over '▁'-escaped text), anything
-//! else -> SentencePiece (Llama-2, Phi-3, Gemma).
+//! else -> SentencePiece (Llama-2, Phi-3, Gemma). `path` may be any part of a split model.
 def load_tokenizer_auto(path : string) : Tokenizer {
     var tk = Tokenizer()
     if (hf_snapshot(path)) {
@@ -43,9 +43,10 @@ def load_tokenizer_auto(path : string) : Tokenizer {
         return <- tk
     }
     let ts_sniff = ref_time_ticks()
-    let f = fopen(path, "rb")
+    let head = gguf_head_part(path)
+    let f = fopen(head, "rb")
     if (f == null) {
-        panic("dasLLAMA: cannot open gguf '{path}'")
+        panic("dasLLAMA: cannot open gguf '{head}'")
     }
     var model_kind = ""
     fmap(f) $(var bytes : array<uint8>#) {
@@ -59,10 +60,10 @@ def load_tokenizer_auto(path : string) : Tokenizer {
     let ts_build = ref_time_ticks()
     if (model_kind == "gpt2" || model_kind == "gemma4") {
         tk.kind = TokKind.bpe
-        tk.bpe <- load_bpe_tokenizer_gguf(path)
+        tk.bpe <- load_bpe_tokenizer_gguf(head)
     } else {
         tk.kind = TokKind.spm
-        tk.spm <- load_tokenizer_gguf(path)
+        tk.spm <- load_tokenizer_gguf(head)
     }
     to_log(LOG_INFO, "dasLLAMA: tokenizer sniff {sniff_ms} ms, build {get_time_usec(ts_build) / 1000} ms\n")
     return <- tk
