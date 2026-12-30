@@ -343,44 +343,12 @@ namespace das {
     struct ExprIfThenElse;
     ExpressionPtr replaceGeneratorIfThenElse ( ExprIfThenElse * expr, const FunctionPtr & func );
 
-    /*
-    replace
-        while cond
-            body
-        finally
-            finally
-    with
-        label beginloop                 continue -> goto beginloop
-        if ! cond goto endloop          break -> goto endloop
-        body
-        goto beginloop
-        label endloop
-        finally
-    */
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
     struct ExprWhile;
-    ExpressionPtr replaceGeneratorWhile ( ExprWhile * expr, const FunctionPtr & func );
+    ExpressionPtr replaceGeneratorWhile ( ExprWhile * expr, const FunctionPtr & func, const vector<int32_t> & outerLabels );
 
-    /*
-    replace
-        for it0.. in src0..
-            body
-         finally
-             finally
-        with
-            loop = true                                             continue -> goto midloop
-            loop &= _builtin_iterator_first(it0,src0)               break -> goto endloop
-            label beginloop
-            if ! loop goto endloop
-            body
-            label midloop
-            loop &= _builtin_iterator_next(it0,src0)
-            goto beginloop
-            label endloop
-            finally
-            _builtin_itersator_close(it0,src0) ...
-
-     */
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
     struct ExprFor;
-    ExpressionPtr replaceGeneratorFor ( ExprFor * expr, const FunctionPtr & func );
+    ExpressionPtr replaceGeneratorFor ( ExprFor * expr, const FunctionPtr & func, const vector<int32_t> & outerLabels );
 }
 

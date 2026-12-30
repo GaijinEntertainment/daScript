@@ -5759,7 +5759,7 @@ namespace das {
             }
             uint32_t tf = expr->body->getEvalFlags();
             if (tf & EvalFlags::yield) { // only unwrap if it has "yield"
-                auto blk = replaceGeneratorWhile(expr, func);
+                auto blk = replaceGeneratorWhile(expr, func, labelsInReach());
                 if (!blk) {
                     error("generator while is not fully inferred yet", "", "",
                           expr->at, CompilationError::not_resolved_yet_block);
@@ -5974,7 +5974,7 @@ namespace das {
             }
             uint32_t tf = expr->body->getEvalFlags();
             if (tf & EvalFlags::yield) { // only unwrap if it has "yield"
-                auto blk = replaceGeneratorFor(expr, func);
+                auto blk = replaceGeneratorFor(expr, func, labelsInReach());
                 if (!blk) {
                     error("generator for is not fully inferred yet", "", "",
                           expr->at, CompilationError::not_resolved_yet_block);

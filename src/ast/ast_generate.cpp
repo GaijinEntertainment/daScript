@@ -1088,6 +1088,28 @@ namespace das {
         expr->visit(r2ptr);
     }
 
+    static constexpr int32_t NO_LABEL = -1;
+
+    static bool listsLabel ( const vector<int32_t> & list, int32_t label ) {
+        return find(list.begin(), list.end(), label) != list.end();
+    }
+
+    static ExprBlock * makeGotoBlock ( const LineInfo & at, int label ) {
+        auto blk = new ExprBlock();
+        blk->at = at;
+        blk->list.push_back(new ExprGoto(at, label));
+        return blk;
+    }
+
+    static Expression * whenTargetIs ( const LineInfo & at, const string & target, int32_t label, ExprBlock * then ) {
+        auto same = new ExprOp2(at, "==", new ExprVar(at, target), new ExprConstInt(at, label));
+        return new ExprIfThenElse(at, same, then, nullptr);
+    }
+
+    static void pushGotoByTarget ( ExprBlock * blk, const LineInfo & at, const string & target, const vector<int32_t> & labels ) {
+        for ( auto label : labels ) blk->list.push_back(whenTargetIs(at, target, label, makeGotoBlock(at, label)));
+    }
+
     // replace break and continue with 'goto label' for the specific loop
 
     class BreakAndContinueVisitor : public Visitor {
@@ -1097,7 +1119,23 @@ namespace das {
             : breakGoto(bg), continueGoto(cg), breakFlag(bf),
               returnGoto(rg), returnFlag(rf), returnValueName(rvn) {
         }
+        void leaveByGoto ( const string & target, const vector<int32_t> & reached ) {
+            gotoTarget = target;
+            outerLabels = reached;
+        }
         virtual bool canVisitMakeBlockBody ( ExprMakeBlock * ) override { return false; }
+        virtual void preVisit ( ExprBlock * block ) override {
+            Visitor::preVisit(block);
+            innerScopes.push_back(innerLabels.size());
+            for ( auto & e : block->list ) {
+                if ( e->rtti_isLabel() ) innerLabels.push_back(static_cast<ExprLabel *>(e)->label);
+            }
+        }
+        virtual ExpressionPtr visit ( ExprBlock * block ) override {
+            innerLabels.resize(innerScopes.back());
+            innerScopes.pop_back();
+            return Visitor::visit(block);
+        }
         virtual void preVisit ( ExprWhile * expr ) override {
             Visitor::preVisit(expr);
             depth ++;
@@ -1114,20 +1152,43 @@ namespace das {
             depth --;
             return Visitor::visit(expr);
         }
+        void pushBreak ( ExprBlock * blk ) const {
+            if ( !breakFlag.empty() ) {
+                blk->list.push_back(new ExprCopy(blk->at, new ExprVar(blk->at, breakFlag), new ExprConstBool(blk->at, true), true));
+            }
+            blk->list.push_back(new ExprGoto(blk->at, breakGoto));
+        }
         virtual ExpressionPtr visit(ExprBreak *expr) override {
             if ( depth ) return Visitor::visit(expr);
             if ( breakFlag.empty() ) {
                 return new ExprGoto(expr->at, breakGoto);
             }
-            // emit: { breakFlag = true; goto breakGoto }
             auto blk = new ExprBlock();
             blk->at = expr->at;
             blk->isCollapseable = true;
-            auto flg = new ExprVar(expr->at, breakFlag);
-            auto trv = new ExprConstBool(expr->at, true);
-            auto cpy = new ExprCopy(expr->at, flg, trv, true);
-            blk->list.push_back(cpy);
-            blk->list.push_back(new ExprGoto(expr->at, breakGoto));
+            pushBreak(blk);
+            return blk;
+        }
+        // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
+        virtual ExpressionPtr visit(ExprGoto *expr) override {
+            if ( expr->subexpr ? outerLabels.empty() : !listsLabel(outerLabels, expr->label) ) return Visitor::visit(expr);
+            auto blk = new ExprBlock();
+            blk->at = expr->at;
+            blk->isCollapseable = true;
+            auto value = expr->subexpr ? expr->subexpr->clone() : new ExprConstInt(expr->at, expr->label);
+            blk->list.push_back(new ExprCopy(expr->at, new ExprVar(expr->at, gotoTarget), value, true));
+            if ( !expr->subexpr ) {
+                pushBreak(blk);
+                return blk;
+            }
+            pushGotoByTarget(blk, expr->at, gotoTarget, innerLabels);
+            for ( auto label : outerLabels ) {
+                auto leave = new ExprBlock();
+                leave->at = expr->at;
+                pushBreak(leave);
+                blk->list.push_back(whenTargetIs(expr->at, gotoTarget, label, leave));
+            }
+            blk->list.push_back(new ExprGoto(expr->at, new ExprVar(expr->at, gotoTarget)));
             return blk;
         }
         virtual ExpressionPtr visit(ExprContinue *expr) override {
@@ -1156,6 +1217,9 @@ namespace das {
             return blk;
         }
     protected:
+        string  gotoTarget;
+        vector<int32_t> outerLabels, innerLabels;
+        vector<size_t> innerScopes;
         int32_t breakGoto;
         int32_t continueGoto;
         string  breakFlag;
@@ -1170,12 +1234,6 @@ namespace das {
         expr->visit(rbnc);
     }
 
-    void replaceBreakContinueAndReturn ( Expression * expr, int32_t bg, int32_t cg, const string & breakFlag,
-                                         int32_t rg, const string & returnFlag, const string & returnValueName ) {
-        BreakAndContinueVisitor rbnc(bg, cg, breakFlag, rg, returnFlag, returnValueName);
-        expr->visit(rbnc);
-    }
-
     class LoopExitScan : public Visitor {
     public:
         virtual bool canVisitMakeBlockBody ( ExprMakeBlock * ) override { return false; }
@@ -1183,6 +1241,24 @@ namespace das {
             Visitor::preVisit(expr);
             if ( !expr->fromYield ) returns = true;
         }
+        virtual void preVisit ( ExprGoto * expr ) override {
+            Visitor::preVisit(expr);
+            if ( expr->subexpr ) {
+                computedGoto = true;
+            } else if ( !listsLabel(targets, expr->label) ) {
+                targets.push_back(expr->label);
+            }
+        }
+        vector<int32_t> reachedOf ( const vector<int32_t> & outerLabels ) const {
+            if ( computedGoto ) return outerLabels;
+            vector<int32_t> reached;
+            for ( auto label : outerLabels ) {
+                if ( listsLabel(targets, label) ) reached.push_back(label);
+            }
+            return reached;
+        }
+        vector<int32_t> targets;
+        bool computedGoto = false;
         bool returns = false;
     };
 
@@ -1300,11 +1376,19 @@ namespace das {
         return blk;
     }
 
-    static ExprBlock * makeGotoBlock ( const LineInfo & at, int label ) {
-        auto blk = new ExprBlock();
-        blk->at = at;
-        blk->list.push_back(new ExprGoto(at, label));
-        return blk;
+    static void pushGotoTarget ( ExprBlock * blk, const LineInfo & at, const LineInfo & visibility, const string & target ) {
+        auto let = new ExprLet();
+        let->at = at;
+        let->atInit = at;
+        let->visibility = visibility;
+        auto var = new Variable();
+        var->generated = true;
+        var->at = at;
+        var->name = target;
+        var->type = new TypeDecl(Type::tInt, at);
+        var->init = new ExprConstInt(at, NO_LABEL);
+        let->variables.push_back(var);
+        blk->list.push_back(let);
     }
 
     static void pushCollapsedBranch ( ExprBlock * blk, Expression * branch ) {
@@ -1346,7 +1430,8 @@ namespace das {
         return blk;
     }
 
-    ExpressionPtr replaceGeneratorWhile ( ExprWhile * expr, const FunctionPtr & func ) {
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
+    ExpressionPtr replaceGeneratorWhile ( ExprWhile * expr, const FunctionPtr & func, const vector<int32_t> & outerLabels ) {
         auto begin_loop_label = func->totalGenLabel ++;
         auto iter_end_loop_label = func->totalGenLabel ++;
         auto end_loop_label = func->totalGenLabel ++;
@@ -1355,13 +1440,16 @@ namespace das {
                                 !static_cast<ExprBlock*>(expr->body)->finalList.empty();
         // only introduce __broke / __returning flags when body has a finally —
         // otherwise classic break -> end, and return just exits the enclosing function
-        string breakFlag, returnFlag, returnValueName;
+        string breakFlag, returnFlag, returnValueName, gotoTarget;
         bool hasReturn = false;
+        vector<int32_t> reached;
         if ( hasFinally ) {
             LoopExitScan exits;
             expr->body->visit(exits);
+            reached = exits.reachedOf(outerLabels);
             breakFlag = "__broke_while_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
             hasReturn = exits.returns;
+            if ( !reached.empty() ) gotoTarget = "__goto_while_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
             if ( hasReturn ) {
                 returnFlag = "__returning_while_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
                 returnValueName = "__return_value_while_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
@@ -1372,11 +1460,10 @@ namespace das {
             giveBlockVariablesUniqueNames(bodyBlock);
             if ( hasFinally ) {
                 if ( !hoistSkippedLocals(bodyBlock) ) return nullptr;
-                // break -> set flag, goto iter_end (runs finally, then exits via flag check)
-                // continue -> iter_end (runs finally, flag=false, loops back)
-                // return -> spill value, set flag, goto iter_end (runs finally, then real return)
-                replaceBreakContinueAndReturn(bodyBlock, iter_end_loop_label, iter_end_loop_label, breakFlag,
+                BreakAndContinueVisitor jumps(iter_end_loop_label, iter_end_loop_label, breakFlag,
                                               iter_end_loop_label, returnFlag, returnValueName);
+                jumps.leaveByGoto(gotoTarget, reached);
+                bodyBlock->visit(jumps);
             } else {
                 replaceBreakAndContinue(bodyBlock, end_loop_label, begin_loop_label);
             }
@@ -1434,6 +1521,7 @@ namespace das {
                 blk->list.push_back(lvqt);
             }
         }
+        if ( !gotoTarget.empty() ) pushGotoTarget(blk, expr->at, expr->at, gotoTarget);
         auto bll = new ExprLabel(expr->at, begin_loop_label,
                                           "begin while at line " + to_string(expr->at.line));
         blk->list.push_back(bll);
@@ -1453,7 +1541,6 @@ namespace das {
             blk->list.push_back(expr->body->clone());
         }
         if ( hasFinally ) {
-            // iter_end label: per-iteration finally (normal fall-through, continue, break, return all route here)
             auto iell = new ExprLabel(expr->at, iter_end_loop_label,
                                                "iter end while at line " + to_string(expr->at.line));
             blk->list.push_back(iell);
@@ -1474,6 +1561,7 @@ namespace das {
         auto ell = new ExprLabel(expr->at, end_loop_label,
                                           "end while at line " + to_string(expr->at.line));
         blk->list.push_back(ell);
+        pushGotoByTarget(blk, expr->at, gotoTarget, reached);
         return blk;
     }
 
@@ -1568,7 +1656,8 @@ namespace das {
         }
     }
 
-    ExpressionPtr replaceGeneratorFor ( ExprFor * expr, const FunctionPtr & func ) {
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
+    ExpressionPtr replaceGeneratorFor ( ExprFor * expr, const FunctionPtr & func, const vector<int32_t> & outerLabels ) {
         auto begin_loop_label = func->totalGenLabel ++;
         auto mid_loop_label = func->totalGenLabel ++;
         auto end_loop_label = func->totalGenLabel ++;
@@ -1576,10 +1665,12 @@ namespace das {
         ExprBlock * bodyBlock = nullptr;
         const bool hasFinally = expr->body->rtti_isBlock() &&
                                 !static_cast<ExprBlock*>(expr->body)->finalList.empty();
-        string breakFlag, returnFlag, returnValueName;
+        string breakFlag, returnFlag, returnValueName, gotoTarget;
         bool hasReturn = false;
         LoopExitScan exits;
         expr->body->visit(exits);
+        const auto reached = exits.reachedOf(outerLabels);
+        if ( !reached.empty() ) gotoTarget = "__goto_for_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
         if ( hasFinally ) {
             breakFlag = "__broke_for_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
             hasReturn = exits.returns;
@@ -1595,15 +1686,10 @@ namespace das {
                 return nullptr;
             }
             if ( hasFinally && !hoistSkippedLocals(bodyBlock) ) return nullptr;
-            if ( hasFinally ) {
-                // break -> set flag, goto mid (finally runs, flag check -> end, iterator_close runs)
-                // continue -> mid (finally runs, advances iterator, re-checks)
-                // return -> spill value, set flag, goto mid (finally runs, then real return)
-                replaceBreakContinueAndReturn(bodyBlock, mid_loop_label, mid_loop_label, breakFlag,
-                                              mid_loop_label, returnFlag, returnValueName);
-            } else {
-                replaceBreakAndContinue(bodyBlock, end_loop_label, mid_loop_label);
-            }
+            BreakAndContinueVisitor jumps(hasFinally ? mid_loop_label : end_loop_label, mid_loop_label, breakFlag,
+                                          mid_loop_label, returnFlag, returnValueName);
+            jumps.leaveByGoto(gotoTarget, reached);
+            bodyBlock->visit(jumps);
             expr = forCopy;
         }
         auto blk = new ExprBlock();
@@ -1788,6 +1874,7 @@ namespace das {
                                               new ExprVar(expr->at,loopVar),land, true);
             blk->list.push_back(lande);
         }
+        if ( !gotoTarget.empty() ) pushGotoTarget(blk, expr->at, expr->visibility, gotoTarget);
         auto bll = new ExprLabel(expr->at, begin_loop_label,
                                           "begin for at line " + to_string(expr->at.line));
         blk->list.push_back(bll);
@@ -1805,7 +1892,6 @@ namespace das {
                                           "continue for at line " + to_string(expr->at.line));
         blk->list.push_back(mll);
         if ( hasFinally ) {
-            // per-iteration finally (normal fall-through, continue, break, return all route here)
             for ( auto & fse : bodyBlock->finalList ) {
                 blk->list.push_back(fse->clone());
             }
@@ -1854,6 +1940,7 @@ namespace das {
                                           "end for at line " + to_string(expr->at.line));
         blk->list.push_back(ell);
         pushIteratorsClose(blk, expr, srcNames, pVarNames);
+        pushGotoByTarget(blk, expr->at, gotoTarget, reached);
         return blk;
     }
 
