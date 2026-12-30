@@ -989,7 +989,7 @@ absent; set `DASLLAMA_MODELS_DIR`):
   once, the four answering four requests sent at once, one ASR model taking any name, an ASR
   model serving alone - its decoder on the CPU with the Metal mode off and on the device with it
   on, read off `/v1/stats`'s `asr.models[].decoder`, the stats counting its worker and its clip -
-  an ASR model that cannot load failing the boot, and the one-file GigaAM model serving alone: the
+  and the one-file GigaAM model serving alone: the
   Russian clip transcribed, the lane its tower serves on reported (`metal` on a Metal build), and
   `/v1/audio/translations` refusing it with a 400. Needs both Qwen3-ASR GGUFs with
   their mmprojs, `kitten-nano.gguf` with the front-end packs, `pocket-tts-en-q8.gguf`, and
@@ -1047,7 +1047,8 @@ absent; set `DASLLAMA_MODELS_DIR`):
 - `uncategorized_persistent_heap_stack_524288.das` (setup mode) - model-free, runs end to end even interpreted (setup mode never
   infers): a slotless boot serves setup stats and the catalog while every inference route
   fails closed, and its model picker lists a planted GGUF but neither a `.dlim` nor a GGUF that
-  serves no chat (an mmproj of arch `clip`, a one-file `gigaam` ASR model).
+  serves no chat (an mmproj of arch `clip`, a one-file `gigaam` ASR model). An ASR model that cannot
+  load, on two workers, fails the start with the reason.
 - `test_cache_probe.das` - model-free: the cache probe's cycle (the sixteen bodies, their kinds and
   conversations, the replayed first replies, the byte-identical repeat) and its summary off a
   fixed table of answers (shares by kind, the cold start, the openings attached, the medians, a

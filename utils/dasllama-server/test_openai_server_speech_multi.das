@@ -22,7 +22,7 @@ require daslib/strings_boost   // count
 // Model-gated (Qwen3-ASR 0.6B and 1.7B with their mmprojs, kitten-nano with the front-end packs,
 // pocket-tts-en-q8) and JIT-only; skips cleanly otherwise.
 
-let TEST_PORT = 18170   // 18170 .. 18176: this file's seven boots; 18097-18163 belong to the sibling suites
+let TEST_PORT = 18170   // 18170 .. 18173, 18175, 18176: this file's six boots; 18097-18163 belong to the sibling suites
 let TEST_PORT_AUTO_PICK = 18180   //! the automatic pick's control boot; 18177-18179 and 18183 are test_openai_server_audio.das's
 
 let ASR_A = "Qwen3-ASR-0.6B-Q8_0"
@@ -248,33 +248,6 @@ def test_asr_alone_serves_on_the_engine_backend(t : T?) {
         return
     }
     t |> equal(asr_alone_decoder(t, TEST_PORT + 6, MetalMode.required), "metal")
-}
-
-//! An ASR model that cannot load fails the boot with the loader's reason: the speech thread reports it to the engine,
-//! which was waiting on that thread's first word. The control is the return itself - a boot that hung never gets here.
-[test(description = "an ASR model that cannot load fails the boot with the loader's reason instead of hanging", timeout = 1200)]
-def test_asr_load_failure_fails_the_boot(t : T?) {
-    var inscope files <- roster_files()
-    return if (model_missing(t, files))
-    var panicked = 0
-    with_job_status(1) $(finished) {
-        with_atomic32() $(failed) {
-            new_thread() @() {
-                add_tts_model(path_join(models_dir(), "{TTS_A}.gguf"))   // a speech model that serves: the boot is a server's
-                add_asr_model(path_join(models_dir(), "no-such-asr-model.gguf"), "")
-                try {
-                    run_server(TEST_PORT + 4)
-                } recover {
-                    failed |> set(1)
-                }
-                shutdown_server()   // the boot got as far as its job queue and channels
-                finished |> notify_and_release
-            }
-            finished |> join
-            panicked = failed |> get
-        }
-    }
-    t |> equal(panicked, 1, "the boot failed instead of serving without its ASR model")
 }
 
 let GIGAAM = "gigaam-v3-e2e-rnnt-f16"

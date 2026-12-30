@@ -218,6 +218,7 @@ def public catalog_events_shutdown {
         if (catalog_download_running()) {
             to_log(LOG_WARNING, "dasllama-server: shutdown with a catalog download still running — channel left to the worker\n")
         } else {
+            ev |> join   // the worker drops its pending count and its reference in one step, past its last event
             unsafe(ev |> channel_remove)
         }
     }
@@ -238,7 +239,7 @@ def private dl_failure_text(got : DownloadOutcome; want_bytes : int64; want_sha,
 
 def private dl_worker(url_, partial_, final_path_, sha_path_, want_sha_ : string; want_bytes : int64; var events : Channel?&) {
     defer() {
-        events |> release
+        events |> notify_and_release
     }
     // context-clone: captured handles live in the PARENT string heap, so a mid-download GC
     // can retarget these paths - copy into this context first
@@ -292,6 +293,7 @@ def private download_start_item(dir, id, file, url, want_sha : string; want_byte
     let sha_path = g_dl_sha_path
     let want_sha_c = g_dl_want_sha
     var events_capture = g_dl_events
+    events_capture |> append(1)
     new_thread() <| @capture(= url_c, = partial, = final_path, = sha_path, = want_sha_c, = want_bytes, = events_capture) {
         dl_worker(url_c, partial, final_path, sha_path, want_sha_c, want_bytes, events_capture)
     }
