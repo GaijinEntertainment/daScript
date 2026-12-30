@@ -15,7 +15,7 @@ require daslib/strings_boost   // fnv1a
 
 //! The image a file's weights are served from on the CPU, its planes in the order this box's kernels read. Every file needs one:
 //!
-//!     let box = cpu_box()
+//!     let box = profiled_cpu_box()
 //!     let KIND = cpu_image_kind("qwen35", 1ul)                    // the image's name says which processor it is for
 //!     if (!cpu_image_stands(box, file, path, KIND)) { why = bake_cpu_image(box, file, path, KIND) }       // the server's bake
 //!     why = serve_cpu_image(box, file, path, KIND)                // at load: the planes are the image's from here on

@@ -2459,6 +2459,9 @@ def public set_wscale_f16(on : bool) {
 }
 def public get_wscale_f16() : bool => g_wscale_f16
 
+//! a q8 scale is two bytes: the switch is on and the active backend reads such scales
+def public wscale_f16_served() : bool => g_wscale_f16 && kernel_backend_has_wscale16()
+
 def private apply_i64_knob(rt : JsonValue const?; key : string; blk : block<(v : int64) : void>) {
     let v = read_json_field(rt, key, -1l)
     if (v >= 0l) {
@@ -2932,8 +2935,7 @@ def private dlim_cpu_source_impl(var c : DlimCpuConfig) {
         }
     }
     set_dlim_b32_mr(c) $(f) => active_b32_layout_mr(f)
-    // OUTCOME, not request: a backend without s16 twins keeps f32 scale planes
-    c.wscale_f16 = g_wscale_f16 && kernel_backend_has_wscale16()
+    c.wscale_f16 = wscale_f16_served()
     c.iq3s_lut = iq3s_serve_lut()
     c.rope_override = rope_override_spelling()
     c.rows_f32 = active_rows_f32()

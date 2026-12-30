@@ -22,7 +22,7 @@ require math
 //! A CPU driver's weight planes and the multiply it runs through them. The kernels are the ones this box was tuned for, and how they
 //! want a plane laid out goes with them, so a plane is baked for one box. No call below asks a driver to know a format:
 //!
-//!     let box = cpu_box()                                         // at load, on the thread that will run the steps
+//!     let box = profiled_cpu_box()                                // at load, on the thread that will run the steps
 //!     bake_cpu_plane(box, f, disk, d, n, quants, scales)          // into the image
 //!     let w = cpu_plane(box, f, d, n, quants, scales)
 //!     var x <- cpu_rows(n, most_rows, [w, more])                  // the forms these planes read x in
@@ -40,10 +40,10 @@ struct CpuBox {
     slow : string                       //!< "" = the generated kernels run; else why the plain ones do
 }
 
-//! picks this box's kernels, for the whole process
+//! this box's kernels, picked for the whole process by the settings as they stand; a driver calls `profiled_cpu_box`
 def cpu_box : CpuBox {
     let repacks = select_matmul_backend_for_load_()
-    var box = CpuBox(halves = kernel_backend_has_wscale16(), q8 = active_q8_repack_layout(repacks))
+    var box = CpuBox(halves = wscale_f16_served(), q8 = active_q8_repack_layout(repacks))
     for (slot in range(KQ_FMT_COUNT)) {
         let f = kq_fmt_of_slot(slot)
         box.mr[slot] = (f == KqFmt.q8 ? box.q8.mr
@@ -54,6 +54,12 @@ def cpu_box : CpuBox {
         box.slow = "no generated kernels on this box (they need the JIT): the plain ones multiply"
     }
     return box
+}
+
+//! `cpu_box` once the box's profile is applied: what a driver calls wherever it reads or lays out an image
+def profiled_cpu_box : CpuBox {
+    apply_box_profile_runtime()
+    return cpu_box()
 }
 
 //! the layout of `box` as one number: planes baked for another are not this box's
@@ -358,7 +364,7 @@ def cpu_plane_row(p : CpuPlane; r : int64; var to : float?) {
 def cpu_plane_rows(p : CpuPlane; toks : int64 const?; rows : int64; var to : float?) {
     unsafe {
         let pp = addr(p)
-        maybe_parallel_for(rows * p.n >= g_norm_par_threshold, 0, int(rows), get_dispatch_lanes()) $(r0, r1) {
+        maybe_parallel_for(rows * p.n >= g_embed_par_threshold, 0, int(rows), get_dispatch_lanes()) $(r0, r1) {
             unsafe {
                 for (r in range64(int64(r0), int64(r1))) {
                     cpu_plane_row(*pp, toks[r], to + r * pp.n)
