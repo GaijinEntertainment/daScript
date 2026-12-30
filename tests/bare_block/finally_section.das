@@ -977,6 +977,30 @@ def test_computed_goto_to_no_label(t : T?) {
     }
 }
 
+def private block_literal_in_a_finally() {
+    return <- generator<int> {
+        for (i in range(2)) {
+            yield i
+        } finally {
+            let twice = invoke($(x : int) : int {
+                return x * 2 if (x > 0)
+                return 7
+            }, i)
+            note("f{twice} ")
+        }
+        return false
+    }
+}
+
+[test(description = "a return inside a block literal in the finally section of a yielding loop returns from the block")]
+def test_block_literal_in_a_finally(t : T?) {
+    t |> equal(log_of($ {
+        for (n in block_literal_in_a_finally()) {
+            note("{n} ")
+        }
+    }), "0 f7 1 f2 ")
+}
+
 def private closes_with(id, count : int) {
     return <- generator<int> capture(= id, = count) {
         for (i in range(count)) {
@@ -1060,4 +1084,28 @@ def test_close_order_of_a_yielding_loop(t : T?) {
             note("{n} ")
         }
     }), "0 f f 21 11 ")
+}
+
+def private yielding_loop_in_a_finally() {
+    return <- generator<int> {
+        for (i in range(2)) {
+            yield i
+        } finally {
+            for (k in range(4)) {
+                if (k == 1) continue
+                if (k == 3) break
+                yield i * 10 + k
+            }
+        }
+        return false
+    }
+}
+
+[test(description = "the finally section of a yielding loop holds a loop that yields, with a break and a continue of its own")]
+def test_yielding_loop_in_a_finally(t : T?) {
+    t |> equal(log_of($ {
+        for (n in yielding_loop_in_a_finally()) {
+            note("{n} ")
+        }
+    }), "0 0 2 1 10 12 ")
 }

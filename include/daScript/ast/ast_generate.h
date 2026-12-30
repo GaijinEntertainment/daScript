@@ -293,6 +293,8 @@ namespace das {
      */
     void replaceBreakAndContinue ( Expression * expr, int32_t bg, int32_t cg );
 
+    bool finallyJumpsOut ( Expression * body );
+
     /*
         replace
             yield A

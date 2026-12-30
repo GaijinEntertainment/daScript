@@ -53,3 +53,7 @@ A `goto` is decided where it stands, from the labels it can reach there: those o
 around it inside the loop, and those of the blocks around the loop (`labelsInReach`). A computed
 `goto` tests its value against both. A `goto` that reaches none of them stays as written, so the
 error or the panic comes from the statement itself, before anything of the loop is cleaned up.
+
+A jump out of the `finally` section would enter the section again. Such a loop is not flattened
+(`finallyJumpsOut`), and the error its block reports stands. A jump that stays in the section,
+such as those a flattened loop leaves there, is no exit.
