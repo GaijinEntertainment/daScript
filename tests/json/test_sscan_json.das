@@ -1143,6 +1143,26 @@ def test_uint64_full_range(t : T?) {
     t |> equal(restored.items[1], 9223372036854775808ul)
 }
 
+struct private SignedNumber {
+    i : int64
+}
+
+[test(description = "a number with a fraction or an exponent goes into a 64-bit integer that holds it, and the scan fails past the top of a uint64, and outside the int64 range for an int64")]
+def test_float_spelling_into_64_bits(t : T?) {
+    var unsigned_target : WideNumbers
+    t |> success(sscan_json("\{\"u\":1e19\}", unsigned_target))
+    t |> equal(unsigned_target.u, 10000000000000000000ul)
+    for (json in ["\{\"u\":18446744073709551615.0\}", "\{\"u\":1e100\}"]) {
+        t |> success(!sscan_json(json, unsigned_target), json)
+    }
+    var signed_target : SignedNumber
+    t |> success(sscan_json("\{\"i\":-9223372036854775808.0\}", signed_target))
+    t |> equal(signed_target.i, LONG_MIN)
+    for (json in ["\{\"i\":9223372036854775808.0\}", "\{\"i\":1e19\}", "\{\"i\":-1e19\}"]) {
+        t |> success(!sscan_json(json, signed_target), json)
+    }
+}
+
 enum private KeyColor {
     red
     green
