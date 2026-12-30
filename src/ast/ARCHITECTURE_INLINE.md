@@ -184,6 +184,12 @@ The splice is refused where a local cannot hold the value:
   the write. When `quietUpTo` holds, the order cannot be observed and the call is spliced; a move
   out of a place and a field initializer with an effect count as effects of the literal
   (`literalHasEffects`).
+- A struct literal whose field initializers have an effect or can panic, when the call, or a value
+  inside the literal that is saved ahead of it, can see the effect or has an effect or a panic of
+  its own. The literal's constructor runs the initializers before the fields the literal names, and
+  it is not an operand a local could hold (`passesConstructorEffect`). A pure call over private
+  locals still splices. The effect is that of the field values: statements a pass such as coverage
+  put in front of them do not count.
 - A ternary, `&&` or `||` with something to save on its left, because the lowered condition stands
   in front of the saved values.
 - A void or an iterator expression, and a constant value that cannot be copied.
