@@ -646,3 +646,42 @@ def test_goto_leaves_a_loop_with_finally(t : T?) {
     t |> equal(log_of($ { leave_by_goto(fixed, fixed); }), two)
     t |> equal(log_of($ { leave_by_goto(yields_to(4), numbers); }), two)
 }
+
+def private jumps_out_of_its_own_loop() {
+    for (i in range(3)) {
+        if (i == 1) {
+            goto label 7
+        }
+    }
+    label 7:
+    note("j ")
+}
+
+def private goto_past_a_finally_that_jumps() {
+    for (k in range(4)) {
+        note("{k} ")
+        if (k == 1) {
+            goto label 1
+        }
+    } finally {
+        jumps_out_of_its_own_loop()
+    }
+    note("not here ")
+    label 1:
+    note("loop ")
+    {
+        goto label 2
+    } finally {
+        for (k in yields_to(2)) {
+            note("g{k} ")
+        }
+    }
+    note("not here ")
+    label 2:
+    note("block")
+}
+
+[test(description = "a goto reaches its label when a finally section on the way calls a function with a goto of its own, or runs a generator")]
+def test_goto_past_a_finally_that_jumps(t : T?) {
+    t |> equal(log_of($ { goto_past_a_finally_that_jumps(); }), "0 j 1 j loop g0 g1 block")
+}

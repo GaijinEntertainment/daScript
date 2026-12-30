@@ -145,6 +145,15 @@ correctness required it, and the alternative that was rejected.
   rejecting the cast during inference, which would break the reverse spelling and the two
   tiers that already answer correctly.
 
+- **The pending label around a `finally`** (`Context::withPendingJumpHeld` in `simulate.h`, which
+  `SimNode_Final::evalFinal` and `evalFinalSingleStep` call) - one load and one store of
+  `gotoLabel` per evaluation of a block or a loop pass with a `finally`, beside the ones that put
+  `stopFlags` aside; the two fields are neighbours, and arm64 moves them as one pair. Correctness
+  requires it because a `finally` that runs a `goto` of its own, or a generator, overwrites the
+  label of the `goto` that is leaving, and the function then returns without running the rest.
+  Rejected alternative: saving the label only when `stopFlags` holds `jumpToLabel`, which puts a
+  branch in place of the load and the store.
+
 - **The unwind check on `das_final_call`** (`aot.h`) - under `DAS_ENABLE_EXCEPTIONS` only, the
   guard stores `std::uncaught_exceptions()` when it is built and compares it again in its
   destructor: two calls, a compare and a branch per evaluation of a block with a `finally`.
