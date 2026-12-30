@@ -1042,3 +1042,19 @@ def test_empty_embedded_string(t : T?) {
     t |> success(parsed?["raw"] == null || parsed?["raw"] is _null)
     t |> equal(parsed?["id"] ?? 0, 2)
 }
+
+struct private EmbeddedTable {
+    @embed raw : table<string; string>
+}
+
+struct private UnescapedTable {
+    @unescape raw : table<string; string>
+}
+
+[test(description = "the keys of an embedded or unescaped table are quoted and escaped, only its values are written as they are")]
+def test_embedded_table_keys(t : T?) {
+    let embedded = sprint_json(EmbeddedTable(raw <- { "k\"q" => "[1]" }), false)
+    t |> equal(embedded, "\{\"raw\":\{\"k\\\"q\":[1]\}\}")
+    let unescaped = sprint_json(UnescapedTable(raw <- { "a\"b" => "v\\w" }), false)
+    t |> equal(unescaped, "\{\"raw\":\{\"a\\\"b\":\"v\\w\"\}\}")
+}
