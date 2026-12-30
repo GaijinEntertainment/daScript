@@ -219,7 +219,7 @@ def private say_together(var m : LlmModel?; lens, a_call : array<int64>) : array
 
 //! `prompts` read in one window and answered together in steps, then in rounds of several streams, `a_call` tokens at most of each in
 //! a call: they are to say the same, and to go on the same alone
-def private together_as_steps(t : T?; var m : LlmModel?; prompts : array<array<int64>>; lens, a_call : array<int64>; what : string; hows : array<SamplingParams> = array<SamplingParams>()) : array<Said> {
+def together_as_steps(t : T?; var m : LlmModel?; prompts : array<array<int64>>; lens, a_call : array<int64>; what : string; hows : array<SamplingParams> = array<SamplingParams>()) : array<Said> {
     opens_all(m, prompts, hows)
     var inscope ones <- [for (_ in lens); 1l]
     var inscope more <- [for (n in lens); n + 12l]

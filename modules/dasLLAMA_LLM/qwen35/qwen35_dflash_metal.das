@@ -216,7 +216,7 @@ class Qwen35DflashMetal {
     }
 
     //! the wide rows' one multiply, `asked` rows of a step or of a window
-    def const join_plans(asked : int64; decode : bool) : array<MulPlan> => <- [pick_mul(mul_ask(join.fmt, shape.dim, wide_dim(file), asked, decode, !decode), box)]
+    def const join_plans(asked : int64; decode : bool) : array<MulPlan> => <- [join_plan(join.fmt, file, asked, decode, box)]
 
     //! a layer's keys and values off the joined rows
     def const kv_plans(y : DflashSpans; asked : int64; decode : bool) : array<MulPlan> =>
@@ -703,11 +703,21 @@ def private refuse_dflash_metal(f : DflashFile) : string {
     return refuse_planes(f.weights)
 }
 
+//! the plan of the join's multiply: a step's rows are there as floats, a window's as halves alone
+def private join_plan(fmt : KqFmt; f : DflashFile; rows : int64; decode : bool; box : BoxPicks) : MulPlan {
+    var ask = mul_ask(fmt, f.shape.dim, wide_dim(f), rows, decode, !decode)
+    ask.halves = !decode
+    return <- pick_mul(ask, box)
+}
+
 //! "" = this box multiplies the join's weights by half floats, the one form a prefill pass's rows are kept in
 def refuse_join(f : DflashFile; box : BoxPicks) : string {
     let join = f.weights.planes[f.join].fmt
-    let plan <- pick_mul(mul_ask(join, f.shape.dim, wide_dim(f), KEEP, false), box)
-    return plan.x == XForm.half ? "" : "{base_name(f.path)}: weights of {format_name(join)} are not multiplied by half floats here"
+    let plan <- join_plan(join, f, KEEP, false, box)
+    return "" if (plan.x == XForm.half)
+    let halves = refuse_halves(box)
+    let why = empty(halves) ? "weights of {format_name(join)} are not multiplied by half floats here" : halves
+    return "{base_name(f.path)}: {why}"
 }
 
 //! the DFlash file the settings name, for `trunk`; `why` = what keeps it from drafting there. With none named, or no drafts wanted, `path` is empty

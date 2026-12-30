@@ -25,6 +25,11 @@ let private IMAGE = ImageKind(family = "qwen35-tower", home = "metal", version =
 let private WIDEST_HEAD = 96l
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a picture's first layers while the rest is encoded
 
+//! the values of a head as the attention's kernel takes them, zeros behind the head's own
+def private wide_head(s : TowerShape) : int64 => head_of(s) <= 64l ? 64l : WIDEST_HEAD
+
+def private tower_back_end(var k : MetalKit; s : TowerShape) : AttnSplitBackEnd => attn_back_end(k, KVDtype.f16, wide_head(s))
+
 struct private TowerSpans {             //! the names are `TowerLayer`'s
     attn_norm : MetalSpan
     attn_shift : MetalSpan
@@ -93,11 +98,9 @@ class Qwen35TowerMetal {
     s : TowerScratch
     rows : MetalSpan                    //! the last picture's, as the trunk reads them
     muls : MetalSpan                    //! the trunk's driver's
+    back : AttnSplitBackEnd
     @scratch cos_rows : array<float>
     @scratch sin_rows : array<float>
-
-    //! the values of a head as the attention's kernel takes them, zeros behind the head's own
-    def const wide_head : int64 => head_of(shape) <= 64l ? 64l : WIDEST_HEAD
 
     //! the picture's rows into `rows`, one of the trunk's after another; it is over when this returns
     def encode(var gpu : MetalPass; picture : VisionImage; grid : int2) {
@@ -162,8 +165,9 @@ class Qwen35TowerMetal {
     def attend(enc : MetalComputeEncoder?; y : TowerSpans; p : TowerPlans; n : int64) {
         let d = shape.dim
         let head = uint(head_of(shape))
-        let wide = wide_head()
-        let mp = round_up(n, 32l)
+        let wide = wide_head(shape)
+        let keys = max(n, attn_flash_step(back))        // zeros behind a small picture's own, which no row sees
+        let mp = round_up(keys, 32l)
         halve(enc, s.normed.f32, s.normed.half, n, d)
         var inscope sites <- [mul_site(y.qkv, 3l * d, s.qkv, 3l * d)]
         multiply(enc, p.qkv, sites, d, s.normed)
@@ -179,12 +183,12 @@ class Qwen35TowerMetal {
             fence(enc)
             halve(enc, s.heads, *part, mp, shape.heads * wide)
         }
-        let asked = AttnArgs(qd = uint(shape.heads * wide), kv_dim = uint(shape.heads * wide), head_size = uint(wide), kv_mul = 1u, npos = uint(n), np32 = uint(mp), scale = 1.0,
+        let asked = AttnArgs(qd = uint(shape.heads * wide), kv_dim = uint(shape.heads * wide), head_size = uint(wide), kv_mul = 1u, npos = uint(keys), np32 = uint(mp), scale = 1.0,
             qrows = uint(n), uend = uint(n))
-        let sp = attn_flash_split_plan(AttnSplitBackEnd.matrix_unit, KVDtype.f16, wide, shape.heads, n, n, 0l, 1l)
-        use_kernel(enc, *k, wide == 64l ? "metal_attn_flash_split64" : "metal_attn_flash_split96")
+        let sp = attn_flash_split_plan(back, KVDtype.f16, wide, shape.heads, n, keys, 0l, 1l)
+        use_kernel(enc, *k, "metal_attn_flash_{back == AttnSplitBackEnd.matrix_unit ? "split" : "sg"}{wide}")
         bind(enc, 0, (s.q, s.k, s.v, s.heads, attn_flash_split_args(asked, uint(sp.split_keys), uint(sp.nsplit))))
-        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(64u, 1u, 1u))
+        metal_dispatch_threadgroups(enc, uint3(uint(sp.tiles), uint(shape.heads), uint(sp.nsplit)), uint3(back == AttnSplitBackEnd.matrix_unit ? 64u : 128u, 1u, 1u))
         fence(enc)
         use_kernel(enc, *k, "metal_head_unpad")
         bind(enc, 0, (s.heads, s.att.f32, GkRestrideArgs(rows = uint(n), rows_pad = uint(n), nheads = uint(shape.heads), hs = head, hsp = uint(wide), sstride = uint(d))))
@@ -295,6 +299,7 @@ class Qwen35TowerMetal {
     def const most_patches : int64 => round_up(cap, 32l) * BLOCK * BLOCK
 
     def lay_weights(var w : MetalWeights; from : int) {
+        back = tower_back_end(*k, shape)
         first = plane_at(w, from + file.first)
         second = plane_at(w, from + file.second)
         patch_bias = norm_at(w, from + file.patch_bias)
@@ -314,7 +319,7 @@ class Qwen35TowerMetal {
         let n = most_patches()
         let d = shape.dim
         let pairs = head_of(shape) / 2l
-        let wide = shape.heads * wide_head()
+        let wide = shape.heads * wide_head(shape)
         cos_rows |> reserve(n * pairs)
         sin_rows |> reserve(n * pairs)
         s.q_cosines = take_floats(m, n, pairs)
@@ -356,10 +361,16 @@ def add_tower_kernels(var k : MetalKit; f : TowerFile) {
     race_stems(kit_add, k, metal_head_pad_msl)
     race_stems(kit_add, k, metal_head_unpad_msl)
     race_stems(kit_add, k, MetalAdd_metal_ew2_msl)
-    if (head_of(f.shape) <= 64l) {
+    let small = wide_head(f.shape) == 64l
+    let unit = tower_back_end(k, f.shape) == AttnSplitBackEnd.matrix_unit
+    if (unit && small) {
         race_stems(kit_add, k, metal_attn_flash_split64_msl)
-    } else {
+    } elif (unit) {
         race_stems(kit_add, k, metal_attn_flash_split96_msl)
+    } elif (small) {
+        race_stems(kit_add, k, metal_attn_flash_sg64_msl)
+    } else {
+        race_stems(kit_add, k, metal_attn_flash_sg96_msl)
     }
 }
 
