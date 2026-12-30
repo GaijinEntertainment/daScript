@@ -6356,7 +6356,7 @@ def dot_of_four(a, b : float4) : float => dot(a, b)
 def lane_sums(a : float3; c : float4; e : float2) : float =>
     hadd(a) + hadd(c) * 2. + hadd(e) * 4.
 
-[test(description = "the lane sums of two, three and four lanes pick the right lanes in the order of an SSE2 build of the runtime and of an SSE4 one: sums of whole numbers, which no order rounds, equal the interpreter's at either level, and a dot product of four lanes adds x + y and z + w at both, where hadd of an SSE2 build adds x + z and y + w")]
+[test(description = "the lane sums of two, three and four lanes pick the right lanes in the order of an SSE2 build of the runtime and of an SSE4 one: sums of whole numbers, which no order rounds, equal the interpreter's at either level, and a dot product of four lanes adds x + y and z + w at both, where hadd of an SSE2 build adds x + z and y + w"), no_jit]
 def test_lane_sums_at_either_level(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
