@@ -223,16 +223,22 @@ namespace  das {
     };
 
     struct SimPolicy_MathVecU {
-        static __forceinline vec4f Min   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_minu(v_cast_vec4i(a),v_cast_vec4i(b))); }
-        static __forceinline vec4f Max   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_maxu(v_cast_vec4i(a),v_cast_vec4i(b))); }
-        static __forceinline vec4f Sat   ( vec4f a, Context &, LineInfo * ) {
-            return v_cast_vec4f(v_minu(v_cast_vec4i(a),v_splatsi(1)));
+        static __forceinline vec4i OpaqueBits ( vec4f t ) {
+            auto a = v_cast_vec4i(t);
+#if defined(__clang__) && defined(_TARGET_SIMD_SSE)
+            __asm__("" : "+x"(a));
+#elif defined(__clang__) && defined(_TARGET_SIMD_NEON)
+            __asm__("" : "+w"(a));
+#endif
+            return a;
         }
+        static __forceinline vec4f Min   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_minu(OpaqueBits(a),v_cast_vec4i(b))); }
+        static __forceinline vec4f Max   ( vec4f a, vec4f b ) { return v_cast_vec4f(v_maxu(v_cast_vec4i(a),v_cast_vec4i(b))); }
+        static __forceinline vec4f Sat   ( vec4f a, Context &, LineInfo * ) { return Sign(a); }
         static __forceinline vec4f Clamp ( vec4f t, vec4f a, vec4f b ) { return Max(a, Min(t, b)); }
         static __forceinline vec4f Abs   ( vec4f a ) { return a; }
         static __forceinline vec4f Sign  ( vec4f t ) {
-            auto a = v_cast_vec4i(t);
-            auto res = v_cmp_eqi(a, v_zeroi());
+            auto res = v_cmp_eqi(OpaqueBits(t), v_zeroi());
             auto invbits = v_andi(v_splatsi(1), res);
             auto setbits = v_xori(v_splatsi(1), invbits);
             return v_cast_vec4f(setbits);

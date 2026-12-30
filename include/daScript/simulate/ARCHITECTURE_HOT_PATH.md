@@ -221,3 +221,16 @@ correctness required it, and the alternative that was rejected.
   stack walkers read the frame size from the block's `FuncInfo`, and without one `heap_collect`
   loses its place on the stack and frees live arrays. Rejected alternative: a null test in every
   stack walker, which still has no frame size to step over.
+
+- **The barrier of `SimPolicy_MathVecU::OpaqueBits`** (`sim_policy.h`) - an empty asm on the `vec4i`
+  cast of the first operand of `Min` and of the operand of `Sign`, and so of `Clamp`, in clang SSE
+  and NEON builds only. It emits no instruction: `Min`, `Max` and `Clamp` have the same instructions
+  as without it, and `Sign` the same in a default build and fewer under fast math. `Sat` calls
+  `Sign` in every build, a compare, an and and a xor in place of one `v_minu`; no daslang function
+  reaches it. Correctness requires it because under fast math (`DAS_FAST_MATH`) clang marks each
+  `vec4f` `nofpclass(nan inf)` and folds the zero test of a lane (`x != 0`, or `umin(x, 1)` with a
+  known 1) to `llvm.is.fpclass`, which answers 0 for a lane whose bits form a NaN or an infinity.
+  Rejected alternatives: `#pragma clang fp` and `float_control(precise)`: in clang 23 a function in
+  either region still gets a `nofpclass` parameter, and its zero test still folds, as the pragmas
+  change only the flags of the operations in the region; a barrier on both `Min` operands, which
+  made the wide forms spill registers.

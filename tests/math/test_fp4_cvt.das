@@ -4,7 +4,7 @@ require math
 require daslib/math_bits
 require daslib/fp4_cvt
 
-[test(description = "f32_to_e2m1 returns each E2M1 magnitude's own code in both signs, takes a tie to the even code, saturates at 6 and keeps a zero's sign; e2m1_to_f16 is each code's value as a half")]
+[test(description = "f32_to_e2m1 returns each E2M1 magnitude's own code in both signs, takes a tie to the even code, saturates at 6, gives 6 for a NaN under its sign bit and keeps a zero's sign; e2m1_to_f16 is each code's value as a half")]
 def test_fp4_cvt_e2m1(t : T?) {
     let mags = fixed_array(0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)
     let halves = fixed_array(0x0000u, 0x3800u, 0x3C00u, 0x3E00u, 0x4000u, 0x4200u, 0x4400u, 0x4600u)
@@ -17,11 +17,16 @@ def test_fp4_cvt_e2m1(t : T?) {
     t |> equal(f32_to_e2m1(0.25), 0u, "the tie at 0.25 goes to 0, the even code")
     t |> equal(f32_to_e2m1(0.75), 2u, "the tie at 0.75 goes to 1")
     t |> equal(f32_to_e2m1(2.5), 4u, "the tie at 2.5 goes to 2")
+    t |> equal(f32_to_e2m1(1.25), 2u, "the tie at 1.25 goes to 1")
+    t |> equal(f32_to_e2m1(1.75), 4u, "the tie at 1.75 goes to 2")
+    t |> equal(f32_to_e2m1(3.5), 6u, "the tie at 3.5 goes to 4")
     t |> equal(f32_to_e2m1(5.0), 6u, "the tie at 5 goes to 4")
     t |> equal(f32_to_e2m1(5.01), 7u, "past the tie is 6")
     t |> equal(f32_to_e2m1(1.0e30), 7u, "a large value saturates at 6")
     t |> equal(f32_to_e2m1(-0.1), 8u, "a negative that rounds to zero keeps its sign bit")
     t |> equal(f32_to_e2m1(uint_bits_to_float(0x7FC00000u)), 7u, "a NaN saturates at 6")
+    t |> equal(f32_to_e2m1(uint_bits_to_float(0xFFC00000u)), 15u, "a negative NaN saturates at -6")
+    t |> equal(f32_to_e2m1(uint_bits_to_float(0xFF800001u)), 15u, "a signaling NaN too")
 }
 
 [test(description = "e4m3_to_f16 returns every finite E4M3 byte's own value as a half in both signs, keeps a zero's sign and gives 0x7FFF at both NaN codes")]
@@ -73,4 +78,7 @@ def test_fp4_cvt_ue4m3(t : T?) {
     t |> equal(f32_to_ue4m3(0.0), 0u, "zero")
     t |> equal(f32_to_ue4m3(-2.0), 0u, "a negative")
     t |> equal(f32_to_ue4m3(uint_bits_to_float(0x7FC00000u)), 0u, "a NaN")
+    t |> equal(f32_to_ue4m3(uint_bits_to_float(0x7F800001u)), 0u, "the lowest NaN")
+    t |> equal(f32_to_ue4m3(uint_bits_to_float(0x7F800000u)), 0x7Eu,
+               "an infinity saturates at 0x7E")
 }

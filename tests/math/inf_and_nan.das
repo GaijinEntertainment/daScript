@@ -141,6 +141,16 @@ def test_folded_nan_constant_keeps_its_bits(t : T?) {
     }
 }
 
+[test(description = "sign, min and clamp of uint4 take a lane whose bits form a NaN or an infinity as a nonzero value, on every host")]
+def test_uint_lanes_with_nan_bits(t : T?) {
+    let v = opaque(uint4(0xffffffffu, 0x7fc00000u, 0xff800000u, 0u))
+    let want = uint4(1u, 1u, 1u, 0u)
+    t |> equal(sign(v), want, "sign")
+    t |> equal(min(v, uint4(1u)), want, "min with 1")
+    t |> equal(min(uint4(1u), v), want, "min of 1")
+    t |> equal(clamp(v, uint4(0u), uint4(1u)), want, "clamp to 0 and 1")
+}
+
 // bit-built values, so no arithmetic a finite-math host could fold; this test never skips
 [test(description = "is_nan and is_finite answer correctly for float and double on every host")]
 def test_is_nan_and_is_finite_hold_on_every_host(t : T?) {
