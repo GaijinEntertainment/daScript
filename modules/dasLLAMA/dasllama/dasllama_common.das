@@ -2690,6 +2690,9 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     apply_i64_knob(rt, "metal_attn_tile_tgs") $(v) { set_metal_attn_tile_tgs(v) }
     apply_i64_knob(rt, "metal_attn_tilepk_tgs") $(v) { set_metal_attn_tilepk_tgs(v) }
     apply_i64_knob(rt, "metal_attn_all_tgs") $(v) { set_metal_attn_all_tgs(v) }
+    for (kdt in METAL_SHARED_WALK_KV) {
+        apply_i64_knob(rt, "metal_shared_walk_rows_{kdt}") $(v) { set_metal_shared_walk_rows(kdt, v) }
+    }
     apply_i64_knob(rt, "vk_split_k_tgs") $(v) { set_vk_split_k_tgs(v) }
     apply_i64_knob(rt, "vk_alt_stamps") $(v) { set_vk_alt_stamps(v) }
     apply_i64_knob(rt, "cud_split_k_tgs") $(v) { set_cud_split_k_tgs(v) }
@@ -4400,6 +4403,24 @@ def public set_metal_attn_all_tgs(v : int64) {
 }
 
 def public metal_attn_all_tgs : int64 => g_metal_attn_all_tgs
+
+let public METAL_SHARED_WALK_KV = fixed_array(KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4)   //! the cache formats with an all-queries stamp, one floor each
+let public SHARED_WALK_NEVER = 1l << 20l   //! a floor no round reaches
+
+//! The rows from which a step of one stream attends on the all-queries form over a region of each format, as the box raced it: 0 = no race ran,
+//! `SHARED_WALK_NEVER` = the form lost. `DASLLAMA_METAL_ATTN_ALL` raises it, never lowers it. Read per step, not cached.
+var private g_metal_shared_walk_rows : int64[4]
+
+def public set_metal_shared_walk_rows(kdt : KVDtype; v : int64) {
+    let at = find_index(METAL_SHARED_WALK_KV, kdt)
+    return if (at < 0)
+    set_raced_knob(g_metal_shared_walk_rows[at], v, 0l, "set_metal_shared_walk_rows({kdt})")
+}
+
+def public metal_shared_walk_rows(kdt : KVDtype) : int64 {
+    let at = find_index(METAL_SHARED_WALK_KV, kdt)
+    return at < 0 ? SHARED_WALK_NEVER : g_metal_shared_walk_rows[at]
+}
 
 //! The dev-W half tile's split-K knee, read as `metal_split_k_tgs` is: a dequantized panel tile over a long K splits its walk.
 //! 0 keeps the half tiles whole. CACHED at metal_prefill_init.

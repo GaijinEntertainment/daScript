@@ -6,6 +6,7 @@ options disable_forward
 
 module dasllama_metal_kernels shared public
 
+require strings
 require dasllama/dasllama_lint public
 require math
 require dasllama/dasllama_env  // the g_env_* knob globals ([EnvConfig] declarations; ENVIRONMENT.md is generated from them)
@@ -9588,18 +9589,25 @@ def enc_attn_part_b(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : 
     }
 }
 
-//! the all-queries form over a region of codec `kdt`: a block codec binds the arena's bytes beside its halfword view
+//! the all-queries form over the K and V planes `bk` and `bv` in codec `kdt`: a block codec binds their bytes beside the halfword view
+def enc_attn_all_pso(enc : MetalComputeEncoder?; pso : MetalComputePipeline?; kdt : KVDtype; bk, bv, bq, bpart, brt : MetalBuffer?; rtoff : uint64;
+                     var ka : SqAttnTileArgs; bqh : MetalBuffer?; pieces, kvh, rgroups : int64) {
+    if (kdt == KVDtype.q8_0) {
+        enc_attn_all_q8_c_pso(enc, pso, bk, bv, bq, bpart, brt, rtoff, ka, bqh, bk, bv, pieces, kvh, rgroups)
+    } elif (kdt == KVDtype.tq4) {
+        enc_attn_all_tq4_c_pso(enc, pso, bk, bv, bq, bpart, brt, rtoff, ka, bqh, bk, bv, pieces, kvh, rgroups)
+    } elif (kdt == KVDtype.nvfp4) {
+        enc_attn_all_nv4_c_pso(enc, pso, bk, bv, bq, bpart, brt, rtoff, ka, bqh, bk, bv, pieces, kvh, rgroups)
+    } else {
+        enc_attn_all16_c_pso(enc, pso, bk, bv, bq, bpart, brt, rtoff, ka, bqh, pieces, kvh, rgroups)
+    }
+}
+
+//! ... over the region's arena
 def enc_attn_all(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; rtoff : uint64; var ka : SqAttnTileArgs; bqh : MetalBuffer?;
                  pieces, kvh, rgroups : int64) {
-    if (kdt == KVDtype.q8_0) {
-        enc_attn_all_q8_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, g_arena, g_arena, pieces, kvh, rgroups)
-    } elif (kdt == KVDtype.tq4) {
-        enc_attn_all_tq4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, g_arena, g_arena, pieces, kvh, rgroups)
-    } elif (kdt == KVDtype.nvfp4) {
-        enc_attn_all_nv4_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, g_arena, g_arena, pieces, kvh, rgroups)
-    } else {
-        enc_attn_all16_c(enc, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, pieces, kvh, rgroups)
-    }
+    let pso = (kdt == KVDtype.q8_0 ? g_pso_attn_all_q8 : kdt == KVDtype.tq4 ? g_pso_attn_all_tq4 : kdt == KVDtype.nvfp4 ? g_pso_attn_all_nv4 : g_pso_attn_all16)
+    enc_attn_all_pso(enc, pso, kdt, g_arena, g_arena, bq, bpart, brt, rtoff, ka, bqh, pieces, kvh, rgroups)
 }
 
 //! the pick-list attention over a region of codec `kdt`, at the head `ka.hs` names: 256, else 128
@@ -9649,6 +9657,18 @@ def attn_d_part_floats(nrows, n_heads, head_size, nsgs : int64) : int64 {
     return nrows * n_heads * halves * nsgs * (head_size / halves + 4l)
 }
 
+//! a head of 256 over the K and V planes `bk` and `bv` in a block codec
+def enc_attndw_blocks_pso(enc : MetalComputeEncoder?; pso : MetalComputePipeline?; kdt : KVDtype; bk, bv, bq : MetalBuffer?; qoff : uint64;
+                          bpart, brt : MetalBuffer?; rtoff : uint64; var ka : SqAttnDArgs; nheads, nsgs, nrows : int64) {
+    if (kdt == KVDtype.q8_0) {
+        enc_attndw_q8_c_pso(enc, pso, bk, bk, bv, bv, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+    } elif (kdt == KVDtype.tq4) {
+        enc_attndw_tq4_c_pso(enc, pso, bk, bk, bv, bv, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+    } else {
+        enc_attndw_nv4_c_pso(enc, pso, bk, bk, bv, bv, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+    }
+}
+
 def enc_attn_d(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : MetalBuffer?; var ka : SqAttnDArgs; nsgs, nrows, nheads : int64; rtoff : uint64 = 0ul;
                qoff : uint64 = 0ul) {
     if (ka.hs == 512u) {
@@ -9664,12 +9684,9 @@ def enc_attn_d(enc : MetalComputeEncoder?; kdt : KVDtype; bq, bpart, brt : Metal
             enc_attndx32_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         }
     } elif (ka.hs == 256u) {
-        if (kdt == KVDtype.q8_0) {
-            enc_attndw_q8_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
-        } elif (kdt == KVDtype.tq4) {
-            enc_attndw_tq4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
-        } elif (kdt == KVDtype.nvfp4) {
-            enc_attndw_nv4_c(enc, g_arena, g_arena, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
+        if (kv_block_codec(kdt)) {
+            let pso = kdt == KVDtype.q8_0 ? g_pso_attndw_q8 : kdt == KVDtype.tq4 ? g_pso_attndw_tq4 : g_pso_attndw_nv4
+            enc_attndw_blocks_pso(enc, pso, kdt, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } elif (kdt == KVDtype.f16) {
             enc_attndw16_c(enc, g_arena, g_arena, bq, qoff, bpart, brt, rtoff, ka, nheads, nsgs, nrows)
         } else {
@@ -24791,6 +24808,172 @@ def metal_attn_tgs_race(dev : MetalDevice?; queue : MetalCommandQueue?) : tuple<
     delete t_pk
     delete t_all
     return res
+}
+
+//! the keys of a race's long conversation: its K and V planes, a key's row of `kvd` values, do not fit the GPU's last-level cache
+def race_long_keys(kdt : KVDtype; kvd : int64) : int64 => (kdt == KVDtype.f16 ? 16384l : kdt == KVDtype.q8_0 ? 32768l : 65536l) * 1024l / kvd
+
+//! `rows` rows of `kvd` values as `kdt`'s kernels read them, from pseudo-random bytes
+def race_kv_rows(dev : MetalDevice?; kdt : KVDtype; rows, kvd : int64; seed : uint) : MetalBuffer? {
+    if (kdt == KVDtype.f16) {
+        var inscope halves <- probe_halves(int(rows * kvd), seed, 1.0)
+        return metal_buffer_from(dev, uint64(rows * kvd) * 2ul, unsafe(addr<void?>(halves[0])))
+    }
+    let group = kdt == KVDtype.nvfp4 ? kv_row_bytes(kdt, 64l) : kv_row_bytes(kdt, 32l)
+    var inscope bytes : array<uint8>
+    bytes |> reserve(rows * kv_row_bytes(kdt, kvd))
+    bytes |> resize(rows * kv_row_bytes(kdt, kvd))
+    var state = seed
+    for (b in bytes) {
+        state = state * 1664525u + 1013904223u
+        b = uint8((state >> 16u) & 255u)
+    }
+    for (at in range64(long_length(bytes) / group)) {       // a group's scales: four codes behind its values, or a half ahead of them
+        if (kdt == KVDtype.nvfp4) {
+            for (i in range64(32l, group)) {
+                bytes[at * group + i] = uint8(nvfp4kv_scale_code(0.5))
+            }
+        } else {
+            unsafe {
+                *addr<float16?>(bytes[at * group]) = float16(kdt == KVDtype.q8_0 ? 1.0 / 128.0 : 0.125)
+            }
+        }
+    }
+    return metal_buffer_from(dev, uint64(long_length(bytes)), unsafe(addr<void?>(bytes[0])))
+}
+
+let private SHARED_WALK_ROWS = 8l        //! the most rows a round has for one stream
+
+
+//! `rows` rows of one stream over their keys, each eight queries of a K/V head reading them again - or, over a block region, each query -
+//! into `pieces` partial sums a head
+def private enc_split_walks(enc : MetalComputeEncoder?; pso : MetalComputePipeline?; kdt : KVDtype; bk, bv, bq, bpart, brt : MetalBuffer?; var ta : SqAttnTileArgs;
+                            pieces, rows : int64) {
+    if (kdt == KVDtype.f16) {
+        enc_attn_tilepk16_c_pso(enc, pso, bk, bv, bq, bpart, brt, 0ul, ta, pieces, int64(ta.nheads / ta.kv_mul) * attn_tile_pack_chunks(rows, int64(ta.kv_mul)))
+        return
+    }
+    var da = SqAttnDArgs(kstride = ta.kstride, nheads = ta.nheads, kv_mul = ta.kv_mul, hs = ta.hs, scale = ta.scale, qstride = ta.qstride, nsgs = uint(pieces),
+        qhs = ta.qhs, gated = ta.gated)
+    enc_attndw_blocks_pso(enc, pso, kdt, bk, bv, bq, 0ul, bpart, brt, 0ul, da, int64(ta.nheads), pieces, rows)
+}
+
+//! the kernels a round of one stream has over a region of `kdt`: the one it runs without the shared walk, and the shared walk
+def private shared_walk_pair(dev : MetalDevice?; kdt : KVDtype) : RacePsoPair {
+    let name = "shared_walk_{kdt}"
+    if (kdt == KVDtype.q8_0) return race_pso_pair_stamp(dev, name, MetalSqAttnDWQ8_metal_sq_attn_d_msl, metal_sq_attn_all_q8_msl)
+    if (kdt == KVDtype.tq4) return race_pso_pair_stamp(dev, name, MetalSqAttnDWTq4_metal_sq_attn_d_msl, metal_sq_attn_all_tq4_msl)
+    if (kdt == KVDtype.nvfp4) return race_pso_pair_stamp(dev, name, MetalSqAttnDWNv4_metal_sq_attn_d_msl, metal_sq_attn_all_nv4_msl)
+    return race_pso_pair_stamp(dev, name, metal_sq_attn_tile_pk_msl, metal_sq_attn_all_msl)
+}
+
+//! The rows from which a round of one stream is faster off one reading of its keys (`MetalSqAttnAll*`) than with the form it has without: every count
+//! from two up to `SHARED_WALK_ROWS` timed, each with its merge, and the floor the least one from which the shared walk wins them all; `SHARED_WALK_NEVER`
+//! where it does not win the widest round, or a pipeline is missing. Both forms are cut for the threadgroups the box raced for them
+[arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
+def race_shared_walk(dev : MetalDevice?; queue : MetalCommandQueue?; kdt : KVDtype; pack_tgs, all_tgs : int64) : int64 {
+    var p = shared_walk_pair(dev, kdt)
+    if (!p.ok) {
+        to_log(LOG_INFO, "dasLLAMA metal: the {kdt} race of a round's shared walk skipped - {p.verdict.note}\n")
+        return SHARED_WALK_NEVER
+    }
+    var err = ""
+    var merge = race_stems(knee_pso, dev, metal_sq_attn_comb_d_msl, err)
+    var tiler = race_stems(knee_pso, dev, metal_sq_attn_all_q_msl, err)
+    let heads = 16l
+    let kv_heads = 4l
+    let kv_mul = heads / kv_heads
+    let hs = 256l
+    let kvd = kv_heads * hs
+    let keys = race_long_keys(kdt, kvd)
+    var bk = race_kv_rows(dev, kdt, keys, kvd, 0x89abcdeu)
+    var bv = race_kv_rows(dev, kdt, keys, kvd, 0x3141592u)
+    var inscope halves <- probe_halves(int(SHARED_WALK_ROWS * heads * 2l * hs), 0x1234567u, 1.0)
+    var inscope queries <- [for (h in halves); float(h)]
+    var bq = metal_buffer_from(dev, uint64(long_length(queries)) * 4ul, unsafe(addr<void?>(queries[0])))
+    var inscope routes <- [for (r in range64(SHARED_WALK_ROWS)); RouteAt(cap = keys, cnt = keys - SHARED_WALK_ROWS + 1l + r)]
+    var brt = route_table_buffer(dev, routes)
+    var bqt = metal_new_buffer(dev, uint64(attn_all_q_halves(SHARED_WALK_ROWS, kv_heads, kv_mul) * 2l))
+    var bpart = metal_new_buffer(dev, uint64(attn_d_part_floats(SHARED_WALK_ROWS, heads, hs, 128l) * 4l))
+    var by_base = metal_new_buffer(dev, uint64(SHARED_WALK_ROWS * heads * hs) * 4ul)
+    var by_twin = metal_new_buffer(dev, uint64(SHARED_WALK_ROWS * heads * hs) * 4ul)
+    var inscope ones <- [for (_ in range64(heads * 2l)); 1.0]
+    var bsink = metal_buffer_from(dev, uint64(heads * 2l) * 4ul, unsafe(addr<void?>(ones[0])))
+    var floor = SHARED_WALK_NEVER
+    var leads = merge != null && tiler != null
+    for (below in range64(SHARED_WALK_ROWS - 1l)) {
+        break if (!leads)
+        let rows = SHARED_WALK_ROWS - below
+        let groups = attn_all_rgroups(rows, kv_mul)
+        let base = kdt == KVDtype.f16 ? attn_step_pieces(keys, pack_tgs, kv_heads * attn_tile_pack_chunks(rows, kv_mul)) : attn_d_groups(keys)
+        let twin = attn_step_pieces(keys, all_tgs, kv_heads * groups)
+        var ta = SqAttnTileArgs(kstride = uint(kdt == KVDtype.f16 ? kvd : kvd / 32l), nheads = uint(heads), kv_mul = uint(kv_mul), hs = uint(hs),
+            scale = 1.0 / sqrt(float(hs)), qstride = uint(heads * 2l * hs), keys = uint(keys), rows = uint(rows), qhs = uint(2l * hs),
+            gated = kdt == KVDtype.tq4 ? 0u : 1u)       // tq4's rows are gated where its rotation is undone
+        var ca = SqAttnCombDArgs(nheads = uint(heads * 2l), hs = uint(hs / 2l), hdiv = 2u)
+        var ms_base = 0.0lf
+        var ms_twin = 0.0lf
+        race_pair_ms(queue, 7, ms_base, ms_twin, $(enc) {
+            ta.np = uint(base)
+            ca.nchmax = uint(base)
+            enc_split_walks(enc, p.base_pso, kdt, bk, bv, bq, bpart, brt, ta, base, rows)
+            enc_attncombd_c_pso(enc, merge, bpart, by_base, 0ul, brt, 0ul, ca, bsink, heads * 2l, rows)
+        }, $(enc) {
+            ta.np = uint(twin)
+            ca.nchmax = uint(twin)
+            enc_attn_all_q_c_pso(enc, tiler, bq, 0ul, bqt, ta, heads, groups * attn_all_rows_tg(kv_mul))
+            enc_attn_all_pso(enc, p.twin_pso, kdt, bk, bv, bq, bpart, brt, 0ul, ta, bqt, twin, kv_heads, groups)
+            enc_attncombd_c_pso(enc, merge, bpart, by_twin, 0ul, brt, 0ul, ca, bsink, heads * 2l, rows)
+        })
+        var note = ""
+        leads = ms_base > 0.0lf && ms_twin > 0.0lf && ms_twin < ms_base && race_envelope_ok(by_base, by_twin, int(rows * heads * hs), note)
+        to_log(LOG_INFO, "METAL_SHARED_WALK {kdt} rung: {rows} rows over {keys} keys, a reading for every eight queries or fewer {ms_base} ms, one for all {ms_twin} ms; {note}\n")
+        if (leads) {
+            floor = rows
+        }
+    }
+    release_handles(bk, bv, bq, brt, bqt, bpart, by_base, by_twin, bsink)
+    release_handles(merge, tiler, p.base_pso, p.twin_pso)
+    return floor
+}
+
+[cold_path]
+def private race_shared_walk_now(dev : MetalDevice?; queue : MetalCommandQueue?; kdt : KVDtype) {
+    set_metal_shared_walk_rows(kdt, race_shared_walk(dev, queue, kdt, metal_attn_tilepk_tgs(), metal_attn_all_tgs()))
+    to_log(LOG_WARNING, "dasLLAMA metal: this box's tune file has no race of a round's shared walk over a {kdt} cache - raced now, for this process alone\n")
+}
+
+//! `metal_shared_walk_rows`, raced now for this process where the box's tune file is older than the race
+[arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
+def shared_walk_floor(dev : MetalDevice?; queue : MetalCommandQueue?; kdt : KVDtype) : int64 {
+    if (metal_shared_walk_rows(kdt) == 0l && tune_policy_keeps_crowns(tune_policy_env())) {
+        race_shared_walk_now(dev, queue, kdt)
+    }
+    return metal_shared_walk_rows(kdt)
+}
+
+var private g_attn_all_said = 0u     //!< a bit for each cache format `say_attn_all` has spoken of
+
+[cold_path]
+def private say_attn_all(kdt : KVDtype; raced, asked : int64) {
+    return if (find(env_set_knobs(), "DASLLAMA_METAL_ATTN_ALL") < 0)
+    let race = (raced == 0l ? "no race of a {kdt} cache on this box" : raced >= SHARED_WALK_NEVER ? "the box's race of a {kdt} cache lost by it"
+        : "{raced} by the box's race of a {kdt} cache")
+    let so = raced >= SHARED_WALK_NEVER ? "no round reads its keys once" : "a round of {max(raced, asked)} rows and up reads its keys once"
+    to_log(LOG_WARNING, "dasLLAMA metal: DASLLAMA_METAL_ATTN_ALL={asked}, {race} - {so}\n")
+}
+
+//! the fewest rows of a round that read its keys once: as many as the box's race of the cache's format says, and no fewer than `DASLLAMA_METAL_ATTN_ALL`
+[arch(at="../ARCHITECTURE_GPU_BATCH.md#metal-attn-all")]
+def attn_all_floor(dev : MetalDevice?; queue : MetalCommandQueue?; kdt : KVDtype) : int64 {
+    let raced = shared_walk_floor(dev, queue, kdt)
+    let asked = int64(g_env_metal.attn_all)
+    let bit = 1u << uint(int(kdt))
+    if ((g_attn_all_said & bit) == 0u) {
+        g_attn_all_said |= bit
+        say_attn_all(kdt, raced, asked)
+    }
+    return max(raced, asked)
 }
 
 //! the K-quant and per-32 base tiles' knee (`metal_split_k_tgs_kq_base`): one arm a scale layout the base stamps decode - k4

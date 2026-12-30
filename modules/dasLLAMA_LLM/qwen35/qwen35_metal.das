@@ -8,6 +8,7 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_chat_template
 require dasllama/dasllama_box_runtime   // nolint:STYLE030,LINT019 - [init]-only: the box's file of raced tensor kernels, which the profile reads
 require dasllama/dasllama_common   // the box profile
+require dasllama/dasllama_env   // g_env_metal
 require dasllama/dasllama_gpu_kernels_common   // GkClsSelArgs
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_kqformat
@@ -46,7 +47,6 @@ let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first lay
 let private TILE_KEYS = 16l             //! the fewest keys the tiled attention walks: a shorter stream's rows go one by one, as a decode step's do
 let private HEAD = 256l                 //! the one width of an attention head this family has
 let private HALVES = HEAD / 128l        //! the attention's partial sums are kept in heads of 128
-let private ALL_QUERIES_ROWS = 4l       //! from here on a round's attention is faster off one reading of its keys
 let private DRAFTS = 3l                 //! the tokens a round drafts for a stream off the file's head, where the settings do not say
 let private WORTH = 0.15                //! a draft that stands less often than this costs a round more than it gives
 let private BLOCK_WORTH = 0.02          //! ... where a block of them costs the same however many are asked for
@@ -481,6 +481,7 @@ class Qwen35Metal : LlmModel {
     marks : array<Mark>                 //! the checkpoints left on the way through their rows
     turns : array<int64>                //! a scan's launches over a window: the pieces of each, one a segment
     all_queries : bool                          //! this GPU runs the attention that reads a round's keys once for all its queries
+    all_queries_floor : int64                   //! ... and the fewest rows of a round that go through it (`attn_all_floor`)
     pass_rows : int64 = ROWS_A_PASS             //! the most rows of a step or a round
     round_streams : int64                            //! the rows being encoded are a round's of so many streams, a stream's one behind another; 0 = a step's
     gpu : MetalPass
@@ -1773,7 +1774,7 @@ class Qwen35Metal : LlmModel {
     def step_attend(l, rows, keys : int64) {
         let y & = unsafe(layers[l])
         rope_rows_in(y, shape.heads, rows, seat.cosines, seat.sines, seat.route)
-        let all = all_queries && round_streams == 1l && rows >= ALL_QUERIES_ROWS && keys >= ATTN_TILE_FAR
+        let all = all_queries && round_streams == 1l && rows >= all_queries_floor && keys >= ATTN_TILE_FAR
         let by_eights = !all && kept_as == KVDtype.f16      // the kernel that takes eight queries at a time reads halves
         let tiled = all ? all_queries_pieces(shape, rows, keys) : by_eights ? attn_tile_far_pieces(rows, round_streams == 0l ? rows : round_streams, shape.heads, shape.kv_heads, HEAD, keys, true) : 0l
         let pieces = tiled > 0l ? tiled : attn_d_groups(keys)
@@ -2715,8 +2716,11 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
         if (m.tower != null) {
             add_tower_kernels(m.k, m.tower.file)
         }
-        m.all_queries = (m.drafts > 0l && attn_all_layer_ok(HEAD, m.shape.heads / m.shape.kv_heads, 0u, 0u)
+        m.all_queries = (m.drafts > 0l && g_env_metal.attn_all > 0 && attn_all_layer_ok(HEAD, m.shape.heads / m.shape.kv_heads, 0u, 0u)
             && add_shared_walk(m.k, m.kept_as))
+        if (m.all_queries) {
+            m.all_queries_floor = attn_all_floor(m.k.dev, m.k.queue, m.kept_as)
+        }
         why = m.k.err
     }
     if (empty(why)) {

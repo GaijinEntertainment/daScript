@@ -74,7 +74,7 @@ the records cells set the manifest, and the suite runner sets it on a box whose
 the file like any other script.
 
 The file holds the runtime section alone - the Metal twin crowns and the Metal knees the races
-picked, no knob that was not raced - beside the box identity and `kernel_library`, the digest of the
+picked (`metal_knee_rows`), no knob that was not raced - beside the box identity and `kernel_library`, the digest of the
 Metal driver sources this process compiles its kernels from (`dasllama_kernel_sources_digest`: the
 name and content hash of every `dasllama_metal*.das`, `dasllama_gpu_kernels_common.das` and
 `dasllama_gpu_math.das` beside the engine's own source, located through `get_this_module_dir`,
@@ -92,7 +92,7 @@ drop one from it.
 
 ### A mint of the GPU knees alone {#gpu-knees-mint}
 
-The runtime section's raced GPU knobs - every home's knees: the Metal split-K, dev-W and attention threadgroup counts,
+The runtime section's raced GPU knobs - every home's knees: the Metal split-K, dev-W and attention threadgroup counts and the rows that share one reading of the keys,
 the Vulkan short window's knee and alternate stamps, the CUDA knee, attention waves, masked tile form and MMQ split - race on synthetic planes in a minute or two, where
 a full mint races every CPU kernel family for twenty. So the knees are a `--tune-only` family of their own, `gpu_knees`
 (`DAS_TUNE_ONLY=gpu_knees` on `dasllama_tuner`; `GPU_KNEES_FAMILY` in `harness/tune_kernels.das`): the kernel half runs

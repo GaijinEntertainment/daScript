@@ -437,6 +437,23 @@ def test_metal_attn_tgs_knobs_apply(t : T?) {
     remove(path)
 }
 
+[test(description = "The rows from which a round reads its keys once apply from a runtime section, each cache format's own, the setter refuses a negative count, and a format without the kernel never takes it")]
+def test_metal_shared_walk_knobs_apply(t : T?) {
+    let path = path_join(test_temp_dir(), "shared_walk.json")
+    let prior = [for (kdt in METAL_SHARED_WALK_KV); metal_shared_walk_rows(kdt)]
+    t |> success(fwrite(path, "\{\"runtime\":\{\"metal_shared_walk_rows_f16\":3,\"metal_shared_walk_rows_q8_0\":4,\"metal_shared_walk_rows_tq4\":5,\"metal_shared_walk_rows_nvfp4\":6\}\}"),
+        "shared-walk profile written")
+    apply_box_profile_runtime(path)
+    t |> equal([for (kdt in METAL_SHARED_WALK_KV); metal_shared_walk_rows(kdt)], [3l, 4l, 5l, 6l], "each format's floor is its own")
+    set_metal_shared_walk_rows(KVDtype.q8_0, -1l)
+    t |> equal(metal_shared_walk_rows(KVDtype.q8_0), 4l, "a negative floor is refused by the setter")
+    t |> equal(metal_shared_walk_rows(KVDtype.f32), SHARED_WALK_NEVER, "floats have no such kernel")
+    for (kdt, rows in METAL_SHARED_WALK_KV, prior) {
+        set_metal_shared_walk_rows(kdt, rows)
+    }
+    remove(path)
+}
+
 [test(description = "A runtime backend pin naming an unregistered backend keeps the active backend, and a pin to portable makes it the active kernel backend")]
 def test_backend_pin_applies(t : T?) {
     var terr = ""

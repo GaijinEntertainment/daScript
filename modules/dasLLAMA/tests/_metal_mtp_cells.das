@@ -1150,7 +1150,8 @@ def private tile_pack_cell(t : T?; m : Model; tag : string; count : array<int64>
 
 //! The all-queries form over each block codec's region under the depth-2 counting walk, the form pinned on from two rows
 //! at every depth: where the f16 walk's verify takes the form on this carrier and box, each codec's verify takes its own
-//! stamp and the walk still emits the plain walk's tokens; pinned off - the control - a codec's walk dispatches none
+//! stamp and the walk still emits the plain walk's tokens; pinned off - the control - a codec's walk dispatches none, nor
+//! with no pin where the box's race names more rows
 def private all_codec_cell(t : T?; m : Model; tag : string; count : array<int64>) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         with_metal_attn_tile_far(0l) {
@@ -1174,6 +1175,15 @@ def private all_codec_cell(t : T?; m : Model; tag : string; count : array<int64>
                         t |> equal(served, 0l, "{tag} {kdt} control: the form pinned off dispatches none")
                     }
                 }
+                let raced = metal_shared_walk_rows(kdt)
+                for (floor in [2l, SHARED_WALK_NEVER]) {
+                    set_metal_shared_walk_rows(kdt, floor)
+                    with_metal_attn_all_rows(-1l) {
+                        count_cell(t, m, "{tag} all from the race's {floor} rows {kdt}", count, 2l, false, kdt, COUNT_STEPS, false)
+                    }
+                    t |> equal(metal_kernel_count(stamp) > 0l, floor == 2l, "{tag} {kdt}: three rows, and the race says {floor}")
+                }
+                set_metal_shared_walk_rows(kdt, raced)
             }
         }
     }
@@ -1307,7 +1317,7 @@ def private plain_walk_swaps(m : Model; var sa : Session; sb : Session; tok, a :
 //! any bar, so later rounds are logged); and the row is the one the model's
 //! head reads - the residual before the final norm where
 //! `Config.nextn_h_pre_norm` says so, else the normed hidden
-def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; bar : float) {   // nolint:LINT012,LINT019 - das_metal half
+def private carry_cell(t : T?; m : Model; tag : string; prompt : array<int64>; bar : float) {   // nolint:LINT012,LINT019,STYLE038 - das_metal half, one walk whose rounds and controls share their state
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let c = m.config
         let hd = mtp_h_dim(c)

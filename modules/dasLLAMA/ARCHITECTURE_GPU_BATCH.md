@@ -107,9 +107,13 @@ rows.
 
 ### The all-queries form of a step's attention {#metal-attn-all}
 
-**A step of two or more rows of one stream, past the tile form's far count, attends on the all-queries form**
-(`MetalSqAttnAllQ`, `MetalSqAttnAllF16`; `attn_all_keys` is the step's gate, `attn_all_layer_ok` the layer's,
-`DASLLAMA_METAL_ATTN_ALL` the row floor and `set_metal_attn_all_rows` its setter, 0 keeping the tile forms). The tile form's threadgroup is one row or one chunk of
+**A step of a few rows of one stream, past the tile form's far count, attends on the all-queries form**
+(`MetalSqAttnAllQ`, `MetalSqAttnAllF16`; `attn_all_keys` is the step's gate, `attn_all_layer_ok` the layer's). How few is
+the box's, raced for each cache format: `race_shared_walk` times two to eight rows against the form that serves without it,
+the packed tile stamp over f16 and the fused form over a block codec, and the runtime section keeps the floors
+(`metal_shared_walk_rows_<format>`). It runs at 16384 keys over f16, 32768 over q8_0 and 65536 over the four-bit codecs (`race_long_keys`), at four q heads a
+K/V head; an M5 Max's floors, 3 rows over f16 and 2 over a codec, are the same at 8192 keys and at 32000. `DASLLAMA_METAL_ATTN_ALL` raises a floor and never lowers it, `set_metal_attn_all_rows`
+replaces it, and 0 in either keeps the tile forms. The tile form's threadgroup is one row or one chunk of
 eight queries, so every chunk reads its K/V head's keys again and a verify of eight rows walks the context eight times.
 The all-queries form's threadgroup is one key piece of one K/V head: its 256 threads stage a 32-key tile of K and of V
 in threadgroup memory ONCE a step, and every query of the head in a row group scores against it. A row group's queries
