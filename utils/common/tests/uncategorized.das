@@ -189,7 +189,7 @@ def private bad_gz_case(t : T?; dir, name : string; sha : string; bytes : int64)
         && !stat("{dest}.partial").is_valid, "nothing left of the {name} one")
 }
 
-[test(description = "The gzipped download rail fetches a file:// .gz and accepts what it unpacks to at the pinned size and sha256 with its sidecar, no .gz and no unpacked partial left; a whole .gz partial met again unpacks; an unpacked size or sha256 off the pin ends by name with every file removed", timeout = 1200)]
+[test(description = "The gzipped download rail fetches a file:// .gz and accepts what it unpacks to at the pinned size and sha256 with its sidecar, no .gz and no unpacked partial left; a whole .gz partial met again unpacks over a stale unpacked one; an unpacked size or sha256 off the pin ends by name with every file removed", timeout = 1200)]
 def test_gz_download_offline(t : T?) {
     let fx = gz_fixture("das_fetch_gz")
     t |> run("a .gz unpacks into place at the unpacked file's pins") @(t : T?) {
@@ -207,8 +207,9 @@ def test_gz_download_offline(t : T?) {
         t |> success(!stat("{dest}.partial.gz").is_valid && !stat("{dest}.partial").is_valid,
             "no .gz and no unpacked partial left")
     }
-    t |> run("a whole .gz partial met again unpacks") @(t : T?) {
+    t |> run("a whole .gz partial met again unpacks over a stale unpacked one") @(t : T?) {
         let dest = path_join(fx.dir, "again.bin")
+        write_fixture_bytes("{dest}.partial", [for (i in range(9000)); uint8(i % 7)])
         let got = verified_gz_download(file_url(fx.src), "{dest}.partial.gz", dest, "{dest}.sha",
             fx.sha, fx.bytes) $ {
             pass
