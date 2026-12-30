@@ -28,7 +28,7 @@ layout choices are costly to retrofit.
 | `dag_vecMath_pc_sse.h` / `dag_vecMath_neon.h` / `dag_vecMath_wasm.h` / `dag_vecMath_scalar.h` | basic SSE / NEON / wasm SIMD128 / scalar primitives |
 | `dag_vecMath_common.h` | shared bbox, frustum, quaternion and matrix code on the primitives, without hardware intrinsics |
 | `dag_vecMath_trig.h` | polynomial trig approximations |
-| `dag_vecMath_ieee.h` | `vecmath_ieee` add, sub, mul, div, madd, nmsub that fast math does not reassociate, for hi/lo splits |
+| `dag_vecMath_ieee.h` | `vecmath_ieee` add, sub, mul, div, madd, nmsub that fast math does not reassociate, for hi/lo splits and order-sensitive steps such as the `v_rsqrt_est` Newton step |
 | `dag_vecMath_double.h` | `vec4d` for SSE/AVX, NEON, wasm and scalar; include it through `dag_vecMath.h` |
 | `dag_vecMath_fc16.h` | x86 F16C half/float wrappers that need `<immintrin.h>`; a plain SSE4.1 build includes them only on demand |
 

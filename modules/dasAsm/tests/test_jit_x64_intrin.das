@@ -286,7 +286,16 @@ def math_reciprocals(fs : array<float>; ds : array<double>) : uint64 {
     return fold(fold(h, rsqrt_est(float4(4.0, 2.0, 0.5, 9.0))), rcp(3.0))
 }
 
-[test(description = "rcp, rcp_est, rsqrt, rsqrt_est and sqrt of float vectors compile in place and give the interpreter's bits, the estimates included")]
+[export, sideeffects, no_jit]
+def root_estimate_sum(xs : array<float>) : float {
+    var sum = 0.0
+    for (x in xs) {
+        sum += rsqrt_est(x)
+    }
+    return sum
+}
+
+[test(description = "rcp, rcp_est, rsqrt, rsqrt_est and sqrt of float vectors, built for SSE4.2 and for the host's features, give the interpreter's bits, the estimates included. They compile in place, but for rsqrt_est where the runtime fuses its step and the code is built without FMA; a loop that calls nothing but rsqrt_est is planned once either way")]
 def test_math_reciprocals(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -295,10 +304,38 @@ def test_math_reciprocals(t : T?) {
     let fs <- math_floats()
     let ds <- math_doubles()
     let want = math_reciprocals(fs, ds)
-    jit_in_place(t, ["math_reciprocals"],
-                            ["rcp", "rcp_est", "rsqrt", "rsqrt_est", "sqrt"])
-    t |> equal(math_reciprocals(fs, ds), want)
-    unsafe(remove_jit(@@math_reciprocals))
+    for (features in fixed_array(CpuFeatures.sse4_2, host_features())) {
+        jit_in_place(t, ["math_reciprocals"], (fuses_like_runtime(features)
+            ? ["rcp", "rcp_est", "rsqrt", "rsqrt_est", "sqrt"]
+            : ["rcp", "rcp_est", "rsqrt", "sqrt"]), features)
+        t |> equal(math_reciprocals(fs, ds), want, "built for {features}")
+        unsafe(remove_jit(@@math_reciprocals))
+        let loop <- compiled(t, ["root_estimate_sum"], features)
+        t |> equal(loop.replanned, 0, "the loop of rsqrt_est was planned once for {features}")
+    }
+}
+
+[export, sideeffects, no_jit]
+def root_estimates(xs : array<float>) : array<float2> =>
+    [for (x in xs); float2(rsqrt_est(x), rsqrt_est(float4(1.0, x, 2.0, x)).w)]
+
+[test(description = "rsqrt_est of a float and of a float vector, built as for a runtime that rounds the product and the sum of its step each on its own, stays within 1e-6 of one divided by the root")]
+def test_math_root_estimates_unfused(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let xs <- [for (i in range(200)); 0.003 + float(i) * 0.37]
+    var prog <- compiled(t, ["root_estimates"], CpuFeatures.sse4_2, false, false, host_is_win64(),
+                         false)
+    jit_install(prog, this_context())
+    let got <- root_estimates(xs)
+    unsafe(remove_jit(@@root_estimates))
+    for (x, pair in xs, got) {
+        let want = 1.0lf / sqrt(double(x))
+        t |> success(abs(double(pair.x) / want - 1.0lf) < 1e-6lf, "rsqrt_est({x}) = {pair.x}")
+        t |> success(abs(double(pair.y) / want - 1.0lf) < 1e-6lf, "of a vector, {x}: {pair.y}")
+    }
 }
 
 [export, sideeffects, no_jit]
@@ -338,62 +375,50 @@ def test_math_rounding(t : T?) {
 }
 
 [export, sideeffects, no_jit]
-def math_normals(fs : array<float>) : uint64 {
-    var h = 14695981039346656037ul
-    for (x in fs) {
-        for (y in fs) {
-            let v = float4(x, y, 1.5, -0.25)
-            h = fold(fold(h, normalize(v)), fast_normalize(v))
-            h = fold(fold(h, normalize(v.xyz)), fast_normalize(v.zxy))
-            h = fold(fold(h, normalize(v.xy)), fast_normalize(v.yx))
-            h = fold(h, inv_distance_sq(v.xy, float2(y, 0.5)))
-        }
-    }
-    return fold(h, normalize(float3(1e-20, 0.0, 1e-21)))
-}
-
-[test(description = "normalize, fast_normalize and inv_distance_sq of two lanes compile in place and give the interpreter's bits: the squares are summed in the host build's order, and normalize gives 0 in each lane whose sum is below 4e-19")]
-def test_math_normals(t : T?) {
-    if (!host_is_x64()) {
-        t |> skip("needs an x86-64 host")
-        return
-    }
-    let fs <- math_floats()
-    let want = math_normals(fs)
-    jit_in_place(t, ["math_normals"], ["normalize", "fast_normalize", "inv_distance_sq"])
-    t |> equal(math_normals(fs), want)
-    unsafe(remove_jit(@@math_normals))
-}
-
-[export, sideeffects, no_jit]
-def normals_sse4(vs : array<float4>; ts : array<float3>) : uint64 {
+def math_normals(vs : array<float4>; ts : array<float3>) : uint64 {
     var h = 14695981039346656037ul
     for (v in vs) {
         h = fold(fold(h, normalize(v)), fast_normalize(v))
         h = fold(fold(h, normalize(v.xyz)), fast_normalize(v.zxy))
         h = fold(fold(h, normalize(v.xy)), fast_normalize(v.yx))
+        h = fold(h, inv_distance_sq(v.xy, float2(v.y, 0.5)))
     }
     for (v in ts) {
-        h = fold(h, normalize(v))
+        h = fold(fold(h, normalize(v)), fast_normalize(v))
     }
     return h
 }
 
-[test(description = "normalize and fast_normalize written for an SSE4 build of the runtime compile in place and give the interpreter's bits where the two builds agree: on vectors whose sums of squares are exact in any order, and for normalize of three lanes, which both builds divide by the same sum, on sums whose order rounds")]
-def test_math_normals_sse4(t : T?) {
+//! `math_normals` of the vectors compiled, with normalize,
+//! fast_normalize and inv_distance_sq in place, gives the
+//! interpreter's bits
+def private normals_match(t : T?; vs : array<float4>; ts : array<float3>) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
     }
-    let vs <- [float4(1.0, 2.0, 2.0, 4.0), float4(3.0, -4.0, 12.0, 84.0),
-               float4(-0.5, 8.0, 0.25, 2.0),
-               float4(6.0, 0.0, -1.0, 16.0)]
-    let ts <- [float3(0.5, 0.5, 0.2), float3(0.5, 0.2, 0.7), float3(0.5, 0.3, 0.7),
-               float3(0.5, 0.7, 0.2)]
-    let want = normals_sse4(vs, ts)
-    jit_in_place(t, ["normals_sse4"], ["normalize", "fast_normalize"], host_features(), 4)
-    t |> equal(normals_sse4(vs, ts), want)
-    unsafe(remove_jit(@@normals_sse4))
+    let want = math_normals(vs, ts)
+    jit_in_place(t, ["math_normals"], ["normalize", "fast_normalize", "inv_distance_sq"])
+    t |> equal(math_normals(vs, ts), want)
+    unsafe(remove_jit(@@math_normals))
+}
+
+[test(description = "normalize, fast_normalize and inv_distance_sq of two lanes compile in place and give the interpreter's bits: the squares are summed in the runtime's order, and normalize gives 0 where the sum is below 4e-19")]
+def test_math_normals(t : T?) {
+    let fs <- math_floats()
+    var vs : array<float4>
+    for (x in fs) {
+        vs |> push_from([for (y in fs); float4(x, y, 1.5, -0.25)])
+    }
+    normals_match(t, vs, [float3(1e-20, 0.0, 1e-21)])
+}
+
+[test(description = "normalize and fast_normalize compile in place and give the interpreter's bits, on sums of squares that are exact in any order and on sums whose order rounds")]
+def test_math_normals_sum_order(t : T?) {
+    normals_match(t, [float4(1.0, 2.0, 2.0, 4.0), float4(3.0, -4.0, 12.0, 84.0),
+                      float4(-0.5, 8.0, 0.25, 2.0), float4(6.0, 0.0, -1.0, 16.0)],
+                  [float3(0.5, 0.5, 0.2), float3(0.5, 0.2, 0.7), float3(0.5, 0.3, 0.7),
+                   float3(0.5, 0.7, 0.2)])
 }
 
 [export, sideeffects, no_jit]

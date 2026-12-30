@@ -382,22 +382,20 @@ struct JitProgram {
     //! entry C++ came in at, 0 when nothing checks
     stack_size : uint
     compiled : array<Function?>
-    //! a float3 in memory loads as 16 unaligned bytes instead of 8 + 4:
-    //! it reads 4 bytes past the value.
-    //! the SIMD level whose order of additions the lane sums follow
-    //! outside `options strict_math`: the runtime's own, so that they
-    //! give its bits; a test sets another
-    vecmath_sse : int = DAS_VECMATH_SSE
     //! the runtime rounds a product and a sum once, as one FMA
-    //! instruction, in `mad` and in the `v_madd` steps of sin, cos, tan
-    //! and tanh; code that gives their bits fuses the same ones
+    //! instruction, in `mad` and in the multiply-adds of sin, cos, tan,
+    //! tanh and rsqrt_est; code that gives their bits fuses the same ones
     vecmath_fma : bool = math_is_fused()
+    //! the runtime is built on vecmath's scalar backend, which adds
+    //! the lanes of a vector in another order than its SSE one
+    vecmath_scalar : bool = DAS_VECMATH_SCALAR
     //! the runtime's sin and cos, where it does not fuse, take
     //! q * pi/2 off in three steps, not two
     vecmath_sincos_split : bool = DAS_VECMATH_SINCOS_SPLIT
+    //! a float3 in memory loads as 16 unaligned bytes instead of 8 + 4:
+    //! it reads 4 bytes past the value. The default of every function;
+    //! hint(vec3_ldu) on a function sets its own
     vec3_ldu : bool = false
-                                        //! The default of every function; hint(vec3_ldu) on a
-                                        //! function sets its own
     //! every global of the context by the hash of its mangled name;
     //! jit_globals fills it
     globals : table<uint64; GlobalSlot>

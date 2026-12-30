@@ -168,8 +168,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_tan(vec4f ang)
   y = v_madd(y, x2, v_splats(_TAN_P3));
   y = v_madd(y, x2, v_splats(_TAN_P4));
   y = v_madd(y, x2, v_splats(_TAN_P5));
-  y = v_mul(y, x2);
-  y = v_madd(y, x, x);
+  y = vecmath_ieee::madd(y, vecmath_ieee::mul(x2, x), x);
 
   y = v_sel(x, y, cmp);
 
@@ -259,7 +258,8 @@ VECTORCALL VECMATH_FINLINE vec4f v_atan(vec4f x)
   vec4f p = v_madd(z, v_splats(_ATAN_P0), v_splats(_ATAN_P1));
   p = v_madd(p, z, v_splats(_ATAN_P2));
   p = v_madd(p, z, v_splats(_ATAN_P3));
-  return v_xor(v_add(v_madd(v_mul(p, z), t, t), offs), v_and(x, V_CI_SIGN_MASK));
+  vec4f absAtan = vecmath_ieee::madd(p, vecmath_ieee::mul(z, t), vecmath_ieee::add(t, offs));
+  return v_xor(absAtan, v_and(x, V_CI_SIGN_MASK));
 }
 
 VECTORCALL VECMATH_FINLINE vec4f v_atan_est(vec4f x)
@@ -293,7 +293,8 @@ VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f y, vec4f x)
   vec4f p = v_madd(z, v_splats(_ATAN_P0), v_splats(_ATAN_P1));
   p = v_madd(p, z, v_splats(_ATAN_P2));
   p = v_madd(p, z, v_splats(_ATAN_P3));
-  return v_atan2_octant_internal(v_madd(v_mul(p, z), t, t), reduce, y, x, ax, ay);
+  vec4f atanT = vecmath_ieee::madd(p, vecmath_ieee::mul(z, t), t);
+  return v_atan2_octant_internal(atanT, reduce, y, x, ax, ay);
 }
 
 // one division: lo - hi can flush below 1e-33, lo + hi overflows above 1.7e38

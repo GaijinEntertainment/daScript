@@ -23,18 +23,6 @@ def private keep_where(var f : JitFrame; d, mask, other : Reg) {
     f.prog.a |> sse(Sse.orps, d, mask)
 }
 
-//! `d` times `m` plus `c` into `d`, as the runtime's v_madd: rounded
-//! once where it is `fused`, the product and the sum each on its own
-//! where it is not
-def private times_plus(var f : JitFrame; d, m, c : Reg; fused : bool) {
-    if (fused) {
-        f.prog.a |> fma(Fma.madd213ps, d, m, c)
-    } else {
-        f.prog.a |> sse(Sse.mulps, d, m)
-        f.prog.a |> sse(Sse.addps, d, c)
-    }
-}
-
 //! `op d, c` with `c` in every 32-bit lane
 def private by(var f : JitFrame; op : Sse; d : Reg; c : uint) {
     f->spread(Reg.xmm1, f->every(c))
@@ -214,8 +202,8 @@ def tangent(var f : JitFrame; expr : ExprCall const?) : bool {
     a |> sse(Sse.mulps, Reg.xmm0, Reg.xmm0)
     polynomial(f, y, Reg.xmm0, [0x3c19c53bu, 0x3b4c779cu, 0x3cc821b5u, 0x3d5ac5c9u, 0x3e0896ddu,
                                 0x3eaaaa6fu], fused)
-    a |> sse(Sse.mulps, y, Reg.xmm0)
-    times_plus(f, y, x, x, fused)
+    a |> sse(Sse.mulps, Reg.xmm0, x)
+    times_plus(f, y, Reg.xmm0, x, fused)
     keep_where(f, y, h, x)
     by(f, Sse.pand, q, 2u)
     a |> sse(Sse.pxor, h, h)

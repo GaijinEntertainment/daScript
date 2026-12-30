@@ -19,9 +19,13 @@ measure it.
 - **Fixed loops:** MSVC keeps short fixed-count loops that clang unrolls and folds, so a value
   that is constant for a literal index (a `v_make_vec4f_mask` lane mask, a `v_bbox3_point`
   corner) is rebuilt on every iteration: compute it outside the loop with literal indices.
-- **FP agreement:** x64 `/fp:fast` does not reassociate intrinsic chains, so MSVC and clang agree
-  for one ISA; 32-bit `/fp:fast` does (~2 ulp). Scalar references move with SLP and contraction:
-  expect bit equality within one build, and a 1-ulp band across builds.
+- **FP agreement:** x64 MSVC `/fp:fast` does not reassociate intrinsic chains; 32-bit `/fp:fast`
+  moves some (~2 ulp), but kept the order of the `v_rsqrt_est` products. clang fast math reorders
+  them, and gcc fast math may (not measured): on SSE, `v_rsqrt_est`, `v_rsqrt_est_x`, the lane
+  sums (`v_hadd4_x`, `v_hadd3_x`, `v_dot2`, `v_dot3`, `v_dot4` and their `_x` forms) and the last
+  steps of `v_tan`, `v_atan` and `v_atan2` keep their order with `vecmath_ieee`, so x64 MSVC gives
+  the clang bits for them with the same FMA setting. Scalar references move with SLP and
+  contraction: expect bit equality within one build, and a 1-ulp band across builds.
 
 ## Measurement protocol
 

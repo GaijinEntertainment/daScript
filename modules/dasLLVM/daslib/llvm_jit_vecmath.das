@@ -49,12 +49,14 @@ def smaller(a, b : Ir) : Ir => select(fcmp(a, b, LLVMRealPredicate.LLVMRealOLT),
 def larger(a, b : Ir) : Ir => select(fcmp(a, b, LLVMRealPredicate.LLVMRealOGT), a, b)
 
 //! a * b + c, rounded once where the runtime beside `target` rounds
-//! it once; `may_reorder` lets LLVM round twice and reorder the sum
+//! it once; `may_reorder` lets LLVM round twice and reorder the sum,
+//! `in_strict_too` is for a step strict math does not cover
 [arch(at = "../ARCHITECTURE_VECTOR_MATH.md#vector-poly-fusion"),
     arch(at = "../ARCHITECTURE_VECTOR_MATH.md#mad-in-a-sum")]
-def v_madd(target : JitTarget; a, b, c : Ir; may_reorder = false) : Ir {
+def v_madd(target : JitTarget; a, b, c : Ir; may_reorder = false; in_strict_too = false) : Ir {
+    let fuses = in_strict_too ? target_fuses_with_runtime(target) : target_fuses_math(target)
     return intrinsic(may_reorder ? "llvm.fmuladd" : "llvm.fma", LLVMTypeOf(a.v),
-        [a, b, c]) if (target_fuses_math(target))
+        [a, b, c]) if (fuses)
     return fadd(fmul(a, b), c)
 }
 
@@ -185,7 +187,7 @@ def v_tan(target : JitTarget; x : Ir) : Ir {
     let tail = fused_polynomial(target, r2, [9.38540185543e-3lf, 3.11992232697e-3lf,
         2.44301354525e-2lf, 5.34112807005e-2lf, 1.33387994085e-1lf, 3.33331568548e-1lf])
     let far = fcmp(ax, like(x, 1.0e-4lf), LLVMRealPredicate.LLVMRealOGT)
-    let y = select(far, v_madd(target, fmul(tail, r2), r, r), r)
+    let y = select(far, v_madd(target, tail, fmul(r2, r), r), r)
     let direct = (q & int_like(x, 2u)) == int_like(x, 0u)
     let res = select(direct, y, fdiv(like(x, -1.0lf), y))
     return float_bits(int_bits(res) ^ (int_bits(x) & int_like(x, SIGN)), x)
@@ -295,7 +297,7 @@ def v_rcp_est(target : JitTarget; x : Ir) : Ir {
 def v_rsqrt_est(target : JitTarget; x : Ir) : Ir {
     if (target_x64(target)) {
         let y = x64_estimate(target, "rsqrt", x)
-        let rest = fadd(fmul(fmul(x, y), y), like(x, -3.0lf))
+        let rest = v_madd(target, fmul(x, y), y, like(x, -3.0lf), false, true)
         return fmul(rest, fmul(y, like(x, -0.5lf)))
     }
     return aarch64_estimate(target, "rsqrt", x) $(y) => fmul(y, y) if (target_aarch64(target))
@@ -327,17 +329,6 @@ def v_clamp(x, low, high : Ir) : Ir {
 }
 
 def v_saturate(x : Ir) : Ir => v_clamp(x, like(x, 0.0lf), like(x, 1.0lf))
-
-//! the sum of `products` in every lane, as `v_dot3` and `v_dot4` of a
-//! runtime below SSE4 add it: each lane begins with its own product
-def v_dot_sse2(products : Ir) : Ir {
-    if (lane_count(products) == 3) {
-        let pairs = fadd(products, shuffle(products, products, [2, 0, 1]))
-        return fadd(shuffle(products, products, [1, 2, 0]), pairs)
-    }
-    let pairs = fadd(products, shuffle(products, products, [3, 0, 1, 2]))
-    return fadd(pairs, shuffle(pairs, pairs, [2, 3, 0, 1]))
-}
 
 //! on aarch64 a product of 0 and an infinity is 2 or -2, not a NaN,
 //! as it is in the runtime there

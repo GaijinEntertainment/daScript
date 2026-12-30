@@ -244,6 +244,7 @@ def strict_math_program() : string {
         w |> write("{start} s_hadd(a : float4) => hadd(a)\n")
         w |> write("{start} s_reflect(a, b : float3) => reflect(a, b)\n")
         w |> write("{start} s_inv_length_sq(a : float3) => inv_length_sq(a)\n")
+        w |> write("{start} s_rsqrt_est(a : float4) => rsqrt_est(a)\n")
         w |> write("{start} s_sincos(x : float) : float2 \{\n")
         w |> write("    var s, c : float\n    sincos(x, s, c)\n    return float2(s, c)\n\}\n")
         w |> write("[export]\ndef rows(var out : float4?) \{\n")
@@ -256,6 +257,7 @@ def strict_math_program() : string {
         w |> write("        out[3] = s_norm4(q)\n")
         w |> write("        out[4] = float4(s_reflect(v, v), s_inv_length_sq(v))\n")
         w |> write("        out[5] = float4(s_sincos(-4.0), s_sincos(3.77))\n")
+        w |> write("        out[6] = s_rsqrt_est(q * q)\n")
         w |> write("    \}\n\}\n")
     }
 }

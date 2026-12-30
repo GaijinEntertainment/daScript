@@ -71,8 +71,9 @@ and every tier decides by the one flag of the module.
   the bits the same call gives at run time.
 - **dasAsm and dasLLVM.** Each reads `moduleFlags.strictMath` of the module of the function it
   compiles (`JitFrame.fuses`, `JitFrame.strict_math`, `JitTarget.strict_math`), and its one set
-  of handlers writes a product and a sum where it would write a fused multiply-add, and adds the
-  lanes of a sum in the order of strict math (`#strict-lane-sums`). dasLLVM also keeps the fast-math
+  of handlers writes a product and a sum where it would write a fused multiply-add, for the
+  functions `#strict-covers` lists, and adds the lanes of a sum in the order of strict math
+  (`#strict-lane-sums`). dasLLVM also keeps the fast-math
   stamp off the function, as for `[never_fast_math]`, leaves the hints `vectorize` and
   `vectorize_width` off its loops, under which LLVM reorders a sum, and in an `-exe` build emits
   the initializer of a global in the mode of the global's module.
@@ -122,7 +123,8 @@ repo root). These do not:
 - the functions the C library computes: `exp`, `exp2`, `log2`, `pow`, `tanh`, `asin`, `acos`,
   `atan`, `atan2` of a `float`, the hyperbolic and the other elementary functions, and every one
   of them of a `double`;
-- `rcp_est` and `rsqrt_est`, which start from the CPU's own table;
+- `rcp_est` and `rsqrt_est`, which start from the CPU's own table; the step of `rsqrt_est` on
+  x86-64 is fused as the runtime was built, in a strict module too;
 - a float converted to an integer it does not fit;
 - `sin`, `cos` and `sincos` of an angle of 2^31 and above: x86 cuts the quadrant as an int,
   aarch64 as a float;
@@ -133,23 +135,22 @@ repo root). These do not:
 A sum of floats rounds at each step, so the order of the steps decides its last bit, and the whole
 sum where the lanes cancel. vecmath adds the lanes of a vector in the order that is cheapest for
 its target, and the targets differ (`modules/dasLLVM/ARCHITECTURE_VECTOR_MATH.md#lane-sum-order`,
-repo root): an x86-64 build for SSE4 and up adds three products as (x + z) + y, an x86-64 build
-for SSE2 and a wasm one add the four lanes of `hadd` as (x + z) + (y + w), and an x86-64 build for
-SSE2 gives each lane of `normalize` a sum of its own order.
+repo root): an x86-64 build adds three products as (x + z) + y, and a wasm one adds the four lanes
+of `hadd` as (x + z) + (y + w).
 
 Strict math takes the order of aarch64 in every build: (x + y) + z for three lanes, (x + y) +
 (z + w) for four. `v_dot3_x_strict` and `v_hadd4_x_strict`
 (`include/daScript/simulate/vecmath_unfused.h`, repo root) are those two sums. Each is a function
 of vecmath where one has the order - `v_dot3_x` on aarch64 and `v_hadd3_x` of the products
-elsewhere, `v_hadd4_x` on aarch64 and in an x86-64 build for SSE4 - and is written out where none
-has. The `strict_*` functions of `fused_math.h` and `aot_builtin_math.h` are the strict nodes of the builtins
+elsewhere, `v_hadd4_x` on aarch64 and on x86-64 - and is written out where none has. The
+`strict_*` functions of `fused_math.h` and `aot_builtin_math.h` are the strict nodes of the builtins
 `#strict-covers` lists, and both JITs emit the same order (`lane_order` of dasLLVM, `sum_lanes` of
 dasAsm). `inv_length_sq`, `reflect` and `refract` of `float3` and `hadd` of a wide vector are
 calls in both JITs, and in a strict module the call reaches the same `strict_*` body
-(`#strict-node`). A sum of two lanes, `v_dot4_x` and `hadd` of three lanes have that order in every build,
-so `dot`, `length` and their kin of `float4` have no strict node. `normalize` of `float4` has one,
-on `v_dot4_x`: the plain one sums through `v_dot4`, whose lanes an SSE2 build adds in orders of
-their own. The two sums multiply with `v_mul`, and a build keeps the product and the sum apart
+(`#strict-node`). A sum of two lanes, `v_dot4_x` and `hadd` of three lanes have that order in
+every build, so `dot`, `length` and their kin of `float4` have no strict node. `normalize` of
+`float4` has one, on `v_dot4_x`; the plain one sums through `v_dot4`, which adds in the same order.
+`v_dot3_x_strict` multiplies with `v_mul`, and a build keeps the product and the sum apart
 (`include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#no-contraction`, repo root).
 On x86-64 the strict sum of three products is the instructions of the plain one in another order,
-and in a default build the strict `hadd` of four is the plain one.
+and the strict `hadd` of four is the plain one.

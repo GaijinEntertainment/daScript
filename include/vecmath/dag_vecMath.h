@@ -1016,9 +1016,9 @@ VECTORCALL VECMATH_FINLINE vec4f v_mat44_max_scale43_x(mat44f_cref tm);
 //! Gram matrix (m^T m) of three columns, held across lanes: diag = the squared column lengths,
 //! off = (c1.c2, c0.c2, c0.c1), each lane the off-diagonal outside its own row, the pairing
 //! v_mat33_gram_bound_x and a symmetric-3x3 determinant's mixed term want; thresholds and
-//! reductions over all three lanes do not care. Sums run (x + z) + y: on SSE4.1 without FMA the
-//! lanes equal v_dot3_x of the column pairs bit for bit. diag.w = 0; off.w is unspecified, so
-//! reduce off with a 3-lane form.
+//! reductions over all three lanes do not care. Sums run (x + z) + y, the order of the SSE v_dot3_x,
+//! but v_madd fuses on FMA targets and fast math may reorder them, so do not expect its bits.
+//! diag.w = 0; off.w is unspecified, so reduce off with a 3-lane form.
 VECTORCALL VECMATH_FINLINE void v_mat33_gram(vec3f &diag, vec3f &off, vec3f col0, vec3f col1, vec3f col2);
 //! .x = Gershgorin bound on the largest eigenvalue of the Gram matrix above, that is on the
 //! SQUARED spectral norm. Needs off in v_mat33_gram's lane order. Exact for an orthogonal basis,

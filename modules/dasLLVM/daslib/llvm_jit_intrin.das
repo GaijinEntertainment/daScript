@@ -2165,13 +2165,12 @@ def private lane_order(target : JitTarget; lanes : int; products : bool) : LaneO
     if (target.strict_math) {
         return lanes == 4 ? LaneOrder.neighbours : LaneOrder.in_order
     }
-    let x64 = target_x64(target)
-    let sse4 = x64 && DAS_VECMATH_SSE >= 4
+    let x64 = target_x64(target) && !DAS_VECMATH_SCALAR
     if (lanes == 4) {
-        let near = sse4 || (products && x64) || target_aarch64(target)
-        return near ? LaneOrder.neighbours : LaneOrder.crossed
+        let paired = products || x64 || (target_aarch64(target) && !DAS_VECMATH_SCALAR)
+        return paired ? LaneOrder.neighbours : LaneOrder.crossed
     }
-    return sse4 && products && lanes == 3 ? LaneOrder.third_first : LaneOrder.in_order
+    return x64 && products && lanes == 3 ? LaneOrder.third_first : LaneOrder.in_order
 }
 
 //! the sum of the lanes of `value`, a float vector of type `opType`
@@ -2290,21 +2289,13 @@ def intrinsic_math_normalize(var ctx : JitCtx; expr : ExprCallFunc?;
     var res : LLVMOpaqueValue?
     ir_at(ctx.builder, null, null) {
         let zero = const_null(type_to_llvm_type(opType))
-        if (target_x64(ctx.target) && DAS_VECMATH_SSE < 4 && opType.vectorDim > 2
-            && !ctx.target.strict_math) {
-            let sums = v_dot_sse2(fmul(ir(v), ir(v)))
-            let unit = ir(over_root(ctx, opType, v, element(sums, ir(0u)).v, "normalize"))
-            let tiny = const_real(LLVMTypeOf(sums.v), TINY)
-            res = select(fcmp(sums, tiny, LLVMRealPredicate.LLVMRealOLT), zero, unit).v
-        } else {
-            let length_sq = ir(build_dot(ctx, opType, v, v, ""))
-            let tiny = const_real(ctx.types.t_float, TINY)
-            let is_tiny = fcmp(length_sq, tiny, LLVMRealPredicate.LLVMRealOLT)
-            let unit = if_value(is_tiny, $ : Ir => zero) {
-                return ir(over_root(ctx, opType, v, length_sq.v, "normalize"))
-            }
-            res = unit.v
+        let length_sq = ir(build_dot(ctx, opType, v, v, ""))
+        let tiny = const_real(ctx.types.t_float, TINY)
+        let is_tiny = fcmp(length_sq, tiny, LLVMRealPredicate.LLVMRealOLT)
+        let unit = if_value(is_tiny, $ : Ir => zero) {
+            return ir(over_root(ctx, opType, v, length_sq.v, "normalize"))
         }
+        res = unit.v
     }
     return res
 }

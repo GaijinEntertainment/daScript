@@ -6339,8 +6339,8 @@ def dot_of_four(a, b : float4) : float => dot(a, b)
 def lane_sums(a : float3; c : float4; e : float2) : float =>
     hadd(a) + hadd(c) * 2. + hadd(e) * 4.
 
-[test(description = "the lane sums of two, three and four lanes pick the right lanes in the order of an SSE2 build of the runtime and of an SSE4 one: sums of whole numbers, which no order rounds, equal the interpreter's at either level, and a dot product of four lanes adds x + y and z + w at both, where hadd of an SSE2 build adds x + z and y + w"), no_jit]
-def test_lane_sums_at_either_level(t : T?) {
+[test(description = "the lane sums of two, three and four lanes pick the right lanes in the order of a runtime on vecmath's SSE backend and of one on its scalar backend: sums of whole numbers, which no order rounds, equal the interpreter's beside either, a dot product of four lanes adds x + y and z + w beside both, hadd of four adds x + z and y + w beside the scalar one, and a dot product of three adds x + z first beside the SSE one and x + y first beside the scalar one"), no_jit]
+def test_lane_sums_beside_either_backend(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
         return
@@ -6358,20 +6358,27 @@ def test_lane_sums_at_either_level(t : T?) {
     //! 2^24 + 1 is 2^24 and 1 - 2^24 is exact, so the neighbours add
     //! to 1 and x + z with y + w to 2
     let big = float4(16777216., 1., -16777216., 1.)
-    for (level in [2, 4]) {
-        jit_these(t, ["dots", "lengths", "lane_sums", "dot_of_four"], false, 0, level)
-        t |> equal(dot_of_four(big, float4(1.)), 1., "a dot of four at level {level}")
-        t |> equal(lane_sums(float3(), big, float2()), level == 4 ? 2. : 4.,
-                   "hadd of four at level {level}")
-        t |> equal(dots(a, b, c, d, e, g), dotted, "dots at level {level}")
+    for (scalar in [false, true]) {
+        let beside = scalar ? "the scalar backend" : "the SSE backend"
+        jit_these(t, ["dots", "lengths", "lane_sums", "dot_of_four", "dot_of_three"], false, 0,
+                  scalar)
+        t |> equal(dot_of_four(big, float4(1.)), 1., "a dot of four beside {beside}")
+        t |> equal(lane_sums(float3(), big, float2()), scalar ? 4. : 2.,
+                   "hadd of four beside {beside}")
+        //! 2^24 + 1 + 2: adding the 1 first loses it, adding the 2
+        //! first rounds up
+        t |> equal(dot_of_three(float3(4096., 1., 2.), float3(4096., 1., 1.)),
+                   scalar ? 16777218. : 16777220., "a dot of three beside {beside}")
+        t |> equal(dots(a, b, c, d, e, g), dotted, "dots beside {beside}")
         t |> equal(lengths(float3(2., 3., 6.), float4(1., 2., 2., 4.), e), squared,
-                   "lengths at level {level}")
-        t |> equal(lane_sums(a, c, e), summed, "lane sums at level {level}")
+                   "lengths beside {beside}")
+        t |> equal(lane_sums(a, c, e), summed, "lane sums beside {beside}")
         unsafe {
             remove_jit(@@dots)
             remove_jit(@@lengths)
             remove_jit(@@lane_sums)
             remove_jit(@@dot_of_four)
+            remove_jit(@@dot_of_three)
         }
     }
 }
@@ -6382,10 +6389,8 @@ def test_vector_dots(t : T?) {
         t |> skip("needs an x86-64 host")
         return
     }
-    //! the interpreter's answer is the runtime's: it says which build
-    //! this is, and the compiled code gives the same bits
     let three = dot_of_three(float3(4096., 1., 2.), float3(4096., 1., 1.))
-    t |> equal(three, DAS_VECMATH_SSE >= 4 ? 16777220. : 16777218.)
+    t |> equal(three, DAS_VECMATH_SCALAR ? 16777218. : 16777220.)
     let code = jit_these(t, ["dots", "lengths", "dot_of_three"])
     t |> equal(dots(float3(1., 2., 3.), float3(4., 5., 6.), float4(1., 2., 3., 4.),
                     float4(5., 6., 7., 8.), float2(3., 4.), float2(5., 6.)), 328.)
@@ -6559,7 +6564,7 @@ def distances(a, b : float3; c, d : float4; e, g : float2) : float =>
         + inv_distance(e, g) * 1024. + inv_length(a - b) * 2048. + inv_length(c - d) * 4096.
         + inv_length(e - g) * 8192.)
 
-[test(description = "the sums, least and greatest of a float vector's lanes, the cross product, and the distance and inverse-length family compile in place and give what the runtime gives, to the bit: four lanes whose sum depends on how they are paired come out as the host's build pairs them, and three as it always adds them")]
+[test(description = "the sums, least and greatest of a float vector's lanes, the cross product, and the distance and inverse-length family compile in place and give what the runtime gives, to the bit: four lanes whose sum depends on how they are paired come out as the host's build of the runtime pairs them, and three as it always adds them")]
 def test_vector_reductions(t : T?) {
     if (!host_is_x64()) {
         t |> skip("needs an x86-64 host")
@@ -6570,7 +6575,7 @@ def test_vector_reductions(t : T?) {
     //! 2^24 + 1 - 2^24 + 1: paired x + y and z + w the two ones are lost
     //! to rounding apart and the answer is 1; paired x + z and y + w it
     //! is 2
-    t |> equal(hadd_of_four(float4(16777216., 1., -16777216., 1.)), DAS_VECMATH_SSE >= 4 ? 1. : 2.)
+    t |> equal(hadd_of_four(float4(16777216., 1., -16777216., 1.)), DAS_VECMATH_SCALAR ? 2. : 1.)
     t |> equal(hadd_of_three(float3(16777216., 1., -16777216.)), 0.)
     t |> equal(crossed(float3(1., 2., 3.), float3(-4., 5., 0.5)), float3(-14., -12.5, 13.))
     //! every distance here is 5, so each term is exact

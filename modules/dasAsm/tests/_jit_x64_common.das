@@ -19,10 +19,11 @@ var g_seven = 7
 def other_jit_host() : bool => jit_enabled() && jit_driver() != "just_in_time_x64_asm"
 
 //! compiles the named functions of the test's module into one blob
-//! and installs them
+//! and installs them; `vecmath_scalar` says the runtime they are for
+//! is built on vecmath's scalar backend
 def jit_these(t : T?; names : array<string>; vec3_ldu : bool = false; align : int = 0;
-              vecmath_sse : int = DAS_VECMATH_SSE) : NativeCode {
-    var prog = JitProgram(vec3_ldu = vec3_ldu, vecmath_sse = vecmath_sse)
+              vecmath_scalar : bool = DAS_VECMATH_SCALAR) : NativeCode {
+    var prog = JitProgram(vec3_ldu = vec3_ldu, vecmath_scalar = vecmath_scalar)
     //! a test that compares the sizes of two compilations asks for no
     //! padding, which would hide a difference of a few bytes
     if (align != 0) {
@@ -164,17 +165,16 @@ def called_by(prog : JitProgram) : table<string> {
 
 //! compiles and installs the named functions as `jit_these` does, and
 //! checks that the code calls none of `builtins` at its C address: a
-//! builtin left a call of the runtime is an address the code loads
+//! builtin left a call of the runtime is an address the code loads.
+//! The plan knew which builtins are calls: nothing is planned twice
 def jit_in_place(t : T?; names : array<string>; builtins : array<string>;
-                 features : CpuFeatures = host_features();
-                 vecmath_sse : int = DAS_VECMATH_SSE) : NativeCode {
-    var prog = JitProgram(dump = true, features = features, vecmath_sse = vecmath_sse)
-    jit_globals(prog, this_context())
-    jit_into(t, prog, names)
+                 features : CpuFeatures = host_features()) : NativeCode {
+    var prog <- compiled(t, names, features, true)
     let called <- called_by(prog)
     for (name in builtins) {
         t |> success(!key_exists(called, name), "{name} is a call of the runtime")
     }
+    t |> equal(prog.replanned, 0, "every function was planned once")
     return jit_install(prog, this_context())
 }
 
