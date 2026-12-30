@@ -5757,8 +5757,7 @@ namespace das {
             if (!blocks.empty() /* || scopes.size()!=2 */) {
                 return Visitor::visit(expr);
             }
-            uint32_t tf = expr->body->getEvalFlags();
-            if (tf & EvalFlags::yield) { // only unwrap if it has "yield"
+            if ((expr->body->getEvalFlags() & EvalFlags::yield) && !finallyJumpsOut(expr->body)) {
                 auto blk = replaceGeneratorWhile(expr, func, labelsInReach());
                 if (!blk) {
                     error("generator while is not fully inferred yet", "", "",
@@ -5972,8 +5971,7 @@ namespace das {
             if (!blocks.empty() /* || scopes.size()!=2 */) {
                 return Visitor::visit(expr);
             }
-            uint32_t tf = expr->body->getEvalFlags();
-            if (tf & EvalFlags::yield) { // only unwrap if it has "yield"
+            if ((expr->body->getEvalFlags() & EvalFlags::yield) && !finallyJumpsOut(expr->body)) {
                 auto blk = replaceGeneratorFor(expr, func, labelsInReach());
                 if (!blk) {
                     error("generator for is not fully inferred yet", "", "",

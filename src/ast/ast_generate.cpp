@@ -1241,6 +1241,10 @@ namespace das {
             Visitor::preVisit(expr);
             if ( !expr->fromYield ) returns = true;
         }
+        virtual void preVisit ( ExprLabel * expr ) override {
+            Visitor::preVisit(expr);
+            labels.push_back(expr->label);
+        }
         virtual void preVisit ( ExprGoto * expr ) override {
             Visitor::preVisit(expr);
             if ( expr->subexpr ) {
@@ -1248,6 +1252,9 @@ namespace das {
             } else if ( !listsLabel(targets, expr->label) ) {
                 targets.push_back(expr->label);
             }
+        }
+        bool leavesByGoto () const {
+            return computedGoto || any_of(targets.begin(), targets.end(), [&]( int32_t to ) { return !listsLabel(labels, to); });
         }
         vector<int32_t> reachedOf ( const vector<int32_t> & outerLabels ) const {
             if ( computedGoto ) return outerLabels;
@@ -1257,10 +1264,21 @@ namespace das {
             }
             return reached;
         }
+        vector<int32_t> labels;
         vector<int32_t> targets;
         bool computedGoto = false;
         bool returns = false;
     };
+
+    // src/ast/ARCHITECTURE_GENERATORS.md#generator-loop-exit
+    bool finallyJumpsOut ( Expression * body ) {
+        if ( !body->rtti_isBlock() ) return false;
+        auto block = static_cast<ExprBlock *>(body);
+        if ( block->getFinallyEvalFlags() & (EvalFlags::stopForBreak | EvalFlags::stopForContinue) ) return true;
+        LoopExitScan exits;
+        for ( auto & e : block->finalList ) e->visit(exits);
+        return exits.returns || exits.leavesByGoto();
+    }
 
     ExpressionPtr generateYield( ExprYield * expr, const FunctionPtr & func ) {
         const auto & yarg = func->arguments[1];

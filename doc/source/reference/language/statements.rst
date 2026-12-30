@@ -564,7 +564,7 @@ when the block exits. The block's own locals are still in scope there:
         close_file(handle)
     }
 
-A ``finally`` block cannot contain ``break``, ``continue``, or ``return`` statements.
+A ``finally`` block cannot contain ``break``, ``continue``, ``return`` or ``goto`` statements.
 
 A local whose declaration a ``return``, ``break``, ``continue`` or ``goto`` skipped reads as
 zero in ``finally``, or as the value it already had when a ``goto`` went back over the
