@@ -202,6 +202,13 @@ correctness required it, and the alternative that was rejected.
   alternative: a `bool` return on `collectHeap` itself, which breaks a module built against the
   `void` one - a missing symbol on Windows, an undefined answer elsewhere.
 
+- **The call to the mark and sweep, and the test of its report** (`Context::tryCollectHeap` in
+  `src/simulate/simulate_gc.cpp`) - one call, an empty string and one branch, ahead of and after a
+  mark of the whole heap. Correctness requires them because the error for a dangling pointer is a
+  `longjmp` where C++ exceptions are off, so it is raised only once the walker and the debug-agent
+  guard are destroyed. Rejected alternatives: raising it inside, which left the walker in the list
+  of live objects, and carrying the text on the string heap, which a debug agent can collect.
+
 - **The null test of a served block** (`countServed` in `heap.h`, reached from `Context::allocate`
   and `Context::reallocate`) - one branch on every heap allocation, before the statistics that were
   written ahead of the call; a reallocation returns here for it instead of jumping into the model.

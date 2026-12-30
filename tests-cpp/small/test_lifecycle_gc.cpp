@@ -1,6 +1,7 @@
 #include <doctest/doctest.h>
 
 #include "daScript/daScript.h"
+#include "daScript/simulate/debug_agent.h"
 
 using namespace das;
 
@@ -29,6 +30,38 @@ namespace {
             return ctx->runWithCatchAndClear([&](){
                 for ( int i = 0; i != n; ++i ) ctx->callOrFastcall(updateFn, nullptr, nullptr);
             });
+        }
+
+        Array & keep () { return *(Array *) ctx->getVariable(ctx->findVariable("g_keep")); }
+
+        bool makeKeepDangle () {
+            auto data = ctx->heap->impl_allocate(64);
+            keep().data = data;
+            keep().size = keep().capacity = 64 / sizeof(float);
+            if ( data ) ctx->heap->impl_free(data, 64);
+            return data != nullptr;
+        }
+
+        void clearKeep () {
+            keep().data = nullptr;
+            keep().size = keep().capacity = 0;
+        }
+    };
+
+    static void overwriteFreedStrings ( Context * ctx ) {
+        for ( uint32_t length = 16; length != 256; length += 16 ) ctx->allocateString(string(length, 'x'), nullptr);
+    }
+
+    struct CollectingAgent final : DebugAgent {
+        Fixture & fixture;
+        int beforeCalls = 0, afterCalls = 0;
+        CollectingAgent ( Fixture & f ) : fixture(f) {}
+        void onBeforeGC ( Context * ) override { beforeCalls ++; }
+        void onAfterGC ( Context * ctx ) override {
+            if ( afterCalls++ ) return;
+            fixture.clearKeep();
+            ctx->collectHeap(nullptr, true, false);
+            overwriteFreedStrings(ctx);
         }
     };
 }
@@ -161,16 +194,28 @@ TEST_CASE("an explicit collection sweeps the strings only when it is asked to") 
 TEST_CASE("an explicit collection reports a dangling pointer only when it validates") {
     Fixture f;
     REQUIRE(f.load("/tests-cpp/small/test_lifecycle_gc.das"));
-    auto & keep = *(Array *) f.ctx->getVariable(f.ctx->findVariable("g_keep"));
     CHECK(f.ctx->runWithCatchAndClear([&](){ f.ctx->collectHeap(nullptr, true, true); }));
-    keep.data = f.ctx->heap->impl_allocate(64);
-    keep.size = keep.capacity = 64 / sizeof(float);
-    REQUIRE(keep.data != nullptr);
-    f.ctx->heap->impl_free(keep.data, 64);
+    REQUIRE(f.makeKeepDangle());
+    const uint64_t liveObjects = g_smart_ptr_total;
     CHECK_FALSE(f.ctx->runWithCatchAndClear([&](){ f.ctx->collectHeap(nullptr, true, true); }));
-    keep.data = nullptr;
-    keep.size = keep.capacity = 0;
+    CHECK_MESSAGE(g_smart_ptr_total == liveObjects, "the failed collection left objects of its own behind");
+    f.clearKeep();
     CHECK(f.ctx->runWithCatchAndClear([&](){ f.ctx->collectHeap(nullptr, true, true); }));
+}
+
+TEST_CASE("a debug agent sees the end of a failed collection, and one it starts there leaves the error text alone") {
+    Fixture f;
+    REQUIRE(f.load("/tests-cpp/small/test_lifecycle_gc.das"));
+    REQUIRE(f.makeKeepDangle());
+    auto agent = make_smart<CollectingAgent>(f);
+    installThreadLocalDebugAgent(agent, nullptr, f.ctx.get());
+    CHECK_FALSE(f.ctx->runWithCatch([&](){ f.ctx->collectHeap(nullptr, true, true); }));
+    const string error = f.ctx->getException() ? f.ctx->getException() : "";
+    shutdownThreadLocalDebugAgent();
+    f.ctx->clearException();
+    CHECK_MESSAGE(error.find("GC failed on the following dangling pointers") != string::npos, error);
+    CHECK(agent->beforeCalls == 2);
+    CHECK(agent->afterCalls == 2);
 }
 #endif
 

@@ -885,7 +885,7 @@ namespace das
         // a frameless carrier between two frames leaves its own position in the handoff,
         // and the owner mismatch is exactly what this catches - the invoke edge the static
         // fastcall denial can't see. gated on persistent+gc so a direct C++ collectHeap on
-        // a non-persistent context keeps its silent no-op (the mark() bail-outs below)
+        // a non-persistent context keeps its silent no-op (the mark() bail-outs in markAndSweepHeap)
         // incomplete: it sees only frames on the daslang stack, so of compiled code only the top-level
         // entry frame - a compiled-to-compiled call pushes nothing here (proof: collect_carrier_violation)
         if ( persistent && gcEnabled ) {
@@ -899,6 +899,13 @@ namespace das
                 }
             });
         }
+        string danglingReport;
+        bool collected = markAndSweepHeap(at, sheap, validate, danglingReport);
+        if ( !danglingReport.empty() ) throw_owned_error(at, danglingReport);
+        return collected;
+    }
+
+    bool Context::markAndSweepHeap ( LineInfo * at, bool sheap, bool validate, string & danglingReport ) {
         GcGuard guard(this);
         const int64_t collectionStarted = ref_time_ticks();
         const uint64_t heapBefore = heap->bytesAllocated();
@@ -995,8 +1002,7 @@ namespace das
             for ( auto f : walker.failed ) {
                 tw << " " << uint64_t(f);
             }
-            auto etext = allocateString(tw.str(),at);
-            throw_error_at(at, "%s", etext);
+            danglingReport = tw.str();
         }
         return true;
     }
