@@ -486,6 +486,59 @@ def test_load_of_damaged_data(t : T?) {
     }
 }
 
+struct private LargeElement {
+    name : string
+    values : float4[3]
+}
+
+struct private HugeElement {
+    name : string
+    values : float4[64]
+}
+
+def private check_damaged_load(t : T?; var loaded : array<auto(TT)>; tail : int; limit : uint64) {
+    var claimed_length = 4000000
+    var inscope data <- mem_archive_save(claimed_length)
+    data |> resize(length(data) + tail)
+    var stream = new MemSerializer(data)
+    var arch = Archive(reading = true, stream = stream)
+    let before = heap_allocation_stats().x
+    arch |> serialize(loaded)
+    let allocated = heap_allocation_stats().x - before
+    t |> success(!stream->OK())
+    t |> equal(length(loaded), 0)
+    t |> success(allocated < limit, "{allocated} bytes allocated for {tail} bytes of data")
+    unsafe {
+        delete stream
+    }
+}
+
+[test(description = "an array with a damaged length fails to load, ends empty and allocates by the data present, not by the length it claims: with a few bytes of data, with many, and with elements of 1 KB")]
+def test_damaged_array_length_allocation(t : T?) {
+    var large : array<LargeElement>
+    t |> check_damaged_load(large, 16, 4096ul)
+    t |> check_damaged_load(large, 200000, 1024ul * 1024ul)
+    var huge : array<HugeElement>
+    t |> check_damaged_load(huge, 40000, 1024ul * 1024ul)
+}
+
+struct private LinkOnly {
+    link : int?
+}
+
+[test(description = "an array of elements that write no bytes loads one element in a pass and takes a few allocations, not one for each pass")]
+def test_load_of_one_element_passes(t : T?) {
+    var links : array<LinkOnly>
+    links |> resize(2000)
+    var inscope data <- mem_archive_save(links)
+    let before = heap_allocation_count()
+    var loaded : array<LinkOnly>
+    t |> success(mem_archive_load(data, loaded, true))
+    let allocations = heap_allocation_count() - before
+    t |> equal(length(loaded), 2000)
+    t |> success(allocations < 64ul, "{allocations} allocations")
+}
+
 struct private NoBytes {}
 
 struct private NoBytesInside {
