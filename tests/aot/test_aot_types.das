@@ -3,6 +3,7 @@ options gen2
 require dastest/testing_boost public
 require UnitTest
 require daslib/fio
+require _aot_so_mod
 
 // Regression #3269 (bug F): an empty struct is 0 bytes standalone but occupies >=1 byte in C++
 // (no zero-size member). Embedding one by value used to make the AOT-emitted sizeof/offsetof
@@ -525,4 +526,21 @@ def test_field_named_like_a_prefixed_field(t : T?) {
     both.assert += 2
     t |> equal(both.assert, 3)
     t |> equal(both._f_assert, 20)
+}
+
+// no function may use the box: only its fields name the other types
+
+struct FieldOnlyBox {
+    one : FieldOnlyStruct
+    four : FieldOnlyDimElement[4]
+    pair : tuple<int; FieldOnlyTupleElement>
+    color : FieldOnlyColor
+    colors : FieldOnlyDimColor[2]
+    color_pair : tuple<int; FieldOnlyTupleColor>
+    first : DeclaredFirst
+}
+
+[test(description = "A struct or an enumeration of another module that only a field names is defined in the AOT C++, also as the element of a fixed array or a tuple, and before a struct that stores it")]
+def test_types_only_a_field_names(t : T?) {
+    t |> equal(typeinfo sizeof(type<FieldOnlyBox>), 72)
 }

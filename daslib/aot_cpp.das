@@ -4401,12 +4401,29 @@ def private aotEmitStruct(ps : Structure?;
     if (visited |> key_exists(ps)) return ;
     visited |> insert(ps);
     for (fld in ps.fields) {
-        let ft = fld._type
-        if (ft.baseType == Type.tStructure && ft.structType != null && emitSet |> key_exists(ft.structType)) {
-            aotEmitStruct(ft.structType, emitSet, visited, program, adapter);
-        }
+        aotEmitStructsHeldBy(fld._type, emitSet, visited, program, adapter)
     }
     program |> visit_structure(ps, adapter);
+}
+
+//! C++ needs the full type of a struct that a field stores in place,
+//! also inside a fixed array, a tuple or a variant
+def private aotEmitStructsHeldBy(held : TypeDeclPtr;
+                                 emitSet : table<Structure?>;
+                                 var visited : table<Structure?>;
+                                 program : ProgramPtr;
+                                 adapter : VisitorAdapter?) {
+    if (held.baseType == Type.tStructure) {
+        if (held.structType != null && emitSet |> key_exists(held.structType)) {
+            aotEmitStruct(held.structType, emitSet, visited, program, adapter)
+        }
+    } elif (held.baseType == Type.tFixedArray) {
+        aotEmitStructsHeldBy(held.firstType, emitSet, visited, program, adapter)
+    } elif (held.baseType == Type.tTuple || held.baseType == Type.tVariant) {
+        for (part in held.argTypes) {
+            aotEmitStructsHeldBy(part, emitSet, visited, program, adapter)
+        }
+    }
 }
 
 def private writeUndef(var writer : StringBuilderWriter; var written : table<string>;
@@ -4453,12 +4470,10 @@ def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prun
             }
         }
     }
-    // every structure here is emitted, so the enums its fields name are
+    // every structure here is emitted, so its fields' types must be too
     program.getThisModule |> for_each_structure($(ps) {
         for (fld in ps.fields) {
-            if (fld._type.enumType != null) {
-                utm.useEnums |> insert(fld._type.enumType)
-            }
+            utm->mark(fld._type)
         }
     })
     let remUS = program._options  |> find_arg("remove_unused_symbols") ?as tBool ?? true;

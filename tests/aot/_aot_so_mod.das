@@ -12,3 +12,53 @@ struct public Inner {
     x : int
     y : int
 }
+
+struct public DeclaredFirst {
+    rows : DeclaredAfterRow[2]
+    pair : tuple<int; DeclaredAfterPart>
+    choice : DeclaredChoice
+}
+
+variant public DeclaredChoice {
+    one : DeclaredAfterChoice
+    number : int
+}
+
+struct public DeclaredAfterRow {
+    id : int
+}
+
+struct public DeclaredAfterPart {
+    id : int
+}
+
+struct public DeclaredAfterChoice {
+    id : int
+}
+
+struct public FieldOnlyStruct {
+    id : int
+}
+
+struct public FieldOnlyDimElement {
+    id : int
+}
+
+struct public FieldOnlyTupleElement {
+    id : int
+}
+
+enum public FieldOnlyColor {
+    red
+    green
+}
+
+enum public FieldOnlyDimColor {
+    red
+    green
+}
+
+enum public FieldOnlyTupleColor {
+    red
+    green
+}
