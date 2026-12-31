@@ -362,74 +362,121 @@ namespace das {
         return float4x4_look_at_with<v_mat44_make_look_at>(eye, at, up);
     }
 
-    float4x4 float4x4_compose(float3 pos, float4 rot, float3 scale) {
+    template <void (VECTORCALL *compose)(mat44f & dest, vec4f pos, quat4f rot, vec4f scale)>
+    __forceinline float4x4 float4x4_compose_with(float3 pos, float4 rot, float3 scale) {
         mat44f mat;
-        v_mat44_compose(mat, pos, rot, scale);
+        compose(mat, pos, rot, scale);
         return reinterpret_cast<float4x4&>(mat);
     }
 
-    void float4x4_decompose(const float4x4 & mat, float3 & pos, float4 & rot, float3 & scale) {
+    float4x4 float4x4_compose(float3 pos, float4 rot, float3 scale) {
+        return float4x4_compose_with<v_mat44_compose>(pos, rot, scale);
+    }
+
+    template <void (VECTORCALL *decompose)(mat44f_cref tm, vec3f & pos, quat4f & rot, vec4f & scl)>
+    __forceinline void float4x4_decompose_with(const float4x4 & mat, float3 & pos, float4 & rot, float3 & scale) {
         mat44f gmat;
         memcpy(&gmat, &mat, sizeof(float4x4));
         vec3f gpos;
         quat4f grot;
         vec4f gscale;
-        v_mat4_decompose(gmat, gpos, grot, gscale);
+        decompose(gmat, gpos, grot, gscale);
         pos = gpos;
         rot = grot;
         scale = gscale;
     }
 
-    float4 quat_from_unit_arc(float3 v0, float3 v1) {
-        return v_quat_from_unit_arc(vec_loadu3(&v0.x), vec_loadu3(&v1.x));
+    void float4x4_decompose(const float4x4 & mat, float3 & pos, float4 & rot, float3 & scale) {
+        float4x4_decompose_with<v_mat4_decompose>(mat, pos, rot, scale);
+    }
+
+    template <quat4f (VECTORCALL *from_unit_arc)(vec3f v0, vec3f v1)>
+    __forceinline float4 quat_from_unit_arc_with(float3 v0, float3 v1) {
+        return from_unit_arc(vec_loadu3(&v0.x), vec_loadu3(&v1.x));
+    }
+
+    float4 quat_from_unit_arc(float3 v0, float3 v1) { return quat_from_unit_arc_with<v_quat_from_unit_arc>(v0, v1); }
+
+    template <quat4f (VECTORCALL *from_unit_vec_ang)(vec3f v, vec4f ang)>
+    __forceinline float4 quat_from_unit_vec_ang_with(float3 v, float ang) {
+        return from_unit_vec_ang(vec_loadu3(&v.x), v_splats(ang));
     }
 
     float4 quat_from_unit_vec_ang(float3 v, float ang) {
-        return v_quat_from_unit_vec_ang(vec_loadu3(&v.x), v_splats(ang));
+        return quat_from_unit_vec_ang_with<v_quat_from_unit_vec_ang>(v, ang);
     }
 
-    float4 quat_from_euler_vec(float3 v) {
-        return v_quat_from_euler(vec_loadu3(&v.x));
+    template <quat4f (VECTORCALL *from_euler)(vec3f angles)>
+    __forceinline float4 quat_from_euler_vec_with(float3 v) {
+        return from_euler(vec_loadu3(&v.x));
     }
 
-    float4 quat_from_euler(float x, float y, float z) {
-        return v_quat_from_euler(v_make_vec4f(x, y, z, 0.f));
+    float4 quat_from_euler_vec(float3 v) { return quat_from_euler_vec_with<v_quat_from_euler>(v); }
+
+    template <quat4f (VECTORCALL *from_euler)(vec3f angles)>
+    __forceinline float4 quat_from_euler_with(float x, float y, float z) {
+        return from_euler(v_make_vec4f(x, y, z, 0.f));
     }
 
-    float3 euler_from_quat_vec(float4 v) {
-        return v_euler_from_quat(v);
+    float4 quat_from_euler(float x, float y, float z) { return quat_from_euler_with<v_quat_from_euler>(x, y, z); }
+
+    template <vec3f (VECTORCALL *euler_from_quat)(quat4f quat)>
+    __forceinline float3 euler_from_quat_vec_with(float4 v) {
+        return euler_from_quat(v);
     }
 
-    float4 quat_from_float3x3(const float3x3 & a) {
+    float3 euler_from_quat_vec(float4 v) { return euler_from_quat_vec_with<v_euler_from_quat>(v); }
+
+    template <quat4f (VECTORCALL *from_mat33)(mat33f_cref m)>
+    __forceinline float4 quat_from_float3x3_with(const float3x3 & a) {
         mat33f va;  va.col0 = a.m[0]; va.col1 = a.m[1]; va.col2 = a.m[2];
-        return v_quat_from_mat33(va);
+        return from_mat33(va);
     }
-    float4 quat_from_float3x4(const float3x4 & a) {
+
+    float4 quat_from_float3x3(const float3x3 & a) { return quat_from_float3x3_with<v_quat_from_mat33>(a); }
+
+    template <quat4f (VECTORCALL *from_mat43)(mat44f_cref m)>
+    __forceinline float4 quat_from_float3x4_with(const float3x4 & a) {
         mat44f tm;
         v_mat44_make_from_43cu_unsafe(tm, &a.m[0].x);
-        return v_quat_from_mat43(tm);
+        return from_mat43(tm);
     }
-    float4 quat_from_float4x4(const float4x4 & a) {
+
+    float4 quat_from_float3x4(const float3x4 & a) { return quat_from_float3x4_with<v_quat_from_mat43>(a); }
+
+    template <quat4f (VECTORCALL *from_mat43)(mat44f_cref m)>
+    __forceinline float4 quat_from_float4x4_with(const float4x4 & a) {
         mat44f va;
         memcpy(&va,&a,sizeof(float4x4));
-        return v_quat_from_mat43(va);
+        return from_mat43(va);
     }
 
-    float4 quat_mul(float4 q1, float4 q2) {
-        return v_quat_mul_quat(q1, q2);
+    float4 quat_from_float4x4(const float4x4 & a) { return quat_from_float4x4_with<v_quat_from_mat43>(a); }
+
+    template <quat4f (VECTORCALL *mul)(quat4f q1, quat4f q2)>
+    __forceinline float4 quat_mul_with(float4 q1, float4 q2) {
+        return mul(q1, q2);
     }
 
-    float3 quat_mul_vec(float4 q, float3 v) {
-        return v_quat_mul_vec3(q, v);
+    float4 quat_mul(float4 q1, float4 q2) { return quat_mul_with<v_quat_mul_quat>(q1, q2); }
+
+    template <vec3f (VECTORCALL *mul_vec3)(quat4f q, vec3f v)>
+    __forceinline float3 quat_mul_vec_with(float4 q, float3 v) {
+        return mul_vec3(q, v);
     }
+
+    float3 quat_mul_vec(float4 q, float3 v) { return quat_mul_vec_with<v_quat_mul_vec3>(q, v); }
 
     float4 quat_conjugate(float4 q) {
         return v_quat_conjugate(q);
     }
 
-    float4 quat_slerp(float t, float4 a, float4 b) {
-        return v_quat_slerp(v_splats(t), a, b);
+    template <quat4f (VECTORCALL *slerp)(vec4f t, quat4f a, quat4f b)>
+    __forceinline float4 quat_slerp_with(float t, float4 a, float4 b) {
+        return slerp(v_splats(t), a, b);
     }
+
+    float4 quat_slerp(float t, float4 a, float4 b) { return quat_slerp_with<v_quat_slerp>(t, a, b); }
 
     template  <typename SimT, typename RetT>
     class MatrixCTorFn : public BuiltInFunction {
@@ -927,13 +974,15 @@ namespace das {
             withStrictNode<DAS_BIND_FUN(float4x4_look_at_with<v_mat44_make_look_at_strict>), SimNode_ExtFuncCallAndCopyOrMove>(
                 addExtern<DAS_BIND_FUN(float4x4_look_at), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "look_at",
                     SideEffects::none, "float4x4_look_at"))->args({"eye", "at", "up"});
-            addExtern<DAS_BIND_FUN(float4x4_compose), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "compose",
-                SideEffects::none, "float4x4_compose")->args({"pos", "rot", "scale"});
+            withStrictNode<DAS_BIND_FUN(float4x4_compose_with<v_mat44_compose_unfused>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float4x4_compose), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "compose",
+                    SideEffects::none, "float4x4_compose"))->args({"pos", "rot", "scale"});
             withStrictNode<DAS_BIND_FUN(float4x4_mul_with<v_mat44_mul_unfused>), SimNode_ExtFuncCallAndCopyOrMove>(
                 addExtern<DAS_BIND_FUN(float4x4_mul), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "*",
                     SideEffects::none,"float4x4_mul"))->args({"x", "y"});
-            addExternInline<DAS_BIND_FUN(float4x4_decompose)>(*this, lib, "decompose",
-                SideEffects::modifyArgument, "float4x4_decompose")->args({"mat","pos","rot","scale"});
+            withStrictNode<DAS_BIND_FUN(float4x4_decompose_with<v_mat4_decompose_strict>)>(
+                addExternInline<DAS_BIND_FUN(float4x4_decompose)>(*this, lib, "decompose",
+                    SideEffects::modifyArgument, "float4x4_decompose"))->args({"mat","pos","rot","scale"});
             addExternInline<DAS_BIND_FUN(float4x4_equ)>(*this, lib, "==",
                 SideEffects::none, "float4x4_equ")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(float4x4_nequ)>(*this, lib, "!=",
@@ -983,30 +1032,41 @@ namespace das {
                 addExternInline<DAS_BIND_FUN(float3x4_det)>(*this, lib, "determinant",
                     SideEffects::none,"float3x4_det"))->arg("x");
             // quat
-            addExternInline<DAS_BIND_FUN(quat_from_unit_arc)>(*this, lib, "quat_from_unit_arc",
-                SideEffects::none, "quat_from_unit_arc")->args({"v0","v1"});
-            addExternInline<DAS_BIND_FUN(quat_from_unit_vec_ang)>(*this, lib, "quat_from_unit_vec_ang",
-                SideEffects::none, "quat_from_unit_vec_ang")->args({"v","ang"});
-            addExternInline<DAS_BIND_FUN(quat_from_euler_vec)>(*this, lib, "quat_from_euler",
-                SideEffects::none, "quat_from_euler_vec")->args({"angles"});
-            addExternInline<DAS_BIND_FUN(quat_from_euler)>(*this, lib, "quat_from_euler",
-                SideEffects::none, "quat_from_euler")->args({"x", "y", "z"});
-            addExternInline<DAS_BIND_FUN(euler_from_quat_vec)>(*this, lib, "euler_from_quat",
-                SideEffects::none, "euler_from_quat_vec")->args({"angles"});
-            addExternInline<DAS_BIND_FUN(quat_from_float3x3)>(*this, lib, "quat",
-                SideEffects::none, "quat_from_float3x3")->arg("m");
-            addExternInline<DAS_BIND_FUN(quat_from_float3x4)>(*this, lib, "quat",
-                SideEffects::none, "quat_from_float3x4")->arg("m");
-            addExternInline<DAS_BIND_FUN(quat_from_float4x4)>(*this, lib, "quat",
-                SideEffects::none, "quat_from_float4x4")->arg("m");
-            addExternInline<DAS_BIND_FUN(quat_mul)>(*this, lib, "quat_mul",
-                SideEffects::none, "quat_mul")->args({"q1","q2"});
-            addExternInline<DAS_BIND_FUN(quat_mul_vec)>(*this, lib, "quat_mul_vec",
-                SideEffects::none, "quat_mul_vec")->args({"q","v"});
+            withStrictNode<DAS_BIND_FUN(quat_from_unit_arc_with<v_quat_from_unit_arc_strict>)>(
+                addExternInline<DAS_BIND_FUN(quat_from_unit_arc)>(*this, lib, "quat_from_unit_arc",
+                    SideEffects::none, "quat_from_unit_arc"))->args({"v0","v1"});
+            withStrictNode<DAS_BIND_FUN(quat_from_unit_vec_ang_with<v_quat_from_unit_vec_ang_unfused>)>(
+                addExternInline<DAS_BIND_FUN(quat_from_unit_vec_ang)>(*this, lib, "quat_from_unit_vec_ang",
+                    SideEffects::none, "quat_from_unit_vec_ang"))->args({"v","ang"});
+            withStrictNode<DAS_BIND_FUN(quat_from_euler_vec_with<v_quat_from_euler_unfused>)>(
+                addExternInline<DAS_BIND_FUN(quat_from_euler_vec)>(*this, lib, "quat_from_euler",
+                    SideEffects::none, "quat_from_euler_vec"))->args({"angles"});
+            withStrictNode<DAS_BIND_FUN(quat_from_euler_with<v_quat_from_euler_unfused>)>(
+                addExternInline<DAS_BIND_FUN(quat_from_euler)>(*this, lib, "quat_from_euler",
+                    SideEffects::none, "quat_from_euler"))->args({"x", "y", "z"});
+            withStrictNode<DAS_BIND_FUN(euler_from_quat_vec_with<v_euler_from_quat_unfused>)>(
+                addExternInline<DAS_BIND_FUN(euler_from_quat_vec)>(*this, lib, "euler_from_quat",
+                    SideEffects::none, "euler_from_quat_vec"))->args({"angles"});
+            withStrictNode<DAS_BIND_FUN(quat_from_float3x3_with<v_quat_from_mat33_strict>)>(
+                addExternInline<DAS_BIND_FUN(quat_from_float3x3)>(*this, lib, "quat",
+                    SideEffects::none, "quat_from_float3x3"))->arg("m");
+            withStrictNode<DAS_BIND_FUN(quat_from_float3x4_with<v_quat_from_mat43_strict>)>(
+                addExternInline<DAS_BIND_FUN(quat_from_float3x4)>(*this, lib, "quat",
+                    SideEffects::none, "quat_from_float3x4"))->arg("m");
+            withStrictNode<DAS_BIND_FUN(quat_from_float4x4_with<v_quat_from_mat43_strict>)>(
+                addExternInline<DAS_BIND_FUN(quat_from_float4x4)>(*this, lib, "quat",
+                    SideEffects::none, "quat_from_float4x4"))->arg("m");
+            withStrictNode<DAS_BIND_FUN(quat_mul_with<v_quat_mul_quat_unfused>)>(
+                addExternInline<DAS_BIND_FUN(quat_mul)>(*this, lib, "quat_mul",
+                    SideEffects::none, "quat_mul"))->args({"q1","q2"});
+            withStrictNode<DAS_BIND_FUN(quat_mul_vec_with<v_quat_mul_vec3_unfused>)>(
+                addExternInline<DAS_BIND_FUN(quat_mul_vec)>(*this, lib, "quat_mul_vec",
+                    SideEffects::none, "quat_mul_vec"))->args({"q","v"});
             addExternInline<DAS_BIND_FUN(quat_conjugate)>(*this, lib, "quat_conjugate",
                 SideEffects::none, "quat_conjugate")->arg("q");
-            addExternInline<DAS_BIND_FUN(quat_slerp)>(*this, lib, "quat_slerp",
-                SideEffects::none, "quat_slerp")->args({"t", "a", "b"});
+            withStrictNode<DAS_BIND_FUN(quat_slerp_with<v_quat_slerp_strict>)>(
+                addExternInline<DAS_BIND_FUN(quat_slerp)>(*this, lib, "quat_slerp",
+                    SideEffects::none, "quat_slerp"))->args({"t", "a", "b"});
             // 3x3
             addExtern<DAS_BIND_FUN(float3x3_from_float44), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "float3x3",
                 SideEffects::none,"float3x3_from_float44");

@@ -109,7 +109,9 @@ both JITs, on every box
 - `asin`, `acos`, `safe_asin`, `safe_acos`, `atan` and `atan2` of `float2`, `float3`, `float4` and
   the wide float vectors, and `atan_est` and `atan2_est` of those and of a `float`;
 - `*` of `float4x4`, `float3x4` and `float3x3` by a matrix and by a vector, `rotate`,
-  `inverse` and `determinant` of `float4x4`, and `orthonormal_inverse` of `float3x4`.
+  `inverse` and `determinant` of `float4x4`, and `orthonormal_inverse` of `float3x4`;
+- `quat_mul`, `quat_mul_vec`, `quat_from_unit_vec_ang`, `quat_from_euler`, `euler_from_quat`,
+  `quat_slerp` and `compose`, and the scale of `decompose`.
 
 These add the lanes of a vector in one order on every box (`#strict-lane-sums`):
 
@@ -118,7 +120,13 @@ These add the lanes of a vector in one order on every box (`#strict-lane-sums`):
   `float3`;
 - `hadd` and `normalize` of `float4`, and `hadd` of the wide float vectors;
 - `determinant` of `float3x3` and `float3x4`, `inverse` of `float3x4`, whose last column also
-  rounds every product and sum apart, and `look_at`.
+  rounds every product and sum apart, and `look_at`;
+- `quat_from_unit_arc`, which takes the cosine of its arc from a `dot` of three lanes;
+- `quat` of `float3x3`, `float3x4` and `float4x4`, and `decompose`, which mirror a matrix by the
+  sign of that determinant and end in a unit vector of four lanes;
+- `quat_slerp`, which takes the cosine of its arc from a `dot` of four lanes.
+
+`quat_conjugate` changes signs and nothing else, so it has no strict node.
 
 Every other call compiles as it does without the option. Many of those give the same bits on
 every box anyway: the arithmetic, `sqrt`, the roundings, `min`, `max`, `abs`, `lerp`, and the
@@ -126,8 +134,6 @@ vector `exp`, `exp2`, `log` and `log2`, whose bodies have no fused step.
 `tests/math_bits/_strict_bits.txt` names the rows that do (`tests/ARCHITECTURE.md#math-bits-strict`,
 repo root). These do not:
 
-- the quaternion functions, and `compose` and `decompose`, which take and give a quaternion:
-  they fuse as the runtime was compiled;
 - the functions the C library computes: `exp`, `exp2`, `log2`, `pow`, `tanh`, `asin`, `acos`,
   `safe_asin`, `safe_acos`, `atan`, `atan2` of a `float`, the hyperbolic and the other elementary
   functions, and every one of them of a `double`;
@@ -135,9 +141,12 @@ repo root). These do not:
   x86-64 is fused as the runtime was built, in a strict module too;
 - a float converted to an integer it does not fit;
 - `sin`, `cos` and `sincos` of an angle of 2^31 and above: x86 cuts the quadrant as an int,
-  aarch64 as a float;
+  aarch64 as a float. So do the functions built on them: `quat_from_unit_vec_ang` and
+  `quat_from_euler`, which take them of half the angle, and `quat_slerp`, of the arc times the
+  weight;
 - `cross` on aarch64 where a lane multiplies a zero by an infinity, and what is built on it:
-  `determinant` of `float3x3` and `float3x4`, `inverse` of `float3x4` and `look_at`.
+  `determinant` of `float3x3` and `float3x4`, `inverse` of `float3x4`, `look_at`,
+  `quat_mul_vec`, `quat_from_unit_arc`, `quat` of a matrix and `decompose`.
 
 ## One order for the lanes of a sum {#strict-lane-sums}
 
@@ -155,7 +164,7 @@ elsewhere, `v_hadd4_x` on aarch64 and on x86-64 - and is written out where none 
 `strict_*` functions of `fused_math.h` and `aot_builtin_math.h` are the strict nodes of the vector
 builtins `#strict-covers` lists, and both JITs emit the same order (`lane_order` of dasLLVM,
 `sum_lanes` of dasAsm). `inv_length_sq`, `reflect` and `refract` of `float3`, `hadd` of a wide
-vector and the matrix functions are calls in both JITs, and in a strict module the call reaches
+vector, the matrix functions and the quaternion functions are calls in both JITs, and in a strict module the call reaches
 the body the strict node runs (`#strict-node`). A sum of two lanes, `v_dot4_x` and `hadd` of three lanes have that order in
 every build, so `dot`, `length` and their kin of `float4` have no strict node. `normalize` of
 `float4` has one, on `v_dot4_x`; the plain one sums through `v_dot4`, which adds in the same order.
@@ -170,3 +179,12 @@ and the strict `hadd` of four is the plain one.
 `v_norm3_strict`, and they are the strict nodes of `determinant` of `float3x3` and `float3x4`,
 `inverse` of `float3x4` and `look_at`. Their cross products need no copy: `v_cross3` rounds both
 products of a lane in every build.
+
+The quaternion bodies sum the same way. `v_quat_from_unit_arc_strict` takes the cosine of the arc
+from `v_dot3_x_strict`. `v_quat_from_mat33_strict`, `v_quat_from_mat43_strict` and
+`v_mat4_decompose_strict` read the sign of `v_mat33_det_strict` and `v_mat44_det43_strict`, which
+says whether the matrix is mirrored. `v_dot4_strict` and `v_norm4_strict` are the dot product and
+the unit vector of four lanes over `v_hadd4_x_strict`. `v_quat_slerp_strict` takes the cosine of
+its arc from the first and, next to the same rotation or its opposite, ends in the second.
+`v_quat_from_mat33_strict`, `v_mat4_decompose_strict` and `v_quat_180_from_unit_strict`, which is
+the half turn `v_quat_from_unit_arc_strict` answers for opposite vectors, end in the second too.

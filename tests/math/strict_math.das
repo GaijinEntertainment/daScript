@@ -393,6 +393,227 @@ def test_strict_matrices_round_every_step(t : T?) {
         "{inverses_apart} of 64 inverses differ from a module without the option")
 }
 
+def private rotation_at(x : float) : float4 => normalize(float4(x, 1.1, 3.3, -3.63))
+
+def private other_rotation_at(x : float) : float4 => normalize(float4(0.7, x * x, 1.3, 2.9))
+
+[test(description = "under strict_math quat_mul, quat_mul_vec and compose round every product and sum apart: each gives the bits of its formula written out with * and +")]
+def test_strict_quaternion_products_round_every_step(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    for (i in range(64)) {
+        let x = float(i) * 0.37 - 4.0
+        let a = rotation_at(x)
+        let b = other_rotation_at(x)
+        var xyz = b.xyz * a.w
+        xyz = a.xyz * b.w + xyz
+        xyz = a.yzx * b.zxy + xyz
+        xyz = xyz - a.zxy * b.yzx
+        let w = (a.w * b.w - a.z * b.z) - (a.x * b.x + a.y * b.y)
+        t |> equal(quat_mul(a, b), float4(xyz, w), "quat_mul at {x}")
+
+        let v = b.xyz
+        let bend = cross(a.xyz, v) + cross(a.xyz, v)
+        t |> equal(quat_mul_vec(a, v), v + (bend * a.w + cross(a.xyz, bend)), "quat_mul_vec at {x}")
+
+        let twice = a + a
+        let t0 = a.zxy * twice.xyz + twice.yzx * a.w
+        let t1 = (float3(1.0) - a.yzx * twice.yzx) - a.zxy * twice.zxy
+        let t2 = a.yzx * twice.xyz - twice.zxy * a.w
+        let scale = v + float3(2.0)
+        let placed = compose(v, a, scale)
+        t |> equal(placed[0], float4(float3(t1.x, t0.y, t2.z) * scale.x, 0.0),
+            "column 0 of compose at {x}")
+        t |> equal(placed[1], float4(float3(t2.x, t1.y, t0.z) * scale.y, 0.0),
+            "column 1 of compose at {x}")
+        t |> equal(placed[2], float4(float3(t0.x, t2.y, t1.z) * scale.z, 0.0),
+            "column 2 of compose at {x}")
+        t |> equal(placed[3], float4(v, 1.0), "column 3 of compose at {x}")
+    }
+}
+
+[test(description = "under strict_math quat_from_unit_vec_ang, quat_from_euler of a vector and of three floats and euler_from_quat away from the poles and at both give the bits of their formulas over the strict sin, cos and atan2 of a vector")]
+def test_strict_quaternions_take_the_strict_trigonometry(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    for (i in range(64)) {
+        let x = float(i) * 0.37 - 4.0
+        let a = rotation_at(x)
+        let b = other_rotation_at(x)
+        let axis = normalize(b.xyz)
+        let half = x * 0.5
+        t |> equal(quat_from_unit_vec_ang(axis, x), float4(axis * sin(half), cos(half)),
+            "quat_from_unit_vec_ang at {x}")
+
+        let angles = b.xyz * x
+        let s = sin(angles * 0.5)
+        let c = cos(angles * 0.5)
+        let q1 = float4(s.x * s.y, s.x * c.y, c.x * s.y, c.x * c.y) * c.z
+        let q2 = float4(c.x * c.y, c.x * s.y, s.x * c.y, s.x * s.y) * s.z
+        let turned = float4((q1 + q2).xy, (q1 - q2).zw)
+        t |> equal(quat_from_euler(angles), turned, "quat_from_euler of a vector at {x}")
+        t |> equal(quat_from_euler(angles.x, angles.y, angles.z), turned,
+            "quat_from_euler of three floats at {x}")
+
+        let half_sin_attitude = a.x * a.y + a.z * a.w
+        if (abs(half_sin_attitude) < 0.49) {
+            let sq = a * a
+            let sin_attitude = half_sin_attitude + half_sin_attitude
+            let rise = float4(a.y * a.w - a.x * a.z, sin_attitude, a.x * a.w - a.y * a.z, 0.0)
+            let run = float4(0.5 - (sq.y + sq.z), sqrt(1.0 - sin_attitude * sin_attitude),
+                0.5 - (sq.x + sq.z), 1.0)
+            t |> equal(euler_from_quat(a), atan2(rise, run).xyz, "euler_from_quat at {x}")
+        }
+
+        let m = sin(x) * sqrt(0.5)
+        let n = cos(x) * sqrt(0.5)
+        let heading = atan2(float4(m), float4(n)).x
+        t |> equal(euler_from_quat(float4(m, m, n, n)), float3(heading + heading, PI * 0.5, 0.0),
+            "euler_from_quat at the upper pole, {x}")
+        let down = atan2(float4(m), float4(-n)).x
+        t |> equal(euler_from_quat(float4(m, -m, n, -n)),
+            float3(-abs(down + down), -PI * 0.5, 0.0), "euler_from_quat at the lower pole, {x}")
+    }
+    let rise = uint_bits_to_float(g_arc_rises).x
+    let turn = uint_bits_to_float(STRICT_ARC2_BITS.x)
+    t |> equal(euler_from_quat(float4(rise, 0.5 / rise, 0.0, g_arc_run)),
+        float3(turn + turn, PI * 0.5, 0.0), "euler_from_quat at a pole over the pinned atan2")
+}
+
+//! cosines whose fused arc cosine has other bits than the strict one
+var g_slerp_cosines = uint4(0x3e5e1932, 0x3e672978, 0x3e6a387f, 0x3e6f87aa)
+
+[test(description = "under strict_math quat_slerp far from the same rotation, next to it and next to its opposite gives the bits of its formula over the strict acos and sin of a vector and the strict dot of four lanes")]
+def test_strict_quat_slerp_takes_the_strict_trigonometry(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    let weight = 0.3
+    for (i in range(64)) {
+        let x = float(i) * 0.37 - 4.0
+        let a = rotation_at(x)
+        let b = other_rotation_at(x)
+        let cosine = dot(a, b)
+        if (abs(cosine) < 0.9999) {
+            let arc = acos(float4(abs(cosine))).x
+            let parts = sin(float4(arc * (1.0 - weight), arc * weight, arc, arc))
+            let b_on_side_of_a = cosine < 0.0 ? -b : b
+            t |> equal(quat_slerp(weight, a, b),
+                (a * parts.x + b_on_side_of_a * parts.y) / parts.z, "quat_slerp at {x}")
+        }
+        let close_to_a = normalize(a + float4(0.001, -0.002, 0.0005, 0.001))
+        let toward = a + (close_to_a - a) * weight
+        t |> equal(quat_slerp(weight, a, close_to_a), toward / sqrt(dot(toward, toward)),
+            "quat_slerp next to the same rotation at {x}")
+        let away = (a - close_to_a) * weight - a
+        t |> equal(quat_slerp(weight, a, -close_to_a), away / sqrt(dot(away, away)),
+            "quat_slerp next to the opposite rotation at {x}")
+    }
+    let cosines = uint_bits_to_float(g_slerp_cosines)
+    for (lane in range(4)) {
+        let cosine = cosines[lane]
+        let a = float4(1.0, 0.0, 0.0, 0.0)
+        let b = float4(cosine, sqrt(1.0 - cosine * cosine), 0.0, 0.0)
+        let arc = acos(float4(cosine)).x
+        let parts = sin(float4(arc * (1.0 - weight), arc * weight, arc, arc))
+        t |> equal(quat_slerp(weight, a, b), (a * parts.x + b * parts.y) / parts.z,
+            "quat_slerp over a cosine of {cosine}")
+    }
+}
+
+[test(description = "under strict_math quat_from_unit_arc, quat of float3x3, float3x4 and float4x4 and decompose add three lanes in strict math's order: an arc of two vectors whose dot product is 0 in that order is a quarter turn, an arc of opposite vectors is a half turn about an axis across the first, a matrix whose determinant is 0 in that order is not mirrored, and decompose gives the lengths of the columns as its scale and the rotation quat gives")]
+def test_strict_quaternions_add_lanes_in_one_order(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    t |> equal(quat_from_unit_arc(g_ray, g_normal),
+        float4(cross(g_ray, g_normal), 1.0) / sqrt(2.0))
+    for (i in range(64)) {
+        let x = float(i) * 0.37 - 4.0
+        let v = normalize(float3(x, 1.1, 3.3))
+        let across = float4(v.y, -v.x, 0.0, 0.0)
+        t |> equal(quat_from_unit_arc(v, -v), across / sqrt(dot(across, across)),
+            "quat_from_unit_arc of opposite vectors at {x}")
+    }
+    t |> equal(quat_from_unit_arc(float3(0.0, 0.0, 1.0), float3(0.0, 0.0, -1.0)),
+        float4(1.0, 0.0, 0.0, 0.0))
+
+    let flat = columns3(g_edge_x, g_edge_y, -g_normal)
+    t |> equal(determinant(flat), 0.0)
+    let upright = quat(columns3(g_edge_x, g_edge_y, g_normal))
+    t |> success(quat(flat) != upright, "quat of float3x3 mirrors a determinant of 0")
+    t |> success(quat(affine(g_edge_x, g_edge_y, -g_normal, g_lanes3)) != upright,
+        "quat of float3x4 mirrors a determinant of 0")
+    let flat4 = columns4(float4(g_edge_x, 0.0), float4(g_edge_y, 0.0), float4(-g_normal, 0.0),
+        float4(g_lanes3, 1.0))
+    t |> success(quat(flat4) != upright, "quat of float4x4 mirrors a determinant of 0")
+    t |> equal(quat(flat4), quat(flat))
+
+    var pos, scale : float3
+    var rot : float4
+    decompose(flat4, pos, rot, scale)
+    t |> equal(pos, g_lanes3)
+    t |> equal(scale, float3(length(g_edge_x), length(g_edge_y), length(g_normal)))
+    t |> equal(rot, quat(flat4))
+    for (i in range(64)) {
+        let x = float(i) * 0.37 - 4.0
+        let m = columns4(float4(x, 1.1, 3.3, 0.0), float4(0.7, x * x, 1.3, 0.0),
+            float4(-1.9, 0.3, x + 5.1, 0.0), float4(2.3, -0.9, 1.7, 1.0))
+        decompose(m, pos, rot, scale)
+        let lengths = float3(length(m[0].xyz), length(m[1].xyz), length(m[2].xyz))
+        t |> equal(abs(scale), lengths, "the scale of decompose at {x}")
+        t |> equal(rot, quat(m), "the rotation of decompose at {x}")
+    }
+}
+
+[test(description = "in a module without the option quat_mul, quat_mul_vec, quat_from_unit_vec_ang, quat_from_euler, euler_from_quat, quat_slerp, compose and decompose give other bits than under strict_math for some of 256 rotations where the runtime fuses a product and a sum, and the same bits where it does not")]
+def test_quaternions_of_a_plain_module_follow_the_runtime(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    var apart : int[12]
+    for (i in range(256)) {
+        let x = float(i) * 0.031 - 4.0
+        let strict = quaternion_results(rotation_at(x), other_rotation_at(x), 0.3)
+        let plain = called_quaternion_results(rotation_at(x), other_rotation_at(x), 0.3)
+        for (count, strict_result, plain_result in apart, strict, plain) {
+            count += strict_result == plain_result ? 0 : 1
+        }
+    }
+    let fused = math_is_fused()
+    for (count, name in apart, QUATERNION_RESULTS) {
+        t |> success(fused ? count > 0 : count == 0,
+            "{count} of 256 results of {name} differ from a module without the option")
+    }
+}
+
+[test(description = "in a module without the option quat_from_unit_arc and quat of float3x3, float3x4 and float4x4 add three lanes in the order dot of float3 has there: where that dot of two vectors is 1 and the strict one is 0, the arc is not a quarter turn and the matrix is mirrored")]
+def test_quaternion_lane_sums_of_a_plain_module_follow_the_box(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    let box_dot = called_dot(g_ray, g_normal)
+    t |> equal(called_arc(g_ray, g_normal),
+        float4(cross(g_ray, g_normal), box_dot + 1.0) / sqrt(box_dot * 2.0 + 2.0))
+
+    let flat = columns3(g_edge_x, g_edge_y, -g_normal)
+    let rotation = box_dot == 0.0 ? quat(flat) : quat(columns3(g_edge_x, g_edge_y, g_normal))
+    t |> equal(called_quat(flat), rotation, "quat of float3x3")
+    t |> equal(called_quat(affine(g_edge_x, g_edge_y, -g_normal, g_lanes3)), rotation,
+        "quat of float3x4")
+    let flat4 = columns4(float4(g_edge_x, 0.0), float4(g_edge_y, 0.0), float4(-g_normal, 0.0),
+        float4(g_lanes3, 1.0))
+    t |> equal(called_quat(flat4), rotation, "quat of float4x4")
+}
+
 [test(description = "get_strict_builtin_function_address answers the strict body of sincos of a float, apart from the address of its plain one in a build that fuses, and null for sincos of a double, which has no strict body and no strict link name")]
 def test_strict_body_getters(t : T?) {
     var seen = 0
