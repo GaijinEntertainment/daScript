@@ -2763,7 +2763,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     var m = new Qwen35Metal(shape = file.shape, kept_as = kept_as(how), turned = kept_as(how) == KVDtype.tq4, kernels = row_kernels(kept_as(how)))
     m.drafts = file.shape.drafts ? min(how.drafts < 0l ? DRAFTS : how.drafts, ROWS_A_PASS - 1l) : 0l
     m.worth = WORTH
-    m.likely = draft_ids(m.shape)
+    m.likely = draft_ids(m.shape, g_env_metal.draft_rows < 0l ? -1l : round_up(g_env_metal.draft_rows, 256l))
     m.file <- file
     if (empty(why)) {
         m.k <- make_kit()
