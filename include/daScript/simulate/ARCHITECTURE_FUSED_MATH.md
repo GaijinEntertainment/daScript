@@ -25,9 +25,8 @@ between them.
 AOT code of one build agree. The three compilers target the same level, so a program gives the same
 bits whichever of them built the runtime. A default x86-64 binary runs only on a CPU with AVX2 and
 FMA. `-mf16c` is there because vecmath takes a target with AVX2 to have the half-float conversions,
-as `/arch:AVX2` does; every CPU with AVX2 has them. A `DAS_VECMATH_SCALAR` build gets no such flags:
-under clang the scalar backend's `v_madd` contracts on a target with FMA, while
-`das_math_is_fused()` answers false; an aarch64 one, where every target has FMA, does contract it. A
+as `/arch:AVX2` does; every CPU with AVX2 has them. A `DAS_VECMATH_SCALAR` build gets no such flags,
+and the scalar backend fuses on no target, aarch64 too (`#no-contraction`). A
 wasm build with `DAS_WASM_RELAXED_SIMD` (off by default) stands outside the table: its `v_madd`
 fuses where the engine likes to, and `das_math_is_fused()` answers false.
 
@@ -118,17 +117,14 @@ matrix bodies over them (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`,
   `#no-contraction` alone keeps its products and sums apart. The matrix bodies keep the `v_mul`
   and `v_add` vecmath has in them for the same reason. `v_mat44_inverse_unfused` and
   `v_mat44_det_unfused` end in `v_hadd4_x_strict` of the products where vecmath has `v_dot4`: the
-  scalar backend's `v_dot4` is one expression, which clang contracts on a target with FMA
-  (`#build-fuses`), and the sum has the order of `v_dot4` in every backend.
+  sum has the order of `v_dot4` in every backend.
 
 `test_vecmath_unfused` (`tests-cpp/big/vecmath_backend`, repo root) compiles vecmath with
 `VECMATH_NO_FMA` beside the header, both with contraction off, since gcc in a fast-math build would
 fuse the reference, and compares the two bit for bit on the native backend: a change to `v_sincos`,
 `v_tan`, `v_tanh`, `v_asin`, `v_acos`, an arc tangent or one of the unfused matrix bodies that the
 header does not follow fails there. The scalar backend is no reference
-for it: its header sets `float_control(precise, on)`, which under clang turns contraction on, so on
-a target with FMA clang fuses the scalar `v_madd` whatever `VECMATH_NO_FMA` and `-ffp-contract=off`
-say. `test_vecmath_fast_math` runs the four trigonometric bodies and `v_asin_unfused`, `v_acos_unfused`,
+for it: a `DAS_VECMATH_SCALAR` build does not build the test. `test_vecmath_fast_math` runs the four trigonometric bodies and `v_asin_unfused`, `v_acos_unfused`,
 `v_atan_unfused` and `v_atan2_unfused` under fast math.
 `tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give.
 
@@ -140,6 +136,12 @@ of an expression whose source rounds twice: `strict_mad`, the interpreter's own 
 `a * b + c` of AOT code under clang. `SETUP_COMPILER` (`CMakeCommon.txt`) turns that off
 (`-ffp-contract=off`) in every build but a fast-math one. MSVC does not contract under
 `/fp:precise`. A host that builds AOT code with its own CMake sets the flag itself.
+
+The scalar backend of vecmath sets `float_control(precise, on)` over its header, which under clang
+turns contraction back on whatever the flag says. On a target with FMA clang would fuse every body
+there that is one expression: `v_madd`, `v_msub`, `v_nmsub`, the dot and the cross products. The
+header sets `#pragma clang fp contract(off)` right after, so the backend rounds every product and
+sum apart, as `das_math_is_fused()` says of it.
 
 ## The sine and the cosine of a double are two calls {#sine-cosine-apart}
 
