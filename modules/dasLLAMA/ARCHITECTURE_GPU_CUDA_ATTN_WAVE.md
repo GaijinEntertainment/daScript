@@ -30,10 +30,11 @@ apart under 13.4. So the mint
 records the NVRTC beside the picks (`cud_raced_nvrtc`), the CUDA home names the one it compiles with once its device is
 up, and under another compiler the knee, both waves, the masked tile's form and the MMQ split's grid read as unraced (`cud_picks_hold`) until
 the knees are minted again. A section with no compiler on record holds under any. A model of `dasLLAMA_LLM` that loads
-where one of the five picks is not on record, a wave is on record as 0, or none holds (`cud_picks_unraced`), races them all itself (`cud_race_picks`), once a
-process: no file keeps them, and a profile applied after the race leaves them as they are. A profile that names one of the five replaces
+where one of the five picks is not on record, a wave is on record as 0, or none holds (`cud_picks_unraced`), races them all itself (`cud_race_picks`): the
+box's file keeps them with the card they hold for (`cud_raced_on`; `ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`), and a profile
+applied after the race leaves them as they are. A profile that names one of the five replaces
 them all and the compiler on record, and one that names a compiler alone changes nothing (`apply_cuda_picks`), so two that name all five
-only between them leave the race to be run.
+only between them leave the race to be run. One that names all five and their card is a race's whole record, a wave of 0 in it a kernel the card lacks.
 
 **The race times the row stamps themselves.** `cud_attn_wave_race` runs the f16 stamp, then the q8_0 stamp for the block
 codecs, over zeroed planes at a row of 32 query heads on 8 K/V heads of 64 - eight workgroups unsplit, so the splits it

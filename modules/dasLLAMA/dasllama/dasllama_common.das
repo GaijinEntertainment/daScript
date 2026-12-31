@@ -2467,26 +2467,66 @@ def private apply_i64_knob(rt : JsonValue const?; key : string; blk : block<(v :
     }
 }
 
-//! `rt` has one of the CUDA home's five picks or more
-def private names_cuda_picks(rt : JsonValue const?) : bool {
-    for (key in fixed_array("cud_split_k_tgs", "cud_attn_wave", "cud_attn_wave_blk", "cud_fa_masked_fp4", "cud_mmq_split_tgs")) {
-        return true if (read_json_field(rt, key, -1l) >= 0l)
+//! what a runtime section holds of the Vulkan home's races, as this process has it
+def public vulkan_pick_rows : table<string; JsonValue?> {
+    return <- {
+        "vk_split_k_tgs" => JV(vk_split_k_tgs()), "vk_alt_stamps" => JV(vk_alt_stamps()),
     }
-    return false
+}
+
+//! ... and of the CUDA home's: picks that do not hold read unraced, and name no card
+def public cuda_pick_rows : table<string; JsonValue?> {
+    return <- {
+        "cud_split_k_tgs" => JV(cud_split_k_tgs()), "cud_attn_wave" => JV(cud_attn_wave()), "cud_attn_wave_blk" => JV(cud_attn_wave_blk()),
+        "cud_fa_masked_fp4" => JV(cud_fa_masked_fp4()), "cud_mmq_split_tgs" => JV(cud_mmq_split_tgs()), "cud_raced_nvrtc" => JV(cud_raced_nvrtc()),
+        "cud_raced_on" => JV(cud_picks_unraced() ? "" : cud_box_picks().raced_on)
+    }
+}
+
+//! the knees of the formats of `home`, "vk" or "cud", as a runtime section holds them
+def private knee_rows(home : string; own : tuple<list : string; on : string>) : table<string; JsonValue?> {
+    return <- { "{home}_split_own" => JV(own.list), "{home}_split_on" => JV(own.on) }
+}
+
+def private knees_in(rt : JsonValue const?; home : string) : tuple<list : string; on : string> =>
+    (list = read_json_field(rt, "{home}_split_own", ""), on = read_json_field(rt, "{home}_split_on", ""))
+
+def public put_rows(var runtime : JsonValue?; var rows : table<string; JsonValue?>) {
+    for (k, v in keys(rows), values(rows)) {
+        update(runtime, k, v)
+    }
+}
+
+//! which of the CUDA home's five picks `rt` has
+def private cuda_picks_named(rt : JsonValue const?) : CudPicked {
+    var named = CudPicked()
+    for (key, pick in fixed_array("cud_split_k_tgs", "cud_attn_wave", "cud_attn_wave_blk", "cud_fa_masked_fp4", "cud_mmq_split_tgs"),
+         fixed_array(CudPicked.split_k, CudPicked.wave, CudPicked.wave_blk, CudPicked.masked, CudPicked.mmq)) {
+        if (read_json_field(rt, key, -1l) >= 0l) {
+            named |= pick
+        }
+    }
+    return named
 }
 
 //! the CUDA home's picks of one profile, with the compiler they were raced under: a profile that names one of them replaces them all, and
 //! one that names a compiler alone dates no pick. So two profiles that each lack a pick do not pass for a raced one
 [arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
 def private apply_cuda_picks(rt : JsonValue const?) {
-    return if (cud_picks_on_record().raced_here || !names_cuda_picks(rt))
-    put_cud_box_picks(CudBoxPicks())
+    let own = knees_in(rt, "cud")
+    read_cud_knees(own.list, own.on)
+    let named = cuda_picks_named(rt)
+    return if (cud_picks_on_record().raced_here || named == CudPicked())
+    put_cud_box_picks(CudBoxPicks(raced_on = clone_string(read_json_field(rt, "cud_raced_on", ""))))
     apply_i64_knob(rt, "cud_split_k_tgs") $(v) { set_cud_split_k_tgs(v) }
     apply_i64_knob(rt, "cud_attn_wave") $(v) { set_cud_attn_wave(v) }
     apply_i64_knob(rt, "cud_attn_wave_blk") $(v) { set_cud_attn_wave_blk(v) }
     apply_i64_knob(rt, "cud_fa_masked_fp4") $(v) { set_cud_fa_masked_fp4(v) }
     apply_i64_knob(rt, "cud_mmq_split_tgs") $(v) { set_cud_mmq_split_tgs(v) }
     apply_i64_knob(rt, "cud_raced_nvrtc") $(v) { set_cud_raced_nvrtc(v) }
+    if (named == ALL_CUD_PICKED && !empty(cud_box_picks().raced_on)) {
+        set_cud_picks_on_record(ALL_CUD_PICKED)      // a wave of 0 is then what the card's race left: it has no kernels for it
+    }
 }
 
 //! Apply the runtime knobs from the app tune sidecar's optional "runtime" section (see
@@ -4336,13 +4376,12 @@ def private date_back(path : string; date : clock) : bool {
     return set_mtime(path, date, err) && stat(path, now) && now.mtime <= date
 }
 
-//! Puts the held races into the file this process read its runtime section from, whose own results stand. Answers the file; "" = they hold for this process
-//! alone
-[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
-def public keep_held_races : string {
+//! `fill` puts what a load raced into the runtime section of the file this process read its own from. Answers the file; "" = it stays as it was,
+//! and the races hold for this process alone
+def private keep_in_section_file(fill : block<(var runtime : JsonValue?) : void>) : string {
     let path = g_runtime_section_file
     let chosen = path == tune_manifest_path() && tune_manifest_explicit() && path != g_own_sidecar
-    return "" if (empty(path) || chosen || g_tensor_crowns_pinned || !g_env_metal.tensor)
+    return "" if (empty(path) || chosen)
     var was : FStat
     let dated = stat(path, was)
     let text = fread(path)
@@ -4351,16 +4390,45 @@ def public keep_held_races : string {
     var runtime = doc?["runtime"]
     var kept = false
     if (runtime != null && runtime.value is _object && read_json_field(doc, "kernel_library", "") == g_runtime_kernel_library) {
-        var inscope races <- [for (f in split(read_json_field(runtime, "metal_tensor", ""), ",")); f; where !empty(f)]
-        let own <- {for (f in races); f}
-        races |> push_from([for (f, won in keys(g_held_races), values(g_held_races)); won ? f : "-{f}"; where !key_exists(own, f) && !key_exists(own, "-{f}")])
-        update(runtime, "metal_tensor", JV(join(races, ",")))
+        invoke(fill, runtime)
         kept = dated && write_in_one_rename(path, write_json(doc)) $(beside) {     // the file's date tells its kernel winners' age, and none was raced here
             return date_back(beside, was.mtime) && fread(path) == text
         }
     }
     delete_json(doc)
     return kept ? path : ""
+}
+
+//! the held races of Metal's kernels: the file's own results stand
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
+def public keep_held_races : string {
+    return "" if (g_tensor_crowns_pinned || !g_env_metal.tensor)
+    return keep_in_section_file() $(var runtime) {
+        var inscope races <- [for (f in split(read_json_field(runtime, "metal_tensor", ""), ",")); f; where !empty(f)]
+        let own <- {for (f in races); f}
+        races |> push_from([for (f, won in keys(g_held_races), values(g_held_races)); won ? f : "-{f}"; where !key_exists(own, f) && !key_exists(own, "-{f}")])
+        update(runtime, "metal_tensor", JV(join(races, ",")))
+    }
+}
+
+//! the CUDA home's picks and its formats' knees, beside the knees of other formats the file has from this card
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
+def public keep_cuda_races : string {
+    return keep_in_section_file() $(var runtime) {
+        let own = knees_in(runtime, "cud")
+        read_cud_knees(own.list, own.on)
+        put_rows(runtime, knee_rows("cud", cud_knee_list()))
+        if (!cud_picks_unraced()) {
+            put_rows(runtime, cuda_pick_rows())
+        }
+    }
+}
+
+//! behind the `ran` races a load of `home` ran: a line says so, and whether `path`, "" = no file, keeps them; `under` = what has each load run them
+def public say_load_races(home : string; ran : int; path : string; under : string = "") {
+    let kept = empty(path) ? "for this process alone" : "kept in {path}"
+    let why = empty(under) ? "" : ": {under} has every load run them"
+    to_log(LOG_WARNING, "dasLLAMA {home}: this load ran {ran} of the kernel races its model goes by, {kept}{why}\n")
 }
 
 //! the held races, which are then none: a test cell puts them back (`put_held_races`)

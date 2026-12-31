@@ -6,9 +6,12 @@ module _cuda_mul_cells shared public
 require dastest/testing_boost public
 require _compares   // nan_wide_diff
 require _mul_planes
+require dasllama/dasllama_common   // the box's file
 require dasllama/dasllama_cuda_mul
 require dasllama/dasllama_gpu_knee   // the card's picks
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_lever   // with_put_back
+require daslib/fio
 require strings
 require math
 
@@ -42,7 +45,7 @@ def private put(at : uint64; a : array<auto(TT)>) {
 //! the picks this process had before a kit raced its own, set again at the end of a cell
 struct private PicksBefore {
     box : CudBoxPicks = CudBoxPicks()
-    splits : table<int; int64>
+    splits : CardRaces
 }
 
 def private picks_now() : PicksBefore {
@@ -329,6 +332,21 @@ def run_cud_raced_picks(t : T?) {
         var inscope k <- make_cud_kit(WINDOW)
         t |> equal([cud_mmq_split_tgs(), cud_raced_nvrtc()], [777l, record], "picks that hold stand")
     }
+    put_cud_box_picks(CudBoxPicks(wave = 777l, wave_blk = 777l, on_record = ALL_CUD_PICKED, raced_on = "another card"))
+    var inscope moved <- make_cud_kit(WINDOW)
+    t |> success(moved.raced == 1 && cud_attn_wave() != 777l, "another card's picks: all are raced")
+    if (g_cud.sm >= 90) {
+        let launched = cuda_launch_pdl()
+        with_put_back(${ cuda_set_launch_pdl(launched); g_cud.card = ""; }) {
+            var inscope cards : table<string>
+            for (on in [true, false]) {
+                cuda_set_launch_pdl(on)
+                g_cud.card = ""
+                cards |> insert(cud_card())
+            }
+            t |> equal(length(cards), 2, "a card whose launches a setting changes is another one to a race")
+        }
+    }
     set_cud_picks_on_record(CudPicked())
     set_cud_split_k_tgs(777l)
     set_cud_attn_wave(777l)
@@ -336,6 +354,36 @@ def run_cud_raced_picks(t : T?) {
     set_cud_fa_masked_fp4(CUD_FA_MASKED_F16)
     var inscope k <- make_cud_kit(WINDOW)
     t |> success(k.err == "" && cud_split_k_tgs() != 777l && cud_attn_wave() != 777l, "four of the five on record: all are raced")
+}
+
+//! what a load raced on this card is in the box's file: the next process on the card reads it there and races nothing
+def run_cud_races_kept(t : T?) {
+    if (!empty(cud_launch_settings())) {
+        t |> skip("{cud_launch_settings()} is set: no file keeps the races of a load")
+        return
+    }
+    var inscope before <- picks_now()
+    let path = path_join(test_temp_dir(), "cuda_box_races.json")
+    t |> success(fwrite(path, "\{\"kernel_library\":\"\",\"runtime\":\{\"metal_tensor\":\"\"\}\}"), "a box's file with no race")
+    var split = 0l
+    for (turn, raced in range(3), [2, 0, 0]) {
+        put_cud_box_picks(CudBoxPicks())        // as a process starts
+        if (turn < 2) {
+            set_cud_card("")
+        }
+        apply_box_profile_runtime_at(path)
+        set_cud_card(cud_card())                // as its device comes up
+        var inscope k <- make_cud_kit(WINDOW)
+        var inscope w <- weights_of(t, k, KqFmt.k4, [(d = 256l, n = 1024l)])
+        let m <- cud_mul(k, w.planes)
+        t |> equal(k.raced, raced, "load {turn}: the picks' race and the format's")
+        t |> equal(land_cud_kit(k), "")
+        split = turn == 0 ? cud_split_k_tgs(KqFmt.k4) : split
+        t |> equal(k.box.split_tiles[int(KqFmt.k4)], split, "load {turn}: the split")
+    }
+    t |> success(find(fread(path), "nvrtc_{g_cud.nvrtc}") >= 0, "the file names the card and its compiler")
+    apply_box_profile_runtime(path)
+    remove(path)
 }
 
 //! the first multiply of a format in a process races how its short windows split, and later kits go by it

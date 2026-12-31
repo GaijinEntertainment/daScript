@@ -10,7 +10,8 @@ require dasllama/dasllama_env
 require daslib/fio
 require daslib/json_boost
 require daslib/strings_boost
-require daslib/module_path   // get_this_module_dir, is_standalone_exe - the engine's own source directory, for the kernel digest
+require dasllama/dasllama_kernel_sources public
+require daslib/module_path   // is_standalone_exe
 require daslib/tune
 require ?das_metal dasllama/dasllama_metal_prefill  // metal_tensor_race (Apple static_if half)
 require ?das_metal dasllama/dasllama_metal_kernels  // metal_tensor_race_decode (Apple static_if half)
@@ -119,49 +120,6 @@ def public dasllama_metal_knee_race() : bool {
     return ran
 }
 
-//! the files of `dir` whose names `keep` admits, sorted, each as its name and the FNV-1a hash of its bytes
-def private digest_files(dir : string; keep : block<(fname : string) : bool>; var w : StringBuilderWriter) : int {
-    var names : array<string>
-    fio::dir(dir) $(fname) {
-        if (fname |> ends_with(".das") && invoke(keep, fname)) {
-            names |> push(fname)
-        }
-    }
-    sort(names)
-    for (n in names) {
-        fopen(path_join(dir, n), "rb") $(f) {
-            return if (f == null)
-            fread(f) $(text) {
-                let h = fnv1a(unsafe(reinterpret<string>(text)))   // the hash reads the temp text, keeps none
-                write(w, "{n}:{h};")
-            }
-        }
-    }
-    return length(names)
-}
-
-//! The digest of the Metal kernel sources under `engine_dir` - every `dasllama_metal*.das`, the shared kernel templates
-//! and the spliced math helpers - and the MSL emitter's under `emitter_dir`: each file's name and the hash of its
-//! content, so two copies of one source set agree; "" where `engine_dir` holds none of them.
-def public dasllama_kernel_sources_digest_of(engine_dir, emitter_dir : string) : string {
-    var seen = 0
-    let acc = build_string() $(w) {
-        seen = digest_files(engine_dir, $(fname) => (fname |> starts_with("dasllama_metal")
-            || fname == "dasllama_gpu_kernels_common.das" || fname == "dasllama_gpu_math.das"), w)
-        digest_files(emitter_dir, $(_fname) => true, w)
-    }
-    return seen > 0 ? "{fnv1a(acc)}" : ""
-}
-
-//! The digest of the sources this process compiles its Metal kernels from (`dasllama_kernel_sources_digest_of`): the
-//! engine's own source directory and the MSL emitter under `modules/dasMetal/metal/`; "" where the engine's sources are
-//! not on disk.
-def public dasllama_kernel_sources_digest() : string {
-    let dir = get_this_module_dir()
-    let emitter = path_join(path_join(path_join(dir, ".."), ".."), path_join("dasMetal", "metal"))
-    return dasllama_kernel_sources_digest_of(dir, emitter)
-}
-
 //! Where every run on this box keeps the runtime section it raced: `<dasllama home>/tune/box-<box key>.tune.json`, the
 //! key this box's identity folded as the sidecar staleness rule folds it.
 def public dasllama_box_runtime_path_from(dasllama_home : string) : string {
@@ -213,13 +171,6 @@ def public metal_knee_rows() : table<string; JsonValue?> {
     return <- rows
 }
 
-def public add_metal_knee_rows(var runtime : JsonValue?) {
-    var rows <- metal_knee_rows()
-    for (k, v in keys(rows), values(rows)) {
-        (runtime.value as _object) |> insert(k, v)
-    }
-}
-
 //! Write the per-box file at `path`: the box identity, `digest`, and a runtime section of the crown list `crowns` and -
 //! where `knees` says the knee race ran - the raced knees as this process holds them (`metal_knee_rows`). The crowns and the raced knees
 //! alone: the knobs a process holds at its first apply are its own, not the box's. True when the file was written, in
@@ -228,7 +179,7 @@ def public dasllama_box_runtime_write(path, digest, crowns : string; knees : boo
     static_if (typeinfo builtin_module_exists(llvm)) {
         var runtime = JV((metal_tensor = crowns))
         if (knees) {
-            add_metal_knee_rows(runtime)
+            put_rows(runtime, metal_knee_rows())
         }
         var doc = JV((kernel_library = digest, provenance = JV((box = tune_box_identity(),
             platform = get_platform_name(), arch = get_architecture_name())), runtime = runtime))

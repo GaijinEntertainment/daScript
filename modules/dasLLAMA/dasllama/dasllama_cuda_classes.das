@@ -7490,7 +7490,7 @@ def private room_to_race(room : int64) : bool {
     return true
 }
 
-//! `cud_split_knee_race` of `f` where this process has not raced it; false = the card has no `room` for it, and `cud_split_k_tgs` answers with Q8_0's
+//! `cud_split_knee_race` of `f` where none of this card's is on record; false = the card has no `room` for it, and `cud_split_k_tgs` answers with Q8_0's
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
 def cud_race_split_of(f : KqFmt; room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) : bool {
     return true if (cud_split_raced(f))
@@ -7501,11 +7501,14 @@ def cud_race_split_of(f : KqFmt; room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) :
 }
 
 //! Every pick of the card's, raced and left set, with the compiler they were raced under; the card is up. false = it has no `room`,
-//! so nothing is raced and the picks stand as they were
+//! so nothing is raced and the picks stand as they were. Those of another card go first: a race whose kernels this one lacks leaves its pick
 [arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave"),
   arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
 def cud_race_picks(room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) : bool {
     return false if (!room_to_race(room))
+    if (!cud_picks_hold()) {
+        put_cud_box_picks(CudBoxPicks())
+    }
     set_cud_raced_nvrtc(int64(cuda_nvrtc_version()))
     let tgs = cud_split_knee_race()
     to_log(LOG_INFO, "dasLLAMA cuda: short-window knee cud_split_k_tgs={tgs}\n")
@@ -7515,7 +7518,7 @@ def cud_race_picks(room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) : bool {
     to_log(LOG_INFO, "dasLLAMA cuda: masked wide tile form cud_fa_masked_fp4={cud_fa_masked_fp4()}\n")
     let mmq_tgs = cud_mmq_split_race()
     to_log(LOG_INFO, "dasLLAMA cuda: the MMQ leaf's split grid cud_mmq_split_tgs={mmq_tgs}\n")
-    cud_picks_ran()
+    cud_picks_ran(cud_card())
     return true
 }
 

@@ -10,6 +10,7 @@ require daslib/fio
 require daslib/json_boost
 require daslib/strings_boost
 require dasllama/dasllama_env
+require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_gpu_knee   // vk_split_k_tgs: the Vulkan short window's knee the runtime section applies
 require daslib/tune    // tune_box_identity
 require _child_run   // the metal_tensor knob is read at context init, so a child shows what it leaves unapplied
@@ -229,11 +230,13 @@ def test_vk_alt_stamps_apply(t : T?) {
 def private with_no_cud_picks(blk : block<void>) {
     let live = cud_live_nvrtc()
     let picks = cud_box_picks()
-    set_cud_live_nvrtc(0l)
-    put_cud_box_picks(CudBoxPicks())
-    invoke(blk)
-    put_cud_box_picks(picks)
-    set_cud_live_nvrtc(live)
+    var knees <- take_cud_splits()
+    with_put_back(${ put_cud_splits(knees); put_cud_box_picks(picks); set_cud_live_nvrtc(live); }) {
+        set_cud_live_nvrtc(0l)
+        set_cud_card("")
+        put_cud_box_picks(CudBoxPicks())
+        invoke(blk)
+    }
 }
 
 [test(description = "The CUDA decode attention waves in a runtime section apply as written and each setter refuses a negative")]
@@ -314,7 +317,7 @@ def test_cuda_picks_missing_from_a_profile(t : T?) {
         t |> success(fwrite(path, "\{\"runtime\":\{\"cud_split_k_tgs\":64,\"cud_attn_wave\":0,\"cud_attn_wave_blk\":0,\"cud_fa_masked_fp4\":0,\"cud_mmq_split_tgs\":0\}\}"), "a profile of a box not raced for CUDA")
         apply_box_profile_runtime(path)
         t |> success(cud_picks_unraced(), "five defaults are no race's picks")
-        cud_picks_ran()
+        cud_picks_ran("card A")
         set_cud_attn_wave(48l)
         apply_box_profile_runtime(path)
         t |> equal(cud_attn_wave(), 48l, "a process's own race stands over a profile applied after it")
@@ -328,6 +331,61 @@ def test_cuda_picks_missing_from_a_profile(t : T?) {
             set_cud_mmq_split_tgs(-1l)
             t |> equal(cud_picks_unraced(), picked == CudPicked(), "a value that is refused changes nothing on record")
         }
+    }
+    remove(path)
+}
+
+[test(description = "A runtime section that names the card its CUDA picks were raced on holds for that card alone")]
+def test_cuda_picks_hold_for_their_card(t : T?) {
+    let path = path_join(test_temp_dir(), "cuda_picks_card.json")
+    let five = "\"cud_split_k_tgs\":16,\"cud_attn_wave\":40,\"cud_attn_wave_blk\":80,\"cud_fa_masked_fp4\":2,\"cud_mmq_split_tgs\":32"
+    with_no_cud_picks() {
+        t |> success(fwrite(path, "\{\"runtime\":\{{five},\"cud_raced_on\":\"card A\"\}\}"), "a profile written")
+        apply_box_profile_runtime(path)
+        for (live, wave in ["", "card A", "card B"], [40l, 40l, 0l]) {
+            set_cud_card(live)
+            t |> equal(cud_attn_wave(), wave, "on '{live}'")
+            t |> equal(cud_picks_unraced(), wave == 0l, "... whose races are to be run")
+        }
+    }
+    remove(path)
+}
+
+[test(description = "The picks and the formats' knees a load raced on a CUDA card go into the box's file beside its other rows: a later process on that card reads them and the knees already there, one on another card reads none")]
+def test_cuda_races_are_kept(t : T?) {
+    let path = path_join(test_temp_dir(), "cuda_races_kept.json")
+    let body = "\{\"kernel_library\":\"one\",\"runtime\":\{\"metal_tensor\":\"here_won\",\"cud_split_own\":\"k5-224,k4-96,zz-1\",\"cud_split_on\":\"card A\"\}\}"
+    with_no_cud_picks() {
+        t |> success(fwrite(path, body), "the box's file written")
+        apply_box_profile_runtime_at(path)
+        t |> equal(cud_split_k_tgs(KqFmt.k5), 224l, "a knee of the file")
+        set_cud_card("card A")
+        t |> success(cud_split_raced(KqFmt.k5), "... that holds for its card")
+        set_cud_split_k_tgs(KqFmt.k4, 256l)
+        set_cud_attn_wave(48l)
+        cud_picks_ran("card A")
+        t |> equal(keep_cuda_races(), path)
+        for (live, wave, knees in ["card A", "card B"], [48l, 0l], [[224l, 256l], [CudBoxPicks().split_k, CudBoxPicks().split_k]]) {
+            put_cud_box_picks(CudBoxPicks())
+            set_cud_card(live)
+            apply_box_profile_runtime_at(path)
+            t |> equal(cud_attn_wave(), wave, "the wave on {live}")
+            var section = JV((metal_tensor = ""))
+            put_rows(section, cuda_pick_rows())
+            t |> equal(section?["cud_raced_on"] ?? "", wave == 0l ? "" : "card A", "the card a new file would name on {live}")
+            delete_json(section)
+            t |> equal(cud_picks_unraced(), wave == 0l, "... and whether the races are to be run")
+            t |> equal([cud_split_k_tgs(KqFmt.k5), cud_split_k_tgs(KqFmt.k4)], knees, "two formats' knees on {live}")
+        }
+        set_cud_split_k_tgs(KqFmt.k6, 128l)
+        t |> equal(keep_cuda_races(), path, "a card that raced a format alone, with no room for the picks: its knee takes the place of another card's")
+        var err = ""
+        var doc = read_json(fread(path), err)
+        for (key, want in ["cud_split_own", "cud_split_on", "cud_raced_on", "metal_tensor"], ["k6-128", "card B", "card A", "here_won"]) {
+            t |> equal(doc?["runtime"]?[key] ?? "", want, key)
+        }
+        delete_json(doc)
+        apply_box_profile_runtime(path)
     }
     remove(path)
 }

@@ -11,6 +11,7 @@ require dasllama/dasllama_lint public
 require cuda/das_cuda_boost public
 require dasllama/dasllama_gpu_rail public   // the tower rail's roles and profile roles; `CutRail` below is this home's rail
 require dasllama/dasllama_env
+require dasllama/dasllama_kernel_sources
 require dasllama/dasllama_gpu_knee   // set_cud_live_nvrtc: the box's raced picks hold for the compiler they were raced under
 require daslib/rtti   // this_context: the context that brought the device up is the one whose end releases it
 
@@ -32,6 +33,7 @@ struct CudGpu {
     commit : void?           //! the recurrent commit's stream: a hybrid round's kept rows scan into their slots beside the drafter's pass
     nvrtc : int              //! the NVRTC version, read once at the arm: the prewarm's cache keys
     driver : int             //! the driver version, the same
+    card : string           //! `cud_card`, once it is asked
     dry : bool              //! the lane mint's walk: every seat runs its accept / refuse arithmetic and allocates and uploads nothing (`cud_mint_dry`)
     owner_ctx : uint64       //! the context that brought this state up - the only one whose end releases it
 }
@@ -77,6 +79,22 @@ def cud_init() : bool {
     return cuda_bind_context(g_cud.cc) if (g_cud.ready)
     return false if (g_cud.tried)
     return cud_init_first()
+}
+
+//! the setting that launches the kernels a race times another way, "" = it is not set, or this card has the one way alone
+def cud_launch_settings : string => g_cud.sm >= 90 && !cuda_launch_pdl() ? "DASLLAMA_CUDA_PDL=0" : ""
+
+//! the card, what compiles for it, the sources its kernels come from and how they are launched: what a race's result holds for. The card is up
+def cud_card : string {
+    if (empty(g_cud.card)) {
+        var inscope words <- ["{g_cud.name}", "{g_cud.sm_count} SMs", "sm_{g_cud.sm}", "driver {g_cud.driver}", "nvrtc {g_cud.nvrtc}", cuda_kernel_sources_digest()]
+        let set = cud_launch_settings()
+        if (!empty(set)) {
+            words |> push(set)
+        }
+        g_cud.card = card_line(words)
+    }
+    return g_cud.card
 }
 
 //! a fork recorded on stream `s`: a side stream branched off it (`cud_fork_branch`) waits on what `s` held up to here and on nothing `s` is given after
@@ -193,8 +211,10 @@ def private cud_init_first() : bool {
     g_cud.driver = cuda_driver_version()
     g_cud.nvrtc = cuda_nvrtc_version()
     set_cud_live_nvrtc(int64(g_cud.nvrtc))
+    set_cud_card(cud_card())
     if (!cud_picks_hold()) {
-        to_log(LOG_WARNING, "dasLLAMA cuda tier: the box's CUDA picks (cud_split_k_tgs, cud_attn_wave, cud_attn_wave_blk, cud_fa_masked_fp4, cud_mmq_split_tgs) were raced under NVRTC {cud_raced_nvrtc()} and this process compiles with {g_cud.nvrtc} - they read as unraced until they are raced again\n")
+        let on = empty(cud_box_picks().raced_on) ? "under NVRTC {cud_raced_nvrtc()}" : "on {cud_box_picks().raced_on}"
+        to_log(LOG_WARNING, "dasLLAMA cuda tier: the box's CUDA picks (cud_split_k_tgs, cud_attn_wave, cud_attn_wave_blk, cud_fa_masked_fp4, cud_mmq_split_tgs) were raced {on} and this process drives {cud_card()} - they read as unraced until they are raced again\n")
     }
     to_log(LOG_INFO, "dasLLAMA cuda tier: device ready ({g_cud.name}, {g_cud.sm_count} SMs, sm_{g_cud.sm}, driver {g_cud.driver}, nvrtc {g_cud.nvrtc}, programmatic dependent launch {cuda_launch_pdl() ? "on" : "off"}, the TTS seats' shots in plain stream order by default)\n")
     return true

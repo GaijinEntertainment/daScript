@@ -48,11 +48,10 @@ def public dasllama_runtime_snapshot(metal_crowns : string) : JsonValue? {
         threads = lanes, metal_tensor = metal_crowns,   // total lanes (workers + computing main), the DAS_JOBQUE_THREADS unit
         mtp_depth_nextn = get_mtp_depth_nextn(), mtp_depth_assistant = get_mtp_depth_assistant(),
         metal_tall_floor = metal_tall_floor(), metal_devw_small_panel_mb = metal_devw_small_panel_mb(),
-        metal_cvt_min_rows = metal_cvt_min_rows(),
-        vk_split_k_tgs = vk_split_k_tgs(), cud_split_k_tgs = cud_split_k_tgs(),
-        vk_alt_stamps = vk_alt_stamps(), cud_attn_wave = cud_attn_wave(), cud_attn_wave_blk = cud_attn_wave_blk(),
-        cud_fa_masked_fp4 = cud_fa_masked_fp4(), cud_mmq_split_tgs = cud_mmq_split_tgs(), cud_raced_nvrtc = cud_raced_nvrtc()))
-    add_metal_knee_rows(runtime)
+        metal_cvt_min_rows = metal_cvt_min_rows()))
+    put_rows(runtime, metal_knee_rows())
+    put_rows(runtime, vulkan_pick_rows())
+    put_rows(runtime, cuda_pick_rows())
     return runtime
 }
 
@@ -95,6 +94,12 @@ def public dasllama_cuda_knee_race() : bool {
     }
 }
 
+def private insert_rows(var to : table<string; JsonValue?>; var rows : table<string; JsonValue?>) {
+    for (k, v in keys(rows), values(rows)) {
+        to |> insert(k, v)
+    }
+}
+
 //! Every home's knee races, and the runtime keys of the races that ran: what a mint of the knees alone merges into the
 //! runtime section (`--tune-only gpu_knees`), every other key of it left as the sidecar holds it
 [arch(at = "../ARCHITECTURE_MEASUREMENT_FAT_START.md#gpu-knees-mint")]
@@ -110,12 +115,7 @@ def public dasllama_knee_races() : table<string; JsonValue?> {
         keys |> insert("vk_alt_stamps", JV(vk_alt_stamps()))
     }
     if (dasllama_cuda_knee_race()) {
-        keys |> insert("cud_split_k_tgs", JV(cud_split_k_tgs()))
-        keys |> insert("cud_attn_wave", JV(cud_attn_wave()))
-        keys |> insert("cud_attn_wave_blk", JV(cud_attn_wave_blk()))
-        keys |> insert("cud_fa_masked_fp4", JV(cud_fa_masked_fp4()))
-        keys |> insert("cud_mmq_split_tgs", JV(cud_mmq_split_tgs()))
-        keys |> insert("cud_raced_nvrtc", JV(cud_raced_nvrtc()))
+        keys |> insert_rows(cuda_pick_rows())
     }
     return <- keys
 }

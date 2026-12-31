@@ -8,6 +8,9 @@ require dasllama/dasllama_lint public
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gpu_math public   // SplitKnee, split_k_share: the share arithmetic the cm2 chunk is
 require math
+require daslib/strings_boost   // join, split
+require daslib/strings_convert   // try_to_int64
+require strings
 
 //! whether a site whose tile grid is `tiles` workgroups takes the split: the grid is at most half the knee's target
 def split_k_on(tiles, kdim : int64; knee : SplitKnee) : bool => knee.tgs > 0l && kdim > 0l && tiles * 2l <= knee.tgs
@@ -302,6 +305,69 @@ def knee_cut_pick(rungs : array<CutRung>; alt_from : bool; off : int64; tag : st
     return best_cost >= 0.0lf && best_cost < base_total * 0.99lf ? best : off
 }
 
+//! A home's card, and what was raced on it beside the shared picks
+struct CardRaces {
+    live : string               //!< the card this process drives, as its home names it; "" until a race or a model asks
+    on : string                 //!< the one they were raced on; "" = none
+    tgs : table<int; int64>     //!< each format's short-window knee but Q8_0's, raced over that format's own planes
+}
+
+//! `k` is of `card` from here on: what another one raced is none of its
+def private races_on(var k : CardRaces; card : string) {
+    return if (k.on == card)
+    k.tgs |> clear()
+    k.on = clone_string(card)
+}
+
+def private drive_card(var k : CardRaces; card : string) {
+    k.live = card
+    races_on(k, card)
+}
+
+//! a race's or a profile's results hold: they name no card, no card is up, or it is the one they were raced on
+def private hold_here(k : CardRaces; raced_on : string) : bool => empty(raced_on) || empty(k.live) || raced_on == k.live
+
+//! `k` as a profile holds it: "k4-256,iq4xs-512", a selection the sidecar exchange takes
+def private knee_list(k : CardRaces) : tuple<list : string; on : string> =>
+    (list = join([for (i in range(KQ_FMT_COUNT)); "{kq_fmt_of_slot(i)}-{k.tgs?[i] ?? 0l}"; where key_exists(k.tgs, i)], ","), on = k.on)
+
+//! `blk` over the "name-number" items of a profile's `list`; a number it cannot read is -1, which no setter takes
+def private each_named(list : string; blk : block<(name : string; v : int64) : void>) {
+    for (item in split(list, ",")) {
+        var inscope words <- split(item, "-")
+        if (length(words) == 2) {
+            invoke(blk, words[0], try_to_int64(words[1]) ?? -1l)
+        }
+    }
+}
+
+//! the knees of a profile's `list`, raced on the card `on`, into `k`, whose own stand; none where this process drives another
+def private read_knees(var k : CardRaces; list, on : string) {
+    return if (empty(on) || !hold_here(k, on))
+    races_on(k, on)
+    each_named(list) $(name, v) {
+        var f : KqFmt
+        if (kq_fmt_of_name(name, f) && !key_exists(k.tgs, int(f))) {
+            set_knee(k, f, v)
+        }
+    }
+}
+
+def private set_knee(var k : CardRaces; f : KqFmt; v : int64) {
+    if (v >= 0l) {
+        k.tgs |> insert(int(f), v)
+    }
+}
+
+def private knee_raced(k : CardRaces; f : KqFmt) : bool => f == KqFmt.q8 || key_exists(k.tgs, int(f))
+
+def private take_knees(var k : CardRaces) : CardRaces {
+    var own <- k
+    k.live = own.live
+    k.on = own.on
+    return <- own
+}
+
 //! The Vulkan short window's split-K knee (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`): a window the s column serves
 //! whose tile grid, its co-running roles' included, is at most half this many workgroups splits its K; the default
 //! serves a box that was never raced. 0 leaves those windows whole. Raced by the mint (`vk_split_knee_race`); read at every pick.
@@ -432,7 +498,7 @@ bitfield CudPicked {
     raced_here      //!< by this process's own race, which a profile applied later does not change
 }
 
-let private ALL_PICKED = CudPicked.split_k | CudPicked.wave | CudPicked.wave_blk | CudPicked.masked | CudPicked.mmq
+let ALL_CUD_PICKED = CudPicked.split_k | CudPicked.wave | CudPicked.wave_blk | CudPicked.masked | CudPicked.mmq
 
 //! The CUDA home's five picks as they are stored, and what is known of them: one race's or one profile's, never some of each
 struct CudBoxPicks {
@@ -441,6 +507,7 @@ struct CudBoxPicks {
     wave_blk : int64
     masked : int64
     mmq : int64
+    raced_on : string           //!< the card, its compiler and its kernels' sources, as `cud_card` names them; "" = none on record
     raced_nvrtc : int64         //!< the NVRTC they were raced under, as the driver reads its version (13040 is 13.4); 0 = none on record
     on_record : CudPicked       //!< `CudPicked()` = as in a process that has raced none and read no profile
 }
@@ -461,9 +528,11 @@ def private set_cud_pick(var g : int64&; pick : CudPicked; v, least : int64; nam
     }
 }
 
-//! every race of the CUDA home has run on this card: one whose kernels the card lacks leaves its pick as it was, and is not run again
-def cud_picks_ran {
-    g_cud_box.on_record = ALL_PICKED | CudPicked.raced_here
+//! every race of the CUDA home has run, on `card`: one whose kernels the card lacks leaves its pick as it stood, and is not run again
+def cud_picks_ran(card : string) {
+    set_cud_card(card)
+    g_cud_box.raced_on = card
+    g_cud_box.on_record = ALL_CUD_PICKED | CudPicked.raced_here
 }
 
 //! the picks a race or the box's profile has set
@@ -489,12 +558,27 @@ def set_cud_live_nvrtc(v : int64) {
 
 def cud_live_nvrtc : int64 => g_cud_live_nvrtc
 
-//! the box's CUDA picks are this compiler's: no NVRTC recorded, no device up yet, or the recorded NVRTC is the live one
+var private g_cud_knees : CardRaces
+
+def set_cud_card(card : string) {
+    drive_card(g_cud_knees, card)
+}
+
+def cud_live_card : string => g_cud_knees.live
+
+//! the box's CUDA picks are this compiler's: no NVRTC recorded, no device up yet, or the recorded NVRTC is the live one; and this card's, where both are known
 [arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
-def cud_picks_hold : bool => g_cud_box.raced_nvrtc == 0l || g_cud_live_nvrtc == 0l || g_cud_box.raced_nvrtc == g_cud_live_nvrtc
+def cud_picks_hold : bool => ((g_cud_box.raced_nvrtc == 0l || g_cud_live_nvrtc == 0l || g_cud_box.raced_nvrtc == g_cud_live_nvrtc)
+    && hold_here(g_cud_knees, g_cud_box.raced_on))
+
+def cud_knee_list : tuple<list : string; on : string> => knee_list(g_cud_knees)
+
+def read_cud_knees(list, on : string) {
+    read_knees(g_cud_knees, list, on)
+}
 
 //! The CUDA short window's split-K knee, the Vulkan knob's twin over the CUDA home's own stamps: a window the s column serves
-//! whose tile grid is at most half this many blocks splits its K; 0 leaves those windows whole. Raced by the mint
+//! whose tile grid is at most half this many blocks splits its K; 0 leaves those windows whole. Raced by the mint or a load
 //! (`cud_split_knee_race`); read at every pick. The default serves a box that was never raced.
 def set_cud_split_k_tgs(v : int64) {
     set_cud_pick(g_cud_box.split_k, CudPicked.split_k, v, 0l, "set_cud_split_k_tgs")
@@ -502,28 +586,26 @@ def set_cud_split_k_tgs(v : int64) {
 
 def cud_split_k_tgs : int64 => cud_picks_hold() ? g_cud_box.split_k : CUD_SPLIT_K_TGS_UNRACED
 
-//! ... raced over Q8_0's planes. Each other format has a knee of its own, raced at the first load that has it, for the process
-var private g_cud_split_own : table<int; int64>
-
+//! ... raced over Q8_0's planes. Each other format has a knee of its own, raced at the first load on this card that has it
 def set_cud_split_k_tgs(f : KqFmt; v : int64) {
     if (f == KqFmt.q8) {
         set_cud_split_k_tgs(v)
-    } elif (v >= 0l) {
-        g_cud_split_own |> insert(int(f), v)
+    } else {
+        set_knee(g_cud_knees, f, v)
     }
 }
 
-def cud_split_raced(f : KqFmt) : bool => f == KqFmt.q8 || key_exists(g_cud_split_own, int(f))
+def cud_split_raced(f : KqFmt) : bool => knee_raced(g_cud_knees, f)
 
 //! Q8_0's where the format was not raced
-def cud_split_k_tgs(f : KqFmt) : int64 => f == KqFmt.q8 ? cud_split_k_tgs() : g_cud_split_own?[int(f)] ?? cud_split_k_tgs()
+def cud_split_k_tgs(f : KqFmt) : int64 => f == KqFmt.q8 ? cud_split_k_tgs() : g_cud_knees.tgs?[int(f)] ?? cud_split_k_tgs()
 
-//! the formats' own knees, which are then none: a test cell puts them back (`put_cud_splits`)
-def take_cud_splits : table<int; int64> => <- g_cud_split_own
+//! the formats' own knees, which are then none, and the card they are of: a test cell puts them back (`put_cud_splits`)
+def take_cud_splits : CardRaces => <- take_knees(g_cud_knees)
 
-def put_cud_splits(var own : table<int; int64>) {
-    delete g_cud_split_own
-    g_cud_split_own <- own
+def put_cud_splits(var own : CardRaces) {
+    delete g_cud_knees
+    g_cud_knees <- own
 }
 
 //! The CUDA decode attention's wave over a float mirror (f16, f32), in workgroups a row; 0 = unraced.
@@ -559,7 +641,7 @@ def cud_mmq_split_tgs : int64 => cud_picks_hold() ? g_cud_box.mmq : 0l
 
 //! a race of the home has not run: one pick or more is not on record, or they do not hold
 [arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
-def cud_picks_unraced : bool => (g_cud_box.on_record & ALL_PICKED) != ALL_PICKED || !cud_picks_hold()
+def cud_picks_unraced : bool => (g_cud_box.on_record & ALL_CUD_PICKED) != ALL_CUD_PICKED || !cud_picks_hold()
 
 //! the key pieces a row of `row_wgs` workgroups takes under `wave`: the most whose workgroups stay inside it, `cap` at most
 def attn_wave_nsplit(wave, row_wgs, cap : int64) : int64 => clamp(wave / max(row_wgs, 1l), 1l, cap)
