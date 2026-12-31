@@ -228,6 +228,13 @@ def make_vul_kit(window : int64) : VulKit {
     return <- k
 }
 
+//! the settings that name kernels a prompt's rows or a step's are multiplied with, "" = none is set: a race of the two is then theirs and not the card's
+def vul_multiply_settings : string {
+    let swaps = vk_kernel_settings()
+    return join([for (name, set in [swaps, "DASLLAMA_VK_ALT_STAMPS", "DASLLAMA_CM2_TILE", "DASLLAMA_CM2_SPLITK"],
+        [!empty(swaps), vk_alt_pinned(), cm2_tile_env() > 0l, cm2_splitk_env() > 0l]); name; where set], ", ")
+}
+
 //! the card memory a driver may plan with now, once the device is up: what the OS and the card's own budget leave, less a reserve
 def vul_plan_room : uint64 {
     let pinned = gpu_want_vram_mb() > 0l

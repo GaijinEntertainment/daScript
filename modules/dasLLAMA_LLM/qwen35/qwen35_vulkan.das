@@ -9,9 +9,11 @@ require dasllama/dasllama_box_runtime   // nolint:STYLE030,LINT019 - [init]-only
 require dasllama/dasllama_common   // the box profile
 require dasllama/dasllama_gpu_kernels_common
 require dasllama/dasllama_gpu_kernels_discrete
+require dasllama/dasllama_gpu_knee   // rows_that_pay
 require dasllama/dasllama_gpu_math
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_gpu_rail   // RailBuf
+require dasllama/dasllama_kernel_sources   // driver_sources_digest
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_codec   // tq4_fill_signs
 require dasllama/dasllama_kv_dtype
@@ -33,6 +35,7 @@ require daslib/fio
 require daslib/linq
 require daslib/math_bits   // uint_bits_to_float
 require daslib/math_boost   // round_up
+require daslib/module_path   // get_this_module_dir
 require daslib/strings_boost
 require math
 require vulkan
@@ -47,8 +50,7 @@ require vulkan
 
 let private IMAGE = ImageKind(family = "qwen35", home = "vulkan", version = 1ul, slab = VUL_SLAB)   //!< the version goes up with the order the planes are taken in
 let private LAYERS_MOST = 8l            //! the layers of one command of a window
-let private FEW_ROWS = 32l              //! a window of no more rows multiplies as a step does: on KHR matrix cores a prompt's kernels cost as much for one row as for sixty-four
-let private FEW_ROWS_NV = 8l            //! ... on the vendor's own they start cheaper
+let private FEW_ROWS = 32l              //! the most rows a window multiplies as a step does: up to how many it does is raced (`Qwen35Vulkan.few_rows`)
 let private FRAGMENT_ROWS = 16l         //! the rows of keys, and of values, the KHR attention loads at a time
 let private TILE_PIECES_MOST = 64l      //! the pieces the prompt's kernel walks one row's keys in, a head; a round's rows take up to `DA_NSPLIT_MAX`
 let private ROUND_ROWS = 8l             //! the rows a round scores: the card reads the weights once for them all, and past these the sums take longer than that
@@ -180,6 +182,7 @@ class Qwen35Vulkan : LlmModel {
     idle : array<VkCommandBuffer>
     spent : array<VkCommandBuffer>      //! sent, and not known to be done
     rehearsing : bool                   //! commands are recorded and not sent
+    few_rows : int64                    //! a window of no more rows multiplies as a step does
     khr : bool                          //! a prompt's attention is on the KHR matrix cores, not on the vendor's own
     scan : Scan
     few_scan : Scan                     //! ... and over a round's few, which may leave the state as it was
@@ -759,10 +762,30 @@ class Qwen35Vulkan : LlmModel {
     //! the desk's `bytes` from byte `at`, for a copy
     def const desk(at, bytes : int64) : RailBuf => RailBuf(dev = desk_in.buf, bytes = bytes, off = at)
 
-    def const few_rows : int64 => khr ? FEW_ROWS : FEW_ROWS_NV
+    //! Races `few_rows`: whole windows of a fresh slot, multiplied as a prompt's rows are and as a step's, which take longer with each row where a
+    //! prompt's hardly do. Nothing is served yet
+    def race_few_rows {
+        book.slots[0].ask.prompt |> resize(FEW_ROWS)
+        vk_as(k.own) $ {
+            take_opening(Start(slot = 0l))
+        }
+        few_rows = rows_that_pay(min(FEW_ROWS, plan.ctx)) $(rows : int64) : tuple<b : double; t : double> {
+            segs |> clear()
+            segs |> push(Segment(rows = rows, ends = true))
+            let us = knee_arms_us(1, $ { few_rows = 0l; window(rows); }, $ { few_rows = rows; window(rows); })
+            to_log(LOG_INFO, "qwen35 on vulkan: {rows} rows take {us.b} us as a prompt's and {us.t} as a step's\n")
+            return us
+        }
+        segs |> clear()
+        book.slots[0].ask.prompt |> clear()
+        image[0] = 0l
+        if (block_drafter != null) {
+            block_drafter.seen[0] = DflashSeen()
+        }
+    }
 
     //! how a window of `rows` rows multiplies
-    def const run_of(rows : int64) : MulRun => rows <= few_rows() ? step_rows(rows) : window_rows(rows)
+    def const run_of(rows : int64) : MulRun => rows <= few_rows ? step_rows(rows) : window_rows(rows)
 
     //! the drafting head has no row for a stream's first token: nothing is before it
     def const first_of(g : Segment) : int64 => g.start == 0l ? 1l : 0l
@@ -2002,6 +2025,21 @@ def private each_mul(m : Qwen35Vulkan; blk : block<(what : VulMul) : void>) {
     }
 }
 
+//! `m` as the record of that race names it: its cache's format, its deltanet's kernel, the planes a window multiplies by and the heap they stand in, how
+//! it cuts each format's and the alternates it is served, and the sources of the steps and windows it timed
+def few_rows_key(m : Qwen35Vulkan) : string {
+    let all = build_string() $(var words) {
+        words |> write("qwen35 {m.shape.dim} {m.kept_as} {m.scan} {m.k.knees} {vk_alt_served()} {g_gpu.weights_host} {driver_sources_digest(get_this_module_dir(), "qwen35")}")
+        each_mul(m) $(what) {
+            return if (what.steps_only)
+            for (p in what.planes) {
+                words |> write(" {p.fmt} {p.n} {p.d}")
+            }
+        }
+    }
+    return "{hash(all)}"
+}
+
 //! the scratch's bytes, or the spans themselves once `b` has a buffer
 def private lay_scratch(var m : Qwen35Vulkan; var b : VulBump) {
     let fork = b.bytes
@@ -2203,14 +2241,15 @@ def private rehearse_rounds(var m : Qwen35Vulkan) {
     }
 }
 
-def private rehearse_window(var m : Qwen35Vulkan; rows : int64) {
+def private rehearse_window(var m : Qwen35Vulkan; run : MulRun) {
     m.segs |> clear()
-    m.segs |> push(Segment(rows = rows, ends = true))
+    m.segs |> push(Segment(rows = run.rows, ends = true))
     var inscope runs : array<DflashRows>
     if (m.block_drafter != null) {
-        runs |> push(DflashRows(rows = rows))
+        runs |> push(DflashRows(rows = run.rows))
     }
-    m->window_launches(m->run_of(rows), runs)
+    m.few_rows = run.step ? run.rows : 0l
+    m->window_launches(run, runs)
     m->await_card()
 }
 
@@ -2221,11 +2260,9 @@ def private rehearse(var m : Qwen35Vulkan) : string {
     m.segs |> reserve(STEP_ROWS)
     m.marks |> reserve(STEP_ROWS * KEEP_INSIDE)
     m.owed |> reserve(STEP_ROWS)
-    rehearse_window(m, 1l)
-    rehearse_window(m, m->few_rows())
-    each_run(window_rows(WINDOW)) $(run) {      // a multiply's tile goes by the rows of a window
-        if (run.rows > m->few_rows()) {
-            rehearse_window(m, run.rows)
+    for (most in [step_rows(FEW_ROWS), window_rows(WINDOW)]) {
+        each_run(most) $(run) {     // a multiply's kernel goes by the rows of a window, and few multiply either way
+            rehearse_window(m, run)
         }
     }
     if (m.tower != null) {
@@ -2370,6 +2407,21 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
     put_signs(m)
     put_numbers(m)
     return ""
+}
+
+//! `few_rows` off the card's record, or raced where it has none. A race that a setting or a short context has each load run is on no record
+def settle_few_rows(var m : Qwen35Vulkan) {
+    let under = m.plan.ctx < FEW_ROWS ? "a context of under {FEW_ROWS} tokens" : vul_multiply_settings()
+    let key = few_rows_key(m)
+    m.few_rows = empty(under) ? min(vk_few_rows(key), FEW_ROWS) : -1l
+    return if (m.few_rows >= 0l)
+    m->race_few_rows()
+    var kept = ""
+    if (empty(under)) {
+        set_vk_few_rows(key, m.few_rows)
+        kept = keep_vulkan_races()
+    }
+    say_load_races("vulkan", 1, kept, under)
 }
 
 def private slow_paths(m : Qwen35Vulkan) : array<string> {
@@ -2531,5 +2583,6 @@ def load_qwen35_vulkan(path : string; how : LlmSettings; var why : string&) : Qw
     m.said = new Qwen35Text()
     m.said.said = unsafe(addr(m.file.words))
     m.book <- make_slots(m.plan, m.shape.vocab, false, OPENER)
+    settle_few_rows(*m)
     return m
 }

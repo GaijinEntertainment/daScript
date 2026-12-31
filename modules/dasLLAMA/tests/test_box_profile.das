@@ -474,6 +474,28 @@ def test_vulkan_races_are_kept(t : T?) {
     remove(path)
 }
 
+[test(description = "How many rows of a window go as a step's is kept for each model a load raced, beside the file's other models; a later process on that card reads them all, and one on another card none")]
+def test_few_rows_are_kept(t : T?) {
+    let path = path_join(test_temp_dir(), "few_rows_kept.json")
+    let models = ["0x1a", "0x2b", "0x3c", "0x4d", "0x5e"]
+    with_no_vk_picks() {
+        t |> success(fwrite(path, "\{\"kernel_library\":\"one\",\"runtime\":\{\"vk_split_on\":\"card A\",\"vk_few_rows\":\"0x1a-9,0x2b-31,0x3c\"\}\}"), "the box's file written")
+        apply_box_profile_runtime_at(path)
+        set_vk_card("card A")
+        t |> success(fwrite(path, "\{\"kernel_library\":\"one\",\"runtime\":\{\"vk_split_on\":\"card A\",\"vk_few_rows\":\"0x1a-9,0x2b-31,0x3c,0x5e-7\"\}\}"), "another process's model comes into the file")
+        set_vk_few_rows("0x2b", 12l)
+        set_vk_few_rows("0x4d", 0l)
+        t |> equal(keep_vulkan_races(), path)
+        for (live, rows in ["card B", "card A"], [[-1l, -1l, -1l, -1l, -1l], [9l, 12l, -1l, 0l, 7l]]) {
+            set_vk_card(live)
+            apply_box_profile_runtime_at(path)
+            t |> equal([for (model in models); vk_few_rows(model)], rows, "five models on {live}")
+        }
+        apply_box_profile_runtime(path)
+    }
+    remove(path)
+}
+
 [test(description = "The CUDA masked wide tile's form in a runtime section applies as written - the product, then the f16 stamp - and the setter refuses a negative.")]
 def test_cuda_masked_form_knob_applies(t : T?) {
     var terr = ""

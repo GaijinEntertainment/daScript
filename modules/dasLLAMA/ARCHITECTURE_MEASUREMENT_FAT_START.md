@@ -102,6 +102,12 @@ the file. Under `DASLLAMA_VK_ALT_STAMPS` the alternates are the user's and no ra
 and no pick, and says so. A setting that swaps the kernels a race times, as `DASLLAMA_COOPMAT` does (`vk_kernel_settings`),
 has every load run the races it needs, and the file keeps none of their results.
 
+**A model's own race stands beside them.** Up to how many rows of a window go through the weights as a decode step's do
+(`vk_few_rows`) turns on the model's shape and formats, so its driver races it on the loaded model and files it under a
+name of its own making. It holds for the card `vk_split_on` names. The model's name holds its cache's format, how its windows are cut and its
+driver's sources too, so a format's knee raced since, or an edit of the driver, has the number raced again. Under a setting that names the multiply's kernels
+(`vul_multiply_settings`), or in a context of under thirty-two tokens, every load races it and the file does not keep it.
+
 **The races of a step's rows run at a load, for the loaded model's formats alone** (`settle_step_tiles`): on
 an M5 Max the races of one format take one to eight seconds and those of all formats 82-87, about what the
 other races of a first start take together. They are kept in the tune file the process read its runtime

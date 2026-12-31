@@ -131,6 +131,9 @@ below know no family; they stand beside the families, not in the platform, while
   drafts are a command ahead of both. A deltanet scans each stream's rows from the state that stands and leaves it as it was,
   and the rows that were kept are scanned into it once the picks are read. The head drafts on while its last draft stands at
   least one time in four.
+  A window of few rows multiplies as a decode step does, which takes longer with each row where a window hardly does. Where
+  the two cross moves with the model, its formats and the card, so a model's first load on a card races whole windows of up
+  to thirty-two rows both ways, and the box's file keeps up to how many go as a step's.
   A window starts by clearing the value rows just past each prompt's end. The KHR attention loads them with the last ones and
   weighs them at nothing, but the matrix cores round a row by the one beside it: a reply would turn on what the slot held.
   The extra cache lies in buffers of its own, which no kernel reads: on the card, or in main memory where the settings say

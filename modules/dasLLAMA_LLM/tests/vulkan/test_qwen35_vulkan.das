@@ -8,7 +8,10 @@ require ../_made_tower.das
 require ../_qwen35_chats.das
 require ../_qwen35_drafts.das
 require ../../../dasLLAMA/tests/_compares.das   // mismatch_exact
+require dasllama/dasllama_common   // the box's file
+require dasllama/dasllama_gpu_knee   // vk_few_rows
 require dasllama/dasllama_gpu_rail   // RailBuf
+require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_vulkan_common
 require dasllama/dasllama_vulkan_mul   // put_bytes
@@ -21,6 +24,7 @@ require qwen35/qwen35_tower_vulkan
 require qwen35/qwen35_vulkan
 require vulkan
 require daslib/f16_cvt   // f16_to_f32
+require daslib/fio
 require daslib/jobque_boost
 require daslib/linq   // any
 require daslib/math_bits
@@ -488,6 +492,93 @@ def test_reloads(t : T?) {
             t |> equal(length(g_gpu.desc_pools), pools, "pools of descriptor sets after load {i}")
             t |> equal(vk_shared_device_bytes(0l), bytes, "bytes on the card after load {i}")
         }
+    }
+}
+
+//! a prompt of few rows leaves its stream alike whether they are multiplied as a step's or as a prompt's
+def private few_either_way(t : T?; var m : LlmModel?; words : ModelText) {
+    var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+    let raced = own.few_rows
+    t |> success(raced >= 0l && raced <= 32l, "{raced} rows go as a step's")
+    var inscope tale <- encode_(words, TALE, false)
+    for (rows in [1l, 2l, 9l, 16l, 31l, 32l]) {
+        var inscope ways <- [for (few in [0l, 32l]); one_window(t, m, own, told(tale, rows, rows), few)]
+        stand_alike(t, ways[1], ways[0], 0.05, "{rows} rows")
+    }
+    own.few_rows = raced
+}
+
+def private one_window(t : T?; var m : LlmModel?; var own : Qwen35Vulkan?; prompt : array<int64>; few : int64) : array<array<float>> {
+    own.few_rows = few
+    let rows = long_length(prompt)
+    t |> equal(own->run_of(rows).step, rows <= few, "{rows} rows, up to {few} as a step's")
+    opens(m, 0l, prompt, true)
+    var inscope one <- [PrefillAsk(id = 0l, rows = rows)]
+    m->prefill(one)
+    return <- stands_on(m, 0l)
+}
+
+//! the model's record names all that its race turns on
+def private few_rows_named(t : T?; var m : LlmModel?; _words : ModelText) {
+    var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+    let key = few_rows_key(*own)
+    let fmt = own.layers[0].out.planes[0].fmt
+    own.layers[0].out.planes[0].fmt = fmt == KqFmt.k2 ? KqFmt.k3 : KqFmt.k2
+    t |> success(few_rows_key(*own) != key, "another quant of the model has a record of its own")
+    own.layers[0].out.planes[0].fmt = fmt
+    own.k.knees[int(KqFmt.q8)]++
+    t |> success(few_rows_key(*own) != key, "... and the model with a prompt's rows cut otherwise")
+    own.k.knees[int(KqFmt.q8)]--
+    g_gpu.weights_host = !g_gpu.weights_host
+    t |> success(few_rows_key(*own) != key, "... and one whose weights stand in the card's other heap")
+    g_gpu.weights_host = !g_gpu.weights_host
+    if (own.head) {
+        own.join.planes[0].n++
+        t |> success(few_rows_key(*own) != key, "... and one whose drafting head has other weights")
+        own.join.planes[0].n--
+    }
+    t |> equal(few_rows_key(*own), key)
+}
+
+//! a load goes by the card's record where it has one, races and files the number where it has none, and under a setting that names kernels
+//! races and leaves the record alone
+def private few_rows_on_record(t : T?; var m : LlmModel?; _words : ModelText) {
+    if (!empty(vul_multiply_settings())) {
+        t |> skip("{vul_multiply_settings()} is set: no load goes by a record")
+        return
+    }
+    var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+    let key = few_rows_key(*own)
+    let raced = own.few_rows
+    t |> equal(vk_few_rows(key), raced, "what the load goes by is on record")
+    let path = path_join(test_temp_dir(), "few_rows_on_record.json")
+    let pinned = g_cm2_splitk
+    var races <- take_vk_splits()
+    with_put_back(${ g_cm2_splitk = pinned; own.few_rows = raced; put_vk_splits(races); }) {
+        t |> success(fwrite(path, "\{\"kernel_library\":\"\",\"runtime\":\{\"metal_tensor\":\"\"\}\}"), "a box's file with no race")
+        apply_box_profile_runtime_at(path)
+        own.few_rows = 77l
+        settle_few_rows(*own)
+        t |> success(own.few_rows >= 0l && own.few_rows <= 32l, "raced where there is no record: {own.few_rows}")
+        t |> equal(vk_few_rows(key), own.few_rows, "... and put on it")
+        t |> success(find(fread(path), "{key}-{own.few_rows}") >= 0, "... and into the box's file")
+        let other = own.few_rows == 5l ? 6l : 5l
+        set_vk_few_rows(key, other)
+        settle_few_rows(*own)
+        t |> equal(own.few_rows, other, "what is on record is not raced again")
+        g_cm2_splitk = 1l
+        settle_few_rows(*own)
+        t |> equal(vk_few_rows(key), other, "a race under DASLLAMA_CM2_SPLITK is not the card's")
+        apply_box_profile_runtime(path)
+    }
+    remove(path)
+}
+
+[test(description = "a prompt of up to thirty-two rows leaves its stream alike multiplied as a step's rows and as a window's, with a drafting head and without; up to how many rows go as a step's is taken off the card's record of the model, or raced and put there", timeout = 120)]
+def test_few_rows(t : T?) {
+    for (path, drafts in [MODEL, DRAFTING], [0l, 3l]) {
+        ask_model(t, path, LlmSettings(ctx = 512l, streams = 1l, drafts = drafts), [("few rows on record", @@few_rows_on_record),
+            ("what the record names", @@few_rows_named), ("few rows either way", @@few_either_way)])
     }
 }
 
