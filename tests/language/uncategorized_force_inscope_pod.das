@@ -157,6 +157,10 @@ def finalize(var u : UserFin) {
     delete u.xs
 }
 
+struct LateFin {
+    xs : array<int>
+}
+
 struct HeapInFixed {
     a : array<int>[2]
 }
@@ -218,6 +222,8 @@ def test_needs_nontrivial_init(t : T?) {
         t |> success(typeinfo is_pod_delete(type<HeapInFixed>), "heap through a fixed array")
         t |> success(!typeinfo is_pod_delete(type<PlainPod>), "no heap to free")
         t |> success(!typeinfo is_pod_delete(type<UserFin>), "user finalizer disqualifies")
+        t |> success(!typeinfo is_pod_delete(type<LateFin>),
+                     "a user finalizer whose type is named further down")
         t |> success(!typeinfo is_pod_delete(type<PlainPod?>), "raw pointer")
         t |> success(!typeinfo is_pod_delete(type<lambda<(arg : int) : void>>), "lambda")
     }
@@ -236,3 +242,9 @@ var g_consumed <- consume_argument([1, 2])
 def test_global_consume_argument(t : T?) {
     t |> equal(length(g_consumed), 2)
 }
+
+def finalize(var late : LateFinName) {
+    delete late.xs
+}
+
+typedef LateFinName = LateFin

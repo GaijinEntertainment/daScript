@@ -712,11 +712,13 @@ namespace das {
                     }
                 }
                 if (!field->type->ref && !decl->cloneSemantics && !mkBaseT->structType->isLambda) {
+                    const auto pendingMark = pendingCandidateCount;
                     if (auto viaAssign = promoteInitToAssign(decl->moveSemantics ? "<-" : "=", field->type, decl->value, decl->value->at)) {
                         decl->value = viaAssign;
                         decl->moveSemantics = !field->type->canCopy();
                         return Visitor::visitMakeStructureField(expr, index, decl, last);
                     }
+                    if (reportedPending(pendingMark, decl->moveSemantics ? "<-" : "=", decl->value->at)) return Visitor::visitMakeStructureField(expr, index, decl, last);
                 }
                 if (!canCopyOrMoveType(copyFieldType, decl->value->type, TemporaryMatters::yes, decl->value,
                                        "can't initialize field " + decl->name, CompilationError::cant_copy, decl->value->at)) {

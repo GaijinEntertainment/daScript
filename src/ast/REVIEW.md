@@ -77,13 +77,13 @@ change (`ARCHITECTURE_INFER.md#mangled-key-refresh`).** The parser reads a writt
 into a type - `parse_mangled_name` and the C API's type-by-name calls go through it - so a form
 it does not know fails to parse.
 
-**A diff that adds or changes, in `InferTypes` (`ast_infer_type*.cpp`), an overload lookup whose
-miss leads to rewriting the node, giving it the built-in type, or running a second lookup saves
-`pendingCandidateCount` before the lookup and, when `pendingSince` of the saved value is true after
-it, returns the node unrewritten and untyped without running that fallback
-(`ARCHITECTURE_INFER.md#pending-signature`).** Inference never repeats the lookup on a node the
-fallback rewrote, or on a local it typed from the node, so a built-in form taken before the user
-function resolves is permanent.
+**A diff that adds or changes, in `InferTypes` (`ast_infer_type*.cpp`), an overload lookup, made
+directly or through a helper, whose miss leads to rewriting the node, giving it the built-in type,
+accepting an initializer unchanged, marking a local for collection at scope exit, or running a
+second lookup saves `pendingCandidateCount` before the lookup and does none of these when
+`pendingSince` of the saved value is true after it (`ARCHITECTURE_INFER.md#pending-signature`).**
+Inference never repeats the lookup on a rewritten node or a local typed from it, and an accepted
+initializer asks for no other pass.
 
 **A diff that adds or changes, in `InferTypes`, a lookup that first tries the operator whose
 function name carries the type or field name (`` `as`foo ``) and then the operator that takes

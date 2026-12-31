@@ -572,11 +572,13 @@ namespace das {
                     if (rangeError) return;
                 }
                 if (!decl.type->ref) {
+                    const auto pendingMark = pendingCandidateCount;
                     if (auto viaAssign = promoteInitToAssign(decl.moveSemantics ? "<-" : "=", decl.type, decl.init, decl.init->at)) {
                         decl.init = viaAssign;
                         decl.moveSemantics = !decl.type->canCopy();
                         return;
                     }
+                    if (reportedPending(pendingMark, decl.moveSemantics ? "<-" : "=", decl.init->at)) return;
                 }
                 if (!canCopyOrMoveType(decl.type, decl.init->type, TemporaryMatters::yes, decl.init,
                                        "structure field " + decl.name + " initialization type mismatch", CompilationError::invalid_initialization_type, decl.init->at)) {
@@ -753,11 +755,13 @@ namespace das {
                 return Visitor::visitGlobalLetInit(var, init);
             }
             if (!var->generated && !var->init_via_clone && !var->type->ref) {
+                const auto pendingMark = pendingCandidateCount;
                 if (auto viaAssign = promoteInitToAssign(var->init_via_move ? "<-" : "=", var->type, var->init, var->init->at)) {
                     var->init = viaAssign;
                     var->init_via_move = !var->type->canCopy();
                     return Visitor::visitGlobalLetInit(var, var->init);
                 }
+                if (reportedPending(pendingMark, var->init_via_move ? "<-" : "=", var->init->at)) return Visitor::visitGlobalLetInit(var, init);
             }
             if (!canCopyOrMoveType(var->type, var->init->type, TemporaryMatters::no, var->init,
                                       "global variable '" + var->name + "' initialization type mismatch", CompilationError::invalid_initialization_type, var->init->at)) {
@@ -3002,8 +3006,11 @@ namespace das {
                 reportAstChanged();
                 return new ExprConstBool(expr->at, defaultInitContainers && expr->typeexpr->unsafeInit());
             } else if (expr->trait == "is_pod_delete") {
+                bool pending = false;
+                const bool podDelete = isPodDelete(expr->typeexpr, expr->at, pending);
+                if (pending) return Visitor::visit(expr);
                 reportAstChanged();
-                return new ExprConstBool(expr->at, isPodDelete(expr->typeexpr));
+                return new ExprConstBool(expr->at, podDelete);
             } else if (expr->trait == "needs_container_finalize") {
                 // the COLLECT half rides force_inscope_pod - the same policy that governs
                 // builtin_collect_local_and_zero on move-assign/scope-exit; container init
@@ -3013,10 +3020,13 @@ namespace das {
                 // structs cost nothing. isSafeToDelete on top: a generated finalizer that would
                 // DELETE POINTEES (a struct with a raw-pointer field, e.g. sql_linq's JoinSpec) is
                 // unsafe to run implicitly — those keep the old drop-the-slot behavior.
-                reportAstChanged();
                 const auto & tt = expr->typeexpr;
-                return new ExprConstBool(expr->at, forceInscopePod && !tt->isConst()
-                                                    && isPodDelete(tt) && tt->isSafeToDelete());
+                bool pending = false;
+                const bool needsFinalize = forceInscopePod && !tt->isConst()
+                    && isPodDelete(tt, expr->at, pending) && tt->isSafeToDelete();
+                if (pending) return Visitor::visit(expr);
+                reportAstChanged();
+                return new ExprConstBool(expr->at, needsFinalize);
             } else if (expr->trait == "needs_nontrivial_init") {
                 reportAstChanged();
                 return new ExprConstBool(expr->at, expr->typeexpr->unsafeInit());
@@ -6140,10 +6150,11 @@ namespace das {
                 if ((func && (!func->generated || func->lambda || func->localFunction) && !func->generator)
                     // not in the generator block
                     && (blocks.empty() || !blocks.back()->isGeneratorBlock)) {
-                    if (isPodDelete(var->type)) {
+                    bool pending = false;
+                    if (isPodDelete(var->type, var->at, pending)) {
                         var->pod_delete = true;
                         reportAstChanged();
-                    } else if (logs && logInscopePod && !var->generated && isContainerOrRecord(var->type)) {
+                    } else if (!pending && logs && logInscopePod && !var->generated && isContainerOrRecord(var->type)) {
                         das_set<Structure *> dep;
                         bool hasHeap = false;
                         string why;
@@ -6262,11 +6273,13 @@ namespace das {
                 return Visitor::visitLetInit(expr, var, init);
             }
             if (!var->generated && !var->init_via_clone && !var->type->ref) {
+                const auto pendingMark = pendingCandidateCount;
                 if (auto viaAssign = promoteInitToAssign(var->init_via_move ? "<-" : "=", var->type, var->init, var->at)) {
                     var->init = viaAssign;
                     var->init_via_move = !var->type->canCopy();
                     return Visitor::visitLetInit(expr, var, var->init);
                 }
+                if (reportedPending(pendingMark, var->init_via_move ? "<-" : "=", var->at)) return Visitor::visitLetInit(expr, var, init);
             }
             if (!canCopyOrMoveType(var->type, var->init->type, TemporaryMatters::no, var->init,
                                       "local variable " + var->name + " initialization type mismatch", CompilationError::invalid_initialization_type, var->at)) {

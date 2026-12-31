@@ -1,5 +1,6 @@
 options gen2
 require dastest/testing_boost public
+require _assign_operator_late
 require _assign_operator_mod
 require _assign_operator_scalars
 
@@ -529,6 +530,11 @@ def test_assignment_ahead_of_unresolved_signature(t : T?) {
     var deleted : LateDeleted
     delete deleted
     t |> equal(g_late_finalize_count, 1)
+}
+
+[test(description = "a local initialized ahead of a user operator = whose signature names a later typedef runs that operator when nothing else in the module needs a second inference pass")]
+def test_init_ahead_of_unresolved_signature(t : T?) {
+    t |> equal(late_local(Late(id = 1)), 101)
 }
 
 def operator =(var a : LateCopiedValue&; b : LateCopiedValue) {
