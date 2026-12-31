@@ -1258,12 +1258,19 @@ namespace das {
             block->moveOnReturn = false;
         }
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#private-field-access
+    static Structure *privateFieldsReadBy(const Function *func) {
+        if (!func) return nullptr;
+        if (func->isClassMethod) return func->classParent;
+        const bool isGenerated = func->generated && !func->arguments.empty() && func->arguments[0]->type->isStructure();
+        return isGenerated ? func->arguments[0]->type->structType : nullptr;
+    }
     bool InferTypes::verifyPrivateFieldLookup(ExprField *expr) {
         // lets verify private field lookup
         if (expr->field() && expr->field()->privateField) {
             bool canLookup = false;
-            if (func && func->isClassMethod) {
-                gc_local<TypeDecl> selfT(new TypeDecl(func->classParent));
+            if (auto owner = privateFieldsReadBy(func)) {
+                gc_local<TypeDecl> selfT(new TypeDecl(owner));
                 if (selfT->isSameType(*expr->value->type,
                                      RefMatters::no, ConstMatters::no, TemporaryMatters::no, AllowSubstitute::yes)) {
                     canLookup = true;
