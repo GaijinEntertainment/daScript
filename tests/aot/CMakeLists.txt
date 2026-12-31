@@ -413,6 +413,7 @@ endif()
 
 # Language test module files (libraries required by tests)
 SET(AOT_LANGUAGE_MODULE_FILES
+    tests/language/_assign_operator_late.das
     tests/language/_assign_operator_mod.das
     tests/language/_assign_operator_scalars.das
     tests/language/_cmres_block_common.das

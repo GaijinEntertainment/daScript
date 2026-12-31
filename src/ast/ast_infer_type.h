@@ -564,6 +564,7 @@ namespace das {
         static bool hasTypeExpression(const TypeDecl *type);
         bool isPendingArgument(const Function *pFn, const TypeDecl *argType, bool inferAuto) const;
         bool pendingSince(uint32_t mark) const { return pendingCandidateCount != mark; }
+        bool reportedPending(uint32_t mark, const string &name, const LineInfo &at);
         void reportPendingSignature(const string &name, const LineInfo &at);
 
         bool isFunctionCompatible(Function *pFn, const vector<TypeDeclPtr> &types, bool inferAuto, bool inferBlock, bool checkLastArgumentsInit = true) const;
@@ -1035,6 +1036,7 @@ namespace das {
         // ExprLet
 
         bool isPodDelete(TypeDecl *typ);
+        bool isPodDelete(TypeDecl *typ, const LineInfo &at, bool &pending);
         bool cloneResolvedType(ExprVar *expr, const TypeDeclPtr &type);
         void reportPendingType(const string &name, const LineInfo &at);
         void waitForResult(Function *callee);

@@ -287,6 +287,11 @@ namespace das {
               at, CompilationError::not_resolved_yet_function);
         if (func) func->notInferred();
     }
+    bool InferTypes::reportedPending(uint32_t mark, const string &name, const LineInfo &at) {
+        if (!pendingSince(mark)) return false;
+        reportPendingSignature(name, at);
+        return true;
+    }
     bool InferTypes::isMatchingResolvedArgument(const FunctionPtr &pFn, TypeDeclPtr argType, TypeDeclPtr passType, bool inferAuto, bool inferBlock, AliasMap *aliases, OptionsMap *options) const {
         if (!passType) {
             return false;
@@ -1355,7 +1360,9 @@ namespace das {
         }
         if ( !namedInLibrary(opName) ) return nullptr;
         MatchingFunctions generics;
+        const auto pendingMark = pendingCandidateCount;
         auto fns = getAssignFunc(opName, varType, init->type, generics);
+        if ( pendingSince(pendingMark) ) return nullptr;
         if ( fns.empty() && generics.empty() ) return nullptr;
         if ( fns.size() > 1 ) return nullptr;
         if ( fns.empty() && generics.size() > 1 ) {

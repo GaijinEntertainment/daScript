@@ -846,6 +846,7 @@ namespace das {
         markNoDiscard(expr->right);
     }
     ExpressionPtr InferTypes::visit(ExprMove *expr) {
+        bool podPending = false;
         if (expr->right->type && !expr->right->type->isAutoOrAlias() && expr->left->rtti_isAt()) {
             ExprAt *eat = (ExprAt *)(expr->left);
             if (!eat->no_promotion && eat->subexpr->type && !eat->subexpr->type->isExprType()
@@ -913,6 +914,8 @@ namespace das {
         } else if (expr->left->type->hasClasses() && !safeExpression(expr)) {
             error("moving classes requires unsafe" + moveErrorInfo(expr), "", "",
                   expr->at, CompilationError::unsafe_class);
+        } else if (forceInscopePod && !expr->podDelete && func && !isPodDelete(expr->left->type, expr->at, podPending) && podPending) {
+            return Visitor::visit(expr);
         } else if (
             forceInscopePod && !expr->podDelete && func && logs && logInscopePod
             && !inScopePodRefusal(func, InScopePodRewrite::moveCollect).empty()

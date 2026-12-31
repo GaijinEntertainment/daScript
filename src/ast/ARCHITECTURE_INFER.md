@@ -178,12 +178,13 @@ so that compile fails with both.
 
 That alone is enough wherever a failed lookup falls back to a built-in form that only types
 the node in place - `=`, `<-`, `?[]`, `?.`, `is`, `as`, a property write: the node is still
-there on the next visit and the lookup runs again. It is not enough where the fallback can
-not be taken back. Those sites save the count before the lookup and return the node
-unrewritten and without a type when `pendingSince` of the saved value is true:
+there on the next visit and the lookup runs again. Where the fallback can not be taken back, the
+site saves the count before the lookup and returns the node unrewritten and untyped when it has grown:
 
-- `:=`, `delete` and `super.method()` rewrite the node into the built-in clone, a generated
-  finalizer, or a call to the grandparent's method;
+- `:=`, `delete`, `super.method()` and a `<-` under `force_inscope_pod` rewrite the node into the
+  built-in clone, a generated finalizer, a call to the grandparent's method, or a collecting move;
+- `typeinfo is_pod_delete` / `needs_container_finalize` fold to constants, a local is marked for collection at scope exit, and an
+  initializer no operator takes passes as a built-in copy, which asks for no other pass;
 - `[]`, `??` and a property read give the node the built-in element, pointee or field type,
   and a local declared from it in the same pass keeps that type;
 - `is`, `as`, `?as`, `?.` and a property read try the named operator and then the by-name
@@ -193,8 +194,7 @@ unrewritten and without a type when `pendingSince` of the saved value is true:
   a pending candidate there must not let another overload take the padded call
   (`tryPipedCallPadding`).
 
-A site that looks up without `inferFunctionCall` reports the error itself
-(`reportPendingSignature`).
+A site that looks up without `inferFunctionCall` reports the error itself (`reportedPending`).
 
 ## Argument types of a generic (`ast_infer_type_helper.cpp`) {#generic-argument-fold}
 

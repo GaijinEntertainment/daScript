@@ -1542,6 +1542,12 @@ namespace das {
             return false;
         return hasHeap;
     }
+    bool InferTypes::isPodDelete(TypeDecl *typ, const LineInfo &at, bool &pending) {
+        const auto pendingMark = pendingCandidateCount;
+        const bool podDelete = isPodDelete(typ);
+        pending = reportedPending(pendingMark, "delete", at);
+        return podDelete && !pending;
+    }
     static bool notPodBecause(string *why, const string &reason) {
         if (why && why->empty()) *why = reason;
         return false;
