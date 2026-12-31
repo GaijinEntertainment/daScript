@@ -324,8 +324,8 @@ def private lay_window(var b : MetalBump; s : Qwen35Shape; ctx : int64; headed :
 //! the values a deltanet's tape has of a row: its projected row, its keys, what it changed the state by, its decays
 def private tape_floats(s : Qwen35Shape) : int64 => conv_dim(s) + s.key_heads * s.state + value_dim(s) + s.value_heads
 
-//! room for `n` rows, a tape's for `round_rows`
-def private lay_head(var b : MetalBump; s : Qwen35Shape; n, round_rows, deltanets : int64; headed : bool) : HeadSpans {
+//! room for `n` rows, the drafts' logits for `team`, a tape's for `round_rows`
+def private lay_head(var b : MetalBump; s : Qwen35Shape; n, team, round_rows, deltanets : int64; headed : bool) : HeadSpans {
     var w : HeadSpans   // nolint:STYLE013 - each span starts where the take before it ended: a constructor's argument order is undefined
     w.tok = take(b, uint64(n) * 4ul)
     w.line = take(b, uint64(n + TEAM) * 4ul)
@@ -341,7 +341,7 @@ def private lay_head(var b : MetalBump; s : Qwen35Shape; n, round_rows, deltanet
         w.pairs = take_rows(b, n, 2l * s.dim, true)
         w.x = take_floats(b, n, s.dim)
         w.normed = take_rows(b, n, s.dim, true)
-        w.logits = take_floats(b, round_up(TEAM, ROWS_A_PASS), s.vocab)     // a multiply writes whole tiles of rows
+        w.logits = take_floats(b, team, s.vocab)
     }
     for (tape in w.tapes) {
         tape = take_floats(b, deltanets * round_rows, tape_floats(s))
@@ -2553,7 +2553,7 @@ def private lay_scratch(var m : Qwen35Metal; var b : MetalBump; ctx : int64; mul
     m.w = lay_window(b, m.shape, ctx, headed, m.tower, m.kept_as, m.tiles.back)
     m.d = lay_step(b, m.shape, m.step_rows, m.drafts > 0l ? m.round_rows : 0l)
     if (m.drafts > 0l) {
-        m.h = lay_head(b, m.shape, m.step_rows, m.round_rows, layers_of(m.file, true), headed)
+        m.h = lay_head(b, m.shape, m.step_rows, step_room(TEAM, m.box), m.round_rows, layers_of(m.file, true), headed)
     }
     for (desk in m.desks) {
         desk = lay_desk(b, m.shape, m.step_rows, headed)
@@ -2576,7 +2576,7 @@ def private settle(var m : Qwen35Metal; how : LlmSettings) : string {
     if (m.block_drafter != null && (mem_ask(how).streams == AUTO || how.streams > 2l) && rows_read_once(m, ROUND_ROWS)) {
         m.round_rows = ROUND_ROWS
     }
-    m.step_rows = step_room(max(m.round_rows, how.streams))
+    m.step_rows = step_room(max(m.round_rows, how.streams), m.box)
     let muls = mul_scratch_most(m, why)
     if (!empty(why)) return why
     var count = MetalBump()

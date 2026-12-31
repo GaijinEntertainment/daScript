@@ -29,12 +29,17 @@ def raced_box(box : BoxPicks; f : KqFmt; raced : FormatRace) : BoxPicks {
     return b
 }
 
-//! `box` where `least` to `most` rows of a step in `f` go in one tile, and no others
-def tiles_box(box : BoxPicks; f : KqFmt; least, most : int64) : BoxPicks {
+//! `box` where `least` to `most` rows of a step in `f` go in one tile, and no others; `window` = eight rows at most, and that tile is a window's
+def tiles_box(box : BoxPicks; f : KqFmt; least, most : int64; window : bool = false) : BoxPicks {
     var b = box
-    b.one_tile_rows[int(f)] = 0u
+    var bits = 0u
     for (rows in range64(least, most + 1l)) {
-        b.one_tile_rows[int(f)] |= 1u << uint(rows - 1l)
+        bits |= row_bit(rows)
+    }
+    if (window) {
+        b.few_in_window_tile[int(f)] = bits
+    } else {
+        b.one_tile_rows[int(f)] = bits
     }
     return b
 }

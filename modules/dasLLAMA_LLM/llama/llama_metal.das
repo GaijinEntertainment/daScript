@@ -1110,7 +1110,7 @@ def private lay_scratch(var m : LlamaMetal; var b : MetalBump; ctx : int64; muls
 
 def private settle(var m : LlamaMetal; how : LlmSettings) : string {
     var why = ""
-    m.step_rows = step_room(how.streams)
+    m.step_rows = step_room(streams_of(mem_ask(how)), m.box)
     let muls = mul_scratch_most(m.shape, m.kinds, m.table_out.fmt, m.step_rows, m.box, why)
     if (!empty(why)) return why
     var count = MetalBump()

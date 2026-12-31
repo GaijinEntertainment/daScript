@@ -84,10 +84,10 @@ def missing_words(m : MulHas) : array<string> {
         out |> push("no kernel unpacks its weights to halves for a long prefill: the plain tiles multiply it")
     }
     if (m.matrix8) {
-        out |> push("no matrix-unit kernel for a step of three rows and up: walks of the weights, tiles of eight rows and, past eight rows, the tiles of a prompt multiply it")
+        out |> push("no matrix-unit kernel for a step of three rows and up: walks of the weights, tiles of eight rows and, where the races have it so, the tiles of a prompt multiply it")
     }
     if (m.plain8) {
-        out |> push("no kernel for a step of three rows and up on 8x8 simdgroup matrices: walks of the weights and, past eight rows, the tiles of a prompt multiply it")
+        out |> push("no kernel for a step of three rows and up on 8x8 simdgroup matrices: walks of the weights and, where the races have it so, the tiles of a prompt multiply it")
     }
     return <- out
 }

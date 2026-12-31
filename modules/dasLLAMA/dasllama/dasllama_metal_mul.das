@@ -302,43 +302,64 @@ def box_picks(half_tiles : bool = true; rows8 : bool = true) : BoxPicks {
         unpack_bytes = uint64(metal_devw_small_panel_mb()) * 1048576ul)
     for (f in metal_formats()) {
         box.raced[int(f)] = format_race(f)
-        box.one_tile_rows[int(f)] = step_tiles_won(f, box)
+        read_step_races(f, box)
     }
     return box
 }
 
-//! The race of one tile over `rows` rows of a step. It is against what the eights go by, so a run whose settings take a kernel from them has races of its
-//! own names: a tune file keeps both, and neither run goes by the other's
-def step_tile_crown(f : KqFmt; rows : int64; rows_mt, rows_mm8, kq_half : bool) : string
-    => "kq_tile{rows}_{f}{rows_mt ? "" : "_no_rows_mt"}{rows_mm8 ? "" : "_no_rows_mm8"}{kq_half ? "" : "_no_kq_half"}"
-
-//! ... under this run's settings
-def step_tile_crown(f : KqFmt; rows : int64) : string => step_tile_crown(f, rows, g_env_metal.rows_mt, g_env_metal.rows_mm8, g_env_metal.kq_half)
-
-//! the row counts a step of `f` is raced at here (`step_rung`). Up to eight rows: the matrix unit's tile of eight against walks, but not in q8, where the rows8
-//! kernels take them, or with the unit off. More: one tile of a window's against what takes eight
-def private step_rungs(f : KqFmt; box : BoxPicks) : array<int64> {
-    let has = mul_has(f)
-    let by_rows8 = takes_rows8(has, box)
-    let few = g_env_metal.tensor && f != KqFmt.q8 && has.tiles8 && !by_rows8
-    return <- [for (rows in range64(3l, METAL_STEP_ROWS + 1l)); rows; where rows == step_rung(rows, by_rows8) && (rows > ROWS_A_PASS || few)]
+//! a race of so many rows of a step, by one tile and by what takes eight; `window` = of three to eight, in a window's tile, not the matrix unit's of eight
+struct StepRace {
+    rows : int64
+    window : bool
 }
 
-//! the rows whose race crowned one tile, as `BoxPicks.one_tile_rows` has them
-[arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown")]
-def private step_tiles_won(f : KqFmt; box : BoxPicks) : uint {
+//! The race's name. It is against what the eights go by, so a run whose settings take a kernel from them has races of its own names: a tune file keeps
+//! both, and neither run goes by the other's
+def step_tile_crown(f : KqFmt; race : StepRace; rows_mt, rows_mm8, kq_half : bool) : string
+    => "kq_{race.window ? "window" : "tile"}{race.rows}_{f}{rows_mt ? "" : "_no_rows_mt"}{rows_mm8 ? "" : "_no_rows_mm8"}{kq_half ? "" : "_no_kq_half"}"
+
+//! ... under this run's settings
+def step_tile_crown(f : KqFmt; race : StepRace) : string => step_tile_crown(f, race, g_env_metal.rows_mt, g_env_metal.rows_mm8, g_env_metal.kq_half)
+
+def step_tile_crown(f : KqFmt; rows : int64) : string => step_tile_crown(f, StepRace(rows = rows))
+
+//! the counts from `least` to `most` rows of a step of `f` that have races of their own here (`step_rung`)
+def private raced_counts(f : KqFmt; box : BoxPicks; least, most : int64) : array<int64> {
     let by_rows8 = takes_rows8(mul_has(f), box)
+    return <- [for (rows in range64(least, most + 1l)); rows; where rows == step_rung(rows, by_rows8, in_passes(f, box))]
+}
+
+//! The races a step of `f` has here, in the order they run. Up to eight rows: the matrix unit's tile of eight against walks, but not in q8, where the rows8
+//! kernels take them, or with the unit off; then a window's tile against the winner. More: a window's tile against what takes eight
+def step_races(f : KqFmt; box : BoxPicks) : array<StepRace> {
+    let has = mul_has(f)
+    let eights = g_env_metal.tensor && f != KqFmt.q8 && has.tiles8 && !takes_rows8(has, box)
+    let few <- raced_counts(f, box, 3l, ROWS_A_PASS)
+    var races <- [for (rows in few); StepRace(rows = rows); where eights]
+    races |> push_from([for (rows in few); StepRace(rows = rows, window = true)], [for (rows in raced_counts(f, box, ROWS_A_PASS + 1l, METAL_STEP_ROWS)); StepRace(rows = rows)])
+    return <- races
+}
+
+//! the rows whose race crowned one tile, as `BoxPicks.one_tile_rows` has them, or `few_in_window_tile`
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown")]
+def private step_tiles_won(f : KqFmt; box : BoxPicks; window : bool) : uint {
     var bits = 0u
-    for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
-        if (rows == step_rung(rows, by_rows8) && metal_tensor_crowned(step_tile_crown(f, rows))) {
-            bits |= step_rung_bits(rows, by_rows8)
+    for (rows in raced_counts(f, box, 3l, window ? ROWS_A_PASS : METAL_STEP_ROWS)) {
+        if (metal_tensor_crowned(step_tile_crown(f, StepRace(rows = rows, window = window)))) {
+            bits |= step_rung_bits(rows, takes_rows8(mul_has(f), box), in_passes(f, box))
         }
     }
     return bits
 }
 
+//! the winners of the races of a step's rows of `f`, into `box`, whose own races and probes say which of them there are
+def private read_step_races(f : KqFmt; var box : BoxPicks) {
+    box.one_tile_rows[int(f)] = step_tiles_won(f, box, false)
+    box.few_in_window_tile[int(f)] = step_tiles_won(f, box, true)
+}
+
 //! `planes` planes of `d` x `n` weights that a step multiplies side by side
-struct private RaceSite {
+struct RaceSite {
     d : int64
     n : int64
     planes : int = 1
@@ -362,12 +383,16 @@ struct private RaceStage {
     tile : array<MulPlan>
 }
 
-def private race_plans(f : KqFmt; site : RaceSite; rows : int64; tile : bool; box : BoxPicks) : array<MulPlan> {
+//! the plans of a site's planes in an arm of `race`: `tile` = the one tile
+def race_plans(f : KqFmt; site : RaceSite; race : StepRace; tile : bool; box : BoxPicks) : array<MulPlan> {
     var forced = box
-    let bit = 1u << uint(rows - 1l)
-    forced.few_tiles ||= tile
-    forced.one_tile_rows[int(f)] = tile ? forced.one_tile_rows[int(f)] | bit : forced.one_tile_rows[int(f)] & ~bit
-    return <- [for (_ in range(site.planes)); pick_mul(mul_ask(f, site.d, site.n, rows, true, site.x_free), forced)]
+    let bit = row_bit(race.rows)
+    forced.few_in_window_tile[int(f)] = race.window && tile ? bit : 0u
+    if (!race.window) {
+        forced.few_tiles ||= tile
+        forced.one_tile_rows[int(f)] = tile ? forced.one_tile_rows[int(f)] | bit : forced.one_tile_rows[int(f)] & ~bit
+    }
+    return <- [for (_ in range(site.planes)); pick_mul(mul_ask(f, site.d, site.n, race.rows, true, site.x_free), forced)]
 }
 
 //! the planes a race walks, whole sets of its sites'
@@ -385,7 +410,7 @@ def private ring_planes(f : KqFmt) : int64 {
 def private encode_stage(enc : MetalComputeEncoder?; k : MetalKit; s : RaceStage; sites : array<MulSite>; plans : array<MulPlan>; rows : int64; room : MetalSpan) {
     if (!s.site.x_free) {
         if (plans[0].convert) {
-            encode_convert(enc, k, plans[0], round_up(rows, ROWS_A_PASS), s.site.n, s.x)
+            encode_convert(enc, k, plans[0], rows, s.site.n, s.x)
         }
         fence(enc)
     }
@@ -460,12 +485,12 @@ def private fill_tables(k : MetalKit; stages : array<RaceStage>; rows : int64) {
     await_pass(gpu)
 }
 
-//! A step's rows as the drivers multiply them (`encode_muls`): by what takes eight and by one tile over them all, at each of `rungs`. The kernels are this
+//! A step's rows as the drivers multiply them (`encode_muls`): by what takes eight and by one tile over them all, in each of `races`. The kernels are this
 //! race's own: what does not build here stops no other format's
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown")]
-def race_step_tiles(f : KqFmt; rungs : array<int64>; given : BoxPicks) : array<MetalTensorRaceResult> {
+def race_step_tiles(f : KqFmt; races : array<StepRace>; given : BoxPicks) : array<MetalTensorRaceResult> {
     var results : array<MetalTensorRaceResult>
-    results |> reserve(length(rungs))
+    results |> reserve(length(races))
     var box = given
     var k <- make_kit()
     kit_add_format(k, f, false)
@@ -484,15 +509,16 @@ def race_step_tiles(f : KqFmt; rungs : array<int64>; given : BoxPicks) : array<M
     var inscope planes <- [for (p in ring); MetalPlane(fmt = f, w = MetalSpan(buf = p.bq), strips = MetalSpan(buf = p.bs), tail = MetalSpan(buf = p.bs, off = p.doff))]
     var by_eight = metal_new_buffer(k.dev, uint64(y_floats) * 4ul)
     var by_tile = metal_new_buffer(k.dev, uint64(y_floats) * 4ul)
-    for (rows in rungs) {
+    for (race in races) {
+        let rows = race.rows
         var scratch = 256ul
         for (s in stages) {
-            s.eights <- race_plans(f, s.site, rows, false, box)
-            s.tile <- race_plans(f, s.site, rows, true, box)
+            s.eights <- race_plans(f, s.site, race, false, box)
+            s.tile <- race_plans(f, s.site, race, true, box)
             scratch = max(scratch, max(muls_scratch(s.eights), muls_scratch(s.tile)))
         }
         var room = metal_new_buffer(k.dev, scratch)
-        var r = untimed_race(step_tile_crown(f, rows), kit_err, rows <= ROWS_A_PASS ? few_err : "")
+        var r = untimed_race(step_tile_crown(f, race), kit_err, rows <= ROWS_A_PASS && !race.window ? few_err : "")
         if (empty(r.note)) {
             fill_tables(k, stages, rows)
             race_pair_ms(k.queue, 5, r.base_ms, r.twin_ms, $(enc) {
@@ -503,8 +529,8 @@ def race_step_tiles(f : KqFmt; rungs : array<int64>; given : BoxPicks) : array<M
             pack_rows(by_eight, stages, rows)
             kq_race_verdict(r, by_eight, by_tile, int(pack_rows(by_tile, stages, rows)))
         }
-        if (r.winner == "tensor") {
-            box.one_tile_rows[int(f)] |= step_rung_bits(rows, takes_rows8(mul_has(f), box))      // the longer races' eights go in the tile of eight where it won
+        if (r.winner == "tensor" && !race.window) {
+            box.one_tile_rows[int(f)] |= step_rung_bits(rows, takes_rows8(mul_has(f), box), in_passes(f, box))      // the longer races' eights go in the tile of eight where it won
         }
         results |> push(r)
         metal_release(room)
@@ -526,7 +552,7 @@ def metal_step_tiles_race : array<MetalTensorRaceResult> {
     if (k.dev != null) {
         let box = box_picks(k)
         for (f in metal_formats()) {
-            results |> push_from(race_step_tiles(f, step_rungs(f, box), box))
+            results |> push_from(race_step_tiles(f, step_races(f, box), box))
         }
     }
     delete k
@@ -538,12 +564,12 @@ def metal_step_tiles_race : array<MetalTensorRaceResult> {
 def settle_step_tiles(var box : BoxPicks; formats : array<KqFmt>) {
     return if (!tune_policy_keeps_crowns(tune_policy_env()))
     for (f in formats) {
-        var inscope owed <- [for (rows in step_rungs(f, box)); rows; where !metal_tensor_raced(step_tile_crown(f, rows))]
+        var inscope owed <- [for (race in step_races(f, box)); race; where !metal_tensor_raced(step_tile_crown(f, race))]
         continue if (empty(owed))
         for (r in race_step_tiles(f, owed, box)) {
             hold_race(r, "up to eight rows at a time", "one tile")
         }
-        box.one_tile_rows[int(f)] = step_tiles_won(f, box)
+        read_step_races(f, box)
     }
 }
 
@@ -598,7 +624,9 @@ def kit_add_format(var k : MetalKit; f : KqFmt; eights : bool = true) {
     }
     kit_add_common(k)
     let raced = format_race(f)
-    let few_tile_won = (step_tiles_won(f, BoxPicks(rows8 = k.rows8)) & FEW_ROWS_BITS) != 0u
+    var box = BoxPicks(rows8 = k.rows8)
+    box.raced[int(f)] = raced
+    let few_tile_won = (step_tiles_won(f, box, false) & FEW_ROWS_BITS) != 0u
     for (r in type<KernelRole>) {
         continue if (r == KernelRole.tile8 || r == KernelRole.split8)
         let c = kernel_cell(f, r)

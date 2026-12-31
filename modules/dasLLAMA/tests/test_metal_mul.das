@@ -70,15 +70,17 @@ def test_pick_covers(t : T?) {
     }
 }
 
-[test(description = "A step's race speaks for the row counts whose last group past whole eights goes by the same kernel: one row, two, up to four or up to eight, and all as eight where the eight-row table takes them")]
+[test(description = "A step's race speaks for the row counts whose last group past whole eights goes by the same kernel: one row, two, up to four or up to eight, all as eight where the eight-row table takes them, and each count alone where rows go in passes")]
 def test_step_rungs(t : T?) {
-    for ((by_table, rung, least, most) in [(false, 4l, 3l, 4l), (false, 8l, 5l, 8l), (false, 9l, 9l, 9l), (false, 10l, 10l, 10l), (false, 12l, 11l, 12l), (false, 16l, 13l, 16l), (false, 17l, 17l, 17l),
-                                           (false, 32l, 29l, 32l), (true, 8l, 3l, 8l), (true, 16l, 9l, 16l), (true, 24l, 17l, 24l), (true, 32l, 25l, 32l)]) {
-        let bits = step_rung_bits(rung, by_table)
+    for ((by_table, passes, rung, least, most) in [(false, false, 4l, 3l, 4l), (false, false, 8l, 5l, 8l), (false, false, 9l, 9l, 9l), (false, false, 10l, 10l, 10l), (false, false, 12l, 11l, 12l),
+                                                   (false, false, 16l, 13l, 16l), (false, false, 17l, 17l, 17l), (false, false, 32l, 29l, 32l), (true, false, 8l, 3l, 8l), (true, true, 16l, 9l, 16l),
+                                                   (true, false, 24l, 17l, 24l), (true, false, 32l, 25l, 32l), (false, true, 3l, 3l, 3l), (false, true, 7l, 7l, 7l), (false, true, 13l, 13l, 13l)]) {
+        let bits = step_rung_bits(rung, by_table, passes)
         for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
             let spoken = rows >= least && rows <= most
-            t |> equal(step_rung(rows, by_table) == rung, spoken, "{rows} rows, the race of {rung}, the table {by_table}")
-            t |> equal((bits >> uint(rows - 1l) & 1u) != 0u, spoken, "{rows} rows, the bits of the race of {rung}, the table {by_table}")
+            let say = "{rows} rows, the race of {rung}, the table {by_table}, passes {passes}"
+            t |> equal(step_rung(rows, by_table, passes) == rung, spoken, say)
+            t |> equal((bits & row_bit(rows)) != 0u, spoken, say)
         }
     }
 }
@@ -101,9 +103,28 @@ def test_pick_wide_steps(t : T?) {
     }
     let by_rest <- covers(t, MulAsk(fmt = KqFmt.k3, d = 512l, n = 2048l, rows = 19l, decode = true), BoxPicks())
     t |> equal(forms(by_rest), "walk 8, walk 8, walk 3")
-    t |> equal([step_room(1l), step_room(8l), step_room(9l), step_room(16l), step_room(40l)], [8l, 8l, 32l, 32l, 32l], "the rows a multiply may write")
+    let box = BoxPicks()
+    t |> equal([for (r in [1l, 8l, 9l, 16l, 40l]); step_room(r, box)], [8l, 8l, 32l, 32l, 32l], "the rows a multiply may write")
     t |> success(read_once([for (_ in range(2)); pick_mul(MulAsk(fmt = KqFmt.q8, has = Q8_HAS, d = 512l, n = 2048l, rows = 16l, decode = true), BoxPicks())]))
     t |> success(!read_once([for (rows in [8l, 16l]); pick_mul(MulAsk(fmt = KqFmt.k3, d = 512l, n = 2048l, rows = rows, decode = true), BoxPicks())]))
+}
+
+[test(description = "Three to eight rows of a step go in one of a window's tiles, the matrix unit's or a plain one, at the row counts whose races crowned it, ahead of the rows8 kernels too; the plan still names the kernel the format has none of, and a step's scratch has room for thirty-two rows")]
+def test_pick_few_in_window_tile(t : T?) {
+    for ((least, most) in [(3l, 4l), (5l, 8l)]) {
+        for ((f, has, given, tile, few) in [(KqFmt.q8, Q8_HAS, PLAIN_BOX, "plain_split 32", "plain8"), (KqFmt.k3, MulHas.two_half, PLAIN_BOX, "plain_split 32", "walk"),
+                                            (KqFmt.q8, Q8_HAS, BoxPicks(), "split 32", "rows8"), (KqFmt.k3, MulHas.two_half, BoxPicks(), "split 32", "walk")]) {
+            let box = tiles_box(given, f, least, most, true)
+            for (r in range64(3l, ROWS_A_PASS + 1l)) {
+                let tiled = r >= least && r <= most
+                let p <- covers(t, MulAsk(fmt = f, has = has, d = 512l, n = 2048l, rows = r, decode = true), box)
+                t |> equal(forms(p), tiled ? tile : "{few} {few == "rows8" ? ROWS_A_PASS : r}", "{f}, {r} rows, a tile from {least} to {most}")
+                t |> equal([p.missing.matrix8, p.missing.plain8], [f == KqFmt.k3 && given.rows8, f == KqFmt.k3 && !given.rows8], "{f}, {r} rows: what the plan goes without")
+            }
+            t |> equal([for (r in range64(1l, 10l)); step_room(r, box)], [for (r in range64(1l, 10l)); r >= least ? 32l : 8l], "room for a step of up to so many rows, a tile from {least} to {most}")
+            t |> equal(rows_share(f, MulHas.two_half, tiles_box(PLAIN_BOX, f, least, most, true)), most == 8l, "{f}: eight rows cost less than eight steps where they go in one tile")
+        }
+    }
 }
 
 [test(description = "A window over a big k plane: slices that fit the unpack room, 128-row tiles first for k4 to k6, a left-over row by itself")]
@@ -295,7 +316,7 @@ def test_owed_races(t : T?) {
     }
 }
 
-[test(description = "A race of a step's rows times eights against one tile, and both give the same sums, in formats of the eight-row table and in one without")]
+[test(description = "A race of a step's rows times what takes eight against one tile, from four rows to thirty-two, and both give the same sums, in formats of the eight-row table and in one without, where the matrix unit's tiles won and where they lost")]
 def test_step_races(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         run_step_races(t)

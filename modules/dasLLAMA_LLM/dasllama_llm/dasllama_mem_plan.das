@@ -137,10 +137,13 @@ def private longest(c : MemCosts; a : MemAsk; box : MemBox; gpu : uint64; stream
     return lo * AUTO_CTX_STEP
 }
 
+//! the streams a plan of `a` has, for what is sized ahead of the plan
+def streams_of(a : MemAsk) : int64 => a.streams == AUTO ? DEFAULT_STREAMS : a.streams
+
 def plan_memory(c : MemCosts; a : MemAsk; box : MemBox) : MemPlan {
     let bad = bad_ask(c, a, box)
     if (!empty(bad)) return refused(bad)
-    let streams = a.streams == AUTO ? DEFAULT_STREAMS : a.streams
+    let streams = streams_of(a)
     let auto_ctx = a.ctx == AUTO
     let gpu = auto_ctx && !box.spared ? box.gpu / 10ul * 9ul : box.gpu        // auto leaves a tenth free; a typed context may use it all
     let good = min(c.max_ctx, AUTO_GOOD_CTX)

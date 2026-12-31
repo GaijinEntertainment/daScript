@@ -10,6 +10,7 @@ require dasllama/dasllama_env   // models_dir_resolved
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_metal_mul   // step_tile_crown
+require dasllama/dasllama_metal_pick   // METAL_STEP_ROWS
 require dasllama/dasllama_metal_prefill   // AttnSplitBackEnd, attn_flash_crown
 require dasllama/dasllama_sampler   // sel_served
 require dasllama_llm/dasllama_llm
@@ -346,6 +347,32 @@ def test_lost_attention(t : T?) {
     let crowns = get_metal_tensor_crowns()
     pin_metal_tensor_crowns("mulmm_q8,-{attn_flash_crown(KVDtype.f16, 64l)}")
     ask_model(t, MODEL, EIGHT, [("they say it by the simdgroups' attention", @@by_simdgroups)])
+    unpin_metal_tensor_crowns()
+    set_metal_tensor_crowns(crowns)
+}
+
+//! four streams' step goes in one tile of a window's, which writes thirty-two rows
+def private four_in_a_tile(t : T?; var m : LlmModel?; words : ModelText) {
+    let own = unsafe(reinterpret<LlamaMetal?>(m))
+    t |> equal(own.plan.streams, 4l)
+    t |> equal(own.step_rows, METAL_STEP_ROWS, "the rows a step has room for")
+    var inscope prompts <- [for (i in range(4)); encode_(words, PROMPTS[i])]
+    var inscope said <- greedy(m, prompts, 12l, 2048l)
+    for (p, x, i in prompts, said, count()) {
+        var inscope alone <- greedy(m, [clone_to_move(p)], 12l, 2048l)
+        t |> equal(x, alone[0], "stream {i} of four")
+    }
+}
+
+[test(description = "where a window's tile won the races of a step's few rows, a load that is not told how many streams there are has the room that tile writes, and four streams say what each says alone", timeout = 120)]
+def test_few_in_a_tile(t : T?) {
+    apply_box_profile_runtime()
+    let crowns = get_metal_tensor_crowns()
+    pin_metal_tensor_crowns(crowns)
+    for (rows in range64(3l, ROWS_A_PASS + 1l)) {
+        hold_metal_tensor_race(step_tile_crown(KqFmt.q8, StepRace(rows = rows, window = true)), true)
+    }
+    ask_model(t, MODEL, LlmSettings(home = "metal", ctx = 512l), [("four streams in one tile", @@four_in_a_tile)])
     unpin_metal_tensor_crowns()
     set_metal_tensor_crowns(crowns)
 }
