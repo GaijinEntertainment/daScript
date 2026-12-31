@@ -12,10 +12,13 @@ require dasllama/dasllama_common   // set_metal_tensor_crowns
 require dasllama/dasllama_env   // g_env_metal
 require _metal_boxes
 require dasllama/dasllama_metal_mul
+require dasllama/dasllama_box_runtime   // with_step_races
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_convert
 require dasllama/dasllama_gguf
 require daslib/enum_trait   // a loop over the kernels' roles
+require daslib/fio
+require daslib/json_boost
 require daslib/f16_cvt
 require daslib/math_bits
 require daslib/math_boost
@@ -581,6 +584,70 @@ def run_owed_races(t : T?) {
             t |> success(!metal_tensor_crowned(four) && metal_tensor_raced(four), "the one it has was not")
         }
     }
+}
+
+//! the results a tune file names, a loser behind its minus
+def private crowns_in(path : string) : array<string> {
+    var err = ""
+    var doc = read_json(fread(path), err)
+    var names <- split(doc?["runtime"]?["metal_tensor"] ?? "", ",")
+    delete_json(doc)
+    return <- names
+}
+
+//! a format's first load leaves its races in the tune file it read, and the next goes by what is there, though that be the other way round
+def run_kept_races(t : T?) {
+    var inscope k <- make_kit()
+    if (k.dev == null || !g_env_metal.tensor || !tune_policy_keeps_crowns(tune_policy_env())) {
+        t->skip("no Metal device, or a run that goes by no tune file's races")
+        return
+    }
+    let path = path_join(test_temp_dir(), "kept_races.json")
+    let own = get_metal_tensor_crowns()
+    var inscope held <- take_held_races()
+    let f = KqFmt.k4
+    t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"mulmm_q8\"\}\}"), "a tune file with no race of a step's")
+    apply_box_profile_runtime_at(path)
+    var box = box_picks(k)
+    let races <- [for (race in step_races(f, box)); step_tile_crown(f, race)]
+    settle_step_tiles(box, [f])
+    let first <- crowns_in(path)
+    t |> success(has_value(first, "mulmm_q8"), "the file's own race stays")
+    for (race in races) {
+        t |> success(has_value(first, race) || has_value(first, "-{race}"), "{race} is in the file")
+    }
+    let turned <- [for (race in races); has_value(first, race) ? "-{race}" : race]
+    t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"mulmm_q8,{join(turned, ",")}\"\}\}"), "a file with each of them the other way round")
+    apply_box_profile_runtime_at(path)
+    settle_step_tiles(box, [f])
+    for (race in races) {
+        t |> equal(metal_tensor_crowned(race), has_value(turned, race), "{race} is not raced again")
+    }
+    apply_box_profile_runtime(path)     // a path its caller names is written to no more
+    put_held_races(held)
+    set_metal_tensor_crowns(own)
+    remove(path)
+}
+
+//! a mint adds a format's races to the crowns it has, and the process keeps its own
+def run_minted_races(t : T?) {
+    var inscope k <- make_kit()
+    if (k.dev == null) {
+        t->skip("no Metal device")
+        return
+    }
+    let own = get_metal_tensor_crowns()
+    var inscope race <- with_step_races(CrownRace(wins <- ["hmm_tall"], lost <- ["mulmm_q8"]), [KqFmt.q8])
+    t |> success(has_value(race.wins, "hmm_tall") && has_value(race.lost, "mulmm_q8"), "the results it was given")
+    for (rows in [16l, 32l]) {
+        let name = step_tile_crown(KqFmt.q8, rows)
+        t |> success(has_value(race.wins, name) != has_value(race.lost, name), name)
+    }
+    let steps = "{step_tile_crown(KqFmt.q8, 16l)},-{step_tile_crown(KqFmt.k3, StepRace(rows = 8l, window = true))},-{step_tile_crown(KqFmt.k3, 4l)}"
+    t |> equal(crowns_without_step_races("mulmm_q8,{steps},-kq_rows_k6"), "mulmm_q8,-kq_rows_k6", "what a mint of new knees leaves")
+    let other = step_tile_crown(KqFmt.k4, 16l)
+    t |> success(!has_value(race.wins, other) && !has_value(race.lost, other), "no other format's")
+    t |> equal(get_metal_tensor_crowns(), own)
 }
 
 //! races time two plans apart, and either gives the sums the other does

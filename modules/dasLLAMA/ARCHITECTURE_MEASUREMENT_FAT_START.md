@@ -30,7 +30,7 @@ synthetic, no model) under the tune progress display, then `dasllama_write_runti
 snapshot (`dasllama_runtime_snapshot`, the same writer the mint's kernel half ends with) merged
 into the app sidecar with the kernels section untouched. The race and the write are two functions:
 the write takes the crown list, so it runs without a race. The next start reads it and races
-nothing. A box without a Metal device records the knob defaults, so the file still documents the
+nothing but what a load finds missing (`#box-runtime-file`). A box without a Metal device records the knob defaults, so the file still documents the
 box. An unwritable location keeps the crowns for the process and says so.
 
 The sidecar of a fat exe lives per user, `~/.dasllama/tune/<exe>.tune.json` (`USERPROFILE` on
@@ -83,12 +83,23 @@ content hash is FNV-1a, which costs 3.6-4.0 ms a process on an M5 Max where SHA-
 9.3-13.5 ms, against a 10 ms budget. A file whose identity or digest
 differs is not valid for this run (`dasllama_box_runtime_valid`), and the hook races again
 (`dasllama_box_runtime_race`: the synthetic twin and knee races the fat exe runs, no model, no child)
-and overwrites it through `dasllama_box_runtime_write`, the file's one writer - the identity, the
+and writes it anew through `dasllama_box_runtime_write` - the identity, the
 digest and the section in one rename; a shared binary's mtime is no key here, since every script
-on a box shares one binary and a kernel edit moves the verdict without rebuilding it. A race runs
+on a box shares one binary and a kernel edit moves the verdict without rebuilding it. These races run
 at most once per process, so an unwritable home keeps the crowns for the process and says so. No
 kernels section is ever written to this file, so the tune framework's stale-sidecar merge cannot
 drop one from it.
+
+**The races of a step's rows run at a load, for the loaded model's formats alone** (`settle_step_tiles`): on
+an M5 Max the races of one format take one to eight seconds and those of all formats 82-87, about what the
+other races of a first start take together. They are kept in the tune file the process read its runtime
+section from, the box's or a program's own sidecar (`keep_held_races`), whose own results and date stand,
+since the date tells the age of its kernel winners: the first load of a format on a box races, and later ones
+read. A mint runs them for every format (`with_step_races`). They hold for the process alone where that file
+was chosen (`DAS_TUNE_MANIFEST`, `DAS_TUNE_FORCE`), has another build's `kernel_library` by then or cannot be
+written; under pinned crowns; and under `DASLLAMA_METAL_TENSOR=0`, where the same names stand for races of the
+plain tiles. A file that another process changes meanwhile is left as it is, and the next load runs the races
+again.
 
 ### A mint of the GPU knees alone {#gpu-knees-mint}
 
@@ -97,6 +108,8 @@ the Vulkan short window's knee and alternate stamps, the CUDA knee, attention wa
 a full mint races every CPU kernel family for twenty. So the knees are a `--tune-only` family of their own, `gpu_knees`
 (`DAS_TUNE_ONLY=gpu_knees` on `dasllama_tuner`; `GPU_KNEES_FAMILY` in `harness/tune_kernels.das`): the kernel half runs
 `dasllama_knee_races` - the four races, and the runtime keys of the ones that ran - and merges those keys into the
-sidecar's runtime section. Every other runtime knob, the Metal twin crowns and every kernel winner stay as the sidecar
-holds them, since a filtered mint writes no snapshot; the generator half matches no family and writes nothing. A change
-to a knee's race or to its pick re-mints this way.
+sidecar's runtime section. Every other runtime knob, the Metal twin crowns and every kernel winner stay as the
+sidecar holds them, since a filtered mint writes no snapshot; the generator half matches no family and writes
+nothing. The races of a step's rows timed the cuts the old knees chose, so they leave the crown list
+(`crowns_without_step_races`) and the next load of a format runs them again. A change to a knee's race or to
+its pick re-mints this way.

@@ -14,7 +14,8 @@ require ?das_metal _metal_mul_cells
 
 // The multiply picker's answers cover every row once, whatever the shape; `_metal_mul_cells.das` runs each form it names, on a build with
 // Metal. The forms of the matrix unit skip where no tensor kernel compiles or the eight-row kernels' probe fails, those for a GPU without
-// one only where there is no Metal device, and of these the tiles over half floats where the system's compiler lacks them.
+// one only where there is no Metal device, and of these the tiles over half floats where the system's compiler lacks them. The cells of the
+// races skip with no device too, and the one that files them where a run goes by no tune file's (`DASLLAMA_METAL_TENSOR=0`, a policy of no crowns).
 
 let private Q8_HAS = MulHas.unpack | MulHas.matrix8 | MulHas.tiles8 | MulHas.plain8
 
@@ -311,6 +312,24 @@ def test_race_names(t : T?) {
 def test_owed_races(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         run_owed_races(t)
+    } else {
+        t->skip("a build with no Metal")
+    }
+}
+
+[test(description = "The first load of a format leaves its races of a step's rows in the tune file beside the results the file has, and the next load runs none of them again")]
+def test_kept_races(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        run_kept_races(t)
+    } else {
+        t->skip("a build with no Metal")
+    }
+}
+
+[test(description = "A mint adds the races of a step's rows, in the formats it names, to the crowns it has, and leaves the process its own")]
+def test_minted_races(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        run_minted_races(t)
     } else {
         t->skip("a build with no Metal")
     }

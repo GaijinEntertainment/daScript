@@ -544,14 +544,14 @@ def race_step_tiles(f : KqFmt; races : array<StepRace>; given : BoxPicks) : arra
     return <- results
 }
 
-//! The races of a step's rows, for every format. They time the forms, the walks and the cuts the other races chose, so they run behind those, with their
-//! crowns and knees in place
-def metal_step_tiles_race : array<MetalTensorRaceResult> {
+//! The races of a step's rows in `formats`. They time the forms, the walks and the cuts the other races chose, so they run behind those, with their crowns and
+//! knees in place
+def metal_step_tiles_race(formats : array<KqFmt>) : array<MetalTensorRaceResult> {
     var results : array<MetalTensorRaceResult>
     var k <- make_kit()
     if (k.dev != null) {
         let box = box_picks(k)
-        for (f in metal_formats()) {
+        for (f in formats) {
             results |> push_from(race_step_tiles(f, step_races(f, box), box))
         }
     }
@@ -559,18 +559,21 @@ def metal_step_tiles_race : array<MetalTensorRaceResult> {
     return <- results
 }
 
-//! At a load: runs the races of a step's rows of `formats` that the box's tune file does not name, as an older file does not, or that a run with the matrix
-//! unit off leaves out with the unit's own. They hold for this process, and `box` takes their winners
+//! At a load: runs the races of a step's rows of `formats` that the tune file in force does not name, and keeps them there where it may (`keep_held_races`).
+//! `box` takes their winners
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
 def settle_step_tiles(var box : BoxPicks; formats : array<KqFmt>) {
     return if (!tune_policy_keeps_crowns(tune_policy_env()))
+    var ran = 0
     for (f in formats) {
         var inscope owed <- [for (race in step_races(f, box)); race; where !metal_tensor_raced(step_tile_crown(f, race))]
         continue if (empty(owed))
         for (r in race_step_tiles(f, owed, box)) {
-            hold_race(r, "up to eight rows at a time", "one tile")
+            ran += hold_race(r, "up to eight rows at a time", "one tile") ? 1 : 0
         }
         read_step_races(f, box)
     }
+    keep_load_races(ran)
 }
 
 //! the box's own race crowned the matrix unit's q8 tiles; it says so of no other kernel

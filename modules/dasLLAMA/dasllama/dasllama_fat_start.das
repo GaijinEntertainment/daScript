@@ -210,7 +210,7 @@ def public dasllama_place_fat_sidecar {
         let beside = tune_manifest_path()
         let home_path = dasllama_fat_sidecar_path(dasllama_home_dir(), beside)
         dasllama_adopt_sidecar(beside, home_path)
-        set_tune_manifest_runtime_path(home_path)
+        place_own_sidecar(home_path)
     }
 }
 

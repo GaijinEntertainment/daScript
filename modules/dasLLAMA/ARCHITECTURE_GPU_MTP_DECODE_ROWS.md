@@ -94,7 +94,7 @@ to eight, so each of these has a race of its own and speaks for no other count (
 one or two, every count has its own. The rows8 kernels take any rest as eight, so their formats race at eight, sixteen, twenty-four
 and thirty-two rows alone.
 
-Both sides are what `pick_mul` names under the box's other races and knees, so these races run last. An arm multiplies what a step
+Both sides are what `pick_mul` names under the box's other races and knees, so these races run last, at the first load of a format or in a mint. An arm multiplies what a step
 does: the vocabulary's plane, too wide to be cut; a gate and an up side by side; an output whose x is there as floats alone, the
 conversion it takes included; and the narrow keys and values. It walks more weights than the GPU's last-level cache keeps. On an
 M5 Max the tile of eight takes 0.35-0.88 of the row forms' time at eight rows, and at four rows wins by more than 0.05 of it in

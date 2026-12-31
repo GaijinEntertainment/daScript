@@ -44,10 +44,16 @@ def tiles_box(box : BoxPicks; f : KqFmt; least, most : int64; window : bool = fa
     return b
 }
 
-//! `blk` on a box whose tune file has `crowns`, a loser behind a minus
+//! `blk` on a box whose tune file has `crowns`, a loser behind a minus. They are pinned: what a cell makes up of a race is in no file after it
 def with_crowns(crowns : string; blk : block<void>) {
     let own = get_metal_tensor_crowns()
-    set_metal_tensor_crowns(crowns)
+    let pinned = metal_tensor_crowns_pinned()
+    pin_metal_tensor_crowns(crowns)
     invoke(blk)
-    set_metal_tensor_crowns(own)
+    unpin_metal_tensor_crowns()
+    if (pinned) {
+        pin_metal_tensor_crowns(own)
+    } else {
+        set_metal_tensor_crowns(own)
+    }
 }

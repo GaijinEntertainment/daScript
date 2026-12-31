@@ -28,6 +28,7 @@ require dasllama/dasllama_fat_start   // dasllama_runtime_snapshot + dasllama_me
 require dasllama/dasllama_mtp_gemma   // gemma_drafter_sidecar - the assistant-depth confirm's vehicle test
 require dasllama/dasllama_tune   // [dasllama_grid] emitter
 require daslib/tune    // tune_sidecar_merge — the app-sidecar upsert writer
+require ?das_metal dasllama/dasllama_metal_formats   // metal_formats: every format's races of a step's rows (Apple static_if half)
 require ?das_metal dasllama/dasllama_metal_prefill  // the Metal prefill constants the runtime snapshot records (Apple static_if half)
 require tuner_cli               // the shared tuner CLI
 require tuner_noise             // the noise gate + the measured floor, shared with the other half
@@ -1986,6 +1987,15 @@ def private knees_raced(race : bool) : table<string; JsonValue?> {
     return <- dasllama_knee_races()
 }
 
+//! the crown list the app sidecar holds
+def private sidecar_crowns : string {
+    var err = ""
+    var doc = read_json(tune_manifest_text(), err)
+    let crowns = clone_string(doc?["runtime"]?["metal_tensor"] ?? "")
+    delete_json(doc)
+    return crowns
+}
+
 let GPU_KNEES_FAMILY = "gpu_knees"   //! the `--tune-only` family of every GPU home's knee races: a change to a raced GPU knob re-mints without a CPU race
 
 [export, tune_policy(missing = "fallback")]
@@ -2108,7 +2118,7 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
     var metal_crowns : string   // nolint:LINT003,LINT019 — written by the das_metal arm
     static_if (typeinfo builtin_module_exists(das_metal)) {
         tune_progress_kernel_begin("metal_crowns", 0)
-        var race <- partialMint ? CrownRace() : dasllama_metal_crown_race()   // a filtered mint leaves "runtime" untouched - no crowns to record
+        var race <- partialMint ? CrownRace() : with_step_races(dasllama_metal_crown_race(), metal_formats())   // a filtered mint leaves "runtime" untouched - no crowns to record
         if (!partialMint) {
             if (race.ran) {
                 confirm_serving_crown("kq_gemv_iq2xxs_f4", race.wins)
@@ -2156,7 +2166,11 @@ def main : int { // nolint:STYLE037,STYLE038 — flat one-bench-per-kernel rail;
     let ppath = tune_manifest_path()
     var wrote = tune_sidecar_merge(winners, runtime)
     wrote = tune_sidecar_section_merge("race", g_race) && wrote
-    if (kneesOnly) {   // the knees' keys alone: every other runtime knob stays as the sidecar holds it
+    if (kneesOnly) {   // the knees' keys, and the crowns that do not hang on them: every other runtime knob stays as the sidecar holds it
+        let crowns = sidecar_crowns()
+        if (!empty(crowns)) {
+            knees |> insert("metal_tensor", JV(crowns_without_step_races(crowns)))
+        }
         wrote = tune_sidecar_section_merge("runtime", knees) && wrote
     }
     for (v in values(knees)) {   // a full mint's snapshot carries the knees: the keys are dropped

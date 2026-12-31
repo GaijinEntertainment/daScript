@@ -112,8 +112,9 @@ The exe is a fat build (``daspkg release --fat``): plain code for the
 platform's baseline CPU class - ``x86-avx2`` on x86, ``arm-neon`` on arm64 -
 with one clone of every ``[tune]`` kernel per class the engine ships a profile
 for (``x86-vnni512``, ``x86-amx``, ``arm-i8mm``), picked from cpuid at start.
-On a Mac the Metal kernel choices are raced once at the first start and kept
-in ``~/.dasllama/tune/``. That is the good default, and it is as far as a solid
+On a Mac the Metal kernel choices are raced once and kept in
+``~/.dasllama/tune/``: at the first start, and for a ``dasLLAMA_LLM`` family a
+few more, in seconds, at the first load of each weight format. That is the good default, and it is as far as a solid
 executable goes: a fat build cannot tune - its kernels are baked, it carries no
 tuner, and ``--tune``, the sidecar exchange and a re-tune have nothing to act
 on (the control page's exchange levers refuse). To tune every kernel for this
