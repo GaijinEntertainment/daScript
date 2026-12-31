@@ -13,7 +13,9 @@ require dasllama/dasllama_cuda_mul   // the forms of a window's rows
 require dasllama/dasllama_cuda_weight_image   // land_cud_image
 require dasllama/dasllama_gpu_kernels_discrete
 require dasllama/dasllama_gpu_planes   // dev_image_bytes
+require dasllama/dasllama_gpu_knee
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_weight_file
 require qwen35/qwen35_card
@@ -353,6 +355,24 @@ def test_pass_room(t : T?) {
             let own = unsafe(reinterpret<Qwen35Cuda?>(m))
             t |> equal([own.pass_rows, own.pass_pieces], [rows, pieces], "{streams} streams, {drafts == 0l ? "no drafts" : "drafts"}")
         }
+    }
+}
+
+[test(description = "a cache of halves and one of blocks are each walked in the pieces its own race's wave gives; no card is asked")]
+def test_pieces_by_the_wave(t : T?) {
+    let picks = cud_box_picks()
+    var m = new Qwen35Cuda(shape = Qwen35Shape(heads = 32l, kv_heads = 8l, head = HEAD))
+    with_put_back(${ put_cud_box_picks(picks); }) {
+        put_cud_box_picks(CudBoxPicks(wave = 16l, wave_blk = 64l))
+        let row = da_attn_row_wgs(32l, 4l, 1l)
+        for (kept, wave in [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4], [16l, 64l, 64l, 64l]) {
+            m.kept_as = kept
+            t |> equal(m->key_pieces(2l, 4096l).count, attn_wave_nsplit(wave, row, DA_NSPLIT_MAX), "{kept}")
+        }
+        t |> success(attn_wave_nsplit(16l, row, DA_NSPLIT_MAX) != attn_wave_nsplit(64l, row, DA_NSPLIT_MAX), "the two waves give other pieces")
+    }
+    unsafe {
+        delete m
     }
 }
 
