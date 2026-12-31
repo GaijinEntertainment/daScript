@@ -3,12 +3,15 @@ The MATH module contains floating point math functions and constants
 Floating point results are rounded, and how depends on the build and the box. A build for
 aarch64 has a fused multiply-add. So has a build for x86-64, unless the CMake option
 ``DAS_AVX2_FMA`` (on by default) is off. Such a build rounds ``mad`` and the multiply-adds inside
-``sin``, ``cos``, ``tan``, ``sincos`` and the vector ``tanh`` once. Any other build rounds them
-twice. In a module with ``options strict_math`` the interpreter and the JITs round them twice on
-every box. There they also add the lanes of a vector in one order on every box in ``dot``,
+``sin``, ``cos``, ``tan``, ``sincos``, the vector ``tanh``, the matrix products, ``rotate``,
+``inverse``, ``orthonormal_inverse`` and ``determinant`` of ``float4x4`` once. Any other build
+rounds them twice. In a module with ``options strict_math`` the interpreter and the JITs round
+them twice on every box. There they also add the lanes of a vector in one order on
+every box in ``dot``,
 ``normalize``, ``fast_normalize``, ``reflect``, ``refract`` and the ``length`` and ``distance``
-functions of ``float3``, in ``normalize`` of ``float4``, and in ``hadd`` of ``float4`` and of
-a wide vector. ``rcp_est`` and ``rsqrt_est`` start from the CPU's own
+functions of ``float3``, in ``normalize`` of ``float4``, in ``hadd`` of ``float4`` and of
+a wide vector, and in ``determinant`` of ``float3x3`` and ``float3x4``, ``inverse`` of
+``float3x4`` and ``look_at``. ``rcp_est`` and ``rsqrt_est`` start from the CPU's own
 table. ``exp`` and ``pow`` of a ``float`` or a ``double``, among others, come from the C
 library of the platform. On one box the interpreter, the LLVM JIT and the x86-64 JIT give
 the same bits, the sign and payload of a NaN aside, unless the program sets

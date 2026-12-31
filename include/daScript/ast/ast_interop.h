@@ -314,6 +314,19 @@ namespace das
         return fnX;
     }
 
+    template <typename SimNodeT, typename FuncT, FuncT fn>
+    SimNode * makeStrictFnNode ( Context & context, const LineInfo & at, const char * fnName, ExternFnAddress ) {
+        return context.code->makeNode<SimNodeT>(at, fnName, fn);
+    }
+
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+    template <typename FuncT, FuncT fn, template <typename FuncTT> class SimNodeT>
+    inline ExternalFn * withStrictNode ( ExternalFn * fnX ) {
+        fnX->strictNodeMaker = &makeStrictFnNode<SimNodeT<FuncT>, FuncT, fn>;
+        fnX->strictJit = makeJitTarget<SimNodeT<FuncT>, FuncT, fn>();
+        return fnX;
+    }
+
     // addExternEx's NTTP sibling: explicit FuncArgT for signature-adjusted binds
     template <typename FuncArgT, typename FuncT, FuncT fn, typename QQ = defaultTempFn>
     inline auto addExternInlineEx ( Module & mod, const ModuleLibrary & lib, const char * name, SideEffects seFlags,

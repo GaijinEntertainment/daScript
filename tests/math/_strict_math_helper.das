@@ -20,3 +20,9 @@ def called_sine(x : float) : float {
     sincos(x, s, c)
     return s
 }
+
+[never_inline]
+def called_determinant(m : float4x4) : float => determinant(m)
+
+[never_inline]
+def called_inverse(m : float4x4) : float4x4 => inverse(m)

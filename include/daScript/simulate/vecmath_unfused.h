@@ -6,6 +6,7 @@
 // include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#unfused-bodies
 VECTORCALL VECMATH_FINLINE vec4f v_madd_unfused(vec4f a, vec4f b, vec4f c) { return vecmath_ieee::add(vecmath_ieee::mul(a, b), c); }
 VECTORCALL VECMATH_FINLINE vec4f v_nmsub_unfused(vec4f a, vec4f b, vec4f c) { return vecmath_ieee::sub(c, vecmath_ieee::mul(a, b)); }
+VECTORCALL VECMATH_FINLINE vec4f v_msub_unfused(vec4f a, vec4f b, vec4f c) { return vecmath_ieee::sub(vecmath_ieee::mul(a, b), c); }
 
 // include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#unfused-bodies
 VECTORCALL VECMATH_FINLINE void v_sincos_unfused(vec4f x, vec4f& s, vec4f& c)
@@ -132,4 +133,206 @@ VECTORCALL VECMATH_FINLINE vec4f v_hadd4_x_strict(vec4f a)
   vec4f s = v_add(a, v_perm_yxwz(a));
   return v_add_x(s, v_splat_z(s));
 #endif
+}
+
+// src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+VECTORCALL VECMATH_FINLINE vec4f v_norm3_strict(vec4f a) { return v_div(a, v_splat_x(v_sqrt_x(v_dot3_x_strict(a, a)))); }
+
+// include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#unfused-bodies
+VECTORCALL VECMATH_FINLINE vec4f v_mat44_mul_vec4_unfused(mat44f_cref m, vec4f v)
+{
+  vec4f tmp0 = v_mul(m.col0, v_splat_x(v));
+  vec4f tmp1 = v_mul(m.col1, v_splat_y(v));
+  tmp0 = v_madd_unfused(m.col2, v_splat_z(v), tmp0);
+  tmp1 = v_madd_unfused(m.col3, v_splat_w(v), tmp1);
+  return v_add(tmp0, tmp1);
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_mat44_mul_vec3v_unfused(mat44f_cref m, vec3f v)
+{
+  vec4f res = v_mul(m.col0, v_splat_x(v));
+  res = v_madd_unfused(m.col1, v_splat_y(v), res);
+  return v_madd_unfused(m.col2, v_splat_z(v), res);
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_mat44_mul_vec3p_unfused(mat44f_cref m, vec3f v)
+{
+  vec4f tmp0 = v_mul(m.col0, v_splat_x(v));
+  vec4f tmp1 = v_madd_unfused(m.col1, v_splat_y(v), m.col3);
+  return v_add(v_madd_unfused(m.col2, v_splat_z(v), tmp0), tmp1);
+}
+
+VECTORCALL VECMATH_FINLINE vec3f v_mat33_mul_vec3_unfused(mat33f_cref m, vec3f v)
+{
+  mat44f m4;
+  m4.set33(m, v_zero());
+  return v_mat44_mul_vec3v_unfused(m4, v);
+}
+
+VECTORCALL VECMATH_FINLINE void v_mat44_mul_unfused(mat44f &dest, mat44f_cref m1, mat44f_cref m2)
+{
+  vec4f col0 = v_mat44_mul_vec4_unfused(m1, m2.col0);
+  vec4f col1 = v_mat44_mul_vec4_unfused(m1, m2.col1);
+  vec4f col2 = v_mat44_mul_vec4_unfused(m1, m2.col2);
+  vec4f col3 = v_mat44_mul_vec4_unfused(m1, m2.col3);
+  dest.col0 = col0;
+  dest.col1 = col1;
+  dest.col2 = col2;
+  dest.col3 = col3;
+}
+
+VECTORCALL VECMATH_FINLINE void v_mat44_mul43_unfused(mat44f &dest, mat44f_cref m1, mat44f_cref m2)
+{
+  vec4f col0 = v_mat44_mul_vec3v_unfused(m1, m2.col0);
+  vec4f col1 = v_mat44_mul_vec3v_unfused(m1, m2.col1);
+  vec4f col2 = v_mat44_mul_vec3v_unfused(m1, m2.col2);
+  vec4f col3 = v_mat44_mul_vec3p_unfused(m1, m2.col3);
+  dest.col0 = col0;
+  dest.col1 = col1;
+  dest.col2 = col2;
+  dest.col3 = col3;
+}
+
+VECTORCALL VECMATH_FINLINE void v_mat44_orthonormal_inverse43_unfused(mat44f &dest, mat44f_cref m)
+{
+  mat33f m3;
+  v_mat44_transpose_to_mat33(m3, m);
+  dest.set33(m3);
+  dest.col3 = v_neg(v_mat44_mul_vec3v_unfused(dest, m.col3));
+}
+
+VECTORCALL VECMATH_FINLINE void v_mat44_inverse_unfused(mat44f &dest, mat44f_cref m)
+{
+  vec4f tmp0 = v_perm_xzac(m.col0, m.col1);
+  vec4f tmp1 = v_perm_xzac(m.col2, m.col3);
+  vec4f tmp2 = v_perm_ywbd(m.col0, m.col1);
+  vec4f tmp3 = v_perm_ywbd(m.col2, m.col3);
+  vec4f row0 = v_perm_xzac(tmp0, tmp1);
+  vec4f row1 = v_perm_xzac(tmp3, tmp2);
+  vec4f row2 = v_perm_ywbd(tmp0, tmp1);
+  vec4f row3 = v_perm_ywbd(tmp3, tmp2);
+
+  vec4f minor0, minor1, minor2, minor3, t;
+
+  t = v_perm_yxwz(v_mul(row2, row3));
+  minor0 = v_mul(row1, t);
+  minor1 = v_mul(row0, t);
+  t = v_rot_2(t);
+  minor0 = v_msub_unfused(row1, t, minor0);
+  minor1 = v_msub_unfused(row0, t, minor1);
+  minor1 = v_rot_2(minor1);
+
+  t = v_perm_yxwz(v_mul(row1, row2));
+  minor0 = v_madd_unfused(row3, t, minor0);
+  minor3 = v_mul(row0, t);
+  t = v_rot_2(t);
+  minor0 = v_nmsub_unfused(row3, t, minor0);
+  minor3 = v_msub_unfused(row0, t, minor3);
+  minor3 = v_rot_2(minor3);
+
+  t = v_perm_yxwz(v_mul(v_rot_2(row1), row3));
+  row2 = v_rot_2(row2);
+  minor0 = v_madd_unfused(row2, t, minor0);
+  minor2 = v_mul(row0, t);
+  t = v_rot_2(t);
+  minor0 = v_nmsub_unfused(row2, t, minor0);
+  minor2 = v_msub_unfused(row0, t, minor2);
+  minor2 = v_rot_2(minor2);
+
+  t = v_perm_yxwz(v_mul(row0, row1));
+  minor2 = v_madd_unfused(row3, t, minor2);
+  minor3 = v_msub_unfused(row2, t, minor3);
+  t = v_rot_2(t);
+  minor2 = v_msub_unfused(row3, t, minor2);
+  minor3 = v_nmsub_unfused(row2, t, minor3);
+
+  t = v_perm_yxwz(v_mul(row0, row3));
+  minor1 = v_nmsub_unfused(row2, t, minor1);
+  minor2 = v_madd_unfused(row1, t, minor2);
+  t = v_rot_2(t);
+  minor1 = v_madd_unfused(row2, t, minor1);
+  minor2 = v_nmsub_unfused(row1, t, minor2);
+
+  t = v_perm_yxwz(v_mul(row0, row2));
+  minor1 = v_madd_unfused(row3, t, minor1);
+  minor3 = v_nmsub_unfused(row1, t, minor3);
+  t = v_rot_2(t);
+  minor1 = v_nmsub_unfused(row3, t, minor1);
+  minor3 = v_madd_unfused(row1, t, minor3);
+
+  vec4f det = v_rcp_safe(v_splat_x(v_hadd4_x_strict(v_mul(row0, minor0))));
+  dest.col0 = v_mul(det, minor0);
+  dest.col1 = v_mul(det, minor1);
+  dest.col2 = v_mul(det, minor2);
+  dest.col3 = v_mul(det, minor3);
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_mat44_det_unfused(mat44f_cref m)
+{
+  vec4f tmp0 = v_perm_xzac(m.col0, m.col1);
+  vec4f tmp1 = v_perm_xzac(m.col2, m.col3);
+  vec4f tmp2 = v_perm_ywbd(m.col0, m.col1);
+  vec4f tmp3 = v_perm_ywbd(m.col2, m.col3);
+  vec4f t0 = v_perm_xzac(tmp0, tmp1);
+  vec4f t1 = v_perm_xzac(tmp3, tmp2);
+  vec4f t2 = v_perm_ywbd(tmp0, tmp1);
+  vec4f t3 = v_perm_ywbd(tmp3, tmp2);
+
+  vec4f t23 = v_perm_yxwz(v_mul(t2, t3));
+  vec4f cof0 = v_mul(t1, t23);
+  cof0 = v_neg(v_nmsub_unfused(t1, v_rot_2(t23), cof0));
+  vec4f t12 = v_perm_yxwz(v_mul(t1, t2));
+  cof0 = v_madd_unfused(t3, t12, cof0);
+  cof0 = v_nmsub_unfused(t3, v_rot_2(t12), cof0);
+  vec4f t1r = v_rot_2(t1);
+  vec4f t2r = v_rot_2(t2);
+  vec4f t1r3 = v_perm_yxwz(v_mul(t1r, t3));
+  cof0 = v_madd_unfused(t2r, t1r3, cof0);
+  cof0 = v_nmsub_unfused(t2r, v_rot_2(t1r3), cof0);
+  return v_splat_x(v_hadd4_x_strict(v_mul(t0, cof0)));
+}
+
+// src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
+VECTORCALL VECMATH_FINLINE vec4f v_mat44_det43_strict(mat44f_cref m)
+{
+  return v_dot3_x_strict(m.col2, v_cross3(m.col0, m.col1));
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_mat33_det_strict(mat33f_cref m)
+{
+  mat44f m4;
+  m4.set33(m, v_zero());
+  return v_mat44_det43_strict(m4);
+}
+
+VECTORCALL VECMATH_FINLINE void v_mat33_inverse_strict(mat33f &dest, mat33f_cref m)
+{
+  vec4f tmp2 = v_cross3(m.col0, m.col1);
+  vec4f tmp0 = v_cross3(m.col1, m.col2);
+  vec4f tmp1 = v_cross3(m.col2, m.col0);
+  vec4f invdet = v_rcp_safe(v_splat_x(v_dot3_x_strict(tmp2, m.col2)));
+  mat33f adj;
+  v_mat33_transpose(adj, tmp0, tmp1, tmp2);
+  dest.col0 = v_mul(adj.col0, invdet);
+  dest.col1 = v_mul(adj.col1, invdet);
+  dest.col2 = v_mul(adj.col2, invdet);
+}
+
+VECTORCALL VECMATH_FINLINE void v_mat44_inverse43_strict(mat44f &dest, mat44f_cref m)
+{
+  mat33f m3;
+  m3.col0 = m.col0;
+  m3.col1 = m.col1;
+  m3.col2 = m.col2;
+  v_mat33_inverse_strict(m3, m3);
+  dest.set33(m3);
+  dest.col3 = v_neg(v_mat44_mul_vec3v_unfused(dest, m.col3));
+}
+
+VECTORCALL VECMATH_FINLINE void v_mat44_make_look_at_strict(mat44f &dest, vec4f eye, vec4f at, vec4f up)
+{
+  dest.col2 = v_norm3_strict(v_sub(at, eye));
+  dest.col0 = v_norm3_strict(v_cross3(up, dest.col2));
+  dest.col1 = v_cross3(dest.col2, dest.col0);
+  dest.col3 = eye;
 }

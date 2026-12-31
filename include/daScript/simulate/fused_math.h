@@ -45,9 +45,7 @@ namespace das {
     __forceinline float strict_invdistance3 ( vec4f a, vec4f b ) { return strict_invlength3(v_sub(a, b)); }
     __forceinline float strict_invdistanceSq3 ( vec4f a, vec4f b ) { return strict_invlengthSq3(v_sub(a, b)); }
     __forceinline float strict_hadd4 ( vec4f a ) { return v_extract_x(v_hadd4_x_strict(a)); }
-    __forceinline vec4f strict_normalize3 ( vec4f a ) {
-        return v_div(a, v_splat_x(v_sqrt_x(v_dot3_x_strict(a, a))));
-    }
+    __forceinline vec4f strict_normalize3 ( vec4f a ) { return v_norm3_strict(a); }
     __forceinline vec4f strict_safe_over_length ( vec4f a, vec4f lenSq ) {
         vec4f len = v_splat_x(v_sqrt_x(lenSq));
         return v_sel(v_div(a, len), v_zero(), v_is_unsafe_positive_divisor(lenSq));

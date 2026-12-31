@@ -209,8 +209,12 @@ functions, the roundings, the arithmetic and the geometry of vectors, and the pr
 and the determinant of matrices, the quaternion ones included. A function of one number is also
 computed by a plain loop over an array, which a JIT may run several lanes wide, and sums of `mad`, of
 products and of `dot` run over whole arrays: a vectorizer that reorders a sum, or rounds one step of
-it apart, shows there. The functions that build a matrix or
-take one apart, and the `float3x4` forms, have no row: every tier calls the runtime for them.
+it apart, shows there. The `float3x4` forms have rows for the saved bits of the strict run, and
+`look_at` has one that is not saved: on aarch64 it differs where `cross` multiplies a zero by an
+infinity (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo root). The saved rows of
+`determinant` and `inverse`, built on `cross` too, are a NaN there on aarch64 as well, with the
+inputs the program has. The other functions that build a matrix or take one apart have no row:
+every tier calls the runtime for them.
 `_compare.das` starts it on one box in the interpreter and in each tier its command line names -
 LLVM's JIT, dasAsm's, an AOT binary - and fails on every row whose bits differ; a NaN equals any
 other NaN. A process per tier is what a `[test]` cannot give: inside one JIT-compiled test file the

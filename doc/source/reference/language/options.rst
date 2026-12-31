@@ -193,16 +193,22 @@ Optimization
        ``tan`` of a float and a float vector of any width, ``sincos`` of a float, and ``tanh``
        of a float vector of any width give the same bits on every box, in the interpreter and
        both JITs. They round every product and
-       sum apart instead of fusing them where the runtime was built to. A sum over the lanes of a
+       sum apart instead of fusing them where the runtime was built to. So do ``*`` of a
+       matrix by a matrix and by a vector, ``rotate``, ``orthonormal_inverse``, ``inverse`` of
+       ``float4x4`` and ``float3x4``, and ``determinant`` of ``float4x4``. A sum over the lanes of a
        vector adds in one order on every box: (x + y) + z in ``dot``, ``length``, ``length_sq``,
        ``inv_length``, ``inv_length_sq``, ``distance``, ``distance_sq``, ``inv_distance``,
        ``inv_distance_sq``, ``normalize``, ``fast_normalize``, ``reflect`` and ``refract`` of
-       ``float3``, and (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4`` and in
+       ``float3``, in ``determinant`` of ``float3x3`` and ``float3x4``, ``inverse`` of
+       ``float3x4`` and ``look_at``, and (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4`` and in
        ``hadd`` of a wide vector (``vfloat8``, ``vfloat16``). None of the rewrites of
        ``fast_math`` applies. These keep the bits of the box: ``asin``, ``acos``, ``atan`` and
-       ``atan2`` of a vector; the matrix and quaternion functions; the functions the C library
+       ``atan2`` of a vector; the quaternion functions, ``compose`` and ``decompose``; the
+       functions the C library
        computes; ``rcp_est`` and ``rsqrt_est``; ``sin``, ``cos`` and ``sincos`` of an angle of
-       2^31 and above. Cannot
+       2^31 and above; ``cross``, and ``determinant`` of ``float3x3`` and ``float3x4``,
+       ``inverse`` of ``float3x4`` and ``look_at``, which are built on it, where a zero is
+       multiplied by an infinity. Cannot
        be combined with ``fast_math``. The inline pass splices a function of a module with this
        option only into a module that has it too; elsewhere its call stays a call. AOT code is
        not covered. Also available as ``CodeOfPolicies::strict_math``, which makes every module

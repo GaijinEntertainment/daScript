@@ -282,18 +282,46 @@ def matrix_of(x, y, z : float3) : float3x3 {
     return m
 }
 
+def affine_of(x, y, z : float3) : float3x4 {
+    var m : float3x4
+    m[0] = x
+    m[1] = y
+    m[2] = z
+    m[3] = float3(1.0, 2.0, 3.0)
+    return m
+}
+
 def matrix_vector(x, y, z : auto(TT)) : TT => matrix_of(x, y, z) * z
 def matrix_matrix(x, y, z : auto(TT)) : TT => (matrix_of(x, y, z) * matrix_of(z, x, y))[1]
 def matrix_inverse(x, y, z : float4) : float4 => inverse(matrix_of(x, y, z))[2]
+def matrix_inverse_second(x, y, z : float4) : float4 => inverse(matrix_of(x, y, z))[1]
+def matrix_inverse_last(x, y, z : float4) : float4 => inverse(matrix_of(x, y, z))[3]
 def matrix_determinant(x, y, z : auto(TT)) : float => determinant(matrix_of(x, y, z))
+def affine_point(x, y, z : float3) : float3 => affine_of(x, y, z) * z
+def affine_rotated(x, y, z : float3) : float3 => rotate(affine_of(x, y, z), z)
+def affine_product(x, y, z : float3) : float3 => (affine_of(x, y, z) * affine_of(z, x, y))[3]
+def affine_inverse(x, y, z : float3) : float3 => inverse(affine_of(x, y, z))[3]
+def affine_orthonormal_inverse(x, y, z : float3) : float3 =>
+    orthonormal_inverse(affine_of(x, y, z))[3]
+def affine_determinant(x, y, z : float3) : float => determinant(affine_of(x, y, z))
+def looked_at(eye, at, up : float3) : float4 => look_at(eye, at, up)[0]
 def slerped(x, y, z : float4) : float4 => quat_slerp(z.x, x, y)
 def quat_rotated(q, v : float4) : float3 => quat_mul_vec(q, v.xyz)
 
-def matrix_rows() {
+def matrix_rows() {  // nolint:STYLE037 - a loop a row, one after another
     bits_rows("matrix_vector", "v3 v4", X, Y, Z)
     bits_rows("matrix_matrix", "v3 v4", X, Y, Z)
     bits_rows("matrix_determinant", "v3 v4", X, Y, Z)
     bits_rows("matrix_inverse", "v4", X, Y, Z)
+    bits_rows("matrix_inverse_second", "v4", X, Y, Z)
+    bits_rows("matrix_inverse_last", "v4", X, Y, Z)
+    bits_rows("affine_point", "v3", X, Y, Z)
+    bits_rows("affine_rotated", "v3", X, Y, Z)
+    bits_rows("affine_product", "v3", X, Y, Z)
+    bits_rows("affine_inverse", "v3", X, Y, Z)
+    bits_rows("affine_orthonormal_inverse", "v3", X, Y, Z)
+    bits_rows("affine_determinant", "v3", X, Y, Z)
+    bits_rows("looked_at", "v3", X, Y, Z)
     bits_rows("slerped", "v4", X, Y, Z)
     bits_rows("quat_mul", "v4", X, Y)
     bits_rows("quat_rotated", "v4", X, Y)
