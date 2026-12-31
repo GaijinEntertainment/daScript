@@ -76,6 +76,7 @@
 - **`floor`, `ceil`, `fract` and `trunc` of a float past the range of int are right in an SSE2 build** - `floor(1e10)` answered -2147483648.0; a zero keeps its sign.
 - **The LLVM JIT calls the runtime's C library functions** - `exp`, `exp2`, `log2`, `pow`, `tanh` of a float, `sinh`, `cosh`, and the `double` functions gave the bits of the library the DLL links. `options fast_math` keeps LLVM's own forms.
 - **C++: `math_is_fused()` of module `jit` replaces the constant `DAS_VECMATH_FMA`**, and gcc and clang builds of the tree set `-ffp-contract=off`.
+- **C++: the scalar vecmath backend fuses no product and sum under clang** - on a target with FMA, as every aarch64 one, a `DAS_VECMATH_SCALAR` build fused `v_madd`, the dot and the cross products while `math_is_fused()` answered false, and `options strict_math` gave other bits there than on every other build.
 
 #### Strict Math
 
