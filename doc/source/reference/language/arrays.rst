@@ -51,15 +51,16 @@ There are static arrays (of fixed size, allocated on the stack), and dynamic arr
   push(b, "some")                 // now it is 1 element of "some"
   b |> push("some")               // same as above line, but using pipe operator
 
-The element of a dynamic array has to take up memory. A structure with no fields has size 0, so an array
-of it does not compile, and neither does an array of its fixed arrays or of tuples of nothing else. A
-fixed array of such a structure is allowed, and so is an array of a structure that has one as a field:
+The element of an array, dynamic or fixed, has to take up memory. A structure with no fields and a tuple
+with no elements have size 0. An array of a structure that holds one of them as a field is allowed, but
+an array of the empty type itself does not compile:
 
 .. das-doc: expect error[30112]
 .. code-block:: das
 
   struct NoFields {}
   var a : array<NoFields>         // error[30112]: can't have an array of a type of size 0
+  var b : NoFields[3]             // error[30112]: can't have a fixed array of a type of size 0
 
 Dynamic sub-arrays can be created out of any array type via range indexing:
 

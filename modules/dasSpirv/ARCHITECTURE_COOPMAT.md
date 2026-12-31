@@ -20,7 +20,8 @@ shape is therefore one struct declaration plus the overloads that type the das c
 (`coopmatMulAdd` for a multiply tile, `coopmatConvert` for an accumulator-only tile, `coopmatLoad`
 for a tile loaded off workgroup memory): no branch of
 the emitter changes, because every cm2 branch reads rows, columns and component width out of the
-parse. The tile markers are empty structs with no storage, so every builtin over them - the tensor
+parse. The tile markers hold no tile data: their one field, the private `placeholder`, is there
+only so that a fixed array of tiles compiles. So every builtin over them - the tensor
 loads and stores, the decode forms, `coopmatMulAdd`, `coopmatConvert`, `coopmatClamp`, the
 reductions - has an inert CPU body that cannot compute what the emitted form computes. A coopmat
 kernel's device test therefore judges its result against a plain CPU reference of the same

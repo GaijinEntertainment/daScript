@@ -120,10 +120,8 @@ namespace das {
     }
 
     static bool takesNoBytes ( const TypeDecl * type ) {
-        if ( type->baseType==Type::tStructure ) return type->structType && type->structType->fields.empty();
-        if ( type->baseType==Type::tFixedArray ) return type->firstType && takesNoBytes(type->firstType);
-        if ( type->baseType!=Type::tTuple ) return false;
-        return all_of(type->argTypes.begin(), type->argTypes.end(), []( const auto & arg ) { return takesNoBytes(arg); });
+        if ( type->baseType==Type::tTuple ) return type->argTypes.empty();
+        return type->baseType==Type::tStructure && type->structType && type->structType->fields.empty();
     }
 
     // src/ast/ARCHITECTURE_INFER.md#instance-type-size
@@ -188,6 +186,9 @@ namespace das {
                 }
                 if (elemType->baseType == Type::tVoid) {
                     typeError("can't declare an array of void", decl, decl->at, CompilationError::invalid_array);
+                }
+                if (takesNoBytes(elemType)) {
+                    typeError("can't have a fixed array of a type of size 0", decl, decl->at, CompilationError::invalid_array_type);
                 }
                 verifyType(elemType, false, false, allowTemplate);
             }
@@ -267,6 +268,9 @@ namespace das {
                 }
                 if (argType->isVoid()) {
                     typeError("tuple element can't be void", nullptr, argType->at, CompilationError::invalid_tuple);
+                }
+                if (takesNoBytes(argType)) {
+                    typeError("tuple element can't be a type of size 0", argType, argType->at, CompilationError::invalid_tuple_type);
                 }
                 if (!argType->canBePlacedInContainer()) {
                     typeError("invalid tuple element type", argType, argType->at, CompilationError::invalid_tuple_type);

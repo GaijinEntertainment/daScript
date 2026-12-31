@@ -14,8 +14,8 @@ an emitter is the one in `dasSpirv` (SPIR-V words), `dasMetal` (MSL text) or `da
 take - is a defect.** Arithmetic on what those ops produce is ordinary das, which the kernel's CPU
 run checks. A marker struct is one that stands on the CPU for a value whose storage exists only on
 the device (a tile, a tensor, a layout or view over one, a sampler, an image, a `subpassInput`)
-and has no storage of its own; the builtins over it compile on the CPU, and their CPU bodies
-compute nothing.
+and holds none of that value's data; the builtins over it compile on the CPU, and their CPU
+bodies compute nothing.
 
 **A diff that adds or changes a declaration an emitter lowers by name whose operands are all
 ordinary CPU values - in `daslib/shader_lingua_franca.das`, `dasSpirv/spirv/spirv_builtins.das`,

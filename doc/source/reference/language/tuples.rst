@@ -13,6 +13,9 @@ A tuple type is declared with the ``tuple`` keyword followed by a list of elemen
     var unnamed : tuple<int; float>         // unnamed elements
     var named   : tuple<i:int; f:float>     // named elements
 
+An element can't be ``void`` (error 30255). It can't be a structure with no fields or a tuple
+with no elements either: both have size 0 (error 30260).
+
 Tuple field names are part of the type. Two tuple declarations are the same only if
 they have the same number of elements, the same element types, **and the same
 field names** (in the same positions). An unnamed tuple is **not** assignable to a

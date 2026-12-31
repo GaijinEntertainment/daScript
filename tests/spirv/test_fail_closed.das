@@ -199,19 +199,24 @@ def test_fail_closed_rejections(t : T?) {   // nolint:STYLE038 — flat one-chec
         // @writeonly, no write to a @readonly
         check_rejects(t, "_fc_image_writeonly_load", "is @writeonly (NonReadable)")
         check_rejects(t, "_fc_image_readonly_store", "is @readonly (NonWritable)")
-        for (resource in ["sampler2D", "accelerationStructureEXT"]) {
+        for (resource in ["sampler2D", "accelerationStructureEXT", "coopmatAcc_f32_16x16",
+                "coopmatA_f16_16x16"]) {
             check_rejects(t, "_fc_resource_by_value",
-                "shader resource '{resource}' can't be passed or stored by value")
+                "opaque shader type '{resource}' can't be passed or stored by value")
         }
-        for (resource in ["image2D", "accelerationStructureEXT"]) {
+        for (resource in ["image2D", "accelerationStructureEXT", "coopmatAcc_f32_16x16",
+                "coopmatA_f16_16x16"]) {
             check_rejects(t, "_fc_resource_in_buffer",
-                "shader resource '{resource}' can't be stored in a buffer")
+                "opaque shader type '{resource}' can't be stored in a buffer")
         }
         for (resource in ["sampler2D", "image2D"]) {
-            check_rejects(t, "_fc_resource_field", "shader resource '{resource}' has no fields")
+            check_rejects(t, "_fc_resource_field", "opaque shader type '{resource}' has no fields")
         }
         check_rejects(t, "_fc_resource_field",
-            "shader resource 'accelerationStructureEXT' has no fields")
+            "opaque shader type 'accelerationStructureEXT' has no fields")
+        check_rejects(t, "_fc_tile_placeholder", "can't access private field 'placeholder'")
+        check_rejects(t, "_fc_tile_placeholder",
+            "field placeholder is private, can't be initialized")
     }
 }
 

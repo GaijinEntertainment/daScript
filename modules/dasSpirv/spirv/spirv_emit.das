@@ -836,7 +836,8 @@ def private classify_mesh_output(var m : SpirvModule; var ctx : EmitCtx; v : Var
 // matrix / fixed array); returns 0 + a pushed error otherwise.
 def private build_plain_struct(var m : SpirvModule; sname : string; st : Structure?; var errors : array<string>) : uint {
     if (is_opaque_resource(st)) {
-        errors |> push("'{sname}': shader resource '{st.name}' can't be passed or stored by value")
+        errors |> push(
+            "'{sname}': opaque shader type '{st.name}' can't be passed or stored by value")
         return 0u
     }
     if (st == null || empty(st.fields)) {
@@ -4756,7 +4757,7 @@ class SpirvEmit : AstVisitor {
         }
         let resource = expr.value._type.structType
         if (is_opaque_resource(resource)) {
-            errs |> push("'.{expr.name}': shader resource '{resource.name}' has no fields")
+            errs |> push("'.{expr.name}': opaque shader type '{resource.name}' has no fields")
             return expr
         }
         // kernel-class member access (`self.member`): seed the member's OpVariable pointer exactly
@@ -5961,7 +5962,7 @@ class SpirvEmit : AstVisitor {
             return expr
         }
         // coopmatCopy(dst, src): dst = src — a plain tile-value Load/Store (das assignment does not
-        // move coopmat locals; the markers are empty phantom structs).
+        // move coopmat locals; the markers hold no tile data).
         if (origin_name == "coopmatCopy") {
             if (ctx.stage != ShaderStage.Compute) {
                 errs |> push("coopmatCopy is only valid in a compute shader")

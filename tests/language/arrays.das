@@ -1552,13 +1552,15 @@ def test_refused_push_at_position_keeps_the_array(t : T?) {
 
 struct NoFields {}
 
+tuple NoElements {}
+
 struct HoldsNoFields {
     nothing : NoFields
+    none : NoElements
 }
 
-[test(description = "a struct with no fields goes into a fixed array, and into an array or a table inside a type that takes bytes")]
+[test(description = "a struct with no fields and a tuple with no elements go into a container as fields of another struct, and into a variant")]
 def test_struct_with_no_fields_in_containers(t : T?) {
-    let fixed_ones : NoFields[3]
     var held : array<HoldsNoFields>
     var by_key : table<int; HoldsNoFields>
     held |> resize(3)
@@ -1569,9 +1571,19 @@ def test_struct_with_no_fields_in_containers(t : T?) {
         steps ++
     }
     t |> equal(steps, 3)
-    t |> equal(length(fixed_ones), 3)
-    let array_header_size = typeinfo sizeof(type<array<tuple<int; NoFields>>>)
-    t |> equal(array_header_size, typeinfo sizeof(type<array<int>>),
-        "an array of a tuple that takes up memory compiles")
+    var fixed_ones : HoldsNoFields[3]
+    var fixed_steps = 0
+    for (_one, _two in fixed_ones, fixed_ones) {
+        fixed_steps ++
+    }
+    t |> equal(fixed_steps, 3)
+    var pair : tuple<count : int; nothing : HoldsNoFields>
+    pair.count = 7
+    t |> equal(pair.count, 7)
+    var either : variant<count : int; nothing : NoFields; none : NoElements>
+    unsafe(either.count) = 5
+    let copy = either
+    t |> success(copy is count)
+    t |> equal(copy as count, 5)
     t |> success(by_key |> key_exists(5))
 }

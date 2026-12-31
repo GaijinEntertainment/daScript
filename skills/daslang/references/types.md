@@ -18,9 +18,10 @@ Statically typed, everything zero-initialized.
 | Indirection | `T?` pointer, `T&` reference, `T?#` temporary, `smart_ptr<T>`, `iterator<T>` |
 | Mutable string | `das_string`, a bound C++ `std::string`; compares with `string` directly, never wrapped in `string(...)` |
 
-An `array` element and a `table` value take up memory: a struct with no fields has size 0, so
-`array<NoFields>`, `array<NoFields[3]>` (error 30112) and `table<int; NoFields>` (30254) do not
-compile. A set is `table<int>`; `NoFields[3]` alone is fine.
+A struct with no fields and a tuple with no elements have size 0, and an element has to take up
+memory: `array<NoFields>`, `NoFields[3]` (error 30112), `table<int; NoFields>` (30254) and
+`tuple<int; NoFields>` (30260) do not compile. A set is `table<int>`. A struct field and a
+`variant` case of such a type are fine.
 
 The first five groups pass by value, everything else by reference; `string` is immutable, a
 `const char*`.

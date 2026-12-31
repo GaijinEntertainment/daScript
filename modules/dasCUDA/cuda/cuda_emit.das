@@ -21,6 +21,7 @@ require daslib/ast
 require daslib/ast_boost
 require daslib/cmp
 require daslib/rtti
+require daslib/shader_block_layout
 require daslib/shader_emit_common
 require daslib/strings_boost
 require spirv/spirv_builtins
@@ -267,8 +268,12 @@ def private elem_struct(var ctx : CudaCtx; st : StructurePtr; at : LineInfo) : s
         return empty(ctx.elem_structs[sname].decl) ? "" : sname
     }
     ctx.elem_structs[sname] = ElemStruct()
+    if (is_opaque_resource(st)) {
+        shader_error(ctx, at, "`{st.name}` has no CUDA form here - CUDA lowers some cooperative matrix shapes, as locals and parameters, and no sampler, image or acceleration structure")
+        return ""
+    }
     if (empty(st.fields)) {
-        shader_error(ctx, at, "struct `{st.name}` has no fields - an opaque Vulkan type (the coopmat, tensorLayout and tensorView family) has no CUDA form yet")
+        shader_error(ctx, at, "struct `{st.name}` has no fields - an opaque Vulkan type (rayQueryEXT, subpassInput, textureBuffer) has no CUDA form yet")
         return ""
     }
     var lines : array<string>
@@ -499,6 +504,10 @@ def private scan_members(var ctx : CudaCtx; fn : FunctionPtr) {
         let ft = fld._type.firstType
         if (ft != null && ft.baseType == Type.tStructure && ft.structType != null && key_exists(ctx.arg_structs, safe_name(string(ft.structType.name)))) {
             shader_error(ctx, fld.at, "@ssbo member `{fld.name}` element type is the @kargs struct `{ft.structType.name}` - its declaration is aligned to 8 bytes, where a buffer element takes its packed size; give the buffer a struct of its own")
+            continue
+        }
+        if (ft != null && ft.baseType == Type.tStructure && is_opaque_resource(ft.structType)) {
+            shader_error(ctx, fld.at, "@ssbo member `{fld.name}` element type `{ft.structType.name}` is an opaque shader type, not data")
             continue
         }
         let elem = type_spell(ctx, ft, fld.at)

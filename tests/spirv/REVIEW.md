@@ -28,11 +28,11 @@ target env it was given, not against the version the fixture is expected to emit
 calls, passes a `target_env` that admits the module version the fixture emits: `vulkan1.1`, the
 default, admits SPIR-V 1.3 and below; `vulkan1.2` up to 1.5; `vulkan1.3` up to 1.6.**
 
-**A diff that adds a fixture over the marker structs - empty CPU stand-ins that name a device-side
-tile - of a kernel under `modules/dasLLAMA/dasllama/` (repo root), when an existing fixture has the
-same set, deletes the existing one, or changes it to a set some kernel there still instantiates, in
-the same change.** Two fixtures over one set let one keep a set no kernel instantiates and still
-report green.
+**A diff that adds a fixture over the marker structs - CPU stand-ins for a device-side tile - of a
+kernel under `modules/dasLLAMA/dasllama/` (repo root), when an existing fixture has the same set,
+deletes the existing one, or changes it to a set some kernel there still instantiates, in the same
+change.** Two fixtures over one set let one keep a set no kernel instantiates and still report
+green.
 
 **A diff that adds or changes a fixture, or a `[test]` asserting on one, runs `daslang
 dastest/dastest.das -- --test tests/spirv --isolated-mode` from the repo root on a box that resolves
