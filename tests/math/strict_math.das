@@ -136,6 +136,15 @@ let FUSED_SINE_BITS = 0x3f41bdcf
 //! a fused tanh rounds each of these another way
 var g_tanh_angles = float4(0.29, 0.44, 0.53, 1.92)
 let STRICT_TANH_BITS = uint4(0x3e9073f9, 0x3ed3c934, 0x3ef883de, 0x3f753a11)
+//! a fused runtime rounds each of these another way:
+//! asin of x, acos of y, atan of z and atan_est of w
+var g_arc_points = uint4(0xbf25e96c, 0xbf578801, 0xc0a42680, 0xc07ec88a)
+let STRICT_ARC_BITS = uint4(0xbf347ff9, 0x40249585, 0xbfb06b14, 0xbfa98f6c)
+//! a fused runtime rounds each of these another way:
+//! atan2 of x and atan2_est of y, both over g_arc_run
+var g_arc_rises = uint4(0xc096ede5, 0xc0b4ad43, 0xc096ede5, 0xc0b4ad43)
+var g_arc_run = 1.3
+let STRICT_ARC2_BITS = uint2(0xbfa6a2f8, 0xbfac1838)
 
 [test(description = "under strict_math a function the JITs call in the runtime takes its strict body: sincos gives the bits of sin and cos, sin, cos, tan and tanh of eight and of sixteen the bits of their float4 forms over angles a fused runtime rounds another way, and inv_length_sq, reflect and refract of float3 and hadd of a wide vector add the lanes in strict math's order; refract answers zero past the critical angle and for a NaN ratio; sincos in a module without the option in the same program calls the body of the box")]
 def test_strict_calls_take_the_strict_body(t : T?) {
@@ -183,6 +192,95 @@ def test_strict_calls_take_the_strict_body(t : T?) {
     t |> equal(refract(g_ray, g_normal, uint_bits_to_float(0x7fc00000)), float3(0.0))
     t |> equal(hadd(vfloat8(g_cancels, g_cancels)), 2.0)
     t |> equal(hadd(vfloat16(vfloat8(g_cancels, g_cancels), vfloat8(g_cancels, g_cancels))), 4.0)
+}
+
+[test(description = "under strict_math asin, acos, safe_asin, safe_acos, atan, atan2, atan_est and atan2_est of a float4, and the two estimates of a float, give the pinned bits of the unfused bodies")]
+def test_strict_inverse_trig_takes_the_strict_body(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    let p = uint_bits_to_float(g_arc_points)
+    let arcs = float4(asin(p).x, acos(p).y, atan(p).z, atan_est(p).w)
+    t |> equal(float_bits_to_uint(arcs), STRICT_ARC_BITS)
+    let safe = float2(safe_asin(p).x, safe_acos(p).y)
+    t |> equal(float_bits_to_uint(safe), STRICT_ARC_BITS.xy)
+    t |> equal(float_bits_to_uint(atan_est(p.w)), STRICT_ARC_BITS.w)
+    let rise = uint_bits_to_float(g_arc_rises)
+    let run = float4(g_arc_run)
+    let slopes = float2(atan2(rise, run).x, atan2_est(rise, run).y)
+    t |> equal(float_bits_to_uint(slopes), STRICT_ARC2_BITS)
+    t |> equal(float_bits_to_uint(atan2_est(rise.y, g_arc_run)), STRICT_ARC2_BITS.y)
+}
+
+[test(description = "in a module without the option asin, acos, atan, atan_est, atan2 and atan2_est of a float4 give other bits than the strict bodies where the runtime fuses a product and a sum")]
+def test_inverse_trig_of_a_plain_module_follows_the_runtime(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    if (!math_is_fused()) {
+        t |> skip("this runtime promises no fused step")
+        return
+    }
+    let arcs = float_bits_to_uint(called_arcs(uint_bits_to_float(g_arc_points)))
+    let rise = uint_bits_to_float(g_arc_rises)
+    let slopes = float_bits_to_uint(called_slopes(rise, float4(g_arc_run)))
+    t |> success(arcs.x != STRICT_ARC_BITS.x, "asin gives {arcs.x}")
+    t |> success(arcs.y != STRICT_ARC_BITS.y, "acos gives {arcs.y}")
+    t |> success(arcs.z != STRICT_ARC_BITS.z, "atan gives {arcs.z}")
+    t |> success(arcs.w != STRICT_ARC_BITS.w, "atan_est gives {arcs.w}")
+    t |> success(slopes.x != STRICT_ARC2_BITS.x, "atan2 gives {slopes.x}")
+    t |> success(slopes.y != STRICT_ARC2_BITS.y, "atan2_est gives {slopes.y}")
+}
+
+def private arcs_match_at_every_width(t : T?; lo, hi, unit_lo, unit_hi : float4; at : string) {
+    let w8 = vfloat8(lo, hi)
+    let unit8 = vfloat8(unit_lo, unit_hi)
+    t |> strictEqual(asin(unit8), vfloat8(asin(unit_lo), asin(unit_hi)), "asin of 8 {at}")
+    t |> strictEqual(acos(unit8), vfloat8(acos(unit_lo), acos(unit_hi)), "acos of 8 {at}")
+    t |> strictEqual(safe_asin(w8), vfloat8(safe_asin(lo), safe_asin(hi)), "safe_asin of 8 {at}")
+    t |> strictEqual(safe_acos(w8), vfloat8(safe_acos(lo), safe_acos(hi)), "safe_acos of 8 {at}")
+    t |> strictEqual(atan(w8), vfloat8(atan(lo), atan(hi)), "atan of 8 {at}")
+    t |> strictEqual(atan_est(w8), vfloat8(atan_est(lo), atan_est(hi)), "atan_est of 8 {at}")
+    t |> strictEqual(atan2(w8, unit8), vfloat8(atan2(lo, unit_lo), atan2(hi, unit_hi)),
+        "atan2 of 8 {at}")
+    t |> strictEqual(atan2_est(w8, unit8),
+        vfloat8(atan2_est(lo, unit_lo), atan2_est(hi, unit_hi)), "atan2_est of 8 {at}")
+    let w16 = vfloat16(w8, w8)
+    let unit16 = vfloat16(unit8, unit8)
+    t |> strictEqual(asin(unit16), vfloat16(asin(unit8), asin(unit8)), "asin of 16 {at}")
+    t |> strictEqual(acos(unit16), vfloat16(acos(unit8), acos(unit8)), "acos of 16 {at}")
+    t |> strictEqual(safe_asin(w16), vfloat16(safe_asin(w8), safe_asin(w8)), "safe_asin of 16 {at}")
+    t |> strictEqual(safe_acos(w16), vfloat16(safe_acos(w8), safe_acos(w8)), "safe_acos of 16 {at}")
+    t |> strictEqual(atan(w16), vfloat16(atan(w8), atan(w8)), "atan of 16 {at}")
+    t |> strictEqual(atan_est(w16), vfloat16(atan_est(w8), atan_est(w8)), "atan_est of 16 {at}")
+    t |> strictEqual(atan2(w16, unit16), vfloat16(atan2(w8, unit8), atan2(w8, unit8)),
+        "atan2 of 16 {at}")
+    t |> strictEqual(atan2_est(w16, unit16),
+        vfloat16(atan2_est(w8, unit8), atan2_est(w8, unit8)), "atan2_est of 16 {at}")
+}
+
+[test(description = "under strict_math the inverse trigonometric functions of eight and of sixteen floats give the bits of their float4 forms, at the pinned inputs too, and atan_est and atan2_est of a float the bits of a lane")]
+def test_strict_inverse_trig_has_one_body_for_every_width(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    for (i in range(48)) {
+        let x = float(i) * 0.37 - 4.0
+        let lo = float4(x, x + 0.1, x + 0.2, x + 0.3)
+        let hi = float4(x + 0.4, x + 0.5, x + 0.6, x + 0.7)
+        let unit_lo = lo * 0.07
+        arcs_match_at_every_width(t, lo, hi, unit_lo, hi * 0.07, "from {x}")
+        t |> strictEqual(atan_est(x), atan_est(lo).x, "atan_est of {x}")
+        t |> strictEqual(atan2_est(x, unit_lo.x), atan2_est(lo, unit_lo).x, "atan2_est of {x}")
+    }
+    let p = uint_bits_to_float(g_arc_points)
+    arcs_match_at_every_width(t, p, p, p, p, "at the pinned points")
+    let rise = uint_bits_to_float(g_arc_rises)
+    let run = float4(g_arc_run)
+    arcs_match_at_every_width(t, rise, rise, run, run, "at the pinned rises")
 }
 
 def private columns4(c0, c1, c2, c3 : float4) : float4x4 {

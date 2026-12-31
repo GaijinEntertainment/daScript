@@ -58,6 +58,19 @@ int main()
   v_stu(out, v_tan_unfused(v_ldu(far_x)));
   check_near("tan_unfused", out, -0.587213915f, 1.470324156f, 6.387642203f, 0.320971135f, 8e-6f);
 
+  float unit[4] = {0.25f * one, 0.5f * one, 0.75f * one, 0.96875f * one};
+  v_stu(out, v_asin_unfused(v_ldu(unit)));
+  check_near("asin_unfused", out, 0.252680255f, 0.523598776f, 0.848062079f, 1.32014066f, 4e-7f);
+  v_stu(out, v_acos_unfused(v_ldu(unit)));
+  check_near("acos_unfused", out, 1.31811607f, 1.04719755f, 0.722734248f, 0.250655662f, 4e-7f);
+  float slope[4] = {0.3f * one, 1.0f * one, 5.0f * one, -40.0f * one};
+  v_stu(out, v_atan_unfused(v_ldu(slope)));
+  check_near("atan_unfused", out, 0.291456794f, 0.785398163f, 1.37340077f, -1.54580153f, 4e-7f);
+  float rise[4] = {1.0f * one, -2.0f * one, 0.5f * one, -3.0f * one};
+  float run[4] = {3.0f * one, 1.0f * one, -4.0f * one, -0.25f * one};
+  v_stu(out, v_atan2_unfused(v_ldu(rise), v_ldu(run)));
+  check_near("atan2_unfused", out, 0.321750554f, -1.10714872f, 3.01723766f, -1.65393756f, 6e-7f);
+
   if (g_failed) { printf("%d fast-math vecmath checks FAILED\n", g_failed); return 1; }
   printf("all fast-math vecmath checks passed\n");
   return 0;

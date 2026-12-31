@@ -27,6 +27,18 @@ namespace das {
     __forceinline vec4f strict_cos ( vec4f x ) { return v_cos_unfused(x); }
     __forceinline vec4f strict_tan ( vec4f x ) { return v_tan_unfused(x); }
     __forceinline vec4f strict_tanh ( vec4f x ) { return v_tanh_unfused(x); }
+    __forceinline vec4f strict_asin ( vec4f x ) { return v_asin_unfused(x); }
+    __forceinline vec4f strict_acos ( vec4f x ) { return v_acos_unfused(x); }
+    __forceinline vec4f strict_safe_asin ( vec4f x ) { return v_safe_asin_unfused(x); }
+    __forceinline vec4f strict_safe_acos ( vec4f x ) { return v_safe_acos_unfused(x); }
+    __forceinline vec4f strict_atan ( vec4f x ) { return v_atan_unfused(x); }
+    __forceinline vec4f strict_atan_est ( vec4f x ) { return v_atan_est_unfused(x); }
+    __forceinline vec4f strict_atan2 ( vec4f y, vec4f x ) { return v_atan2_unfused(y, x); }
+    __forceinline vec4f strict_atan2_est ( vec4f y, vec4f x ) { return v_atan2_est_unfused(y, x); }
+    __forceinline float strict_fatan_est ( float x ) { return v_extract_x(v_atan_est_unfused(v_set_x(x))); }
+    __forceinline float strict_fatan2_est ( float y, float x ) {
+        return v_extract_x(v_atan2_est_unfused(v_set_x(y), v_set_x(x)));
+    }
     __forceinline void strict_sincos ( float a, float & sv, float & cv ) {
         vec4f s, c;
         v_sincos_unfused(v_set_x(a), s, c);

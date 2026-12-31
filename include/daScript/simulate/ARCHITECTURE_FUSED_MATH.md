@@ -59,7 +59,8 @@ on every x86-64 box. The reciprocal estimates are not: AMD and Intel tables give
 ## Strict math rounds twice in every build {#strict-unfused}
 
 In a module with `options strict_math` (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo
-root) the interpreter's node for `mad`, `sin`, `cos`, `tan`, `sincos` and the vector `tanh` calls
+root) the interpreter's node for `mad`, `sin`, `cos`, `tan`, `sincos`, the vector `tanh`, `asin`,
+`acos`, `safe_asin`, `safe_acos`, `atan` and `atan2`, and `atan_est` and `atan2_est` calls
 a `strict_*` function of `fused_math.h`. `strict_mad` is a product and a sum, of a vector through
 `v_madd_unfused`; in a 32-bit x86 build the float one multiplies and adds in SSE, because the x87
 unit keeps the product wider than a float. The others are the unfused bodies
@@ -74,7 +75,8 @@ a body over the strict lane sum the same way
 both, so the plain node runs the code it ran without it.
 
 Both JITs write the same steps in place, as a product and a sum. `sincos` of a float, `sin`,
-`cos`, `tan` and `tanh` of a wide vector and the matrix functions are calls of the runtime in
+`cos`, `tan` and `tanh` of a wide vector, the inverse trigonometric functions of a vector of any
+width, `atan_est` and `atan2_est` of a float and the matrix functions are calls of the runtime in
 both JITs, and in a strict module the call goes to the function the strict node inlines
 (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root). The Newton step of `rsqrt_est` on
 x86-64 is outside: it has no strict node, and both JITs fuse it in a strict module as the runtime
@@ -87,7 +89,13 @@ so one build holds one of the two. `vecmath_unfused.h` holds the other one for t
 math needs: `v_sincos_unfused`, `v_sin_unfused`, `v_cos_unfused`, `v_tan_unfused` and
 `v_tanh_unfused` are `v_sincos`, `v_tan` and `v_tanh` of `include/vecmath/dag_vecMath_trig.h` (repo
 root) as a build without FMA compiles them, written out by hand with every `v_madd` and `v_nmsub`
-step as `v_madd_unfused` and `v_nmsub_unfused`. The matrix bodies are copies of
+step as `v_madd_unfused` and `v_nmsub_unfused`. `v_asin_unfused` and `v_acos_unfused`, over
+`v_asin_terms_unfused`, are `v_asin` and `v_acos` of `include/vecmath/dag_vecMath_acos.h` (repo
+root) made the same way, the `madd` and `nmsub` of `vecmath_ieee` included, and `v_atan_unfused`,
+`v_atan_est_unfused`, `v_atan2_unfused` and `v_atan2_est_unfused` are their namesakes of
+`dag_vecMath_trig.h`; the range reduction and the octant step of the arc tangents have no fused
+step, so the copies call vecmath's own `v_atan_reduce_internal` and `v_atan2_octant_internal`.
+`v_safe_asin_unfused` and `v_safe_acos_unfused` clamp and call. The matrix bodies are copies of
 `include/vecmath/dag_vecMath_common.h` (repo root) made the same way, a `v_msub` step as
 `v_msub_unfused`: `v_mat44_mul_vec4_unfused`, `v_mat44_mul_vec3v_unfused`,
 `v_mat44_mul_vec3p_unfused`, `v_mat44_mul_unfused`, `v_mat44_mul43_unfused`,
@@ -101,8 +109,8 @@ matrix bodies over them (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`,
 - They cut the quadrant as the JITs of the target do: as an int on x86, as a float elsewhere.
   `v_sincos` cuts it as an int only in an SSE build without AVX. The two agree below 2^31.
 - `v_madd_unfused` and `v_nmsub_unfused` are the `add`, `sub` and `mul` of `vecmath_ieee`, which
-  fast math does not reorder. Every product of the five trigonometric bodies whose sum follows goes through
-  them, also where vecmath writes `v_add(v_mul(a, b), c)`. gcc holds a product and its sum apart
+  fast math does not reorder. Every product of the trigonometric bodies and their inverses whose
+  sum follows goes through them, also where vecmath writes `v_add(v_mul(a, b), c)`. gcc holds a product and its sum apart
   with an empty asm statement, MSVC with `float_control(precise)`. clang joins them where
   contraction is `fast`, as a bare `-ffast-math` sets it: that mode disregards the pragma
   `vecmath_ieee` relies on, so a clang host keeps `-ffp-contract=off` (`#no-contraction`).
@@ -116,10 +124,12 @@ matrix bodies over them (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`,
 `test_vecmath_unfused` (`tests-cpp/big/vecmath_backend`, repo root) compiles vecmath with
 `VECMATH_NO_FMA` beside the header, both with contraction off, since gcc in a fast-math build would
 fuse the reference, and compares the two bit for bit on the native backend: a change to `v_sincos`,
-`v_tan`, `v_tanh` or one of the unfused matrix bodies that the header does not follow fails there. The scalar backend is no reference
+`v_tan`, `v_tanh`, `v_asin`, `v_acos`, an arc tangent or one of the unfused matrix bodies that the
+header does not follow fails there. The scalar backend is no reference
 for it: its header sets `float_control(precise, on)`, which under clang turns contraction on, so on
 a target with FMA clang fuses the scalar `v_madd` whatever `VECMATH_NO_FMA` and `-ffp-contract=off`
-say. `test_vecmath_fast_math` runs the four trigonometric bodies under fast math.
+say. `test_vecmath_fast_math` runs the four trigonometric bodies and `v_asin_unfused`, `v_acos_unfused`,
+`v_atan_unfused` and `v_atan2_unfused` under fast math.
 `tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give.
 
 ## No build contracts a product and a sum on its own {#no-contraction}

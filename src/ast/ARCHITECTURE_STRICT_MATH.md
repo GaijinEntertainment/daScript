@@ -106,6 +106,8 @@ both JITs, on every box
 - `sin`, `cos` and `tan` of a `float`, `float2`, `float3`, `float4` and the wide float vectors;
 - `sincos` of a `float`;
 - `tanh` of `float2`, `float3`, `float4` and the wide float vectors;
+- `asin`, `acos`, `safe_asin`, `safe_acos`, `atan` and `atan2` of `float2`, `float3`, `float4` and
+  the wide float vectors, and `atan_est` and `atan2_est` of those and of a `float`;
 - `*` of `float4x4`, `float3x4` and `float3x3` by a matrix and by a vector, `rotate`,
   `inverse` and `determinant` of `float4x4`, and `orthonormal_inverse` of `float3x4`.
 
@@ -124,12 +126,11 @@ vector `exp`, `exp2`, `log` and `log2`, whose bodies have no fused step.
 `tests/math_bits/_strict_bits.txt` names the rows that do (`tests/ARCHITECTURE.md#math-bits-strict`,
 repo root). These do not:
 
-- `asin`, `acos`, `atan` and `atan2` of a vector, their `_est` forms, the quaternion
-  functions, and `compose` and `decompose`, which take and give a quaternion: they fuse as the
-  runtime was compiled;
+- the quaternion functions, and `compose` and `decompose`, which take and give a quaternion:
+  they fuse as the runtime was compiled;
 - the functions the C library computes: `exp`, `exp2`, `log2`, `pow`, `tanh`, `asin`, `acos`,
-  `atan`, `atan2` of a `float`, the hyperbolic and the other elementary functions, and every one
-  of them of a `double`;
+  `safe_asin`, `safe_acos`, `atan`, `atan2` of a `float`, the hyperbolic and the other elementary
+  functions, and every one of them of a `double`;
 - `rcp_est` and `rsqrt_est`, which start from the CPU's own table; the step of `rsqrt_est` on
   x86-64 is fused as the runtime was built, in a strict module too;
 - a float converted to an integer it does not fit;

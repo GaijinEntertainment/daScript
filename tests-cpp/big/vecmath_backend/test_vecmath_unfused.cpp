@@ -34,14 +34,16 @@ static bool same_bits(float got, float want)
   return false;
 }
 
-static void check_same_bits(const char *name, const float *in, vec4f got, vec4f want)
+static void check_same_bits(const char *name, const float *in, vec4f got, vec4f want, const float *first = nullptr)
 {
   float g[4], w[4];
   v_stu(g, got);
   v_stu(w, want);
   for (int k = 0; k < 4; k++) {
     if (same_bits(g[k], w[k]) || g_failed > 16) continue;
-    printf("FAIL %s(%.9g): unfused 0x%08x, vecmath 0x%08x\n", name, in[k], bits_of(g[k]), bits_of(w[k]));
+    if (first) printf("FAIL %s(%.9g, %.9g)", name, first[k], in[k]);
+    else printf("FAIL %s(%.9g)", name, in[k]);
+    printf(": unfused 0x%08x, vecmath 0x%08x\n", bits_of(g[k]), bits_of(w[k]));
   }
 }
 
@@ -107,6 +109,19 @@ static void check_matrices(float scale, uint32_t &seed)
   check_same_columns("mat44_inverse", scale, got, want);
 }
 
+static void check_inverse_trig(const float *in, const float *other)
+{
+  vec4f x = v_ldu(in), y = v_ldu(other);
+  check_same_bits("asin", in, v_asin_unfused(x), v_asin(x));
+  check_same_bits("acos", in, v_acos_unfused(x), v_acos(x));
+  check_same_bits("safe_asin", in, v_safe_asin_unfused(x), v_safe_asin(x));
+  check_same_bits("safe_acos", in, v_safe_acos_unfused(x), v_safe_acos(x));
+  check_same_bits("atan", in, v_atan_unfused(x), v_atan(x));
+  check_same_bits("atan_est", in, v_atan_est_unfused(x), v_atan_est(x));
+  check_same_bits("atan2", in, v_atan2_unfused(y, x), v_atan2(y, x), other);
+  check_same_bits("atan2_est", in, v_atan2_est_unfused(y, x), v_atan2_est(y, x), other);
+}
+
 int main()
 {
   const float scales[] = {1e-6f, 1e-3f, 0.25f, 1.0f, 3.0f, 9.0f, 100.0f, 1e4f, 1e6f};
@@ -125,6 +140,9 @@ int main()
       check_same_bits("cos", in, v_cos_unfused(x), v_cos(x));
       check_same_bits("tan", in, v_tan_unfused(x), v_tan(x));
       check_same_bits("tanh", in, v_tanh_unfused(x), v_tanh(x));
+      float other[4];
+      for (int k = 0; k < 4; k++) other[k] = next_unit(seed) * scales[(i + k) % 9];
+      check_inverse_trig(in, other);
     }
   }
   const float edges[4] = {0.0f, -0.0f, 1.17549435e-38f, -1.4e-45f};
@@ -137,6 +155,17 @@ int main()
   float unordered_in[4];
   v_stu(unordered_in, unordered);
   check_same_bits("tanh", unordered_in, v_tanh_unfused(unordered), v_tanh(unordered));
+  const float inf = unordered_in[2];
+  const float corners[][4] = {
+    {0.0f, -0.0f, 1.0f, -1.0f},
+    {0.5f, -0.5f, 0.49999997f, 0.99999994f},
+    {1.00000012f, -2.0f, 0.41421357f, 2.41421366f},
+    {1.17549435e-38f, -1.4e-45f, 3.40282347e+38f, -3.40282347e+38f},
+    {unordered_in[0], unordered_in[1], inf, -inf},
+  };
+  for (const float *xs : corners) {
+    for (const float *ys : corners) check_inverse_trig(xs, ys);
+  }
 
   if (g_failed) { printf("%d of %d unfused vecmath lanes differ from vecmath built without FMA\n", g_failed, g_checked); return 1; }
   printf("all %d unfused vecmath lanes match vecmath built without FMA\n", g_checked);
