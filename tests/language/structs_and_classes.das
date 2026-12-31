@@ -1900,6 +1900,56 @@ def test_super_call_ahead_of_unresolved_signature(t : T?) {
     }
 }
 
+struct LateFinalGrandparent {
+    id : int
+}
+
+struct LateFinalParent : LateFinalGrandparent {
+    more : int
+}
+
+struct LateFinalKid : LateFinalParent {
+    last : int
+}
+
+struct LateFinalPlainKid : LateFinalParent {
+    last : int
+}
+
+var g_late_final_log : array<string>
+
+def finalize(var self : LateFinalKid) {
+    g_late_final_log |> push("kid")
+    delete super.self
+}
+
+def finalize(var self : LateFinalGrandparent) {
+    g_late_final_log |> push("grandparent {self.id}")
+}
+
+def finalize(var self : LateFinalAlias) {
+    g_late_final_log |> push("parent {self.id}")
+    delete super.self
+}
+
+typedef LateFinalAlias = LateFinalParent
+
+[test(description = "delete super.self calls the parent's finalize when its parameter names an alias declared further down")]
+def test_super_finalize_of_a_later_alias(t : T?) {
+    g_late_final_log |> clear()
+    var kid = LateFinalKid(id = 1)
+    delete kid
+    t |> equal(g_late_final_log, ["kid", "parent 1", "grandparent 1"])
+}
+
+[test(description = "delete of a struct with no finalize of its own calls the parent's when the grandparent has one too")]
+def test_delete_picks_the_nearest_ancestor(t : T?) {
+    g_late_final_log |> clear()
+    var kid = LateFinalPlainKid(id = 1)
+    delete kid
+    t |> equal(g_late_final_log, ["parent 1", "grandparent 1"])
+}
+
 class StaticDot {
     static base : int = 3
     def static answer() : int => 42
@@ -2308,4 +2358,117 @@ def test_move_out_of_a_derived_pointer(t : T?) {
     list |> emplace(other)
     t |> success(other == null)
     t |> equal(list[0].x, 3)
+}
+
+var g_level_log : array<string>
+
+struct LevelPart {
+    name : string
+}
+
+def finalize(var part : LevelPart) {
+    g_level_log |> push(part.name)
+}
+
+struct LevelRoot {
+    root : LevelPart
+}
+
+def finalize(var level : LevelRoot) {
+    g_level_log |> push("root:")
+    delete level.root
+}
+
+struct LevelPlain : LevelRoot {
+    plain : LevelPart
+}
+
+struct LevelUser : LevelPlain {
+    user : LevelPart
+}
+
+def finalize(var self : LevelUser) {
+    g_level_log |> push("user:")
+    delete self.user
+    delete super.self
+}
+
+struct LevelLeaf : LevelUser {
+    leaf : LevelPart
+    @do_not_delete borrowed : LevelPart
+}
+
+struct LevelHolder {
+    held : LevelLeaf
+}
+
+class LevelClassRoot {
+    root : LevelPart
+}
+
+def finalize(var level : LevelClassRoot) {
+    g_level_log |> push("root:")
+    delete level.root
+}
+
+class LevelClassPlain : LevelClassRoot {
+    plain : LevelPart
+}
+
+class LevelClassUser : LevelClassPlain {
+    user : LevelPart
+    def operator delete {
+        g_level_log |> push("user:")
+        delete user
+        delete super.self
+    }
+}
+
+class LevelClassLeaf : LevelClassUser {
+    leaf : LevelPart
+}
+
+def private make_level_leaf() : LevelLeaf {
+    return LevelLeaf(root = LevelPart(name = "a"), plain = LevelPart(name = "b"),
+        user = LevelPart(name = "c"), leaf = LevelPart(name = "d"),
+        borrowed = LevelPart(name = "e"))
+}
+
+def private check_levels(t : T?) {
+    t |> equal(g_level_log, ["d", "user:", "c", "b", "root:", "a"])
+    g_level_log |> clear()
+}
+
+[test(description = "delete of a derived struct or class finalizes the fields of every level once, its own first, whichever levels have a free finalize and wherever the value is held")]
+def test_delete_goes_level_by_level(t : T?) {
+    t |> run("a value") @(t : T?) {
+        var leaf = make_level_leaf()
+        delete leaf
+        check_levels(t)
+        t |> equal(leaf.root.name, "")
+        t |> equal(leaf.borrowed.name, "")
+    }
+    t |> run("a field, an array element and a pointer") @(t : T?) {
+        var holder = LevelHolder(held = make_level_leaf())
+        delete holder
+        check_levels(t)
+        var many <- [make_level_leaf()]
+        delete many
+        check_levels(t)
+        var pointer = new LevelLeaf()
+        *pointer = make_level_leaf()
+        unsafe {
+            delete pointer
+        }
+        check_levels(t)
+    }
+    t |> run("a class behind a pointer to its root") @(t : T?) {
+        var level : LevelClassRoot? = new LevelClassLeaf(root = LevelPart(name = "a"),
+            plain = LevelPart(name = "b"), user = LevelPart(name = "c"),
+            leaf = LevelPart(name = "d"))
+        unsafe {
+            delete level
+        }
+        check_levels(t)
+    }
 }

@@ -98,10 +98,9 @@ namespace das {
     DAS_CC_API Structure * findChainCtorAncestor ( Structure * cls );
 
     // Finalizer twin of findChainCtorAncestor: closest ancestor with a user-defined
-    // finalizer ("finalize" class method, not generated). Used by the generated
-    // structure finalizer (chain to the parent's finalize) and by the lint
+    // finalizer, a class method or a free `finalize` that names it. Used by the lint
     // (derived user finalizer must `delete super.self` when this returns non-null).
-    DAS_API Structure * findChainFinalizerAncestor ( Structure * cls );
+    DAS_API Structure * findChainFinalizerAncestor ( Structure * cls, const ModuleLibrary & library );
 
     /*
      def clone(var a:STRUCT_NAME; b:STRUCT_NAME)
@@ -165,8 +164,13 @@ namespace das {
             delete field1
             delete field2
             memzero(THIS)
+     With chainToParent only the fields past the parent's are deleted, and
+     `delete cast<Parent>(THIS)` follows them.
      */
-    FunctionPtr generateStructureFinalizer ( const StructurePtr & ls );
+    FunctionPtr generateStructureFinalizer ( const StructurePtr & ls, bool chainToParent );
+
+    // delete cast<Parent>(self)
+    ExprDelete * makeParentDelete ( const string & self, Structure * parent, const LineInfo & at );
 
     /*
      tuple finalizer, i.e.

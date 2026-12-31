@@ -232,7 +232,7 @@ namespace das
         bool isPod() const;
         bool isRawPod() const;
         bool isExprTypeAnywhere( das_set<Structure *> & dep ) const;
-        bool isSafeToDelete( das_set<Structure *> & dep ) const;
+        bool isSafeToDelete( das_set<Structure *> & dep, size_t firstField = 0 ) const;
         bool isLocal( das_set<Structure *> & dep ) const;
         bool isTemp( das_set<Structure *> & dep ) const;
         bool isShareable ( das_set<Structure *> & dep ) const;

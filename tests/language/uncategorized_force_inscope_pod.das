@@ -157,8 +157,20 @@ def finalize(var u : UserFin) {
     delete u.xs
 }
 
+struct UnderUserFin : UserFin {
+    owned : array<int>
+}
+
 struct LateFin {
     xs : array<int>
+}
+
+struct UnderLateFin : LateFin {
+    ys : array<int>
+}
+
+struct UnderUnderUserFin : UnderUserFin {
+    more : array<int>
 }
 
 struct HeapInFixed {
@@ -222,8 +234,16 @@ def test_needs_nontrivial_init(t : T?) {
         t |> success(typeinfo is_pod_delete(type<HeapInFixed>), "heap through a fixed array")
         t |> success(!typeinfo is_pod_delete(type<PlainPod>), "no heap to free")
         t |> success(!typeinfo is_pod_delete(type<UserFin>), "user finalizer disqualifies")
+        t |> success(!typeinfo is_pod_delete(type<UnderUserFin>),
+                     "a user finalizer of the parent disqualifies")
+        t |> success(!typeinfo is_pod_delete(type<UnderUnderUserFin>),
+                     "a user finalizer of the grandparent disqualifies")
         t |> success(!typeinfo is_pod_delete(type<LateFin>),
                      "a user finalizer whose type is named further down")
+        t |> success(!typeinfo is_pod_delete(type<UnderLateFin>),
+                     "the same finalizer of the parent")
+        t |> success(!typeinfo needs_container_finalize(type<UnderLateFin>),
+                     "and for a container of it")
         t |> success(!typeinfo is_pod_delete(type<PlainPod?>), "raw pointer")
         t |> success(!typeinfo is_pod_delete(type<lambda<(arg : int) : void>>), "lambda")
     }

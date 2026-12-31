@@ -1575,6 +1575,8 @@ namespace das {
                     // seriously? more than one
                     return notPodBecause(why, typ->structType->name + " has more than one finalize");
                 }
+                if (auto ancestor = nearestFinalizedAncestor(typ->structType))
+                    return notPodBecause(why, typ->structType->name + " has a user finalize in its ancestor " + ancestor->name);
                 for (const auto &fd : typ->structType->fields) {
                     if (fd.type && !fd.doNotDelete && (fd.type->constant || !isPodDelete(fd.type, dep, hasHeap, why))) {
                         return notPodBecause(why, "field " + typ->structType->name + "." + fd.name + " is constant");

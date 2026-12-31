@@ -138,8 +138,9 @@ class rules.
 
 **Struct finalizers** are free functions named `operator delete` (or `finalize`) taking `self`:
 `def operator delete(var self : Bar) { ...; delete super.self }`, where `delete super.self` runs
-the parent struct's finalizer on `self`. Structs do **not** chain: omitting it silently skips
-ancestor finalizers.
+the parent struct's finalizer on `self`; omitting it silently skips the ancestors' finalizers. A
+derived struct with no finalizer of its own chains like a class: `delete` finalizes the fields it
+adds, then the parent part.
 
 ## Classes
 

@@ -1148,7 +1148,8 @@ namespace das {
             auto finFuncs = getFinalizeFunc(func->arguments[0]->type);
             if (finFuncs.size() == 1) {
                 auto finFunc = finFuncs.back();
-                auto newFinalizer = generateStructureFinalizer(func->arguments[0]->type->structType);
+                auto generatorStruct = func->arguments[0]->type->structType;
+                auto newFinalizer = generateStructureFinalizer(generatorStruct, nearestFinalizedAncestor(generatorStruct) != nullptr);
                 finFunc->body = newFinalizer->body;
                 finFunc->notInferred();
             }
@@ -3274,6 +3275,7 @@ namespace das {
         // infer
         return Visitor::visit(expr);
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
     ExpressionPtr InferTypes::visit(ExprDelete *expr) {
         // sugar inside a finalizer:
         //   delete super.self   ==>   delete cast<BaseClass>(self)   (alwaysSafe)
@@ -3303,63 +3305,20 @@ namespace das {
                               "", "", expr->at, CompilationError::lookup_super_class);
                         return Visitor::visit(expr);
                     }
-                    // Classes chain through the IMMEDIATE parent: `delete cast<Parent>(self)`
-                    // resolves to the parent's user finalizer, or to a generated chain finalizer
-                    // (generateStructureFinalizer) that cleans the parent's own field slice and
-                    // recurses up — so every level's slice is finalized exactly once. We still
-                    // require SOME ancestor user finalizer; otherwise the chain is dead weight.
-                    if (selfStruct->isClass) {
-                        if (!findChainFinalizerAncestor(selfStruct)) {
-                            error("delete super.self in " + func->name + ": no ancestor of " + selfStruct->name + " defines a finalizer",
-                                  "", "", expr->at, CompilationError::lookup_super_finalizer);
-                            return Visitor::visit(expr);
-                        }
-                        reportAstChanged();
-                        auto selfVar = new ExprVar(expr->at, "self");
-                        auto castT = new TypeDecl(baseStruct);
-                        castT->at = expr->at;
-                        auto castExpr = new ExprCast(expr->at, selfVar, castT);
-                        auto newDel = new ExprDelete(expr->at, castExpr);
-                        newDel->alwaysSafe = true;
-                        newDel->native = expr->native;
-                        if (expr->sizeexpr)
-                            newDel->sizeexpr = expr->sizeexpr->clone();
-                        return newDel;
+                    const auto pendingMark = pendingCandidateCount;
+                    const auto finalizedAncestor = nearestFinalizedAncestor(selfStruct);
+                    if (reportedPending(pendingMark, "delete", expr->at)) return Visitor::visit(expr);
+                    if (!finalizedAncestor) {
+                        error("delete super.self in finalize: no ancestor of " + selfStruct->name + " defines a finalizer",
+                              "", "", expr->at, CompilationError::lookup_super_finalizer);
+                        return Visitor::visit(expr);
                     }
-                    // Structs: walk up to the nearest ancestor with a user-defined finalizer.
-                    // Struct finalize substitution via base type matches at the immediate parent
-                    // even when only an ancestor defines `def operator delete`.
-                    while (baseStruct) {
-                        auto baseType = new TypeDecl(Type::tStructure, baseStruct->at);
-                        baseType->structType = baseStruct;
-                        vector<TypeDeclPtr> argTypes;
-                        argTypes.push_back(baseType);
-                        auto fnList = findMatchingFunctions("finalize", argTypes, false);
-                        // Skip auto-generated finalizers (generateStructureFinalizer / makeClassFinalize):
-                        // they don't chain to ancestors. Only stop at a user-defined finalizer (or one
-                        // that an ancestor's user finalizer matches via inheritance substitution).
-                        bool hasUserFinalize = false;
-                        for (auto &f : fnList) {
-                            if (!f->generated) { hasUserFinalize = true; break; }
-                        }
-                        if (hasUserFinalize) {
-                            reportAstChanged();
-                            auto selfVar = new ExprVar(expr->at, "self");
-                            auto castT = new TypeDecl(baseStruct);
-                            castT->at = expr->at;
-                            auto castExpr = new ExprCast(expr->at, selfVar, castT);
-                            auto newDel = new ExprDelete(expr->at, castExpr);
-                            newDel->alwaysSafe = true;
-                            newDel->native = expr->native;
-                            if (expr->sizeexpr)
-                                newDel->sizeexpr = expr->sizeexpr->clone();
-                            return newDel;
-                        }
-                        baseStruct = baseStruct->parent;
-                    }
-                    error("delete super.self in " + func->name + ": no ancestor of " + selfStruct->name + " defines a finalizer",
-                          "", "", expr->at, CompilationError::lookup_super_finalizer);
-                    return Visitor::visit(expr);
+                    reportAstChanged();
+                    auto newDel = makeParentDelete("self", baseStruct, expr->at);
+                    newDel->native = expr->native;
+                    if (expr->sizeexpr)
+                        newDel->sizeexpr = expr->sizeexpr->clone();
+                    return newDel;
                 }
             }
         }
@@ -3371,10 +3330,7 @@ namespace das {
         if (!expr->native) {
             const auto pendingMark = pendingCandidateCount;
             auto fnList = getFinalizeFunc(expr->subexpr->type);
-            if (pendingSince(pendingMark)) {
-                reportPendingSignature("delete", expr->at);
-                return Visitor::visit(expr);
-            }
+            if (reportedPending(pendingMark, "delete", expr->at)) return Visitor::visit(expr);
             if (fnList.size()) {
                 if (verifyFinalizeFunc(fnList, expr->at)) {
                     reportAstChanged();
@@ -3403,8 +3359,14 @@ namespace das {
                       expr->at, CompilationError::invalid_delete_size_type);
             }
         }
+        const Structure *finalizedAncestor = nullptr;
+        if (expr->subexpr->type->isStructure()) {
+            const auto pendingMark = pendingCandidateCount;
+            finalizedAncestor = nearestFinalizedAncestor(expr->subexpr->type->structType);
+            if (reportedPending(pendingMark, "delete", expr->at)) return Visitor::visit(expr);
+        }
         // strict unsafe delete
-        if (strictUnsafeDelete && !safeExpression(expr) && !expr->subexpr->type->isSafeToDelete()) {
+        if (strictUnsafeDelete && !safeExpression(expr) && !isSafeToFinalize(expr->subexpr->type, finalizedAncestor)) {
             error("delete of " + expr->subexpr->type->describe() + " requires unsafe", "", "",
                   expr->at, CompilationError::unsafe_delete);
             return Visitor::visit(expr);
@@ -3469,7 +3431,7 @@ namespace das {
                 cloneFn->arguments.push_back(expr->subexpr->clone());
                 return cloneFn;
             } else if (finalizeType->isStructure()) {
-                auto fnDel = generateStructureFinalizer(finalizeType->structType);
+                auto fnDel = generateStructureFinalizer(finalizeType->structType, finalizedAncestor != nullptr);
                 if (program->addFunction(fnDel)) {
                     reportAstChanged();
                     auto cloneFn = new ExprCall(expr->at, "_::finalize");
@@ -6740,7 +6702,7 @@ namespace das {
         // super(args) constructor rewrite — runs in post-visit so argument types are inferred.
         // Walks up the inheritance chain looking for a parent class constructor that matches the
         // argument types; this lets `super(...)` call the closest ancestor's constructor when an
-        // intermediate class doesn't define its own (mirrors super.method() / delete super.self).
+        // intermediate class doesn't define its own (mirrors super.method()).
         // The walk-up may only step past a class with NO user ctor — silently skipping a class
         // whose user ctor establishes invariants is rejected (use the right `super(args)` shape
         // to call the immediate parent).

@@ -294,24 +294,41 @@ namespace das {
         return findChainAncestor(cls, []( Structure * anc ) { return anc->hasUserConstructor(); });
     }
 
-    Structure * findChainFinalizerAncestor ( Structure * cls ) {
+    static void addNamedStructures ( const TypeDecl * type, das_hash_set<Structure *> & named ) {
+        if ( type->baseType==Type::option ) {
+            for ( auto * arg : type->argTypes ) addNamedStructures(arg, named);
+        } else if ( type->baseType==Type::tStructure && type->structType ) {
+            named.insert(type->structType);
+        }
+    }
+
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
+    Structure * findChainFinalizerAncestor ( Structure * cls, const ModuleLibrary & library ) {
         if ( !cls || !cls->isClass || !cls->parent ) return nullptr;
-        uint64_t hName = hash64z("finalize");
-        das_hash_map<Module *, das_hash_set<Structure *>> owners;
-        for ( auto * anc = cls->parent; anc; anc = anc->parent ) {
-            if ( !anc->module ) continue;
-            auto it = owners.find(anc->module);
-            if ( it==owners.end() ) {
-                it = owners.emplace(anc->module, das_hash_set<Structure *>()).first;
-                for ( auto * byName : { &anc->module->functionsByName, &anc->module->genericsByName } ) {
-                    if ( auto kv = byName->find(hName) ) {
-                        for ( auto * fn : kv->second ) {
-                            if ( !fn->generated && fn->classParent ) it->second.insert(fn->classParent);
+        const uint64_t hName = hash64z("finalize");
+        das_hash_set<Structure *> owners;
+        library.foreach([&]( Module * mod ) {
+            for ( auto * byName : { &mod->functionsByName, &mod->genericsByName } ) {
+                auto kv = byName->find(hName);
+                if ( !kv ) continue;
+                for ( auto * fn : kv->second ) {
+                    if ( fn->generated ) continue;
+                    if ( fn->classParent ) {
+                        owners.insert(fn->classParent);
+                    } else if ( !fn->isTemplate && !fn->arguments.empty() && all_of(fn->arguments.begin()+1, fn->arguments.end(), []( const VariablePtr & arg ) { return arg->init!=nullptr; }) ) {
+                        const bool visible = mod==cls->module || (!fn->privateFunction && cls->module->isVisibleDirectly(mod));
+                        das_hash_set<Structure *> named;
+                        addNamedStructures(fn->arguments[0]->type, named);
+                        for ( auto * st : named ) {
+                            if ( visible || (st->module==mod && fn->arguments.size()==1) ) owners.insert(st);
                         }
                     }
                 }
             }
-            if ( it->second.count(anc) ) return anc;
+            return true;
+        }, "*");
+        for ( auto * anc = cls->parent; anc; anc = anc->parent ) {
+            if ( owners.count(anc) ) return anc;
         }
         return nullptr;
     }
@@ -539,7 +556,17 @@ namespace das {
         return pFunc;
     }
 
-    FunctionPtr generateStructureFinalizer ( const StructurePtr & ls ) {
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
+    ExprDelete * makeParentDelete ( const string & self, Structure * parent, const LineInfo & at ) {
+        auto parentType = new TypeDecl(parent);
+        parentType->at = at;
+        auto del = new ExprDelete(at, new ExprCast(at, new ExprVar(at, self), parentType));
+        del->alwaysSafe = true;
+        return del;
+    }
+
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
+    FunctionPtr generateStructureFinalizer ( const StructurePtr & ls, bool chainToParent ) {
         auto pFunc = new Function();
         pFunc->privateFunction = true;
         pFunc->generated = true;
@@ -553,12 +580,7 @@ namespace das {
         if ( ls->macroInterface ) pFunc->macroFunction = true;
         auto fb = new ExprBlock();
         fb->at = ls->at;
-        // For a class whose ancestry has a user finalizer, chain to the immediate
-        // parent: this finalizer owns only its own slice of the fields (everything
-        // past the parent prefix), then `delete cast<Parent>(__this)` runs the
-        // parent's finalize — the user one, or a generated chain finalizer that
-        // recurses the same way. Derived slice first, parent second (dtor order).
-        Structure * chainParent = ( ls->isClass && findChainFinalizerAncestor(ls) ) ? ls->parent : nullptr;
+        Structure * chainParent = chainToParent ? ls->parent : nullptr;
         size_t firstOwnField = chainParent ? chainParent->fields.size() : 0;
         // now finalize
         bool needUnsafe = false;
@@ -586,13 +608,7 @@ namespace das {
             }
         }
         if ( chainParent ) {
-            auto chthis = new ExprVar(ls->at, "__this");
-            auto chparT = new TypeDecl(chainParent);
-            chparT->at = ls->at;
-            auto chcast = new ExprCast(ls->at, chthis, chparT);
-            auto chdel = new ExprDelete(ls->at, chcast);
-            chdel->alwaysSafe = true;
-            fb->list.push_back(chdel);
+            fb->list.push_back(makeParentDelete("__this", chainParent, ls->at));
         }
         auto mz = new ExprMemZero(ls->at, "memzero");
         auto lvar = new ExprVar(ls->at, "__this");

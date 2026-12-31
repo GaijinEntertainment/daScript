@@ -169,7 +169,7 @@ model allows.
 | fixed array `T[N]` | finalize each element |
 | `array<T>` | finalize each element, then free the buffer |
 | `table<K;V>` | finalize each **value** (keys are not finalized), then free |
-| struct | finalize each field in declaration order, then `memzero` |
+| struct | finalize each field in declaration order, then `memzero`; under an ancestor with its own `finalize`: the fields the struct adds, then the parent part |
 | tuple | finalize each element, then `memzero` |
 | variant | finalize only the active element, then `memzero` |
 | lambda / generator | finalize the capture frame |
