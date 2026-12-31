@@ -1278,7 +1278,7 @@ class Qwen35Cuda : LlmModel {
     //! how a step of `rows` rows walks its keys, the longest row's `keys` of them
     def const key_pieces(rows, keys : int64) : KeyPieces {
         let far = rows == 1l && far_ok ? fa_dec_far_pieces(keys, shape.kv_heads, shape.heads / shape.kv_heads, HEAD, int64(g_cud.sm_count)) : 0l
-        return far > 0l ? KeyPieces(count = far, tile = true) : KeyPieces(count = keys < WHOLE_KEYS ? 1l : attention_pieces(shape))
+        return far > 0l ? KeyPieces(count = far, tile = true) : KeyPieces(count = keys < WHOLE_KEYS ? 1l : attention_pieces(shape, kept_as))
     }
 
     //! ... and how a round's do: the prompt's kernel reads a stream's many keys once for its rows together
@@ -1631,9 +1631,10 @@ class Qwen35Cuda : LlmModel {
 }
 
 //! the pieces a head's keys are walked in, past `WHOLE_KEYS` of them
-def private attention_pieces(s : Qwen35Shape) : int64 {
+def private attention_pieces(s : Qwen35Shape; kept_as : KVDtype) : int64 {
     let groups = da_attn_row_wgs(s.heads, s.heads / s.kv_heads, 1l)
-    return cud_attn_wave() > 0l ? attn_wave_nsplit(cud_attn_wave(), groups, DA_NSPLIT_MAX) : da_nsplit(s.heads, int64(g_cud.sm_count))
+    let wave = kv_block_codec(kept_as) ? cud_attn_wave_blk() : cud_attn_wave()
+    return wave > 0l ? attn_wave_nsplit(wave, groups, DA_NSPLIT_MAX) : da_nsplit(s.heads, int64(g_cud.sm_count))
 }
 
 //! what keeps this driver from serving a file it can read; no card is asked
