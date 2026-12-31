@@ -184,7 +184,8 @@ class Qwen35Vulkan : LlmModel {
     khr : bool                          //! a prompt's attention is on the KHR matrix cores, not on the vendor's own
     scan : Scan
     few_scan : Scan                     //! ... and over a round's few, which may leave the state as it was
-    far_ok : bool                       //! there is a kernel that reads keys as a prompt's does: for one row over many, and for a round's rows
+    far_ok : bool                       //! there is a kernel that reads keys as a prompt's does, for one row over many
+    round_past : int64                  //! ... and for a round's rows, which take it over more keys than these
     top_ok : bool                       //! ... and one that picks a row's largest logits out
 
     def override const info : LlmInfo =>
@@ -1539,7 +1540,7 @@ class Qwen35Vulkan : LlmModel {
 
     //! ... and how a round's rows do: the prompt's kernel reads each stream's keys once for its rows together, where the card binds them
     def const round_pieces(team : array<Drafting>; keys : int64) : KeyPieces {
-        if (far_ok && keys > RD_UNSPLIT_POS) {
+        if (keys > round_past) {
             let tile = tile_pieces(most_rows(team), DA_NSPLIT_MAX)
             return tile if (long_length(team) == 1l || binds_any_row(tile.count))
         }
@@ -2139,6 +2140,11 @@ def private read_kernels_there(khr : bool; kv : KVDtype) : bool {
     return fa_stamp_pair_ensure(false, HEAD, gated, false, false, gated, blocks) && fa_stamp_wide_ensure(gated, gated, blocks)
 }
 
+//! the keys past which a round's rows take the prompt's kernel, LONG_MAX = they never do. `asked` is the box's setting: 0 = never, over 0 =
+//! on every card as on KHR matrix cores. On the vendor's own a small model's rounds lose by it over a thousand keys or two, and a large one's gain over more
+def rounds_tile_past(there, khr : bool; asked : int64) : int64 =>
+    !there || asked == 0l ? LONG_MAX : (khr || asked > 0l) ? RD_UNSPLIT_POS : RD_WIDE_POS
+
 //! every kernel the driver launches itself, "" = the card took them all
 def private missing_kernels(var m : Qwen35Vulkan) : string {
     var inscope gone : array<string>
@@ -2147,7 +2153,9 @@ def private missing_kernels(var m : Qwen35Vulkan) : string {
     }
     m.khr = !cm2_fa_on()
     m.scan = (vk_dn_chunk_wanted() && ensure_dn_scan_chunk_st16_cls()) ? Scan.chunks : (khr_kq_tile_on() && ensure_dn_scan32_st16_cls()) ? Scan.lanes : Scan.rows
-    m.far_ok = m.kept_as == KVDtype.f16 && khr_kq_tile_on() && ensure_fa_khr_dec_h256_cls()       // it reads halves
+    let tile = m.kept_as == KVDtype.f16 && khr_kq_tile_on() && ensure_fa_khr_dec_h256_cls()       // it reads halves
+    m.far_ok = tile && g_env_vulkan.vk_attn_tile_far != 0l
+    m.round_past = rounds_tile_past(tile, m.khr, g_env_vulkan.vk_attn_tile)
     m.few_scan = khr_kq_tile_on() && ensure_dn_scan32_st16_cls() ? Scan.lanes : Scan.rows
     m.top_ok = g_gpu.max_wg_invocations >= int64(CLS_SELECT_WG) && ensure_cls_select()
     for (what, there in ["a prompt's attention", "the rope", "a step's attention", "a deltanet's convolution", "its window", "its gate", "its tail", "its step", "its float gates", "the best token", "the drafting head's rows", "a picture's rows", "the block drafter"],
@@ -2187,7 +2195,7 @@ def private rehearse_rounds(var m : Qwen35Vulkan) {
             m->await_card()
         }
     }
-    if (m.far_ok && m.plan.streams > 1l && m.plan.ctx > RD_UNSPLIT_POS) {
+    if (m.plan.streams > 1l && m.plan.ctx > m.round_past) {
         m->rehearse_tiles()
         m->await_card()
     }
@@ -2367,14 +2375,17 @@ def private settle(var m : Qwen35Vulkan; how : LlmSettings) : string {
 
 def private slow_paths(m : Qwen35Vulkan) : array<string> {
     var gaps <- missing_lines(m.s)
-    if (m.scan != Scan.chunks) {
-        gaps |> push("no kernel for sixteen rows of a prompt through a deltanet at once: they go one at a time")
+    if (m.scan != Scan.chunks && (vk_dn_chunk_wanted() || g_env_vulkan.dn_chunk == 0l || !khr_kq_tile_on())) {       // else the card's race turned it down
+        gaps |> push("{g_env_vulkan.dn_chunk == 0l ? "DASLLAMA_DN_CHUNK=0 leaves out the" : "no"} kernel for sixteen rows of a prompt through a deltanet at once: they go one at a time")
     }
     if (m.drafts > 0l && m.few_scan == Scan.rows) {
         gaps |> push("no kernel for a round's rows through a deltanet at once: they go one at a time")
     }
     if (!m.far_ok) {
-        gaps |> push("no kernel for one stream's step over many keys: the one for few keys walks them")
+        gaps |> push("{g_env_vulkan.vk_attn_tile_far == 0l ? "DASLLAMA_VK_ATTN_TILE_FAR=0 leaves out the" : "no"} kernel for one stream's step over many keys: the one for few keys walks them")
+    }
+    if (g_env_vulkan.vk_attn_tile == 0l && m.drafts > 0l) {
+        gaps |> push("DASLLAMA_VK_ATTN_TILE=0 leaves out the kernel for a round's rows over many keys: the one for few keys walks them")
     }
     if (!m.top_ok) {
         gaps |> push("no kernel for a sampled row's largest logits: the host reads whole rows")

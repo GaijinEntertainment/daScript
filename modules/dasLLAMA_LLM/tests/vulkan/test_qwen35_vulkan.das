@@ -547,3 +547,10 @@ def test_made_tower_rows(t : T?) {
         }
     }
 }
+
+[test(description = "on KHR matrix cores, and on every card where the setting asks for it, a round's rows take the prompt's kernel from fewer keys than on NVIDIA's own; a setting of 0 or no kernel means never; no card is asked")]
+def test_rounds_by_the_setting(t : T?) {
+    for (there, khr, asked, past in [true, true, true, true, false], [true, false, false, true, true], [-1l, -1l, 1l, 0l, 1l], [RD_UNSPLIT_POS, RD_WIDE_POS, RD_UNSPLIT_POS, LONG_MAX, LONG_MAX]) {
+        t |> equal(rounds_tile_past(there, khr, asked), past, "KHR {khr}, asked {asked}")
+    }
+}
