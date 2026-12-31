@@ -75,25 +75,24 @@ def test_the_snapshot_needs_no_job_queue(t : T?) {
     }
 }
 
-//! every knob a first-start or box race writes, as a cell found them, and the NVRTC this process compiles with
+//! every knob a first-start or box race writes, as a cell found them
 struct private RacedKnobs {
     crowns : string
-    q8, kq, rows, q8b, kqb, hmm, devw, vk, cud, attn_tile, attn_pk, attn_all, cud_wave, cud_wave_blk, cud_masked, cud_mmq, cud_nvrtc, cud_live_nvrtc : int64
+    q8, kq, rows, q8b, kqb, hmm, devw, vk, attn_tile, attn_pk, attn_all : int64
+    cuda : CudBoxPicks = CudBoxPicks()
+    cud_live_nvrtc : int64      //!< the NVRTC this process compiles with
     walks : int64[4]
 }
 
-//! the knobs as stored: the live and the raced NVRTC read first, then pinned to none, so the CUDA picks hold until `put_back`
+//! the knobs as stored; until `put_back` the CUDA home is as in a process that has raced none, read no profile and has no card up
 def private raced_knobs() : RacedKnobs {
-    let live = cud_live_nvrtc()
-    let raced = cud_raced_nvrtc()
-    set_cud_live_nvrtc(0l)
-    set_cud_raced_nvrtc(0l)
     var knobs = RacedKnobs(crowns = get_metal_tensor_crowns(), q8 = metal_split_k_tgs(), kq = metal_split_k_tgs_kq(),
         rows = metal_q8_n32_rows(), q8b = metal_split_k_tgs_base(), kqb = metal_split_k_tgs_kq_base(),
-        hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vk = vk_split_k_tgs(), cud = cud_split_k_tgs(),
+        hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vk = vk_split_k_tgs(),
         attn_tile = metal_attn_tile_tgs(), attn_pk = metal_attn_tilepk_tgs(), attn_all = metal_attn_all_tgs(),
-        cud_wave = cud_attn_wave(), cud_wave_blk = cud_attn_wave_blk(), cud_masked = cud_fa_masked_fp4(), cud_mmq = cud_mmq_split_tgs(),
-        cud_nvrtc = raced, cud_live_nvrtc = live)
+        cuda = cud_box_picks(), cud_live_nvrtc = cud_live_nvrtc())
+    set_cud_live_nvrtc(0l)
+    put_cud_box_picks(CudBoxPicks())
     for (kdt, rows in METAL_SHARED_WALK_KV, knobs.walks) {
         rows = metal_shared_walk_rows(kdt)
     }
@@ -116,12 +115,7 @@ def private put_back(knobs : RacedKnobs) {
         set_metal_shared_walk_rows(kdt, rows)
     }
     set_vk_split_k_tgs(knobs.vk)
-    set_cud_split_k_tgs(knobs.cud)
-    set_cud_attn_wave(knobs.cud_wave)
-    set_cud_attn_wave_blk(knobs.cud_wave_blk)
-    set_cud_fa_masked_fp4(knobs.cud_masked)
-    set_cud_mmq_split_tgs(knobs.cud_mmq)
-    set_cud_raced_nvrtc(knobs.cud_nvrtc)
+    put_cud_box_picks(knobs.cuda)
     let named = cud_live_nvrtc()   // nonzero only where a device that came up inside the cell named its compiler over the pin
     set_cud_live_nvrtc(named != 0l ? named : knobs.cud_live_nvrtc)
 }
@@ -357,7 +351,7 @@ def test_the_cuda_box_race_sets_its_picks(t : T?) {
         t |> success(cud_attn_wave() == marker && cud_attn_wave_blk() == marker, "... and so do the decode attention waves")
         t |> equal(cud_fa_masked_fp4(), marker, "... and the masked wide tile's form")
         t |> equal(cud_mmq_split_tgs(), marker, "... and the MMQ leaf's split grid")
-        t |> equal(cud_raced_nvrtc(), 0l, "... and the compiler on record, pinned to none")
+        t |> equal(cud_raced_nvrtc(), 0l, "... and no compiler is on record")
         put_back(before)
         t |> skip("no CUDA device under an asked CUDA home (DASLLAMA_GPU=1 DASLLAMA_CUDA=1) - the box race ran nothing")
         return

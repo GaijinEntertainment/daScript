@@ -13,6 +13,7 @@ require dasllama/dasllama_env
 require dasllama/dasllama_gpu_knee   // vk_split_k_tgs: the Vulkan short window's knee the runtime section applies
 require daslib/tune    // tune_box_identity
 require _child_run   // the metal_tensor knob is read at context init, so a child shows what it leaves unapplied
+require daslib/strings_boost
 require strings
 
 // The tune sidecar's "runtime" section: apply_box_profile_runtime(path) sets the runtime knobs
@@ -224,15 +225,14 @@ def test_vk_alt_stamps_apply(t : T?) {
     remove(path)
 }
 
-//! runs `blk` with the live and the raced NVRTC pinned to none, so every CUDA pick reads as stored, then puts both back as
-//! their getters read them
-def private with_cud_picks_held(blk : block<void>) {
+//! runs `blk` as in a process that has raced no CUDA pick, read no profile and has no card up, then puts the picks back as they were
+def private with_no_cud_picks(blk : block<void>) {
     let live = cud_live_nvrtc()
-    let raced = cud_raced_nvrtc()
+    let picks = cud_box_picks()
     set_cud_live_nvrtc(0l)
-    set_cud_raced_nvrtc(0l)
+    put_cud_box_picks(CudBoxPicks())
     invoke(blk)
-    set_cud_raced_nvrtc(raced)
+    put_cud_box_picks(picks)
     set_cud_live_nvrtc(live)
 }
 
@@ -240,9 +240,7 @@ def private with_cud_picks_held(blk : block<void>) {
 def test_cuda_attn_wave_knobs_apply(t : T?) {
     var terr = ""
     let path = path_join(temp_directory(terr), "dasllama_test_box_profile_wave.json")
-    with_cud_picks_held() {
-        let prior_wave = cud_attn_wave()
-        let prior_wave_blk = cud_attn_wave_blk()
+    with_no_cud_picks() {
         t |> success(fwrite(path, "\{\"runtime\":\{\"cud_attn_wave\":40,\"cud_attn_wave_blk\":80\}\}"), "wave profile written")
         apply_box_profile_runtime(path)
         t |> equal(cud_attn_wave(), 40l, "cud_attn_wave applied")
@@ -250,8 +248,6 @@ def test_cuda_attn_wave_knobs_apply(t : T?) {
         set_cud_attn_wave(-1l)
         set_cud_attn_wave_blk(-1l)
         t |> success(cud_attn_wave() == 40l && cud_attn_wave_blk() == 80l, "a negative attention wave is refused by either setter")
-        set_cud_attn_wave(prior_wave)
-        set_cud_attn_wave_blk(prior_wave_blk)
     }
     remove(path)
 }
@@ -267,8 +263,7 @@ def test_attn_wave_nsplit(t : T?) {
 def test_cuda_mmq_split_knob_applies(t : T?) {
     var terr = ""
     let path = path_join(temp_directory(terr), "dasllama_test_box_profile_mmq_split.json")
-    with_cud_picks_held() {
-        let prior = cud_mmq_split_tgs()
+    with_no_cud_picks() {
         t |> success(fwrite(path, "\{\"runtime\":\{\"cud_mmq_split_tgs\":256,\"cud_raced_nvrtc\":13040\}\}"), "a split grid profile written")
         apply_box_profile_runtime(path)
         t |> equal(cud_mmq_split_tgs(), 256l, "the grid applied")
@@ -280,7 +275,59 @@ def test_cuda_mmq_split_knob_applies(t : T?) {
         t |> success(fwrite(path, "\{\"runtime\":\{\"cud_mmq_split_tgs\":0\}\}"), "... and a grid of 0 written over it")
         apply_box_profile_runtime(path)
         t |> equal(cud_mmq_split_tgs(), 0l, "a grid of 0 applied: the split off")
-        set_cud_mmq_split_tgs(prior)
+    }
+    remove(path)
+}
+
+[test(description = "A runtime section that lacks one of the CUDA home's five picks or all, or holds their defaults, leaves the races to be run, and so do two that name all five between them and one that sets a wave to 0 after a full one; one with all five does not, nor one that names none after it")]
+def test_cuda_picks_missing_from_a_profile(t : T?) {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_test_box_profile_missing.json")
+    let picks <- ["\"cud_split_k_tgs\":16", "\"cud_attn_wave\":40", "\"cud_attn_wave_blk\":80", "\"cud_fa_masked_fp4\":2", "\"cud_mmq_split_tgs\":32"]
+    with_no_cud_picks() {
+        t |> success(cud_picks_unraced(), "none on record")
+        for (left_out in range(-1, length(picks))) {
+            set_cud_picks_on_record(CudPicked())
+            var inscope on_record <- [for (i, pick in count(), picks); pick; where i != left_out]
+            t |> success(fwrite(path, "\{\"runtime\":\{{join(on_record, ",")}\}\}"), "a profile written")
+            apply_box_profile_runtime(path)
+            t |> equal(cud_picks_unraced(), left_out >= 0, left_out < 0 ? "all five" : "without {picks[left_out]}")
+        }
+        for (first in range(2)) {
+            var inscope half <- [for (i, pick in count(), picks); pick; where(i < 3) == (first == 0)]
+            t |> success(fwrite(path, "\{\"runtime\":\{{join(half, ",")}\}\}"), "a profile of some of them written")
+            apply_box_profile_runtime(path)
+            t |> success(cud_picks_unraced(), "two profiles that each lack a pick are no race between them")
+        }
+        for (wave in ["\"cud_attn_wave\":0", "\"cud_attn_wave_blk\":0"]) {
+            t |> success(fwrite(path, "\{\"runtime\":\{{join(picks, ",")}\}\}"), "a profile of all five written")
+            apply_box_profile_runtime(path)
+            t |> success(!cud_picks_unraced(), "all five on record")
+            t |> success(fwrite(path, "\{\"runtime\":\{\"vk_split_k_tgs\":{vk_split_k_tgs()}\}\}"), "a profile of another home's knob written")
+            apply_box_profile_runtime(path)
+            t |> success(!cud_picks_unraced(), "a profile that names none of the five leaves them on record")
+            t |> success(fwrite(path, "\{\"runtime\":\{{wave}\}\}"), "a profile of a wave at its default written")
+            apply_box_profile_runtime(path)
+            t |> success(cud_picks_unraced(), "a wave set back to its default is no race's pick: {wave}")
+        }
+        set_cud_picks_on_record(CudPicked())
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_split_k_tgs\":64,\"cud_attn_wave\":0,\"cud_attn_wave_blk\":0,\"cud_fa_masked_fp4\":0,\"cud_mmq_split_tgs\":0\}\}"), "a profile of a box not raced for CUDA")
+        apply_box_profile_runtime(path)
+        t |> success(cud_picks_unraced(), "five defaults are no race's picks")
+        cud_picks_ran()
+        set_cud_attn_wave(48l)
+        apply_box_profile_runtime(path)
+        t |> equal(cud_attn_wave(), 48l, "a process's own race stands over a profile applied after it")
+        t |> success(!cud_picks_unraced(), "a card that lacks a race's kernels: that race has run, and is not run again")
+        for (picked in [CudPicked(), CudPicked.split_k | CudPicked.wave | CudPicked.wave_blk | CudPicked.masked | CudPicked.mmq]) {
+            set_cud_picks_on_record(picked)
+            set_cud_split_k_tgs(-1l)
+            set_cud_attn_wave(-1l)
+            set_cud_attn_wave_blk(-1l)
+            set_cud_fa_masked_fp4(-1l)
+            set_cud_mmq_split_tgs(-1l)
+            t |> equal(cud_picks_unraced(), picked == CudPicked(), "a value that is refused changes nothing on record")
+        }
     }
     remove(path)
 }
@@ -289,8 +336,7 @@ def test_cuda_mmq_split_knob_applies(t : T?) {
 def test_cuda_masked_form_knob_applies(t : T?) {
     var terr = ""
     let path = path_join(temp_directory(terr), "dasllama_test_box_profile_masked.json")
-    with_cud_picks_held() {
-        let prior = cud_fa_masked_fp4()
+    with_no_cud_picks() {
         t |> success(fwrite(path, "\{\"runtime\":\{\"cud_fa_masked_fp4\":2\}\}"), "masked form profile written")
         apply_box_profile_runtime(path)
         t |> equal(cud_fa_masked_fp4(), CUD_FA_MASKED_PRODUCT, "the product form applied")
@@ -299,7 +345,6 @@ def test_cuda_masked_form_knob_applies(t : T?) {
         t |> equal(cud_fa_masked_fp4(), CUD_FA_MASKED_F16, "the f16 form applied")
         set_cud_fa_masked_fp4(-1l)
         t |> equal(cud_fa_masked_fp4(), CUD_FA_MASKED_F16, "a negative form is refused")
-        set_cud_fa_masked_fp4(prior)
     }
     remove(path)
 }
@@ -308,9 +353,8 @@ def test_cuda_masked_form_knob_applies(t : T?) {
 def test_cuda_picks_hold_for_their_compiler(t : T?) {
     var terr = ""
     let path = path_join(temp_directory(terr), "dasllama_test_box_profile_nvrtc.json")
-    with_cud_picks_held() {
-        let prior = (wave = cud_attn_wave(), blk = cud_attn_wave_blk(), knee = cud_split_k_tgs(), masked = cud_fa_masked_fp4())
-        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_attn_wave\":40,\"cud_attn_wave_blk\":80,\"cud_split_k_tgs\":16,\"cud_fa_masked_fp4\":2,\"cud_raced_nvrtc\":12080\}\}"), "a section raced under NVRTC 12.8 written")
+    with_no_cud_picks() {
+        t |> success(fwrite(path, "\{\"runtime\":\{\"cud_attn_wave\":40,\"cud_attn_wave_blk\":80,\"cud_split_k_tgs\":16,\"cud_fa_masked_fp4\":2,\"cud_mmq_split_tgs\":32,\"cud_raced_nvrtc\":12080\}\}"), "a section raced under NVRTC 12.8 written")
         apply_box_profile_runtime(path)
         t |> success(cud_picks_hold() && cud_attn_wave() == 40l && cud_fa_masked_fp4() == CUD_FA_MASKED_PRODUCT, "no device up: the picks read as written")
         set_cud_live_nvrtc(13040l)
@@ -324,10 +368,27 @@ def test_cuda_picks_hold_for_their_compiler(t : T?) {
         set_cud_live_nvrtc(13040l)
         t |> success(cud_picks_hold() && !cud_picks_unraced() && cud_attn_wave() == 40l, "no compiler on record: the picks hold under any")
         set_cud_live_nvrtc(0l)
-        set_cud_attn_wave(prior.wave)
-        set_cud_attn_wave_blk(prior.blk)
-        set_cud_split_k_tgs(prior.knee)
-        set_cud_fa_masked_fp4(prior.masked)
+    }
+    remove(path)
+}
+
+[test(description = "A runtime section with a CUDA pick replaces all five and the NVRTC they were raced under: one with none on record takes an older compiler off the record, and one of a compiler alone dates no pick")]
+def test_cuda_picks_replace_with_their_compiler(t : T?) {
+    var terr = ""
+    let path = path_join(temp_directory(terr), "dasllama_test_box_profile_replace.json")
+    let five = "\"cud_split_k_tgs\":16,\"cud_attn_wave\":40,\"cud_attn_wave_blk\":80,\"cud_fa_masked_fp4\":2,\"cud_mmq_split_tgs\":32"
+    with_no_cud_picks() {
+        set_cud_live_nvrtc(13040l)
+        for (next, compiler, unraced in [five, "\"cud_raced_nvrtc\":13040", "\"cud_attn_wave\":48"], [0l, 12080l, 0l], [false, true, true]) {
+            t |> success(fwrite(path, "\{\"runtime\":\{{five},\"cud_raced_nvrtc\":12080\}\}"), "a section raced under 12.8 written")
+            apply_box_profile_runtime(path)
+            t |> success(cud_picks_unraced() && !cud_picks_hold(), "a process compiling with 13.4: its picks do not hold")
+            t |> success(fwrite(path, "\{\"runtime\":\{{next}\}\}"), "... and another over it")
+            apply_box_profile_runtime(path)
+            t |> equal(cud_raced_nvrtc(), compiler, "the compiler on record after {next}")
+            t |> equal(cud_picks_unraced(), unraced, "... and whether the races are to be run")
+        }
+        t |> equal([cud_attn_wave(), cud_attn_wave_blk(), cud_split_k_tgs(), cud_mmq_split_tgs()], [48l, 0l, CudBoxPicks().split_k, 0l], "a section of one pick leaves none of the older compiler's")
     }
     remove(path)
 }
@@ -337,7 +398,7 @@ def test_metal_prefill_knobs_apply(t : T?) {
     var terr = ""
     let dir = temp_directory(terr)
     let path = path_join(dir, "dasllama_test_box_profile_metal.json")
-    with_cud_picks_held() {
+    with_no_cud_picks() {
         let prior_gemv_max = metal_moe_gemv_max()
         let prior_split = metal_split_k_tgs()
         let prior_split_kq = metal_split_k_tgs_kq()
