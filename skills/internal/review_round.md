@@ -2,7 +2,7 @@
 
 Read this before running a deep review of a branch or diff - the pre-PR review round of
 `skills/internal/make_pr.md`, or a standalone "review this" request. This is NOT `skills/review_md.md`
-(authoring the per-folder checklists) and NOT the post-open Copilot loop (`skills/internal/babysit.md`);
+(authoring the per-folder checklists) and NOT the post-open babysit loop (`skills/internal/babysit.md`);
 this is the round where agents read the change and findings are proven before anyone reads them.
 
 The shape: **ground -> derive dimensions -> surface -> prove -> report**. Two principles carry it:

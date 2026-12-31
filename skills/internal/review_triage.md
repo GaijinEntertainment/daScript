@@ -69,7 +69,8 @@ A reject's reply names its class plus one evidence sentence. Rejects never cause
 
 An accepted defect whose fix direction is not forced gets a probe before the fix - the
 obvious fix and the right fix can differ. After any accepted fix, sweep the affected file
-for the same defect pattern before pushing; one sweep saves one round.
+for the same defect pattern before pushing: no later Copilot review may come to find the
+ones left behind.
 
 ## Presenting to the user - report decisions, ask questions
 
@@ -85,6 +86,9 @@ Ask exactly where a rule says ask, and ask the decision, not permission:
 - A doubt question carries the evidence both ways and a recommendation.
 
 ## Round outcomes
+
+A round is the comments of one review - Copilot's, another bot's or a human's - triaged
+together.
 
 - **All-reject round**: no push - proceed toward merge. This is a normal, healthy
   outcome, not a failure to engage.
