@@ -200,19 +200,36 @@ class Qwen35DflashMetal {
         keep(enc, step, runs, 0l, rows, true, turn_row(step.cosines, 0l), turn_row(step.sines, 0l))
     }
 
-    //! a window's
+    //! a window's: runs whose rows stand one behind another go through the multiplies together, `KEEP` rows at a time
     def keep_window(enc : MetalComputeEncoder?; runs : array<DflashRun>) {
+        var inscope adjoining : array<DflashRun>
+        adjoining |> reserve(length(runs))
+        var rows = 0l
         for (r in runs) {
             var done = 0l
             while (done < r.rows) {
-                let n = min(r.rows - done, KEEP)
-                let first = r.row0 + done
-                let past = uint64(first * shape.head / 2l) * 4ul
-                var inscope one <- [DflashRun(slot = r.slot, ring = r.ring + 0ul, row0 = first, rows = n, pos = r.pos + done)]
-                keep(enc, window, one, first, n, false, window.cosines + past, window.sines + past)
+                let at = r.row0 + done
+                if (rows == KEEP || (rows > 0l && at != adjoining[0].row0 + rows)) {
+                    keep_adjoining(enc, adjoining, rows)
+                    adjoining |> clear()
+                    rows = 0l
+                }
+                let n = min(r.rows - done, KEEP - rows)
+                adjoining |> emplace(DflashRun(slot = r.slot, ring = r.ring + 0ul, row0 = at, rows = n, pos = r.pos + done))
+                rows += n
                 done += n
             }
         }
+        if (rows > 0l) {
+            keep_adjoining(enc, adjoining, rows)
+        }
+    }
+
+    //! ... `rows` rows of it, all of `runs`
+    def keep_adjoining(enc : MetalComputeEncoder?; runs : array<DflashRun>; rows : int64) {
+        let first = runs[0].row0
+        let past = uint64(first * shape.head / 2l) * 4ul
+        keep(enc, window, runs, first, rows, false, window.cosines + past, window.sines + past)
     }
 
     //! the wide rows' one multiply, `asked` rows of a step or of a window
