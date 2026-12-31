@@ -313,9 +313,38 @@ def test_another_format(t : T?) {
     eight_of_q4_k(t)
 }
 
-[test(description = "twenty streams, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
-def test_twenty_streams(t : T?) {
-    twenty_streams(t)
+def private thirty_five_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
+    many_as_eight(t, m, words, 35)
+}
+
+def private thirty_five_drawn(t : T?; var m : LlmModel?; words : ModelText) {
+    many_drawn(t, m, words, 35)
+}
+
+//! thirty-one prompts end in one window, and each leaves its stream where a window of its own does
+def private a_window_of_many(t : T?; var m : LlmModel?; words : ModelText) {
+    var inscope tale <- encode_(words, TALE, false)
+    var inscope asks <- [for (id in range64(31l)); PrefillAsk(id = id, rows = 30l)]
+    for (id in range64(31l)) {
+        opens(m, id, told(tale, id, 30l), true)
+    }
+    m->prefill(asks)
+    t |> equal(length(unsafe(reinterpret<Qwen35Cuda?>(m)).segs), 31, "every prompt ends in one window")
+    var inscope many <- [for (id in range64(31l)); stands_on(m, id)]
+    for (all, id in many, range64(31l)) {
+        opens(m, id, told(tale, id, 30l), true)
+        var inscope one <- [PrefillAsk(id = id, rows = 30l)]
+        m->prefill(one)
+        var inscope alone <- stands_on(m, id)
+        stand_alike(t, all, alone, 0.05, "prompt {id}")
+    }
+}
+
+[test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, and thirty-one prompts that end in one window leave each stream where a window of its own does", timeout = 120)]
+def test_many_streams(t : T?) {
+    ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 35l, checkpoints = 1l), [("twenty", @@twenty_as_eight), ("thirty-five", @@thirty_five_as_eight),
+        ("thirty-five drawn by a sampler", @@thirty_five_drawn), ("thirty-one prompts in one window", @@a_window_of_many)])
+    ask_model(t, MODEL_K, LlmSettings(ctx = 256l, streams = 35l, checkpoints = 1l), [("thirty-five in Q4_K_M", @@thirty_five_as_eight)])
 }
 
 [test(description = "with its cache as q8_0, tq4 or nvfp4 the model says what it should, near and far into a context, the bytes are as planned, and a conversation kept in one format is refused by another", timeout = 240)]
@@ -368,9 +397,9 @@ def test_eight_draft(t : T?) {
     eight_draft(t, [("where a format has no kernel for a step of 32 rows the file's head drafts for four streams and not for five", @@four_in_narrow_steps)])
 }
 
-[test(description = "of nineteen streams the three past a step draft together, of nine those left as the others end, and each says what it says in steps", timeout = 120)]
-def test_nineteen_draft(t : T?) {
-    nineteen_draft(t)
+[test(description = "of thirty-five streams the three past a step draft together, of nine those left as the others end, and each says what it says in steps", timeout = 120)]
+def test_thirty_five_draft(t : T?) {
+    thirty_five_draft(t)
 }
 
 [test(description = "a conversation that went on in rounds is taken up in place, from a copy, from the extra cache and from its file as if read afresh", timeout = 120)]
@@ -454,6 +483,16 @@ def test_pass_room(t : T?) {
     for (drafts in [-1l, 0l]) {
         with_model(t, DRAFTING, LlmSettings(ctx = 256l, streams = 4l, drafts = drafts, kv = KVDtype.q8_0)) $(var m; _words) {
             t |> equal(unsafe(reinterpret<Qwen35Cuda?>(m)).pass_pieces, 0l, "a cache of blocks is never walked by the tile")
+        }
+    }
+}
+
+[test(description = "a decode pass has room for 32 rows where more than 16 streams step, and a round's scratch only where a round is so wide", timeout = 60)]
+def test_pass_room_of_many(t : T?) {
+    for (streams, drafts, rows, room in [0l, 17l, 4l], [0l, 0l, -1l], [16l, 32l, 32l], [16l, 16l, 32l]) {
+        with_model(t, DRAFTING, LlmSettings(ctx = 256l, streams = streams, drafts = drafts)) $(var m; _words) {
+            let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+            t |> equal([own.pass_rows, own.round_room], [rows, room], "{streams} streams, {drafts == 0l ? "no drafts" : "drafts"}")
         }
     }
 }

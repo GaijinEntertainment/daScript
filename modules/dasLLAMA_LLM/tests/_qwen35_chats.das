@@ -689,9 +689,10 @@ def twenty_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
     many_as_eight(t, m, words, 20)
 }
 
-//! twenty streams drawn from the largest logits the GPU picks out say what they say drawn from whole rows, and their steps go ahead of the asking
-def twenty_drawn(t : T?; var m : LlmModel?; words : ModelText) {
-    var inscope prompts <- [for (i in range(20)); encode_(words, PROMPTS[(i * 3) % 8])]
+//! `many` streams drawn from the largest logits the GPU picks out say what they say drawn from whole rows. Answers how many of their steps went
+//! ahead of the asking
+def many_drawn(t : T?; var m : LlmModel?; words : ModelText; many : int) : int64 {
+    var inscope prompts <- [for (i in range(many)); encode_(words, PROMPTS[(i * 3) % 8])]
     let chat = SamplingParams(temp = 0.7, top_k = 20l, top_p = 0.95, min_p = 0.3)
     set_select_landing(false)
     var inscope want <- replies(m, prompts, 12l, 2048l, [chat])
@@ -699,11 +700,17 @@ def twenty_drawn(t : T?; var m : LlmModel?; words : ModelText) {
     let served = sel_served()
     let ahead = m->stats().steps_ahead
     var inscope said <- replies(m, prompts, 12l, 2048l, [chat])
-    t |> success(sel_served() - served >= 20l * 9l, "{sel_served() - served} tokens drawn from the largest logits")
-    t |> success(m->stats().steps_ahead - ahead >= 9l, "{m->stats().steps_ahead - ahead} steps went ahead")
+    t |> success(sel_served() - served >= int64(many) * 9l, "{sel_served() - served} tokens drawn from the largest logits")
     for (x, y, i in said, want, count()) {
-        t |> equal(x, y, "stream {i} of twenty")
+        t |> equal(x, y, "stream {i} of {many}")
     }
+    return m->stats().steps_ahead - ahead
+}
+
+//! ... twenty, whose steps go ahead
+def twenty_drawn(t : T?; var m : LlmModel?; words : ModelText) {
+    let ahead = many_drawn(t, m, words, 20)
+    t |> success(ahead >= 9l, "{ahead} steps went ahead")
 }
 
 def twenty_streams(t : T?) {
