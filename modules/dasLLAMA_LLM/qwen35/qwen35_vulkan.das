@@ -46,7 +46,6 @@ require vulkan
 //! state as it was, and the rows that stood are scanned into the states after it.
 
 let private IMAGE = ImageKind(family = "qwen35", home = "vulkan", version = 1ul, slab = VUL_SLAB)   //!< the version goes up with the order the planes are taken in
-let private SEGMENTS = 8l               //! the streams of a window
 let private LAYERS_MOST = 8l            //! the layers of one command of a window
 let private FEW_ROWS = 32l              //! a window of no more rows multiplies as a step does: on KHR matrix cores a prompt's kernels cost as much for one row as for sixty-four
 let private FEW_ROWS_NV = 8l            //! ... on the vendor's own they start cheaper
@@ -636,7 +635,7 @@ class Qwen35Vulkan : LlmModel {
                 segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(marks))))
                 left -= n
                 used += n
-                if (used == WINDOW || n == most || long_length(segs) == SEGMENTS) {
+                if (used == WINDOW || n == most || long_length(segs) == STEP_ROWS) {
                     window(used)
                     segs |> clear()
                     marks |> clear()
@@ -2219,8 +2218,8 @@ def private rehearse_window(var m : Qwen35Vulkan; rows : int64) {
 //! "" = the card took them all
 def private rehearse(var m : Qwen35Vulkan) : string {
     m.rehearsing = true
-    m.segs |> reserve(SEGMENTS)
-    m.marks |> reserve(SEGMENTS * KEEP_INSIDE)
+    m.segs |> reserve(STEP_ROWS)
+    m.marks |> reserve(STEP_ROWS * KEEP_INSIDE)
     m.owed |> reserve(STEP_ROWS)
     rehearse_window(m, 1l)
     rehearse_window(m, m->few_rows())

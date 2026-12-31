@@ -231,13 +231,6 @@ def private stands_on(var m : LlmModel?; id : int64) : array<array<float>> {
     return <- all
 }
 
-def private stand_alike(t : T?; a, b : array<array<float>>; most : float; what : string) {
-    for (x, y, nth in a, b, count()) {
-        let off = apart(x, y)
-        t |> success(off < most, "{what}, {nth < 4 ? GOES_ON[nth] : "the logits"}: {off} apart")
-    }
-}
-
 //! the end of a prompt as a decode step's rows, and as a window, which a checkpoint inside it makes it
 def private short_ends(t : T?; var m : LlmModel?; words : ModelText) {
     let own = unsafe(reinterpret<Qwen35Cuda?>(m))
@@ -323,23 +316,8 @@ def private thirty_five_drawn(t : T?; var m : LlmModel?; words : ModelText) {
     many_drawn(t, m, words, 35)
 }
 
-//! thirty-one prompts end in one window, and each leaves its stream where a window of its own does
 def private a_window_of_many(t : T?; var m : LlmModel?; words : ModelText) {
-    var inscope tale <- encode_(words, TALE, false)
-    var inscope asks <- [for (id in range64(31l)); PrefillAsk(id = id, rows = 30l)]
-    for (id in range64(31l)) {
-        opens(m, id, told(tale, id, 30l), true)
-    }
-    m->prefill(asks)
-    t |> equal(length(unsafe(reinterpret<Qwen35Cuda?>(m)).segs), 31, "every prompt ends in one window")
-    var inscope many <- [for (id in range64(31l)); stands_on(m, id)]
-    for (all, id in many, range64(31l)) {
-        opens(m, id, told(tale, id, 30l), true)
-        var inscope one <- [PrefillAsk(id = id, rows = 30l)]
-        m->prefill(one)
-        var inscope alone <- stands_on(m, id)
-        stand_alike(t, all, alone, 0.05, "prompt {id}")
-    }
+    prompts_of_one_window(t, m, words, 31l, $ => length(unsafe(reinterpret<Qwen35Cuda?>(m)).segs)) $(id : int64) => <- stands_on(m, id)
 }
 
 [test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, and thirty-one prompts that end in one window leave each stream where a window of its own does", timeout = 120)]

@@ -689,6 +689,34 @@ def twenty_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
     many_as_eight(t, m, words, 20)
 }
 
+//! what two streams go on from: the states `goes_on_from` reads, then the logits
+def stand_alike(t : T?; a, b : array<array<float>>; most : float; what : string) {
+    for (x, y, nth in a, b, count()) {
+        let off = apart(x, y)
+        t |> success(off < most, "{what}, {nth < 4 ? GOES_ON[nth] : "the logits"}: {off} apart")
+    }
+}
+
+//! `many` prompts end in one window, whose streams `in_window` counts, and each leaves its stream where a window of its own does: at what `stands_on`
+//! reads as it ends the stream
+def prompts_of_one_window(t : T?; var m : LlmModel?; words : ModelText; many : int64; in_window : block<() : int>; stands_on : block<(id : int64) : array<array<float>>>) {
+    var inscope tale <- encode_(words, TALE, false)
+    var inscope asks <- [for (id in range64(many)); PrefillAsk(id = id, rows = 30l)]
+    for (id in range64(many)) {
+        opens(m, id, told(tale, id, 30l), true)
+    }
+    m->prefill(asks)
+    t |> equal(int64(invoke(in_window)), many, "every prompt ends in one window")
+    var inscope all <- [for (id in range64(many)); invoke(stands_on, id)]
+    for (one_of, id in all, range64(many)) {
+        opens(m, id, told(tale, id, 30l), true)
+        var inscope one <- [PrefillAsk(id = id, rows = 30l)]
+        m->prefill(one)
+        var inscope alone <- invoke(stands_on, id)
+        stand_alike(t, one_of, alone, 0.05, "prompt {id}")
+    }
+}
+
 //! `many` streams drawn from the largest logits the GPU picks out say what they say drawn from whole rows. Answers how many of their steps went
 //! ahead of the asking
 def many_drawn(t : T?; var m : LlmModel?; words : ModelText; many : int) : int64 {
