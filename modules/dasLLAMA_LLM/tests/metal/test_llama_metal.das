@@ -66,6 +66,8 @@ def private replies(var m : LlmModel?; prompts : array<array<int64>>; steps, win
     return <- out
 }
 
+let private TALE = " Mira kept seven goats on a hill above the harbour, and each goat wore a bell of a different metal. The smith Oren had cast them in the winter the lake froze, trading them for cheese and for one old map."
+
 //! `n` tokens of the tale told over and over, from its token `from` on
 def private told(tale : array<int64>; n, from : int64) : array<int64> => <- [for (i in range64(from, from + n)); tale[i % long_length(tale)]]
 
@@ -348,12 +350,13 @@ def test_lost_attention(t : T?) {
     set_metal_tensor_crowns(crowns)
 }
 
+//! twelve tokens of each: for the thirteenth behind `PROMPTS[1]` two are as likely to the last digits, whoever reads the prompt with it
 def private many_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope eight <- [for (p in PROMPTS); encode_(words, p)]
-    var inscope want <- greedy(m, eight, 24l, 2048l)
+    var inscope want <- greedy(m, eight, 12l, 2048l)
     for (many in [20, 35]) {
         var inscope all <- [for (i in range(many)); clone_to_move(eight[(i * 3) % 8])]
-        var inscope said <- greedy(m, all, 24l, 2048l)
+        var inscope said <- greedy(m, all, 12l, 2048l)
         for (x, i in said, count()) {
             t |> equal(x, want[(i * 3) % 8], "stream {i} of {many}")
         }
@@ -377,13 +380,45 @@ def private twenty_drawn(t : T?; var m : LlmModel?; words : ModelText) {
     }
 }
 
-[test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, and twenty drawn by a sampler what they say drawn from whole rows, their steps sent ahead of the asking", timeout = 120)]
+//! `prompts` end in one pass, and each says what `want` has
+def private read_in_one_pass(t : T?; var m : LlmModel?; prompts, want : array<array<int64>>; what : string) {
+    var inscope said <- greedy(m, prompts, 12l, 128l)
+    t |> equal(length(unsafe(reinterpret<LlamaMetal?>(m)).segs), length(prompts), "every prompt ends in one pass")
+    for (x, y, i in said, want, count()) {
+        t |> equal(x, y, "prompt {i}, {what}")
+    }
+}
+
+//! a pass that ends thirty-one prompts, whose attention goes all at once or, with room for no more partial sums, five streams at a time: each says what it
+//! says among eight
+def private thirty_one_prompts(t : T?; var m : LlmModel?; words : ModelText) {
+    var own = unsafe(reinterpret<LlamaMetal?>(m))
+    var inscope tale <- encode_(words, TALE, false)
+    var inscope prompts <- [for (i in range64(31l)); told(tale, 280l, i)]
+    var inscope want : array<array<int64>>
+    want |> reserve(31)
+    for (first in [0, 8, 16, 24]) {
+        var inscope eight <- [for (i in range(first, min(first + 8, 31))); clone_to_move(prompts[i])]
+        var inscope said <- greedy(m, eight, 12l, 128l)
+        want |> push_clone_from(said)
+    }
+    read_in_one_pass(t, m, prompts, want, "all at once")
+    let room = own.w.part_bytes
+    let part = own.partial_bytes(own.segs[0])
+    t |> success(part > 0ul && 31ul * part <= room, "each has partial sums, {part} bytes, and there is room for all")
+    own.w.part_bytes = 5ul * part
+    read_in_one_pass(t, m, prompts, want, "five at a time")
+    own.w.part_bytes = room
+}
+
+[test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, and so do thirty-one whose prompts end in one pass, and twenty drawn by a sampler what they say drawn from whole rows, their steps sent ahead of the asking", timeout = 120)]
 def test_many_streams(t : T?) {
-    ask_model(t, MODEL, LlmSettings(home = "metal", ctx = 512l, streams = 35l), [("each says what it says among eight", @@many_as_eight), ("twenty drawn by a sampler", @@twenty_drawn)])
+    ask_model(t, MODEL, LlmSettings(home = "metal", ctx = 512l, streams = 35l), [("each says what it says among eight", @@many_as_eight), ("twenty drawn by a sampler", @@twenty_drawn),
+        ("thirty-one prompts read in one pass, their attention at once and in turns", @@thirty_one_prompts)])
 }
 
 def private far_into_a_context(t : T?; var m : LlmModel?; words : ModelText) {
-    var inscope tale <- encode_(words, " Mira kept seven goats on a hill above the harbour, and each goat wore a bell of a different metal. The smith Oren had cast them in the winter the lake froze, trading them for cheese and for one old map.", false)
+    var inscope tale <- encode_(words, TALE, false)
     for (n, streams in [9000l, 1000l], [1l, 4l]) {
         var inscope far <- [for (s in range64(streams)); told(tale, n, s * 9l)]       // each 9 tokens further on: streams with one opening would wait for the first
         var inscope on <- greedy(m, far, 40l, 4096l)
