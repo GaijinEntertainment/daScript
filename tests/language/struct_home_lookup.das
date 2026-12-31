@@ -4,6 +4,9 @@ require dastest/testing_boost public
 require _struct_home_outer
 require _struct_home_root
 
+var g_walker := make_mixed().walker
+let g_strider := make_mixed().strider
+
 [test(description = "delete and := call a struct's own finalize and clone, private ones too, and delete through a pointer calls the finalize, when its module is not required here")]
 def test_struct_of_an_unrequired_module(t : T?) {
     t |> run("delete a member, an array, a table and a fixed array of it") @(t : T?) {
@@ -104,6 +107,20 @@ def test_clone_of_a_struct_with_an_iterator(t : T?) {
     var walker := box.walker
     walker.id ++
     t |> equal(walker.id, 102)
+}
+
+[test(description = "a let, and a var or let whose struct has a generic clone, are initialized with := from a struct that has an iterator, locals and globals")]
+def test_clone_into_a_let_and_by_a_generic(t : T?) {
+    let box <- make_mixed()
+    var strider := box.strider
+    strider.id ++
+    t |> equal(strider.id, 102)
+    let fixed_walker := box.walker
+    t |> equal(fixed_walker.id, 101)
+    let fixed_strider := box.strider
+    t |> equal(fixed_strider.id, 101)
+    t |> equal(g_walker.id, 101)
+    t |> equal(g_strider.id, 101)
 }
 
 [test(description = "a finalize of an unrequired module that takes the pointer itself runs alone on delete of the pointer, and of a pointer to a derived struct")]

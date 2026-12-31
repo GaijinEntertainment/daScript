@@ -326,6 +326,7 @@ The following table summarizes which operators work with which types:
      - ✗
 
 A struct, tuple, or variant is copyable/moveable/cloneable only if **all** of its fields are.
+A custom ``clone`` makes a type cloneable whatever its fields are.
 
 -----------------------
 Variable Initialization

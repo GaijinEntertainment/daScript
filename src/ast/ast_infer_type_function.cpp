@@ -30,6 +30,10 @@ namespace das {
         return isPlainIdentifier(funcName);
     }
 
+    bool InferTypes::isUserFunction(const Function *fn) {
+        return !fn->builtIn && !fn->generated && fn->module->name != "$" && fn->module->name != "builtin";
+    }
+
     static bool hasBuiltinForm(const string &funcName) {
         return funcName == "finalize" || funcName == "clone" || funcName == "=" || funcName == "<-";
     }
@@ -1321,6 +1325,12 @@ namespace das {
     }
     MatchingFunctions InferTypes::getCloneFunc(const TypeDeclPtr &left, const TypeDeclPtr &right) const {
         return findStructFunc("clone", {left, right});
+    }
+    bool InferTypes::hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const {
+        MatchingFunctions generics;
+        const auto functions = getAssignFunc("clone", varType, initType, generics);
+        if (functions.empty()) return any_of(generics.begin(), generics.end(), isUserFunction);
+        return verifyCloneFunc(functions, at);
     }
     bool InferTypes::verifyCloneFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
         return verifyAnyFunc(fnList, at);
