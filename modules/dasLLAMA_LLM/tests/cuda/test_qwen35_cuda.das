@@ -545,6 +545,7 @@ def private run_cuda_tower(t : T?; path : string; s : TowerShape; large : bool) 
     t |> equal(tower.take_desk(), "")
     t |> equal(land_cud_kit(tower.kit), "")
     t |> success(land_cud_image(tower.file.weights, tower.weights, tower.kit.stream))
+    t |> success(tower.kit.box.tower, "its windows are cut as a picture's")
     var rows : array<float>
     check_pictures(t, own, tower.cap, large) $(picture : VisionImage; grid : int2) : float const? {
         rows |> resize(rows_of(grid) * s.out)

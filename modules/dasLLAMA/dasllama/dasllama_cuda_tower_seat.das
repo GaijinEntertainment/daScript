@@ -21,6 +21,7 @@ require dasllama/dasllama_gpu_tier  // gpu_want_arms_tier, TILE_READ_SLACK, GpuD
 require dasllama/dasllama_gpu_math   // cm2_tiles_at
 require dasllama/dasllama_gpu_kernels_discrete
 require dasllama/dasllama_cuda_common
+require dasllama/dasllama_cuda_pick   // tower_col, TOWER_SPLIT_FILL
 require dasllama/dasllama_cuda_classes
 require dasllama/dasllama_cuda_decode   // cud_cm2_pick: the window GEMM's column and k split, register_cud_drop_hook
 require dasllama/dasllama_cuda_rail
@@ -75,7 +76,7 @@ def cut_count_mel {
 let CUT_MAX_ENCODE_ROWS = 4096l
 let private CUT_SPLITK_MIN_ROWS = 0l   //! the encode rows from which the fc2 GEMM may take the split-k pick, by default (no floor)
 var private g_cut_splitk_min_rows = CUT_SPLITK_MIN_ROWS
-let private CUT_SPLITK_FILL = 4l   //! the fc2 site splits where its whole grid times this fits the card's block slots, by default
+let private CUT_SPLITK_FILL = TOWER_SPLIT_FILL   //! the fc2 site splits where its whole grid times this fits the card's block slots, by default
 var private g_cut_splitk_fill = CUT_SPLITK_FILL
 
 //! Test A/B seat: the fc2 site takes `cud_cm2_pick`'s k split only where its whole pick's workgroups times `fill` fit the
@@ -466,8 +467,6 @@ def cut_scratch(var r : CutResident; npos, d, ff, dp, tail_dim : int64) : bool {
     return !r.oom || cut_decline(r, TowerDecline.memory)
 }
 
-def private cut_cm2_waves(wgs, slots : int64) : int64 => (wgs + slots - 1l) / slots
-
 //! the column the seam or DASLLAMA_CM2_TILE forces on every tower Q8_0 cm2 site, 0 where none is forced
 def private cut_cm2_forced : int64 {
     return g_cut_cm2_col if (g_cut_cm2_col != 0l)
@@ -480,19 +479,7 @@ def private cut_cm2_forced : int64 {
 def cut_cm2_tc(d, rows : int64) : int64 {
     let forced = cut_cm2_forced()
     return forced if (forced != 0l)
-    return 32l if (rows <= 64l)
-    return 128l if (rows <= 128l)
-    let slots = 2l * int64(g_cud.sm_count)
-    return 256l if (slots == 0l)
-    var tc = 128l
-    var best = cut_cm2_waves(cm2_tiles_at(d, rows, 128l), slots) * 10l
-    let s = cut_cm2_waves(cm2_tiles_at(d, rows, 32l), slots) * 6l
-    if (s < best) {
-        tc = 32l
-        best = s
-    }
-    let l = cut_cm2_waves(cm2_tiles_at(d, rows, 256l), slots) * (rows % 256l == 0l ? 16l : 20l)
-    return l < best ? 256l : tc
+    return tower_col(d, rows, 2l * int64(g_cud.sm_count))
 }
 
 //! the pick at column `tc` with `nsplit` k planes of `ksplit` for a [rows x d] output
