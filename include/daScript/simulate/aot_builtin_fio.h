@@ -40,7 +40,9 @@ namespace das {
 #else
     typedef struct stat das_filestat;
 #endif
+#endif
 
+    // src/builtin/ARCHITECTURE_FIO.md#fstat-layout
     struct FStat {
         bool        is_valid;
         uint32_t    mode;
@@ -54,6 +56,7 @@ namespace das {
             bytes = 0;
             atime_sec = ctime_sec = mtime_sec = 0;
         }
+#if !DAS_NO_FILEIO
         void set ( const das_filestat & st ) {
             is_valid = true;
             mode = uint32_t(st.st_mode);
@@ -76,12 +79,7 @@ namespace das {
         bool     is_dir() const { return S_ISDIR(mode); }
         bool     is_exec() const { return (mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0; }
 #endif
-    };
 #else
-    // No filesystem: keep FStat a complete type so fio_core registers the same
-    // API. Queries are never populated (builtin_stat/fstat are stubs).
-    struct FStat {
-        bool     is_valid;
         uint32_t mode_bits() const { return 0; }
         uint64_t size() const   { return 0; }
         Time     atime() const  { return Time{}; }
@@ -90,8 +88,9 @@ namespace das {
         bool     is_reg() const { return false; }
         bool     is_dir() const { return false; }
         bool     is_exec() const { return false; }
-    };
 #endif
+    };
+    static_assert(sizeof(FStat) == 40, "FStat has one layout on every target");
 
     DAS_API const FILE * builtin_fopen  ( const char * name, const char * mode, Context * context, LineInfoArg * at );
     DAS_API void builtin_fclose ( const FILE * f, Context * context, LineInfoArg * at );
