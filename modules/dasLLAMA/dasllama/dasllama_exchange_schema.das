@@ -26,6 +26,7 @@ let private MAX_RACE_VARIANTS = 128
 let private MAX_RUNTIME_KNOBS = 256
 let private MAX_NAME = 256
 let private MAX_SHORT = 64
+let private MAX_SELECTION = 8192     // a box that raced every format lists a few hundred kernels
 let private MAX_CMD = 8192
 let private MAX_TEXT = 65536         // ASR transcripts — the largest legitimate string in a record
 let private MAX_PROV_VALUE = 1024
@@ -109,12 +110,12 @@ def private ident_ok(s : string) : bool {
 }
 
 // a tuner selection: empty (nothing applied), one identifier, or a comma-joined identifier
-// list (the metal_tensor crown list) — same injection guarantee as ident_ok, comma added
-def private selection_ok(s : string) : bool {
+// list of `most` characters (the metal_tensor crown list) — same injection guarantee as ident_ok, comma added
+def private selection_ok(s : string; most : int) : bool {
     if (empty(s)) {
         return true
     }
-    if (length(s) > MAX_NAME) {
+    if (length(s) > most) {
         return false
     }
     let parts <- split(s, ",")
@@ -532,7 +533,7 @@ def private validate_kernels(doc : JsonValue const?; var errors : array<string>)
             err(errors, "kernels", "bad family name '{k}'")
         }
         // an empty winner is a real tuner state: the family raced and no variant applied
-        if (f == null || !(f is _string) || !selection_ok(f as _string)) {
+        if (f == null || !(f is _string) || !selection_ok(f as _string, MAX_NAME)) {
             err(errors, "kernels[{k}]", "winner is not an identifier")
         }
     }
@@ -593,7 +594,7 @@ def private validate_runtime(doc : JsonValue const?; var errors : array<string>)
             err(errors, "runtime", "bad knob name '{k}'")
         }
         if (f != null && f is _string) {
-            if (!selection_ok(f as _string)) {
+            if (!selection_ok(f as _string, MAX_SELECTION)) {
                 err(errors, "runtime[{k}]", "selection is not an identifier list")
             }
         } elif (f == null || (!(f is _number) && !(f is _longint))) {

@@ -9,6 +9,7 @@ require dasllama/dasllama_cuda_classes public
 require dasllama/dasllama_cuda_classes_rows public
 require dasllama/dasllama_cuda_common public
 require dasllama/dasllama_cuda_pick public
+require dasllama/dasllama_common   // keep_cuda_races
 require dasllama/dasllama_gpu_planes public
 require dasllama/dasllama_env   // g_env_vulkan: the card's knobs
 require dasllama/dasllama_gemm_schema   // the device blocks of a format
@@ -58,6 +59,7 @@ struct CudKit {
     @do_not_delete stream : void?
     box : CudPicks = CudPicks()
     settled : uint64                //!< a bit a format whose split `box` has
+    raced : int                     //!< the races this kit had to run
     window : int64                  //!< the most rows of a prefill window
     words : array<uint>             //!< the table, until `land_cud_kit`
     tables : uint64
@@ -76,7 +78,7 @@ def card_picks(tower : bool = false) : CudPicks =>
     CudPicks(cores = int64(g_cud.sm_count), tower = tower, fp4 = g_cud.sm >= FP4_RUNG_SM, split_bytes = cud_mmq_split_tgs(),
         use_bytes = g_env_vulkan.cuda_mmq, cores_narrow = cud_alt(CUD_ALT_ROWS_MMA_NARROW), cores32 = cud_alt(CUD_ALT_ROWS_MMA32))
 
-//! every kernel compiled and loaded: a captured graph loads none. Where a pick is not on record, or none holds, the card's are raced first and set for the process
+//! every kernel compiled and loaded: a captured graph loads none. Where a pick is not on record, or none holds, the card's are raced first
 //! `tower` = its windows are a picture's rows
 def make_cud_kit(window : int64; tower : bool = false) : CudKit {
     var k = CudKit(window = padded_rows(window))
@@ -86,8 +88,8 @@ def make_cud_kit(window : int64; tower : bool = false) : CudKit {
     }
     k.stream = g_cud.stream
     let failed <- cud_ensure_all()
-    if (cud_picks_unraced()) {
-        cud_race_picks()
+    if (cud_picks_unraced() && cud_race_picks()) {
+        k.raced++
     }
     k.box = card_picks(tower)
     if (!empty(failed)) {
@@ -112,6 +114,10 @@ def finalize(var k : CudKit) {
 
 //! the table onto the card: no multiply runs before it, and none is made after it. "" = it is there
 def land_cud_kit(var k : CudKit) : string {
+    if (k.raced > 0) {
+        let set = cud_launch_settings()
+        say_load_races("cuda", k.raced, empty(set) ? keep_cuda_races() : "", set)
+    }
     k.map_at = long_length(k.words)
     k.words |> resize(k.map_at + k.map_words)
     k.tables = buf_upload(k.words, k.stream)
@@ -153,12 +159,14 @@ def cud_ask(f : KqFmt; d, n : int64; run : MulRun) : CudAsk {
 
 def plan_of(k : CudKit; p : DevPlane; run : MulRun) : CudPlan => pick_cud_mul(cud_ask(p.fmt, p.d, p.n, run), k.box)
 
-//! the short windows of `f` go by the race of its own tile, run now where this process has none
+//! the short windows of `f` go by the race of its own tile, run now where none of this card's is on record
 def private settle_split(var k : CudKit; f : KqFmt) {
     let bit = 1ul << uint64(int(f))
     return if ((k.settled & bit) != 0ul)
     k.settled |= bit
-    cud_race_split_of(f)
+    if (!cud_split_raced(f) && cud_race_split_of(f)) {
+        k.raced++
+    }
     k.box.split_tiles[int(f)] = cud_split_k_tgs(f)
 }
 

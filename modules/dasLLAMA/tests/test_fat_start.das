@@ -527,6 +527,33 @@ def test_kernel_digest_reads_content(t : T?) {
         "a touched mtime leaves the digest")
     t |> equal(dasllama_kernel_sources_digest_of(path_join(root, "none"), b.emitter), "",
         "no engine sources: no digest")
+    let card = card_sources_digest_of(a.engine, "dasllama_metal", a.emitter, false)
+    t |> equal(card_sources_digest_of(b.engine, "dasllama_metal", b.emitter, false), card, "a card's digest goes by the sources' content too")
+    fwrite(f_b, "options gen2\nlet B = 3\n")
+    t |> success(card_sources_digest_of(b.engine, "dasllama_metal", b.emitter, false) != card, "... and changes with a byte of them")
+    let program = card_sources_digest_of(path_join(root, "none"), "dasllama_metal", path_join(root, "none"), false)
+    t |> success(starts_with(program, "program-") && program != "program-0-0", "with no sources a program goes by its own file: {program}")
+    t |> equal(card_sources_digest_of(a.engine, "dasllama_metal", a.emitter, true), program, "... and so does one with its kernels inside, whatever lies beside it")
+    let shaders = path_join(root, "shaders")
+    mkdir_rec(shaders)
+    fwrite(path_join(shaders, "strings_boost.das"), "options gen2\n")
+    let before = card_sources_digest_of(a.engine, "dasllama_metal", a.emitter, false, shaders)
+    fwrite(path_join(shaders, "strings_boost.das"), "options gen2\nlet A = 1\n")
+    t |> equal(card_sources_digest_of(a.engine, "dasllama_metal", a.emitter, false, shaders), before, "no kernel takes anything from this one")
+    var last = before
+    for (dir, file in [a.engine, shaders, shaders], ["dasllama_kqformat.das", "fp4_cvt.das", "shader_emit_common.das"]) {
+        fwrite(path_join(dir, file), "options gen2\n")
+        let now = card_sources_digest_of(a.engine, "dasllama_metal", a.emitter, false, shaders)
+        t |> success(now != last, "{file} is one of a card's sources")
+        last = now
+    }
+    let driver = driver_sources_digest(a.engine, "dasllama_kq", false)
+    t |> success(!starts_with(driver, "program-"), "a driver's digest: {driver}")
+    fwrite(path_join(a.engine, "dasllama_other.das"), "options gen2\n")
+    t |> equal(driver_sources_digest(a.engine, "dasllama_kq", false), driver, "a file of another name is none of the driver's")
+    fwrite(path_join(a.engine, "dasllama_kqformat.das"), "options gen2\nlet A = 1\n")
+    t |> success(driver_sources_digest(a.engine, "dasllama_kq", false) != driver, "... and one of its own is")
+    t |> equal(driver_sources_digest(a.engine, "dasllama_kq", true), program, "a program with the driver inside goes by its own file")
     let t0 = ref_time_ticks()
     let live = dasllama_kernel_sources_digest()
     let ms = double(get_time_usec(t0)) / 1000.0lf

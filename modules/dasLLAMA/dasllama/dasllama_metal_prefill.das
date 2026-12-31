@@ -18847,9 +18847,7 @@ def hold_race(r : MetalTensorRaceResult; base, twin : string) : bool {
 //! behind the `ran` races of a load: their results go into the box's tune file where this process may write it, and a line says so
 def keep_load_races(ran : int) {
     return if (ran == 0)
-    let path = keep_held_races()
-    let kept = empty(path) ? "for this process alone" : "kept in {path}"
-    to_log(LOG_WARNING, "dasLLAMA metal: {ran} kernel races this model's formats need had not been run on this box - raced now, {kept}\n")
+    say_load_races("metal", ran, keep_held_races())
 }
 
 //! Whether the matrix unit's kernel of the pair won its race on this box: raced now, and kept, where the box's tune file is older than the race
