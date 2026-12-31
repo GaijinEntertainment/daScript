@@ -41,3 +41,14 @@ On POSIX it opens with `O_NONBLOCK` and checks `fstat` for a regular file before
 creating the buffered stream; opening a FIFO therefore cannot wait for a producer.
 On Windows it checks the opened handle's disk type and attributes before creating
 the stream.
+
+### `FStat` has one layout on every target {#fstat-layout}
+
+`FStat` (`include/daScript/simulate/aot_builtin_fio.h`, repo root) has the same data members
+with and without `DAS_NO_FILEIO`. The JIT takes the size of a bound struct from the runtime
+that builds the code, so an object built on a host with file IO for a target without it gives
+every `FStat` local the host's size, and `--jit-check-abi` compares that size with the
+target's at the first launch. Only the member functions depend on the switch: without file IO
+no stat fills the struct, `set` does not exist, and the getters answer zero and false without
+reading it. The `static_assert` beside the struct holds its size, and the `no_fileio` build of
+`ci/build_eastl_config.sh` (repo root) compiles it.
