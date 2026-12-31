@@ -62,11 +62,20 @@ correctness required it, and the alternative that was rejected.
   JITs in a build that fuses.
 
 - **Floats past the int range on SSE2** (`sse2_whole_internal` in
-  `include/vecmath/dag_vecMath_pc_sse.h`, reached from `Floor`, `Ceil`, `Fract`, `Floori` and `Ceili`
-  of `sim_policy.h`) - below SSE4.1, a compare, two ands, an or and a select per evaluation.
+  `include/vecmath/dag_vecMath_pc_sse.h`, reached from `Floor`, `Ceil`, `Fract`, `Round`, `Floori`
+  and `Ceili` of `sim_policy.h` and `vtrunc` of `aot_builtin_math.h`) - below SSE4.1, an and, an
+  integer compare, a shift and a select per evaluation.
   Correctness requires it because the rounding goes through an int: 1e10 came back as -2147483648.0,
   -0.0 as 0.0, and `floori(-3e9)` wrapped to the largest int, where SSE4.1 and both JITs answer the
   smallest. Rejected alternative: the C library's `floorf` a lane, four calls for a vector.
+
+- **`tanh` finds a NaN by its bits** (`v_tanh` in `include/vecmath/dag_vecMath_trig.h`, reached from
+  `vtanh` of `aot_builtin_math.h`, and `v_tanh_unfused` in `vecmath_unfused.h`, reached from
+  `strict_tanh` of `fused_math.h`) - an and and an integer compare where a float compare of the value
+  with itself is enough in a precise build: one to three more instructions of about sixty.
+  Correctness requires it in a build with fast math, which folds the float compare away and
+  answers 1.0 for a NaN. Rejected alternative: the float compare outside fast-math builds, one more
+  difference from upstream vecmath.
 
 - **The reinterpret-slot wrapper** (`SimNode_ReinterpretSlot` in `simulate_nodes.h`) - one
   virtual call and a `vec4f` round-trip on a value `reinterpret` whose target reads a different

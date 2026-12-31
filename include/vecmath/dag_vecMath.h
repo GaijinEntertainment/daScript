@@ -1488,7 +1488,7 @@ VECTORCALL VECMATH_FINLINE void v_sincos_x(vec4f a, vec4f& s, vec4f& c);
 VECTORCALL VECMATH_FINLINE vec4f v_sin(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f v_cos(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f v_tan(vec4f a);
-VECTORCALL VECMATH_FINLINE vec4f v_tanh(vec4f a); // max 4 ulp, 1 and -1 past |a| = 9, NaN for NaN
+VECTORCALL VECMATH_FINLINE vec4f v_tanh(vec4f a); // max 6 ulp, 1 and -1 past |a| = 9, NaN for NaN unless finite-math
 VECTORCALL VECMATH_FINLINE vec4f v_asin(vec4f a); // max 0.7 ulp on [-1;1], NaN outside
 VECTORCALL VECMATH_FINLINE vec4f v_acos(vec4f a); // max 0.79 ulp on [-1;1], NaN outside
 VECTORCALL VECMATH_FINLINE vec4f v_atan(vec4f a);

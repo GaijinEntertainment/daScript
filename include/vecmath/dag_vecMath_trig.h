@@ -205,7 +205,8 @@ VECTORCALL VECMATH_FINLINE vec4f v_tanh(vec4f x)
   s = v_madd(s, x2, v_splats(_TANH_P3));
   s = v_madd(s, x2, V_C_ONE);
   vec4f res = v_btsel(quotient, v_mul(x, s), v_cmp_lt(v_abs(x), v_splats(0.25f)));
-  return v_btsel(x, res, v_cmp_eq(x, x));
+  vec4i nanBits = v_cmp_gti(v_andi(v_cast_vec4i(x), v_splatsi(0x7fffffff)), v_splatsi(0x7f800000)); // fast math folds x == x
+  return v_btsel(res, x, v_cast_vec4f(nanBits));
 }
 
 // ax >= 0: asin(ax) below 0.5, else asin(sqrt((1 - ax) / 2))
@@ -285,8 +286,8 @@ VECTORCALL VECMATH_FINLINE vec4f v_atan2_octant_internal(vec4f atan_t, vec4f red
 VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f y, vec4f x)
 {
   vec4f ax = v_abs(x), ay = v_abs(y);
-  vec4f hi = v_max(ax, ay), lo = v_min(ay, ax);
-  vec4f r = v_div(lo, v_max(v_splats(_ATAN2_MIN_HI), hi));
+  vec4f hi = v_max(v_max(ax, v_splats(_ATAN2_MIN_HI)), ay), lo = v_min(ay, ax);
+  vec4f r = v_div(lo, hi);
   vec4f reduce = v_cmp_gt(r, v_splats(_ATAN_Q1));
   vec4f t = v_sel(r, v_div(v_sub(r, V_C_ONE), v_add(r, V_C_ONE)), reduce);
   vec4f z = v_mul(t, t);
@@ -302,7 +303,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_atan2(vec4f y, vec4f x)
 VECTORCALL VECMATH_FINLINE vec4f v_atan2_est(vec4f y, vec4f x)
 {
   vec4f ax = v_abs(x), ay = v_abs(y);
-  vec4f hi = v_max(v_splats(_ATAN2_MIN_HI), v_max(ax, ay)), lo = v_min(ay, ax);
+  vec4f hi = v_max(v_max(ax, v_splats(_ATAN2_MIN_HI)), ay), lo = v_min(ay, ax);
   vec4f reduce = v_cmp_gt(lo, v_mul(hi, v_splats(_ATAN_Q1)));
   vec4f t = v_div(v_sub(lo, v_and(hi, reduce)), v_add(hi, v_and(lo, reduce)));
   vec4f z = v_mul(t, t);

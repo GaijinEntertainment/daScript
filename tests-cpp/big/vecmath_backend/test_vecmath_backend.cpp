@@ -147,6 +147,18 @@ int main()
                0x7FFFFFFFu, 0x80000000u, 0u, 100u);
 #endif
   check_lanesi("cvt_floori", v_cvt_floori(halves), 2u, 0xFFFFFFFDu, 3u, 0xFFFFFFFCu);
+#if !defined(VECMATH_TEST_CVT_SATURATES)
+  check_lanesi("cvt_floori_ovf", v_cvt_floori(v_make_vec4f(no_fold(3e9f), no_fold(-3e9f), nanf_v, -100.75f)),
+               0x80000000u, 0x80000000u, 0x80000000u, 0xFFFFFF9Bu);
+  check_lanesi("cvt_ceili_ovf", v_cvt_ceili(v_make_vec4f(no_fold(3e9f), no_fold(-3e9f), nanf_v, 100.25f)),
+               0x80000000u, 0x80000000u, 0x80000000u, 101u);
+#endif
+#if defined(VECMATH_TEST_CVT_SATURATES)
+  check_lanesi("cvt_floori_sat", v_cvt_floori(v_make_vec4f(no_fold(3e9f), no_fold(-3e9f), nanf_v, -100.75f)),
+               0x7FFFFFFFu, 0x80000000u, 0u, 0xFFFFFF9Bu);
+  check_lanesi("cvt_ceili_sat", v_cvt_ceili(v_make_vec4f(no_fold(3e9f), no_fold(-3e9f), nanf_v, 100.25f)),
+               0x7FFFFFFFu, 0x80000000u, 0u, 101u);
+#endif
   check_lanes("cvti2f", v_cvti_vec4f(ia), f2u(3.0f), f2u(-7.0f), f2u(123456.0f), f2u(-2000000000.0f));
   check_lanes("cvtu2f", v_cvtu_vec4f_ieee(v_make_vec4i(-1, 5, 0, 65536)),
               f2u(4294967296.0f), f2u(5.0f), 0u, f2u(65536.0f));

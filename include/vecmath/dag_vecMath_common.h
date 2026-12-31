@@ -2891,7 +2891,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_div_est(vec4f a, vec4f b) {return v_mul(a, v_
    fpart = v_sub(x, v_cvt_vec4f(ipart));\
    expipart = v_cast_vec4f(v_slli(v_addi(ipart, v_splatsi(127)), 23));\
 
-   /* minimax polynomial fit of 2**x, in range [-0.5, 0.5[ */
+   /* minimax polynomial fit of 2**x, in range [0, 1] */
 VECTORCALL VECMATH_INLINE  vec4f v_exp2_est_p5(vec4f x)
 {
   EXP_DEF_PART
@@ -3900,54 +3900,78 @@ VECTORCALL VECMATH_FINLINE void v_tri_tri_intervals(vec3f vp, vec3f dv012, vec3f
   x0x1 = v_sel(x0x1, x0x1_0, cmp0);
 }
 
+// a power of two near 1/sqrt(a), so a multiply by it is exact
+VECTORCALL VECMATH_FINLINE vec4f v_tri_tri_pow2_rsqrt(vec4f a)
+{
+  vec4i bits = v_subi(v_splatsi(0x5f800000), v_srli(v_cast_vec4i(v_max(a, v_splats(1e-30f))), 1));
+  return v_cast_vec4f(v_andi(bits, v_splatsi(0x7f800000)));
+}
+
+// d is a plane distance times |n|: zero it within 1e-6 or within its rounding, which grows with
+// |e1| |e2| of the cross product (not |n|, for a thin triangle) and with the vertex magnitude |p|
+VECTORCALL VECMATH_FINLINE vec3f v_tri_tri_snap_distances(vec3f d, vec4f nLenSq, vec4f edgesSq, vec3f pLenSq)
+{
+  vec3f band = v_madd(nLenSq, v_splats(1e-12f), v_mul(v_mul(edgesSq, v_splats(2.3e-13f)), pLenSq));
+  return v_and(d, v_cmp_ge(v_mul(d, d), band));
+}
+
 VECTORCALL VECMATH_INLINE bool v_test_triangle_triangle_intersection(vec3f v0, vec3f v1, vec3f v2, vec3f u0, vec3f u1, vec3f u2)
 {
-  /* compute plane equation of triangle(V0,V1,V2) */
-  vec3f e1 = v_sub(v1, v0);
-  vec3f e2 = v_sub(v2, v0);
-  vec3f n1 = v_cross3(e1, e2);
-  vec4f d1 = v_dot3(n1, v0);
-  /* plane equation 1: N1.X+d1=0 */
+  // v0 frame keeps rounding independent of position
+  vec4f originRow = v0; // its w lane in the SoA sums below is |v0|^2
+  u0 = v_sub(u0, v0);
+  u1 = v_sub(u1, v0);
+  u2 = v_sub(u2, v0);
+  v1 = v_sub(v1, v0);
+  v2 = v_sub(v2, v0);
+  v0 = v_zero();
+
+  /* compute plane of triangle(V0,V1,V2), which passes through V0 = 0 */
+  vec3f n1 = v_cross3(v1, v2);
 
   /* put U0,U1,U2 into plane equation 1 to compute signed distances to the plane*/
   // one SoA dot across the three vertices, not three _x dots plus two perms to pack the
   // lanes back together: the three products are independent where a horizontal reduction
   // serializes. The transpose pays for itself again in the projection below.
   mat33f upmat = {u0, u1, u2};
-  v_mat33_transpose(upmat, upmat);
+  v_mat44_transpose(upmat.col0, upmat.col1, upmat.col2, originRow);
   vec3f du012 = v_add(v_add(v_mul(upmat.col0, v_splat_x(n1)), v_mul(upmat.col2, v_splat_z(n1))),
     v_mul(upmat.col1, v_splat_y(n1)));
-  du012 = v_sub(du012, d1);
 
   /* coplanarity robustness check */
-  // a vertex within the coplanarity epsilon of the plane must read as exactly on it
-  du012 = v_and(du012, v_cmp_ge(v_abs(du012), v_mul(v_length3(n1), v_splats(1e-6f))));
+  vec4f n1LenSq = v_length3_sq(n1), v12 = v_dot3(v1, v2); // |v1|^2 |v2|^2 = |n1|^2 + (v1.v2)^2
+  vec3f uLenSq = v_madd(upmat.col0, upmat.col0, v_madd(upmat.col1, upmat.col1, v_mul(upmat.col2, upmat.col2)));
+  vec4f originSq = v_splat_w(uLenSq);
+  du012 = v_tri_tri_snap_distances(du012, n1LenSq, v_madd(v12, v12, n1LenSq), v_add(uLenSq, originSq));
   vec4f du0du1 = v_mul_x(du012, v_splat_y(du012));
   vec4f du0du2 = v_mul_x(du012, v_splat_z(du012));
   if (v_test_vec_x_gt_0(du0du1) && v_test_vec_x_gt_0(du0du2)) /* same sign on all of them + not equal 0 ? */
     return false;                                             /* no intersection occurs */
 
   /* compute plane of triangle (U0,U1,U2) */
-  e1 = v_sub(u1, u0);
-  e2 = v_sub(u2, u0);
+  vec3f e1 = v_sub(u1, u0), e2 = v_sub(u2, u0);
   vec3f n2 = v_cross3(e1, e2);
-  vec4f d2 = v_dot3(n2, u0);
-  /* plane equation 2: N2.X+d2=0 */
 
   /* put V0,V1,V2 into plane equation 2 */
   mat33f vpmat = {v0, v1, v2};
-  v_mat33_transpose(vpmat, vpmat);
+  vec4f u0Row = u0; // its w lanes below are n2.u0 and |u0|^2
+  v_mat44_transpose(vpmat.col0, vpmat.col1, vpmat.col2, u0Row);
   vec3f dv012 = v_add(v_add(v_mul(vpmat.col0, v_splat_x(n2)), v_mul(vpmat.col2, v_splat_z(n2))),
     v_mul(vpmat.col1, v_splat_y(n2)));
-  dv012 = v_sub(dv012, d2);
+  dv012 = v_sub(dv012, v_splat_w(dv012));
 
-  // a vertex within the coplanarity epsilon of the plane must read as exactly on it
-  dv012 = v_and(dv012, v_cmp_ge(v_abs(dv012), v_mul(v_length3(n2), v_splats(1e-6f))));
+  vec3f vLenSq = v_madd(vpmat.col0, vpmat.col0, v_madd(vpmat.col1, vpmat.col1, v_mul(vpmat.col2, vpmat.col2)));
+  vec4f n2LenSq = v_length3_sq(n2), e12 = v_dot3(e1, e2);
+  dv012 = v_tri_tri_snap_distances(dv012, n2LenSq, v_madd(e12, e12, n2LenSq), v_add(vLenSq, v_add(v_splat_w(vLenSq), originSq)));
 
   vec4f dv0dv1 = v_mul_x(dv012, v_splat_y(dv012));
   vec4f dv0dv2 = v_mul_x(dv012, v_splat_z(dv012));
   if (v_test_vec_x_gt_0(dv0dv1) && v_test_vec_x_gt_0(dv0dv2)) /* same sign on all of them + not equal 0 ? */
     return false;                                             /* no intersection occurs */
+
+  // near metres, else the interval products of a small pair flush to zero under FTZ
+  du012 = v_mul(du012, v_tri_tri_pow2_rsqrt(n1LenSq));
+  dv012 = v_mul(dv012, v_tri_tri_pow2_rsqrt(n2LenSq));
 
   /* compute direction of intersection line */
   vec3f dd = v_abs(v_cross3(n1, n2));

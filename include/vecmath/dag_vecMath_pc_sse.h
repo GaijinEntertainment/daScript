@@ -417,7 +417,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_cast_vec4f(vec4i a) {return _mm_castsi128_ps(
 VECTORCALL VECMATH_FINLINE vec4i v_cvti_vec4i(vec4f a) { return _mm_cvttps_epi32(a); }
 VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i(vec4f a)
 {
-#if defined(__AVX512F__)//only works on clang/gcc
+#if defined(__AVX512VL__)
   return _mm_cvttps_epu32(a);
 #elif _TARGET_64BIT //_mm_cvttss_si64 is x64 instruction. cvtt, not cvt: this truncates like the cast it stands for
   return v_make_vec4i(uint32_t(_mm_cvttss_si64(a)),
@@ -434,7 +434,7 @@ VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i(vec4f a)
 
 VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i_ieee(vec4f a)
 {
-#if defined(__AVX512F__)//only works on clang/gcc
+#if defined(__AVX512VL__)
   return _mm_cvttps_epu32(a);
 #else
   return v_make_vec4i(uint32_t(v_extract_x(a)),
@@ -447,7 +447,7 @@ VECTORCALL VECMATH_FINLINE vec4i v_cvtu_vec4i_ieee(vec4f a)
 VECTORCALL VECMATH_FINLINE vec4f v_cvti_vec4f(vec4i a) { return _mm_cvtepi32_ps(a); }
 VECTORCALL VECMATH_FINLINE vec4f v_cvtu_vec4f(vec4i v)
 {
-#if defined(__AVX512F__)//only works on clang/gcc
+#if defined(__AVX512VL__)
   return _mm_cvtepu32_ps(v);
 #else
   __m128i v2 = _mm_srli_epi32(v, 1);                 // v2 = v / 2
@@ -460,7 +460,7 @@ VECTORCALL VECMATH_FINLINE vec4f v_cvtu_vec4f(vec4i v)
 
 VECTORCALL VECMATH_FINLINE vec4f v_cvtu_vec4f_ieee(vec4i v)
 {
-#if defined(__AVX512F__)//only works on clang/gcc
+#if defined(__AVX512VL__)
   return _mm_cvtepu32_ps(v);
 #else
   __m128i msk_lo    = _mm_set1_epi32(0xFFFF);
@@ -477,18 +477,19 @@ VECTORCALL VECMATH_FINLINE vec4f v_cvtu_vec4f_ieee(vec4i v)
 
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_roundi_ieee(vec4f a) { return _mm_cvtps_epi32(a); }
 
-// cvtps2dq and cvttps2dq return INT_MIN outside the int32 range; from 2^23 on every float is
-// integral already, so those lanes (and inf, NaN) of a pass through in place of whole. The sign bit
-// of a is or-ed back in: cvt turns -0.0 and a negative fraction cut to zero into +0.0
+// cvtps2dq and cvttps2dq return INT_MIN outside the int32 range; from 2^23 on every float is integral already,
+// so those lanes of a (and inf, NaN) pass through. The sign always comes from a: cvt turns -0.0 into +0.0
 VECTORCALL VECMATH_FINLINE vec4f sse2_whole_internal(vec4f a, vec4f whole)
 {
-  vec4f fits = _mm_cmplt_ps(_mm_and_ps(a, V_CI_INV_SIGN_MASK), _mm_set1_ps(8388608.f)); // not 'small': rpcndr.h macro
-  return v_btsel(a, _mm_or_ps(whole, _mm_and_ps(a, (const vec4f &)V_CI_SIGN_MASK)), fits);
+  vec4i absBits = _mm_and_si128(_mm_castps_si128(a), V_CI_INV_SIGN_MASK);
+  vec4i fits = _mm_srli_epi32(_mm_cmpgt_epi32(_mm_set1_epi32(0x4B000000), absBits), 1); // an int compare keeps NaN out under fast math
+  return v_btsel(a, whole, _mm_castsi128_ps(fits));
 }
 
 VECTORCALL VECMATH_FINLINE vec4f sse2_floor(vec4f a);
 VECTORCALL VECMATH_FINLINE vec4f sse2_ceil(vec4f a);
 
+// through the float floor: a lane past the int32 range stays INT_MIN, as on SSE4.1
 VECTORCALL VECMATH_FINLINE vec4i sse2_cvt_floori(vec4f a)
 {
   return _mm_cvttps_epi32(sse2_floor(a));
@@ -577,16 +578,24 @@ VECTORCALL VECMATH_FINLINE vec4i v_seli(vec4i a, vec4i b, vec4i c)
 // roundps has no ties-away-from-zero mode, so decide on the truncated remainder: trunc and the
 // a - trunc(a) that follows are both exact, unlike biasing a by a signed half first (that add
 // can carry into the next integer, e.g. 0.49999997 -> 1). NEON has the mode natively
-VECTORCALL VECMATH_FINLINE vec4f v_round(vec4f a)
+VECTORCALL VECMATH_FINLINE vec4f v_round_from_trunc_internal(vec4f a, vec4f t)
 {
-  vec4f t = v_trunc(a);
   vec4f sign = v_and(a, v_cast_vec4f(V_CI_SIGN_MASK));
   vec4f absFrac = v_xor(v_sub(a, t), sign); // truncation keeps the remainder on a's side of zero
   vec4f away = v_cmp_ge(absFrac, V_C_HALF);
   return v_add(t, v_or(v_and(away, V_C_ONE), sign));
 }
+VECTORCALL VECMATH_FINLINE vec4f v_round(vec4f a) { return v_round_from_trunc_internal(a, v_trunc(a)); }
 
+#if _TARGET_SIMD_SSE >= 4
 VECTORCALL VECMATH_FINLINE vec4i v_cvt_roundi(vec4f a) { return v_cvt_trunci(v_round(a)); }
+#else
+// an int32 result needs no big-value or -0 repair from v_trunc
+VECTORCALL VECMATH_FINLINE vec4i v_cvt_roundi(vec4f a)
+{
+  return v_cvt_trunci(v_round_from_trunc_internal(a, _mm_cvtepi32_ps(_mm_cvttps_epi32(a))));
+}
+#endif
 
 
 VECTORCALL VECMATH_FINLINE vec4f v_add(vec4f a, vec4f b) { return _mm_add_ps(a, b); }

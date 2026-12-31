@@ -47,8 +47,7 @@ VECTORCALL VECMATH_FINLINE vec4f sub(vec4f a, vec4f b) { return keep(v_sub(a, b)
 VECTORCALL VECMATH_FINLINE vec4f mul(vec4f a, vec4f b) { return keep(v_mul(a, b)); }
 VECTORCALL VECMATH_FINLINE vec4f div(vec4f a, vec4f b) { return keep(v_div(a, b)); }
 #endif
-#if !defined(VECMATH_NO_FMA) && \
-  (_TARGET_SIMD_NEON || (_TARGET_SIMD_SSE && (defined(__FMA__) || (defined(__AVX2__) && defined(_MSC_VER) && !defined(__clang__)))))
+#ifdef VECMATH_FUSED_MADD
 #define VECMATH_IEEE_FUSED_MADD 1
 VECTORCALL VECMATH_FINLINE vec4f madd(vec4f a, vec4f b, vec4f c) { return keep(v_madd(a, b, c)); }
 VECTORCALL VECMATH_FINLINE vec4f nmsub(vec4f a, vec4f b, vec4f c) { return keep(v_nmsub(a, b, c)); }
