@@ -26,6 +26,14 @@ and classes, and for a `finalize` that is a free function or a class method.
   (`findChainFinalizerAncestor`): a class method, or a free `finalize` that names the ancestor and is
   visible to the class, or sits in the ancestor's module and needs no default argument.
 
+## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
+
+A function generated for the fields of a struct handles the storage of each, so it reads the field raw
+(`makeRawField`): a property of the same name does not stand in for it. A constant field is written
+through a `reinterpret` to its plain type (`makeMutable`). `:=` reads it as a constant, so an overload
+that writes its source is not picked. A field that can be copied and has no `:=` of its own is copied when
+its type can't be cloned from a constant (`copiesConstantField`): a constant pointer goes to one.
+
 ## Private fields in generated functions (`ast_infer_type_helper.cpp`) {#private-field-access}
 
 A private field is open to the methods of its class. A generated function that handles every field of a

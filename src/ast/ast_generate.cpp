@@ -423,6 +423,45 @@ namespace das {
         return fn;
     }
 
+    static ExpressionPtr makeAssign ( const string & opName, const LineInfo & at, ExpressionPtr left, ExpressionPtr right, bool isRaw ) {
+        ExpressionPtr assign = nullptr;
+        if ( opName=="=" ) {
+            auto copy = new ExprCopy(at, left, right, isRaw);
+            copy->allowConstantLValue = true;
+            assign = copy;
+        } else if ( opName=="<-" ) {
+            auto move = new ExprMove(at, left, right, isRaw);
+            move->allowConstantLValue = true;
+            assign = move;
+        } else {
+            assign = new ExprClone(at, left, right);
+        }
+        assign->generated = true;
+        return assign;
+    }
+
+    ExpressionPtr makeMutable ( const LineInfo & at, ExpressionPtr value, const TypeDeclPtr & type ) {
+        if ( !type->constant ) return value;
+        auto plainType = new TypeDecl(*type);
+        plainType->constant = false;
+        auto plain = new ExprCast(at, value, plainType);
+        plain->reinterpret = true;
+        plain->alwaysSafe = true;
+        return plain;
+    }
+
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generated-field-access
+    static ExprField * makeRawField ( const string & self, const Structure::FieldDeclaration & field ) {
+        return new ExprField(field.at, new ExprVar(field.at, self), field.name, true);
+    }
+
+    static ExpressionPtr makeFieldAssign ( const string & opName, const Structure::FieldDeclaration & field, bool fromConst ) {
+        auto left = makeMutable(field.at, makeRawField("a", field), field.type);
+        ExpressionPtr right = makeRawField("b", field);
+        if ( !fromConst && opName!="clone" ) right = makeMutable(field.at, right, field.type);
+        return makeAssign(opName, field.at, left, right, true);
+    }
+
     // def clone(a,b:structure)
     //  a.f1 := b.f1
     //  a.f2 := b.f2
@@ -453,13 +492,8 @@ namespace das {
         fn->arguments.push_back(varB);
         auto block = new ExprBlock();
         block->at = str->at;
-        for ( auto & fi : str->fields ) {
-            auto lA = new ExprVar(fi.at, "a");
-            auto lAdotF = new ExprField(fi.at, lA, fi.name);
-            auto lB = new ExprVar(fi.at, "b");
-            auto lBdotF = new ExprField(fi.at, lB, fi.name);
-            auto cl = new ExprClone(fi.at, lAdotF, lBdotF);
-            block->list.push_back(cl);
+        for ( auto & field : str->fields ) {
+            block->list.push_back(makeFieldAssign("clone", field, varB->type->constant));
         }
         fn->body = block;
         return fn;
@@ -594,8 +628,7 @@ namespace das {
                         if ( stage==1 && fl.type->isIterator() ) continue;
                         if ( fl.type->isPointer() && fl.type->firstType && fl.type->firstType->constant ) continue;
                         if ( ls->isLambda && !fl.type->isSafeToDelete() ) continue; // we don't do unsafe delete for lambda
-                        auto fva = new ExprVar(fl.at, "__this");
-                        auto fld = new ExprField(fl.at, fva, fl.name);
+                        auto fld = makeRawField("__this", fl);
                         fld->ignoreCaptureConst = true;
                         auto delf = new ExprDelete(fl.at, fld);
                         delf->alwaysSafe = true;
@@ -1083,27 +1116,8 @@ namespace das {
     static ExpressionPtr makeInitAssignment ( const VariablePtr & var, const LineInfo & at ) {
         ExpressionPtr left = new ExprVar(at, var->name);
         static_cast<ExprVar *>(left)->variable = var;
-        if ( var->type->constant ) {
-            auto plainType = new TypeDecl(*var->type);
-            plainType->constant = false;
-            auto plain = new ExprCast(at, left, plainType);
-            plain->reinterpret = true;
-            plain->alwaysSafe = true;
-            left = plain;
-        }
-        auto right = var->init->clone();
-        ExpressionPtr assign = nullptr;
-        if ( var->init_via_move ) {
-            auto move = new ExprMove(at, left, right, true);
-            move->allowConstantLValue = true;
-            assign = move;
-        } else {
-            auto copy = new ExprCopy(at, left, right, true);
-            copy->allowConstantLValue = true;
-            assign = copy;
-        }
+        auto assign = makeAssign(var->init_via_move ? "<-" : "=", at, makeMutable(at, left, var->type), var->init->clone(), true);
         assign->alwaysSafe = true;
-        assign->generated = true;
         return assign;
     }
 

@@ -109,6 +109,7 @@ namespace das {
         ...
     */
     DAS_CC_API FunctionPtr makeClone ( Structure * str );
+    ExpressionPtr makeMutable ( const LineInfo & at, ExpressionPtr value, const TypeDeclPtr & type );
     bool isPromotedInitCall ( Expression * init );
 
     /*

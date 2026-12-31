@@ -1332,6 +1332,16 @@ namespace das {
     MatchingFunctions InferTypes::getCloneFunc(const TypeDeclPtr &left, const TypeDeclPtr &right) const {
         return findStructFunc("clone", {left, right});
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generated-field-access
+    bool InferTypes::copiesConstantField(const TypeDeclPtr &type) const {
+        if (!type->canCopy()) return false;
+        auto plain = new TypeDecl(*type);
+        plain->constant = false;
+        MatchingFunctions generics;
+        const auto functions = getAssignFunc("clone", plain, plain, generics);
+        if (any_of(functions.begin(), functions.end(), isUserFunction)) return false;
+        return none_of(generics.begin(), generics.end(), isUserFunction);
+    }
     bool InferTypes::hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const {
         MatchingFunctions generics;
         const auto functions = getAssignFunc("clone", varType, initType, generics);
