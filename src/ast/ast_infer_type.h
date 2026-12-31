@@ -677,6 +677,8 @@ namespace das {
 
         MatchingFunctions findStructFunc(const string &funcName, const vector<TypeDeclPtr> &types) const;
         MatchingFunctions getCloneFunc(const TypeDeclPtr &left, const TypeDeclPtr &right) const;
+        static bool isUserFunction(const Function *fn);
+        bool hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const;
 
         MatchingFunctions getAssignFunc(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, MatchingFunctions &generics) const;
 

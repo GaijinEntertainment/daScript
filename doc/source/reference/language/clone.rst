@@ -224,7 +224,8 @@ type makes the result a regular (non-temporary) value:
 
 A second overload with a ``var`` source exists, so that a mutable value can be cloned too.
 
-Note that for non-cloneable types, Daslang will not promote ``:=`` initialize into ``clone_to_move``.
+Note that for non-cloneable types, Daslang will not promote ``:=`` initialize into ``clone_to_move``,
+unless the type has a custom ``clone``.
 
 .. seealso::
 

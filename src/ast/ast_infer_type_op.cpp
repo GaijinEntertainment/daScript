@@ -1038,13 +1038,7 @@ namespace das {
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool InferTypes::userCloneReplacesBuiltin(ExprClone *expr) const {
         const auto found = findOperatorCandidates("clone", expr->left, expr->right);
-        for (auto & list : { &found.functions, &found.generics }) {
-            for (auto & fn : *list) {
-                const bool builtinClone = fn->builtIn || fn->generated || fn->module->name == "$" || fn->module->name == "builtin";
-                if (!builtinClone) return true;
-            }
-        }
-        return false;
+        return any_of(found.functions.begin(), found.functions.end(), isUserFunction) || any_of(found.generics.begin(), found.generics.end(), isUserFunction);
     }
     ExpressionPtr InferTypes::visit(ExprCopy *expr) {
         if (auto nExpr = promoteAssignmentToProperty(expr)) {

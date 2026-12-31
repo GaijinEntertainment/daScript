@@ -85,6 +85,15 @@ def public clone(var dst : Walker; src : Walker) {
     dst.id = src.id + 100
 }
 
+struct public Strider {
+    id : int
+    steps : iterator<int>
+}
+
+def public clone(var dst : Strider; src : auto) {
+    dst.id = src.id + 100
+}
+
 struct public HubLeaf : Hub {
     extra : int
 }

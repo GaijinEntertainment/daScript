@@ -781,10 +781,7 @@ namespace das {
             error("global variable '" + var->name + "' can't be moved", "", "",
                   var->at, CompilationError::cant_global);
         } else if (var->init_via_clone && !var->init->type->canClone()) {
-            auto varType = new TypeDecl(*var->type);
-            varType->ref = true;
-            auto fnList = getCloneFunc(varType, var->init->type);
-            if (fnList.size() && verifyCloneFunc(fnList, var->at)) {
+            if (hasCloneForInit(var->type, var->init->type, var->at)) {
                 return promoteToCloneToMove(var);
             } else {
                 reportCantClone("global variable '" + var->name + "' can't be cloned",
@@ -6304,10 +6301,7 @@ namespace das {
             error("local variable " + var->name + " can't init (move) from a constant value. " + describeType(var->init->type), "", "",
                   var->at, CompilationError::cant_local);
         } else if (var->init_via_clone && !var->init->type->canClone()) {
-            auto varType = new TypeDecl(*var->type);
-            varType->ref = true;
-            auto fnList = getCloneFunc(varType, var->init->type);
-            if (fnList.size() && verifyCloneFunc(fnList, expr->at)) {
+            if (hasCloneForInit(var->type, var->init->type, expr->at)) {
                 return promoteToCloneToMove(var);
             } else {
                 reportCantClone("local variable " + var->name + " of type " + describeType(var->type) + " can't be cloned from " + describeType(var->init->type), var->init->type, var->at);

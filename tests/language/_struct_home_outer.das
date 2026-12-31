@@ -44,6 +44,7 @@ struct public MixedBox {
     long_tagged : LongTagged
     long_sealed : LongSealed
     walker : Walker
+    strider : Strider
     pinned : Pinned?
     long_pinned : LongPinned?
     seen_twice : Shared
@@ -106,6 +107,7 @@ def public make_mixed() : MixedBox {
     box.long_sealed.id = 1
     box.long_sealed.extra = 2
     box.walker.id = 1
+    box.strider.id = 1
     box.pinned = new Pinned(id = 1)
     box.long_pinned = new LongPinned(id = 2)
     box.seen_twice.id = 1
