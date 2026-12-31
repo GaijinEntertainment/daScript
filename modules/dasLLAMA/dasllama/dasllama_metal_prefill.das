@@ -18832,23 +18832,33 @@ def private race_attn_flash(dev : MetalDevice?; queue : MetalCommandQueue?; kdt 
     return p.verdict
 }
 
-//! A race run at a load, for a tune file that lacks it: its result holds for this process alone, and one that could not be run leaves none. `base` and
+//! A race run at a load, for a tune file that lacks it: its result holds from here on. False = it could not be run, and leaves none. `base` and
 //! `twin` = its two sides, for the log
-def hold_race(r : MetalTensorRaceResult; base, twin : string) {
+def hold_race(r : MetalTensorRaceResult; base, twin : string) : bool {
     if (empty(r.winner)) {
         to_log(LOG_WARNING, "dasLLAMA metal: no race {r.family} of this box's is in force, and it could not be run now ({r.note}): it goes by {base}\n")
-        return
+        return false
     }
     hold_metal_tensor_race(r.family, r.winner == "tensor")
-    to_log(LOG_WARNING, "dasLLAMA metal: no race {r.family} of this box's is in force - raced now, for this process alone: {base} {r.base_ms} ms, {twin} {r.twin_ms} ms {r.note}\n")
+    to_log(LOG_INFO, "dasLLAMA metal: raced {r.family}: {base} {r.base_ms} ms, {twin} {r.twin_ms} ms {r.note}\n")
+    return true
 }
 
-//! Whether the matrix unit's kernel of the pair won its race on this box: raced now for this process where the box's tune file is older than the race
+//! behind the `ran` races of a load: their results go into the box's tune file where this process may write it, and a line says so
+def keep_load_races(ran : int) {
+    return if (ran == 0)
+    let path = keep_held_races()
+    let kept = empty(path) ? "for this process alone" : "kept in {path}"
+    to_log(LOG_WARNING, "dasLLAMA metal: {ran} kernel races this model's formats need had not been run on this box - raced now, {kept}\n")
+}
+
+//! Whether the matrix unit's kernel of the pair won its race on this box: raced now, and kept, where the box's tune file is older than the race
 [arch(at="../ARCHITECTURE_GPU_PREFILL_WINDOW.md#prefill-attn-flash")]
 def attn_flash_won(dev : MetalDevice?; queue : MetalCommandQueue?; kdt : KVDtype; hs : int64) : bool {
     let name = attn_flash_crown(kdt, hs)
     if (!metal_tensor_raced(name) && g_env_metal.tensor && tune_policy_keeps_crowns(tune_policy_env())) {
-        hold_race(race_attn_flash(dev, queue, kdt, hs), "simdgroup matrices", "the matrix unit")
+        let ran = hold_race(race_attn_flash(dev, queue, kdt, hs), "simdgroup matrices", "the matrix unit")
+        keep_load_races(ran ? 1 : 0)
     }
     return metal_tensor_crowned(name)
 }

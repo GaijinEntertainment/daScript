@@ -183,7 +183,8 @@ unit's Q8_0 tiles, `kq_mulmm_<fmt>` a format's, `attn_flash_<cache format>_<head
 lanes, which is the GPU's own choice. An M1 Max's race crowned the staged attention `attn_dev` and no tiles, so one result does not
 stand for another. `make_kit` runs the eight-row probe, `attn_back_end` the attention's race where the tune file has none and its
 probe where the race was won, `kit_add_all_queries` the all-queries one; `box_picks` reads the crowns and knees, and
-`settle_step_tiles` runs the races of a step's rows the tune file has none of.
+`settle_step_tiles` runs the races of a step's rows the tune file has none of. Both leave the results in that file
+(`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`).
 
 **A format whose tiles lost goes by the simdgroup ones** (`FormatRace.plain_tiles`, `pick_plain_window`): over x in floats, split
 along K under `metal_split_k_tgs_base` and `metal_split_k_tgs_kq_base`, and from 64 rows on (`DEVW_SCRATCH_ROWS`) the tiles over

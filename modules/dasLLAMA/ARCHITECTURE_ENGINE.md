@@ -51,7 +51,8 @@ the module declares every such buffer `@exact_size` and sizes it through a reser
   the benches, and the facade chain (`dasllama_common` re-exports it) all reach it without
   weight.
 - **`dasllama_common.das`** - the engine: `Model`/`Session`/`Config`, the forward loops, the
-  override registries (the accept walk's row-sampler seam among them), the runtime knobs,
+  override registries (the accept walk's row-sampler seam among them), the runtime knobs with the
+  tune file's runtime section they are applied from and a load's races are filed in,
   `SamplingParams` (the struct a `Session` points at, so a speculative round draws with its
   caller's sampler), `TokenConstraint` (the abstract token admission a `Session` borrows a pointer
   to) and `TokenConstraintBox` (its owner, freed with the request or stream that holds it), and the

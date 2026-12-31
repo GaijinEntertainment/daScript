@@ -2473,6 +2473,11 @@ def private apply_i64_knob(rt : JsonValue const?; key : string; blk : block<(v :
 var private g_box_profile_runtime_applied = false
 var private g_box_profile_runtime_declined = ""
 
+// the file the last apply read its runtime section from and that file's `kernel_library`: where races a load ran are kept.
+// "" = no section was applied, or `apply_box_profile_runtime` was given the path
+var private g_runtime_section_file = ""
+var private g_runtime_kernel_library = ""
+
 //! True once a sidecar's runtime section was applied in this process.
 def public box_profile_runtime_applied() : bool => g_box_profile_runtime_applied
 
@@ -2503,6 +2508,14 @@ def public set_box_runtime_hook(hook : function<() : string>) : function<() : st
 }
 
 def private box_runtime_file_() : string => g_box_runtime_hook != null ? invoke(g_box_runtime_hook) : ""
+
+var private g_own_sidecar = ""
+
+//! The app sidecar is at `path` from here on, a place the program picks: a load's races are filed there, as they are not in a file its user names
+def public place_own_sidecar(path : string) {
+    g_own_sidecar = path
+    set_tune_manifest_runtime_path(path)
+}
 
 var private g_sidecar_place_hook : function<() : void>
 
@@ -2536,6 +2549,7 @@ def apply_box_profile_runtime(path : string = "") {
         apply_box_profile_runtime_checked(tune_manifest_path(), true)
     } else {
         apply_box_profile_runtime_at(path)
+        g_runtime_section_file = ""
     }
 }
 
@@ -2580,6 +2594,7 @@ def box_profile_verdict_at(path : string) : string =>
 def apply_box_profile_runtime_checked(path : string; box_fallback : bool = false) {
     g_box_profile_runtime_applied = false   // both flags describe THIS apply, never an earlier one
     g_box_profile_runtime_declined = ""
+    g_runtime_section_file = ""
     var reason = box_profile_verdict_at(path)
     // no section of this box's own to apply: the first-start race, when one is installed, mints it now
     if ((reason == "absent" || reason == "foreign_box") && runtime_race_writes()) {
@@ -2619,6 +2634,7 @@ def apply_box_profile_runtime_checked(path : string; box_fallback : bool = false
 
 [arch(at="../ARCHITECTURE_RUNTIME_JOBQUE.md#hybrid-pool-policy")]
 def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a flat knob catalog; a split would invent seams
+    g_runtime_section_file = ""
     let text = fread(ppath)
     if (empty(text)) return
     var err = ""
@@ -2630,6 +2646,8 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     let rt = jv?["runtime"]   // a null-KIND node when absent (not a null pointer) — every read below then keeps its default
     if (rt != null && rt.value is _object) {
         g_box_profile_runtime_applied = true
+        g_runtime_section_file = ppath
+        g_runtime_kernel_library = read_json_field(jv, "kernel_library", "")
     } else {
         g_box_profile_runtime_declined = "no_runtime_section"   //! a fallback-stamp sidecar: kernels, no box state
     }
@@ -4281,7 +4299,62 @@ def private put_back_held_races {
     }
 }
 
-//! one race's result, for this process alone; under pinned crowns, for as long as they are
+//! `path` holds `text` whole or stays as it was: written beside it, then renamed over it where `ready` says so of the file beside. False = it stays
+def public write_in_one_rename(path, text : string; ready : block<(beside : string) : bool>) : bool {
+    let tmp = "{path}.{get_time_usec(0l)}.tmp"   // clock: control - a unique temp name
+    if (fwrite(tmp, text) && invoke(ready, tmp)) {
+        let moved = rename_result(tmp, path)
+        return true if (moved is value && moved as value)
+    }
+    remove(tmp)
+    return false
+}
+
+def public write_in_one_rename(path, text : string) : bool => write_in_one_rename(path, text) $(_) => true
+
+//! `path` is given the date `date`, or an older one. False = it has a newer one
+def private date_back(path : string; date : clock) : bool {
+    var err = ""
+    var now : FStat
+    return set_mtime(path, date, err) && stat(path, now) && now.mtime <= date
+}
+
+//! Puts the held races into the file this process read its runtime section from, whose own results stand. Answers the file; "" = they hold for this process
+//! alone
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
+def public keep_held_races : string {
+    let path = g_runtime_section_file
+    let chosen = path == tune_manifest_path() && tune_manifest_explicit() && path != g_own_sidecar
+    return "" if (empty(path) || chosen || g_tensor_crowns_pinned || !g_env_metal.tensor)
+    var was : FStat
+    let dated = stat(path, was)
+    let text = fread(path)
+    var err = ""
+    var doc = read_json(text, err)
+    var runtime = doc?["runtime"]
+    var kept = false
+    if (runtime != null && runtime.value is _object && read_json_field(doc, "kernel_library", "") == g_runtime_kernel_library) {
+        var inscope races <- [for (f in split(read_json_field(runtime, "metal_tensor", ""), ",")); f; where !empty(f)]
+        let own <- {for (f in races); f}
+        races |> push_from([for (f, won in keys(g_held_races), values(g_held_races)); won ? f : "-{f}"; where !key_exists(own, f) && !key_exists(own, "-{f}")])
+        update(runtime, "metal_tensor", JV(join(races, ",")))
+        kept = dated && write_in_one_rename(path, write_json(doc)) $(beside) {     // the file's date tells its kernel winners' age, and none was raced here
+            return date_back(beside, was.mtime) && fread(path) == text
+        }
+    }
+    delete_json(doc)
+    return kept ? path : ""
+}
+
+//! the held races, which are then none: a test cell puts them back (`put_held_races`)
+def public take_held_races : table<string; bool> => <- g_held_races
+
+def public put_held_races(var races : table<string; bool>) {
+    delete g_held_races
+    g_held_races <- races
+}
+
+//! one race's result, for this process; `keep_held_races` files it. Under pinned crowns it holds for as long as they do, and is not filed
 def public hold_metal_tensor_race(family : string; won : bool) {
     put_race(family, won)
     if (!g_tensor_crowns_pinned) {

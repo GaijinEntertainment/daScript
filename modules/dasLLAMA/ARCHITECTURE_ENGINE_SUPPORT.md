@@ -13,7 +13,7 @@ anchor.
   paths derived from them: the user's home, the per-user `~/.dasllama` directory, the bench history root (`ARCHITECTURE_MEASUREMENT.md#bench-cards`) and the config lookup the server,
   its CLI and the exchange share; and a predicate over a knob's values the test runner shares with the engine.
 - **`dasllama_box_runtime.das`** - the Metal twin crown and knee races (synthetic, no model) and the per-box runtime file a run
-  with no sidecar of its own reads: its path, validity check, race and one writer
+  with no sidecar of its own reads: its path, validity check, race and writer
   (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`). Of the GPU homes' kernels it requires Metal's alone.
 - **`dasllama_fat_start.das`** - a fat exe's first start: the runtime-section snapshot the tuner's
   kernel half also writes, the Vulkan and CUDA races (`dasllama_knee_races`, `dasllama_vulkan_alt_race`; no model),

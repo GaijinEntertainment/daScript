@@ -64,15 +64,30 @@ def public dasllama_metal_crown_race() : CrownRace {
         for (r in metal_tensor_race_decode()) {
             absorb_twin(race, r)
         }
-        // under the crowns won above, and the knees `dasllama_metal_knee_race` set: a caller runs that one first
+    }
+    return <- race
+}
+
+//! `race` with the races of a step's rows in `formats`: under the crowns it won, and the knees `dasllama_metal_knee_race` set, so a caller runs both ahead
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
+def public with_step_races(var race : CrownRace; formats : array<KqFmt>) : CrownRace {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
         let own = get_metal_tensor_crowns()
         set_metal_tensor_crowns(crown_list(race))
-        for (r in metal_step_tiles_race()) {
+        for (r in metal_step_tiles_race(formats)) {
             absorb_twin(race, r)
         }
         set_metal_tensor_crowns(own)
     }
     return <- race
+}
+
+//! `crowns` without the races of a step's rows: they timed the cuts the knees chose, so behind a mint of new knees a load runs them again
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#gpu-knees-mint")]
+def public crowns_without_step_races(crowns : string) : string {
+    let kept <- [for (c in split(crowns, ",")); c; where !(c |> starts_with("kq_tile") || c |> starts_with("-kq_tile")
+        || c |> starts_with("kq_window") || c |> starts_with("-kq_window"))]
+    return join(kept, ",")
 }
 
 //! The box's split-K knees (`metal_split_knee_race`), applied to this process so the snapshot after it records them; `ran` false
@@ -218,15 +233,7 @@ def public dasllama_box_runtime_write(path, digest, crowns : string; knees : boo
         var doc = JV((kernel_library = digest, provenance = JV((box = tune_box_identity(),
             platform = get_platform_name(), arch = get_architecture_name())), runtime = runtime))
         mkdir_rec(dir_name(path))
-        let tmp = "{path}.{get_time_usec(0l)}.tmp"   // clock: control - a unique temp name
-        var wrote = fwrite(tmp, write_json(doc))
-        if (wrote) {
-            let moved = rename_result(tmp, path)
-            wrote = moved is value && moved as value
-            if (!wrote) {
-                remove(tmp)
-            }
-        }
+        let wrote = write_in_one_rename(path, write_json(doc))
         delete_json(doc)
         return wrote
     } else {

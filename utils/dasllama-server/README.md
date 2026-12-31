@@ -68,7 +68,8 @@ exe still reads - the sidecar is copied to `tune/` at the first start.
 The exe is a fat build (`daspkg release --fat`): plain code for the platform's baseline CPU
 class - `x86-avx2` on x86, `arm-neon` on arm64 - with one clone of every `[tune]` kernel per
 class the engine ships a profile for (`x86-vnni512`, `x86-amx`, `arm-i8mm`), picked from cpuid
-at start. On a Mac the Metal crowns are raced once at the first start and kept in `~/.dasllama/tune`.
+at start. On a Mac the Metal crowns are raced once and kept in `~/.dasllama/tune`: at the first start, and for a
+`dasLLAMA_LLM` family a few more, in seconds, at the first load of each weight format.
 That is the good default, and it is as far as a solid executable goes: **a fat build cannot
 tune**. Its kernels are baked, there is no tuner in it, and `--tune`, the sidecar exchange
 and a re-tune have nothing to act on (the control page's exchange levers refuse). To tune
@@ -188,7 +189,7 @@ the token counters go to stderr (`--quiet` drops the counters); the engine's own
 missing Metal profile, a GPU decline - land in `dasllama-cli.log` (`~/.dasllama/logs` from an
 installed build, the das root's `logs/` from the source tree), the way the server's do, and `--verbose` echoes them to stderr as they land (from the source tree the
 tune policy guard still prints its one status line first). A fat bundle's first `dasllama-cli` run on a Mac races the Metal crowns once into
-`~/.dasllama/tune/dasllama-cli.tune.json`, like the server's does, and never again; from the source
+`~/.dasllama/tune/dasllama-cli.tune.json`, like the server's does; from the source
 tree it keeps its own tune sidecar beside `cli.das`.
 
 ## Run from the source tree

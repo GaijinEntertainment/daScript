@@ -171,10 +171,7 @@ def test_first_start_race_writes_the_section_the_apply_reads(t : T?) {
                     for (race in ["f16_64", "f16_96", "f16_128", "f16_256", "q8_0_256", "tq4_256", "nvfp4_256"]) {
                         t |> success(metal_tensor_raced("attn_flash_{race}"), "attn_flash_{race} was raced")
                     }
-                    t |> success(metal_tensor_raced("kq_tile4_k3") && metal_tensor_raced("kq_tile8_k3"), "a step's few rows were raced, whatever the tiles of 32 did")
-                    for ((f, rows) in [("q8", 16), ("q8", 32), ("k4", 16), ("k3", 9), ("k3", 24)]) {
-                        t |> success(metal_tensor_raced("kq_tile{rows}_{f}"), "{rows} rows of {f} in one tile were raced")
-                    }
+                    t |> success(find(fread(path), "kq_tile") < 0, "the races of a step's rows wait for a load of their format")
                 }
             }
             put_back(before)

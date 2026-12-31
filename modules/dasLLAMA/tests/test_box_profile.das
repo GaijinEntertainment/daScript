@@ -7,6 +7,8 @@ require dastest/testing_boost public
 require dasllama/dasllama_common
 require dasllama/dasllama_math  // the knob setters/getters (incl. set/get_q8_token_block) + the backend registry (engine-level, not re-exported)
 require daslib/fio
+require daslib/json_boost
+require daslib/strings_boost
 require dasllama/dasllama_env
 require dasllama/dasllama_gpu_knee   // vk_split_k_tgs: the Vulkan short window's knee the runtime section applies
 require daslib/tune    // tune_box_identity
@@ -15,7 +17,8 @@ require strings
 
 // The tune sidecar's "runtime" section: apply_box_profile_runtime(path) sets the runtime knobs
 // and logs each applied entry. The explicit-path form keeps the test independent of the app's
-// real sidecar (<app>.tune.json / DAS_TUNE_MANIFEST); knobs are restored after each case.
+// real sidecar (<app>.tune.json / DAS_TUNE_MANIFEST); knobs are restored after each case. The held races' cells
+// skip under DASLLAMA_METAL_TENSOR=0.
 
 def private restore_defaults() {
     set_q8_token_block(128l)
@@ -462,6 +465,7 @@ def test_held_races_outlive_the_next_apply(t : T?) {
     }
     let path = path_join(test_temp_dir(), "held_races.json")
     let own = get_metal_tensor_crowns()
+    var inscope held <- take_held_races()
     t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"race_in_file\"\}\}"), "profile written")
     apply_box_profile_runtime(path)
     hold_metal_tensor_race("race_lost", false)
@@ -475,8 +479,72 @@ def test_held_races_outlive_the_next_apply(t : T?) {
     t |> success(metal_tensor_crowned("race_won"), "a won race")
     t |> success(metal_tensor_crowned("race_in_file"), "the file's own")
     t |> success(!metal_tensor_raced("race_under_pins"), "a race under pinned crowns")
+    put_held_races(held)
     set_metal_tensor_crowns(own)
     remove(path)
+}
+
+[test(description = "Held races go into the file the runtime section was read from, beside its own results, knobs and kernels, but not into a file of other kernels, one chosen by hand or gone, nor under pinned crowns")]
+def test_held_races_are_kept(t : T?) {
+    if (!g_env_metal.tensor) {
+        t |> skip("DASLLAMA_METAL_TENSOR=0: no file's crowns are applied")
+        return
+    }
+    let path = path_join(test_temp_dir(), "held_races_kept.json")
+    let own = get_metal_tensor_crowns()
+    let block_was = get_q8_token_block()
+    var inscope held <- take_held_races()
+    let body = "\{\"kernel_library\":\"one\",\"kernels\":\{\"dot\":\"vec8_u2\"\},\"runtime\":\{\"q8_token_block\":320,\"metal_tensor\":\"here_won,-here_lost\"\}\}"
+    let other = replace(body, "one", "two")
+    t |> success(fwrite(path, body), "profile written")
+    apply_box_profile_runtime_at(path)
+    hold_metal_tensor_race("load_won", true)
+    hold_metal_tensor_race("load_lost", false)
+    hold_metal_tensor_race("here_won", false)
+    var err = ""
+    set_mtime(path, mktime(2020, 1, 1, 0, 0, 0), err)
+    var was, now : FStat
+    stat(path, was)
+    t |> equal(keep_held_races(), path)
+    stat(path, now)
+    t |> success(now.mtime <= was.mtime, "the file is no newer than it was: its date tells the age of its kernel winners")
+    var doc = read_json(fread(path), err)
+    let names <- split(doc?["runtime"]?["metal_tensor"] ?? "", ",")
+    for (race in ["here_won", "-here_lost", "load_won", "-load_lost"]) {
+        t |> success(has_value(names, race), "{race} in {names}")
+    }
+    t |> success(!has_value(names, "-here_won"), "the file's own result stands")
+    t |> equal(doc?["runtime"]?["q8_token_block"] ?? 0, 320)
+    t |> equal(doc?["kernels"]?["dot"] ?? "", "vec8_u2")
+    delete_json(doc)
+
+    t |> success(fwrite(path, other), "another build's file over it")
+    t |> equal(keep_held_races(), "", "a file of other kernels")
+    t |> equal(fread(path), other)
+
+    t |> success(fwrite(path, body), "profile written")
+    apply_box_profile_runtime_at(path)
+    pin_metal_tensor_crowns("")
+    t |> equal(keep_held_races(), "", "under pinned crowns")
+    unpin_metal_tensor_crowns()
+    set_tune_manifest_runtime_path(path)
+    t |> equal(keep_held_races(), "", "a file chosen by hand")
+    set_tune_manifest_runtime_path("")
+    place_own_sidecar(path)
+    t |> equal(keep_held_races(), path, "a file the program placed itself")
+    place_own_sidecar("")
+    t |> success(fwrite(path, body), "profile written")
+    apply_box_profile_runtime(path)
+    t |> equal(keep_held_races(), "", "a path the caller named")
+    t |> equal(fread(path), body, "none of them wrote")
+
+    apply_box_profile_runtime_at(path)
+    remove(path)
+    t |> equal(keep_held_races(), "", "a file that is gone")
+    apply_box_profile_runtime(path)
+    put_held_races(held)
+    set_metal_tensor_crowns(own)
+    set_q8_token_block(block_was)
 }
 
 [test(description = "A runtime backend pin naming an unregistered backend keeps the active backend, and a pin to portable makes it the active kernel backend")]
