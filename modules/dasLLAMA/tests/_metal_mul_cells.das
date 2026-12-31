@@ -577,6 +577,28 @@ def run_step_races(t : T?) {
     }
 }
 
+//! two arms' payloads agree within the envelope or the new arm loses; an old arm that wrote no number voids the race
+def run_race_verdicts(t : T?) {
+    var inscope k <- make_kit()
+    if (k.dev == null) {
+        t->skip("no Metal device")
+        return
+    }
+    let (nan, inf) = (uint_bits_to_float(0x7fc00000u), INFINITE_DIFF)
+    for ((a, b, winner, say) in [(1.0, 1.01, "tensor", "near"), (1.0, 2.0, "simdgroup", "far"), (1.0, nan, "simdgroup", "a NaN in the twin"), (1.0, inf, "simdgroup", "an endless one in the twin"),
+                                 (nan, 1.0, "", "a NaN in the base"), (inf, inf, "", "both endless")]) {
+        var inscope spans <- [for (_ in range(2)); span_of(k, 16ul)]
+        fill(spans[0], [a, 1.0, 1.0, 1.0])
+        fill(spans[1], [b, 1.0, 1.0, 1.0])
+        var r = MetalTensorRaceResult(base_ms = 2.0lf, twin_ms = 1.0lf)
+        kq_race_verdict(r, spans[0].buf, spans[1].buf, 4)
+        t |> equal(r.winner, winner, "{say}: {r.note}")
+        for (s in spans) {
+            metal_release(s.buf)
+        }
+    }
+}
+
 def private in_fours(var dev : MetalDevice?; var queue : MetalCommandQueue?; var pso : MetalComputePipeline?) : bool => rows8_probe(dev, queue, pso)
 
 //! a unit's lanes lie one way: of the probe for the kernels in use and the probe for the other layout one passes
