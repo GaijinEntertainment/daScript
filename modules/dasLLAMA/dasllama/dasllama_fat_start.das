@@ -55,12 +55,21 @@ def public dasllama_runtime_snapshot(metal_crowns : string) : JsonValue? {
     return runtime
 }
 
-//! The Vulkan short window's knee (`vk_split_knee_race`) where the GPU tier is asked for and a device comes up; false = no race
+//! the GPU tier is asked for and the Vulkan home's device is up; under the CUDA ask it stands down: no device of its own in this process
+def private vulkan_home_up() : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return gpu_want_arms_tier() && !gpu_want_cuda() && vk_moe_init()
+    } else {
+        return false
+    }
+}
+
+//! The Vulkan short window's knee (`vk_split_knee_race`) where the home is up; false = no race
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
 def public dasllama_vulkan_knee_race() : bool {
     var ran = false   // nolint:LINT003,LINT019 — written by the vulkan arm
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        if (gpu_want_arms_tier() && !gpu_want_cuda() && vk_moe_init()) {   // under the CUDA ask the Vulkan tier stands down: no device of its own in this process
+        if (vulkan_home_up()) {
             let tgs = vk_split_knee_race()
             to_log(LOG_INFO, "dasLLAMA vulkan: short-window knee vk_split_k_tgs={tgs}\n")
             ran = true
@@ -69,18 +78,30 @@ def public dasllama_vulkan_knee_race() : bool {
     return ran
 }
 
-//! The Vulkan home's alternate stamps (`vk_alt_stamp_race`) where the GPU tier is asked for and a device comes up; false = no race
+//! The Vulkan home's alternate stamps (`vk_alt_stamp_race`) where the home is up; false = no race
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps")]
 def public dasllama_vulkan_alt_race() : bool {
     var ran = false   // nolint:LINT003,LINT019 — written by the vulkan arm
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        if (gpu_want_arms_tier() && !gpu_want_cuda() && vk_moe_init()) {
+        if (vulkan_home_up()) {
             let bits = vk_alt_stamp_race()
             to_log(LOG_INFO, "dasLLAMA vulkan: alternate stamps vk_alt_stamps={bits}\n")
             ran = true
         }
     }
     return ran
+}
+
+//! The Vulkan home's picks (`vk_race_picks`) where the home is up; false = no race
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps")]
+def public dasllama_vulkan_races() : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return false if (!vulkan_home_up())
+        vk_race_picks()
+        return true
+    } else {
+        return false
+    }
 }
 
 //! The CUDA home's picks (`cud_race_picks`) where the home is asked for and its device comes up; false = no race
@@ -108,11 +129,8 @@ def public dasllama_knee_races() : table<string; JsonValue?> {
     if (dasllama_metal_knee_race()) {
         keys <- metal_knee_rows()
     }
-    if (dasllama_vulkan_knee_race()) {
-        keys |> insert("vk_split_k_tgs", JV(vk_split_k_tgs()))
-    }
-    if (dasllama_vulkan_alt_race()) {
-        keys |> insert("vk_alt_stamps", JV(vk_alt_stamps()))
+    if (dasllama_vulkan_races()) {
+        keys |> insert_rows(vulkan_pick_rows())
     }
     if (dasllama_cuda_knee_race()) {
         keys |> insert_rows(cuda_pick_rows())
@@ -150,8 +168,7 @@ def public dasllama_race_runtime_section() : bool {
         dasllama_metal_knee_race()
         var race <- dasllama_metal_crown_race()
         let crowns = crown_list(race)
-        dasllama_vulkan_knee_race()
-        dasllama_vulkan_alt_race()
+        dasllama_vulkan_races()
         dasllama_cuda_knee_race()
         tune_progress_kernel_end("metal_crowns", join(race.wins, ","), !race.ran ? "skipped" : (empty(race.wins) ? "holds" : "beats"))
         tune_progress_finish()

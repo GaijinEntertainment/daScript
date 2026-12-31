@@ -13,6 +13,7 @@ require vulkan
 require vulkan/vulkan_boost
 require dasllama/dasllama_vulkan_common
 require dasllama/dasllama_vulkan_dispatch
+require dasllama/dasllama_env   // vk_alt_pinned
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype   // KVDtype: the K/V mirror codec the stamp picks key on
 require dasllama/dasllama_gpu_math
@@ -14004,49 +14005,65 @@ class TtsPkRope : GkRopeTab {
     }
 }
 
-// ===== the short window's split-K knee race (ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split): synthetic q8 planes, no model =====
+// ===== the short window's split-K knee race (ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split): synthetic planes of the raced format, no model =====
 
-//! a width's synthetic planes: a ring of hashed q8 weight copies (`d` x K), a full tile's f16 activation rows, an output for
+//! a width's synthetic planes: a ring of hashed weight copies (`d` x K) in the raced format, a full tile's f16 activation rows, an output for
 //! each role of a step, the split's one partial-plane scratch, and the one-region schedule of each row count and split count
 struct private KneeSite {
+    fmt : KqFmt
     wq, ws : array<uint64>
     xf, part : uint64
     ys : uint64[2]
     wq_bytes, ws_bytes, xf_bytes, y_bytes, part_bytes : int64
-    sched : uint64[2][4]
-    sched_bytes : int64[4]
+    sched : uint64[2][8]
+    sched_bytes : int64[8]
+    steps : int[2]                  //!< how many a timed run takes, of one role and of two
 }
 
-//! copy `copy` of a plane's hashed quants, `bytes` of them; the widest plane outgrows the staging buffer
-def private knee_weights(bytes : int64; copy : uint) : uint64 {
+//! a plane's hashed quants, `bytes` of them; the widest plane outgrows the staging buffer
+def private knee_weights(bytes : int64) : uint64 {
     let dev = make_device_buf(bytes)
     for (part in range64((bytes + STAGING_BYTES - 1l) / STAGING_BYTES)) {
         let at = part * STAGING_BYTES
         let fits = min(bytes - at, STAGING_BYTES)
         var words = unsafe(reinterpret<uint?>(g_gpu.staging.mapped))
         for (i in range64(fits / 4l)) {
-            unsafe(words[i]) = knee_q8_word(uint(at / 4l + i), copy)
+            unsafe(words[i]) = knee_q8_word(uint(at / 4l + i), 0u)
         }
         staged_upload(dev, at, fits)
     }
     return dev
 }
 
-def private knee_site(d, n : int64) : KneeSite {
-    let rb = dev_rows_bytes(KqFmt.q8, n, d)
-    var st = KneeSite(wq_bytes = rb.q, ws_bytes = rb.s, xf_bytes = KNEE_S_MOST * n * 2l, y_bytes = KNEE_S_MOST * d * 4l,
+//! `copies` of the plane `first` holds, itself the first; the card makes the others - an address each defeats the cache
+def private knee_ring(first : uint64; bytes : int64; copies : int) : array<uint64> {
+    var ring <- [first]
+    ring |> reserve(copies)
+    for (_c in range(1, copies)) {
+        ring |> push(make_device_buf(bytes))
+    }
+    cmd_one_shot() $(raw; var _h) {
+        cmd_full_barrier(raw)   // the copies read what an upload submitted before them wrote
+        for (to in ring) {
+            cmd_copy_whole(raw, first, to, bytes) if (to != first)
+        }
+        cmd_full_barrier(raw)
+    }
+    return <- ring
+}
+
+def private knee_site(f : KqFmt; d, n : int64) : KneeSite {
+    let rb = dev_rows_bytes(f, n, d)
+    var st = KneeSite(fmt = f, wq_bytes = rb.q, ws_bytes = rb.s, xf_bytes = KNEE_S_MOST * n * 2l, y_bytes = KNEE_S_MOST * d * 4l,
         part_bytes = 8l * KNEE_S_MOST * d * 4l)
     let copies = int(max(2l, KNEE_DISCRETE_RING_BYTES / (rb.q + rb.s) + 1l))
-    st.wq |> reserve(copies)
-    st.ws |> reserve(copies)
-    for (c in range(copies)) {
-        st.wq |> push(knee_weights(st.wq_bytes, uint(c)))
-        st.ws |> push(make_staged_buf(st.ws_bytes) $(var words) {
-            for (i in range64(st.ws_bytes / 4l)) {
-                unsafe(words[i]) = KNEE_Q8_SCALE_WORD
-            }
-        })
+    st.wq <- knee_ring(knee_weights(st.wq_bytes), st.wq_bytes, copies)
+    let scales = make_staged_buf(st.ws_bytes) $(var words) {
+        for (i in range64(st.ws_bytes / 4l)) {
+            unsafe(words[i]) = KNEE_Q8_SCALE_WORD
+        }
     }
+    st.ws <- knee_ring(scales, st.ws_bytes, copies)
     st.xf = make_staged_buf(st.xf_bytes) $(var words) {
         for (i in range64(st.xf_bytes / 4l)) {
             unsafe(words[i]) = knee_xf_word(uint(i))
@@ -14056,8 +14073,9 @@ def private knee_site(d, n : int64) : KneeSite {
         st.ys[i] = make_device_buf(st.y_bytes)
     }
     st.part = make_device_buf(st.part_bytes)
-    let groups = (d + 127l) / 128l
-    for (si, nsk in range(4), [1l, 2l, 4l, 8l]) {
+    let groups = knee_short_tiles(d)
+    for (si in range(8)) {
+        let nsk = int64(si) + 1l
         st.sched_bytes[si] = (4l + groups * nsk) * 4l
         for (ri, rows in range(2), KNEE_S_ROWS) {
             st.sched[ri][si] = make_staged_buf(st.sched_bytes[si]) $(var words) {
@@ -14065,6 +14083,13 @@ def private knee_site(d, n : int64) : KneeSite {
                 batch_sched_map(words, cur, 0l, 0l, rows, groups * nsk)
             }
         }
+    }
+    for (together in [1, 2]) {
+        var sets : table<int; VkDescriptorSet>
+        var raw = knee_whole_cmd(st, sets, d, n, together, range(KNEE_STEPS_FEWEST))
+        st.steps[together - 1] = knee_steps_of($ { submit_wait(raw); })
+        free_transient_cmd(raw)
+        sets |> clear()
     }
     return <- st
 }
@@ -14089,7 +14114,7 @@ def private knee_site_release(var st : KneeSite) {
     delete st
 }
 
-//! one arm's `KNEE_STEPS` steps of `rec` recorded once: a submit a timed run. The race frees it (`free_transient_cmd`)
+//! one arm's steps of `rec` recorded once: a submit a timed run. The race frees it (`free_transient_cmd`)
 def private knee_arm_cmd(rec : block<(raw : VkCommandBuffer) : void>) : VkCommandBuffer {
     var raw = alloc_transient_cmd()
     record_cmd(raw, false) $(r; var _h) {
@@ -14100,58 +14125,76 @@ def private knee_arm_cmd(rec : block<(raw : VkCommandBuffer) : void>) : VkComman
 
 //! the cm2 s column's set over copy `c` of the ring into output `y` with the schedule of a row count and a split count
 def private knee_set(st : KneeSite; c, ri, si : int; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet {
-    return cm2_cls_set(int(KqFmt.q8), 32l, fixed_array(st.wq[c], st.ws[c], st.sched[ri][si], st.xf, y),
+    return cm2_cls_set(int(st.fmt), 32l, fixed_array(st.wq[c], st.ws[c], st.sched[ri][si], st.xf, y),
         fixed_array(st.wq_bytes, st.ws_bytes, st.sched_bytes[si], st.xf_bytes, y_bytes), fixed_array(1u, 2u, 0u, 4u, ybit))
 }
 
-//! One width's times at `nsk` chunks: a step is one role, or two a window issues together (gate beside up), each with a copy of the
-//! ring for its weights - the whole arm on the s column, the split arm through the one partial-plane scratch and a reduce for each,
-//! the way a window's split roles serialize on it. Every step writes the same outputs, so on the one hazard rail it waits for the
-//! step before, as a window's does for its input
-def private knee_times(st : KneeSite; d, n, nsk : int64; together : int) : tuple<b : double; t : double> {
-    let groups = (d + 127l) / 128l
-    let nring = length(st.wq)
-    let wi = knee_way_index(nsk)
-    let ck = split_k_share(n, nsk, SplitKnee(align = 256l, exact = false))
-    var whole, split : table<int; VkDescriptorSet>
-    var red <- [for (yi in range(2)); set_splitk_reduce_cls(fixed_array(st.part, st.ys[yi]), fixed_array(st.part_bytes, st.y_bytes),
-        fixed_array(256u, 16u << uint(yi)))]
-    let runs = (nring + KNEE_STEPS * together - 1) / (KNEE_STEPS * together)     // that walk the whole ring between them
-    for (i in range(runs * KNEE_STEPS)) {
+//! the copy of the ring and the row count role `j` of step `i` reads. Q8_0's knee serves windows of their own rows and padded ones;
+//! another format's padded alone
+def private knee_turn(st : KneeSite; i, j, together : int) : tuple<c : int; ri : int> =>
+    (c = (together * i + j) % length(st.wq), ri = st.fmt == KqFmt.q8 ? i & 1 : 1)
+
+//! the whole arm's `steps` recorded: each role on the s column, into an output of its own
+def private knee_whole_cmd(st : KneeSite; var sets : table<int; VkDescriptorSet>; d, n : int64; together : int; steps : range) : VkCommandBuffer {
+    for (i in steps) {
         for (j in range(together)) {
-            let c = (together * i + j) % nring
-            let ri = i & 1
-            if (!key_exists(whole, c * 4 + ri * 2 + j)) {
-                whole[c * 4 + ri * 2 + j] = knee_set(st, c, ri, 0, st.ys[j], st.y_bytes, 16u << uint(j))
-            }
-            if (!key_exists(split, c * 2 + ri)) {
-                split[c * 2 + ri] = knee_set(st, c, ri, wi + 1, st.part, st.part_bytes, 256u)
+            let at = knee_turn(st, i, j, together)
+            if (!key_exists(sets, at.c * 4 + at.ri * 2 + j)) {
+                sets[at.c * 4 + at.ri * 2 + j] = knee_set(st, at.c, at.ri, 0, st.ys[j], st.y_bytes, 16u << uint(j))
             }
         }
     }
-    var raw_b <- [for (run in range(runs)); knee_arm_cmd() $(raw) {
+    return knee_arm_cmd() $(raw) {
         var h : VkHaz
-        for (i in range(run * KNEE_STEPS, (run + 1) * KNEE_STEPS)) {
+        for (i in steps) {
             for (j in range(together)) {
-                var set = whole[((together * i + j) % nring) * 4 + (i & 1) * 2 + j]
+                let at = knee_turn(st, i, j, together)
+                var set = sets[at.c * 4 + at.ri * 2 + j]
                 var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = 0u)
-                cm2_cls_enc(int(KqFmt.q8), 32l, raw, h, set, pc, groups)
+                cm2_cls_enc(int(st.fmt), 32l, raw, h, set, pc, knee_short_tiles(d))
             }
         }
-    }]
-    var raw_t <- [for (run in range(runs)); knee_arm_cmd() $(raw) {
+    }
+}
+
+//! ... the split arm's at `nsk` chunks: through the one partial-plane scratch and a reduce for each, the way a window's split roles serialize on it
+def private knee_split_cmd(st : KneeSite; var sets : table<int; VkDescriptorSet>; var red : array<VkDescriptorSet>; d, n, nsk : int64; together : int;
+                           steps : range) : VkCommandBuffer {
+    for (i in steps) {
+        for (j in range(together)) {
+            let at = knee_turn(st, i, j, together)
+            if (!key_exists(sets, at.c * 2 + at.ri)) {
+                sets[at.c * 2 + at.ri] = knee_set(st, at.c, at.ri, int(nsk) - 1, st.part, st.part_bytes, 256u)
+            }
+        }
+    }
+    return knee_arm_cmd() $(raw) {
         var h : VkHaz
-        for (i in range(run * KNEE_STEPS, (run + 1) * KNEE_STEPS)) {
+        for (i in steps) {
             for (j in range(together)) {
-                var set = split[((together * i + j) % nring) * 2 + (i & 1)]
-                var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = uint(ck))
-                cm2_cls_enc(int(KqFmt.q8), 32l, raw, h, set, pc, groups * nsk)
-                splitk_reduce_enc(raw, h, red[j], KNEE_S_ROWS[i & 1] * d, nsk)
+                let at = knee_turn(st, i, j, together)
+                var set = sets[at.c * 2 + at.ri]
+                var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = uint(cm2_chunk(n, nsk)))
+                cm2_cls_enc(int(st.fmt), 32l, raw, h, set, pc, knee_short_tiles(d) * nsk)
+                splitk_reduce_enc(raw, h, red[j], KNEE_S_ROWS[at.ri] * d, nsk)
             }
         }
-    }]
+    }
+}
+
+//! One width's times at `nsk` chunks: a step is one role, or two a window issues together (gate beside up), each with a copy of the
+//! ring for its weights, the whole arm against the split one. Every step writes the same outputs, so on the one hazard rail it waits
+//! for the step before, as a window's does for its input
+def private knee_times(st : KneeSite; d, n, nsk : int64; together : int) : tuple<b : double; t : double> {
+    let steps = st.steps[together - 1]
+    let runs = (length(st.wq) + steps * together - 1) / (steps * together)     // that walk the whole ring between them
+    var whole, split : table<int; VkDescriptorSet>
+    var red <- [for (yi in range(2)); set_splitk_reduce_cls(fixed_array(st.part, st.ys[yi]), fixed_array(st.part_bytes, st.y_bytes),
+        fixed_array(256u, 16u << uint(yi)))]
+    var raw_b <- [for (run in range(runs)); knee_whole_cmd(st, whole, d, n, together, range(run * steps, (run + 1) * steps))]
+    var raw_t <- [for (run in range(runs)); knee_split_cmd(st, split, red, d, n, nsk, together, range(run * steps, (run + 1) * steps))]
     var nth_b, nth_t = 0
-    let times = knee_arms_us($ {
+    let times = knee_arms_us(steps, $ {
         submit_wait(raw_b[nth_b++ % runs])
     }) $ {
         submit_wait(raw_t[(nth_t++ + (runs + 1) / 2) % runs])       // other copies than the whole arm just read
@@ -14166,26 +14209,45 @@ def private knee_times(st : KneeSite; d, n, nsk : int64; together : int) : tuple
     return times
 }
 
-//! The box's short-window knee on the cm2 s column (`vk_split_k_tgs`): `knee_short_race`, one role a step and two
+//! the pieces a full window of `d` x `k` is cut into on the s column, the one the race times, whatever column `DASLLAMA_CM2_TILE` names
+def knee_full_ways(d, k, together : int64) : int64
+    => cm2_full_pick(32l, d, KNEE_S_MOST, k, knee_short_tiles(d) * (together - 1l), cm2_split_bytes()).nsplit
+
+//! The box's short-window knee on the cm2 s column of `f` (`vk_split_k_tgs`): `knee_short_race`, one role a step and two
 //! co-running - the grid the rule sizes the split on counts the role's co-runners; the knob stands where the device serves no cm2
 //! tile. Leaves the knob set.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
-def vk_split_knee_race : int64 {
-    if (g_gpu == null || g_gpu.coopmat_mode != COOPMAT_CM2 || !cm2_cls_ensure(int(KqFmt.q8), 32l) || !ensure_splitk_reduce_cls()) {
-        to_log(LOG_INFO, "dasLLAMA vulkan: short-window knee race skipped - no cm2 s column on this device\n")
-        return vk_split_k_tgs()
+def vk_split_knee_race(f : KqFmt = KqFmt.q8) : int64 {
+    if (g_gpu == null || g_gpu.coopmat_mode != COOPMAT_CM2 || !cm2_cls_ensure(int(f), 32l) || !ensure_splitk_reduce_cls()) {
+        to_log(LOG_INFO, "dasLLAMA vulkan: short-window knee race skipped - no {f} cm2 s column on this device\n")
+        return vk_split_k_tgs(f)
     }
     var site : array<KneeSite>   // the width the rungs time now
-    let tgs = knee_short_race("vk knee", 2l * int64(g_gpu.sm_count), [1l, 2l], $(d, k : int64) {
-        site |> emplace(knee_site(d, k))
+    let tgs = knee_short_race("vk knee {f}", 2l * int64(g_gpu.sm_count), [1l, 2l], $(d, k, together : int64) => knee_full_ways(d, k, together), $(d, k : int64) {
+        site |> emplace(knee_site(f, d, k))
     }, $ {
         knee_site_release(site[0])
         site |> clear()
     }) $(d, k, nsk, together : int64) : tuple<b : double; t : double> {
         return knee_times(site[0], d, k, nsk, int(together))
     }
-    set_vk_split_k_tgs(tgs)
+    set_vk_split_k_tgs(f, tgs)
     return tgs
+}
+
+//! both races of the Vulkan home, on the card this process drives; another card's picks go first, since a race that cannot run leaves its pick
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps")]
+def vk_race_picks {
+    if (!vk_picks_hold()) {
+        put_vk_box_picks(VkBoxPicks())
+    }
+    vk_aside() {
+        let tgs = vk_split_knee_race()
+        to_log(LOG_INFO, "dasLLAMA vulkan: short-window knee vk_split_k_tgs={tgs}\n")
+        let bits = vk_alt_stamp_race()
+        to_log(LOG_INFO, "dasLLAMA vulkan: alternate stamps vk_alt_stamps={bits}\n")
+    }
+    vk_picks_ran(vk_card())
 }
 
 //! a shape's synthetic planes: a ring of hashed q8 weight copies past the card's last-level cache, the one activation row and

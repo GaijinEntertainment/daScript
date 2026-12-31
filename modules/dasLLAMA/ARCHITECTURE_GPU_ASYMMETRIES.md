@@ -127,8 +127,8 @@ asymmetries a stamp family ledgers - stays in `ARCHITECTURE_GPU.md#gpu-backends`
   sites read f32 x alone.
 - **The short window's split-K lever is Metal-only** (`DASLLAMA_METAL_SPLIT_K`, `set_metal_prefill_split_k`): `0` keeps every
   prefill tile whole - the split sums a tile's K in another f32 order, so the window's numerics move with it
-  (`ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-split-k`); Vulkan's short-window split has no environment lever, its one control
-  the sidecar knee `vk_split_k_tgs` (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`, `0` runs the window whole).
+  (`ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-split-k`); Vulkan's short-window split has no environment lever, its controls
+  the box's knees, one a format (`vk_split_k_tgs`, `ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`, `0` runs the window whole).
 - **The superblock MoE twins' knee is Metal-only** (`set_metal_moe_kq_twin_avg`): on a box whose sidecar carries no
   `moe_mulmm_<fmt>` crown for a routed format the site takes the tensor twin where the window's mean rows an expert sit
   at or under the knee (`ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-kq-twin-pick`); Vulkan's expert tiles have no twin

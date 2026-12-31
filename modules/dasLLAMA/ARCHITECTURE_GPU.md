@@ -246,7 +246,7 @@ tier, not the backend serving it. The roles:
   `split_k_ways`, `split_k_count`, and `short_split_pick` - the tile and split a short window's GEMM takes, both discrete
   homes' pick - over `dasllama_gpu_math`'s `SplitKnee` and `split_k_share`, the share arithmetic the cm2 chunk is), the rung
   tables both homes race (`KNEE_Q8_*`, `KNEE_KQ_*`, `KNEE_MODEL_WIDTHS`), the race scaffold the homes' races share (`KNEE_S_ROWS`, `KNEE_STEPS`,
-  `KNEE_ROUNDS`, `KNEE_DISCRETE_RING_BYTES`, the two arms' timing loop `knee_arms_us` - a round of each arm in turn, the
+  `KNEE_ROUNDS`, `KNEE_DISCRETE_RING_BYTES`, how many steps a run recorded ahead takes (`knee_steps_of`), the two arms' timing loop `knee_arms_us` - a round of each arm in turn, the
   warmups dropped, the best round kept - and the synthetic weight words `knee_q8_word`, `KNEE_Q8_SCALE_WORD`,
   `knee_xf_word`), the rung loop and the pricing that turns its timings into a knob (`knee_rungs`, `knee_candidates`,
   `knee_pick`, `knee_price`, `knee_cut_pick`), the discrete homes' short window race over them (`knee_short_race`), the raced knobs' setter (`set_raced_knob`), and the two discrete short splits' knobs
@@ -254,7 +254,7 @@ tier, not the backend serving it. The roles:
   the decode attention's waves (`cud_attn_wave`, `cud_attn_wave_blk`, `attn_wave_nsplit`;
   `ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave`), the masked wide tile's form (`cud_fa_masked_fp4`), the MMQ split's
   grid (`cud_mmq_split_tgs`; `ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-mmq-split`) - and the compiler they hold under
-  (`cud_raced_nvrtc`, `cud_live_nvrtc`, `cud_picks_hold`), which of them a race or a profile has set (`cud_picks_on_record`, `cud_picks_unraced`), the Vulkan home's alternate-stamp set (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps`: the box knob `vk_alt_stamps` with `set_vk_alt_stamps`, its bits `VK_ALT_*`, the device rules `vk_alt_rule_bits` and `vk_alt_*_by_vendor` over `VK_VENDOR_AMD`, the race's shapes `ALT_*`), and an integrated GPU's cap on a prefill window (`PF_IGPU_KEY_ELEMS`, `pf_igpu_window_rows`; `ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain`); host arithmetic and the host clock only - each home
+  (`cud_raced_nvrtc`, `cud_live_nvrtc`, `cud_picks_hold`), which of them a race or a profile has set (`cud_picks_on_record`, `cud_picks_unraced`), what each discrete home raced beside its picks and on which card (`CardRaces`: the other formats' knees), whether its picks hold there (`vk_picks_hold`), the Vulkan home's alternate-stamp set (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps`: the box knob `vk_alt_stamps` with `set_vk_alt_stamps`, its bits `VK_ALT_*`, the device rules `vk_alt_rule_bits` and `vk_alt_*_by_vendor` over `VK_VENDOR_AMD`, the race's shapes `ALT_*`), and an integrated GPU's cap on a prefill window (`PF_IGPU_KEY_ELEMS`, `pf_igpu_window_rows`; `ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain`); host arithmetic and the host clock only - each home
   dispatches its own stamps (Metal's scaffold `knee_split_rungs` in `dasllama_metal_kernels`, Vulkan's `vk_split_knee_race`
   in `dasllama_vulkan_classes`, CUDA's `cud_split_knee_race`).
 - **`dasllama_gpu_kernels_common.das`** - the kernels both kernel homes stamp, each one `class template`

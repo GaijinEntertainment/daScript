@@ -4,6 +4,10 @@ options _dasllama_internal = true
 options persistent_heap   // a dastest root frees what it deletes only on this heap; the linear heap holds every carrier a cell deleted until the context ends
 require dastest/testing_boost public
 require dasllama/dasllama_exchange_schema
+require dasllama/dasllama_gpu_knee   // the knees a runtime section lists
+require dasllama/dasllama_kernel_sources   // card_line
+require dasllama/dasllama_kqformat
+require dasllama/dasllama_lever   // with_put_back
 require ../performance/profile_common.das   // the REAL record writer — the anti-drift arm
 require ../harness/tuner_phrases.das   // the provenance phrase leaf test_writer_phrases pins
 require dasllama/dasllama_version
@@ -312,6 +316,30 @@ def test_tune_stamp_bound(t : T?) {
         t |> success(!validate_record_store(write_store(runs2), e2), "a tune stamp past the bound is a hostile record")
         delete e2
         remove(TMP)
+    }
+}
+
+[test(description = "A sidecar whose runtime section names the card its Vulkan picks were raced on and lists every format's knee, or a few hundred Metal kernels, passes submission; one that names the card in its own words, or so many winners of one family, is refused")]
+def test_raced_card_sidecar(t : T?) {
+    let card = card_line(["NVIDIA GeForce RTX 5060 Ti (R)", "driver 610.47", "0x1f"])
+    t |> equal(card, "nvidia_geforce_rtx_5060_ti__r_,driver_610.47,0x1f")
+    let picks = vk_box_picks()
+    var own <- take_vk_splits()
+    with_put_back(${ put_vk_splits(own); put_vk_box_picks(picks); }) {
+        set_vk_card(card)
+        for (i in range(KQ_FMT_COUNT)) {
+            set_vk_split_k_tgs(kq_fmt_of_slot(i), 1024l)
+        }
+        let knees = vk_knee_list()
+        let crowns = join([for (i in range(300)); "-step_tile_{i}"], ",")
+        for (on, winner, passes in [knees.on, "NVIDIA GeForce RTX 5060 Ti", knees.on], ["vec8", "vec8", crowns], [true, false, false]) {
+            var doc = JV((kernels = JV((dot = winner)), runtime = JV((vk_raced_on = on, vk_split_on = on, vk_split_own = knees.list, metal_tensor = crowns)),
+                provenance = JV((box = "a|b|c|d|e", engine_sha = "x", dasllama_version = "3"))))
+            var inscope errors : array<string>
+            let passed = validate_sidecar_submission(write_json(doc), errors)
+            t |> equal(passed, passes, "{length(winner)} characters of winners on '{on}': {join(errors, "; ")}")
+            delete_json(doc)
+        }
     }
 }
 

@@ -2467,10 +2467,28 @@ def private apply_i64_knob(rt : JsonValue const?; key : string; blk : block<(v :
     }
 }
 
+//! the Vulkan home's two picks of one profile, and its formats' knees. A profile with one of the two is no record of a race, whatever card it names,
+//! and where picks raced on some card stood, the one it lacks goes back to its default
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps")]
+def private apply_vulkan_picks(rt : JsonValue const?) {
+    let own = knees_in(rt, "vk")
+    read_vk_knees(own.list, own.on)
+    let knee = read_json_field(rt, "vk_split_k_tgs", -1l)
+    let alt = read_json_field(rt, "vk_alt_stamps", -1l)
+    return if (vk_picks_settled() || (knee < 0l && alt < 0l))
+    var picks = empty(vk_box_picks().raced_on) ? vk_box_picks() : VkBoxPicks()
+    picks.raced_on = knee >= 0l && alt >= 0l ? clone_string(read_json_field(rt, "vk_raced_on", "")) : ""
+    put_vk_box_picks(picks)
+    apply_i64_knob(rt, "vk_split_k_tgs") $(v) { set_vk_split_k_tgs(v) }
+    apply_i64_knob(rt, "vk_alt_stamps") $(v) { set_vk_alt_stamps(v) }
+}
+
 //! what a runtime section holds of the Vulkan home's races, as this process has it
+//! (picks that do not hold read unraced, and they and alternates its user pinned name no card)
 def public vulkan_pick_rows : table<string; JsonValue?> {
     return <- {
         "vk_split_k_tgs" => JV(vk_split_k_tgs()), "vk_alt_stamps" => JV(vk_alt_stamps()),
+        "vk_raced_on" => JV(vk_alt_pinned() || vk_picks_unraced() ? "" : vk_box_picks().raced_on)
     }
 }
 
@@ -2773,8 +2791,7 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     for (kdt in METAL_SHARED_WALK_KV) {
         apply_i64_knob(rt, "metal_shared_walk_rows_{kdt}") $(v) { set_metal_shared_walk_rows(kdt, v) }
     }
-    apply_i64_knob(rt, "vk_split_k_tgs") $(v) { set_vk_split_k_tgs(v) }
-    apply_i64_knob(rt, "vk_alt_stamps") $(v) { set_vk_alt_stamps(v) }
+    apply_vulkan_picks(rt)
     apply_cuda_picks(rt)
     apply_i64_knob(rt, "metal_split_k_tgs_kq_base") $(v) { set_metal_split_k_tgs_kq_base(v) }
     apply_i64_knob(rt, "mtp_depth_nextn") $(v) { set_mtp_depth_nextn(v) }
@@ -4420,6 +4437,22 @@ def public keep_cuda_races : string {
         put_rows(runtime, knee_rows("cud", cud_knee_list()))
         if (!cud_picks_unraced()) {
             put_rows(runtime, cuda_pick_rows())
+        }
+    }
+}
+
+//! ... and the Vulkan home's; under `DASLLAMA_VK_ALT_STAMPS` all but the picks
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
+def public keep_vulkan_races : string {
+    if (vk_alt_pinned() && vk_box_picks().raced_here) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan: DASLLAMA_VK_ALT_STAMPS names the alternates - the card's shared picks are not kept, and the next start races them again\n")
+    }
+    return keep_in_section_file() $(var runtime) {
+        let own = knees_in(runtime, "vk")
+        read_vk_knees(own.list, own.on)
+        put_rows(runtime, knee_rows("vk", vk_knee_list()))
+        if (!vk_picks_unraced() && !vk_alt_pinned()) {
+            put_rows(runtime, vulkan_pick_rows())
         }
     }
 }

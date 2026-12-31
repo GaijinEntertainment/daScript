@@ -48,6 +48,8 @@ class private OnCuda : Qwen35Home {
     def override const bake(path : string; how : LlmSettings) : string => bake_qwen35_cuda(path, how)
     def override const load(path : string; how : LlmSettings; var why : string&) : LlmModel? => load_qwen35_cuda(path, how, why)
     def override const keeps(kv : KVDtype) : bool => kv != KVDtype.nvfp4 || g_cud.sm >= FP4_RUNG_SM
+    //! a short window's multiplies are cut in more ways or fewer by the rows in it: up to 0.31 on an RTX 5060 Ti
+    def override const near_tie : float => 0.4
     def override const slot_of(m : LlmModel?; id : int64) : Slot? {
         var own = unsafe(reinterpret<Qwen35Cuda?>(m))
         return unsafe(addr<Slot?>(own.book.slots[held(own.book, id)]))
