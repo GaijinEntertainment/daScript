@@ -232,6 +232,8 @@ def public serialize(var arch : Archive; var value : auto(TT)[]) {
 
 def public serialize(var arch : Archive; var value : array<auto(TT)>) {
     //! Serializes array. Bulk memcpy for raw workhorse types, element-wise otherwise.
+    //! The array grows while it loads:
+    //! a loader must not keep the address of an element.
     if (arch.reading) {
         unsafe {
             delete value
@@ -245,9 +247,16 @@ def public serialize(var arch : Archive; var value : array<auto(TT)>) {
             }
         } else {
             let len = arch |> read_length(0)
+            let pass_limit = max(65536 / max(typeinfo sizeof(type<TT>), 1), 1)
             while (length(value) < len && arch.stream->OK()) {
                 let start = length(value)
-                unsafe(value |> resize(start + clamp(arch.stream->remaining(), 1, len - start)))
+                let chunk = min(len - start, clamp(arch.stream->remaining(), 1, pass_limit))
+                let stop = start + chunk
+                let room = long_capacity(value)
+                if (int64(stop) > room) {
+                    value |> reserve(clamp(2l * room, int64(stop), int64(len)))
+                }
+                unsafe(value |> resize(stop))
                 for (index in range(start, length(value))) {
                     arch |> _::serialize(value[index])
                 }
