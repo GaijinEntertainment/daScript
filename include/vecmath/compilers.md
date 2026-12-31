@@ -26,6 +26,10 @@ measure it.
   steps of `v_tan`, `v_atan` and `v_atan2` keep their order with `vecmath_ieee`, so x64 MSVC gives
   the clang bits for them with the same FMA setting. Scalar references move with SLP and
   contraction: expect bit equality within one build, and a 1-ulp band across builds.
+- **By-value matrix arguments:** 32-bit MSVC passes a `mat44f` or a `mat33f` taken by value in
+  registers under `__vectorcall`, and can lose a write made to a column of it through a
+  reference, depending on what the function is inlined into. A function that changes such an
+  argument copies its columns to locals first, as `v_mat44_transpose_to_mat33` does.
 
 ## Measurement protocol
 

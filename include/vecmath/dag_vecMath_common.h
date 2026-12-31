@@ -360,8 +360,11 @@ VECTORCALL VECMATH_FINLINE void v_mat44_transpose(vec4f &r0, vec4f &r1, vec4f &r
 VECTORCALL VECMATH_FINLINE void v_mat44_transpose_to_mat33(mat33f &dest, mat44f src)
 {
   vec4f r3 = v_zero(); // src.col3 is ignored; zero keeps the transposed .w lanes clean
-  v_mat44_transpose(src.col0, src.col1, src.col2, r3);
-  v_mat33_from_mat44(dest, src);
+  vec4f c0 = src.col0, c1 = src.col1, c2 = src.col2;
+  v_mat44_transpose(c0, c1, c2, r3);
+  dest.col0 = c0;
+  dest.col1 = c1;
+  dest.col2 = c2;
 }
 
 VECTORCALL VECMATH_FINLINE void v_mat44_transpose(mat44f &dest, mat44f src)
