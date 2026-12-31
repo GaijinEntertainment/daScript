@@ -9,11 +9,11 @@ library a source links into, `ARCHITECTURE_LOOP_SOURCE.md` a value made in a loo
 a move, `ARCHITECTURE_ALIASING.md` in-place builds, reads of their target and locals a call may point at,
 `ARCHITECTURE_COMPILE_MODULES.md` compiling the required modules, `ARCHITECTURE_TEMP_STRINGS.md` which call
 is a temporary string site, `ARCHITECTURE_LITERAL_MOVE.md` a literal or comprehension element that moves its
-source, `ARCHITECTURE_STATIC_MEMBERS.md` a static member reached through its type,
-`ARCHITECTURE_SIMULATE.md` who builds a function's code, when a macro heap is collected,
-`ARCHITECTURE_CLOSURES.md` closure blocks and the literals made from them, `ARCHITECTURE_SEMANTIC_HASH.md`
-the hash of a type's data, `ARCHITECTURE_STRICT_MATH.md` what `options strict_math` reaches and covers. The
-rest of inference, with parsing and simulation, is in `skills/internal/cpp_codebase_notes.md` (repo-only).
+source, `ARCHITECTURE_STATIC_MEMBERS.md` a static member reached through its type, `ARCHITECTURE_SIMULATE.md`
+who builds a function's code, when a macro heap is collected, `ARCHITECTURE_CLOSURES.md` closure blocks and
+the literals made from them, `ARCHITECTURE_SEMANTIC_HASH.md` the hash of a type's data,
+`ARCHITECTURE_STRICT_MATH.md` what `options strict_math` reaches and covers, `ARCHITECTURE_STRUCT_FUNCTIONS.md`
+finding a struct's `finalize` and `clone`; the rest: `skills/internal/cpp_codebase_notes.md` (repo-only).
 
 ## Returned locals captured by blocks or heap literals {#return-local-storage}
 

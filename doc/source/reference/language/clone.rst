@@ -56,6 +56,8 @@ However, if a custom clone function exists, it is immediately called regardless 
     var cl : Foo
     cl := l                 // invokes clone(cl,l)
 
+A ``clone`` in the module that declares the struct is found even when the cloning module does not
+require that module (see :ref:`Finalizers <finalizers_home_module>`).
 
 Cloning is permitted across the regular/temporary boundary: a temporary value can be cloned into a regular one and vice versa (see :ref:`Temporary types <temporary>`).
 

@@ -90,6 +90,9 @@ This expands to:
         }
     }
 
+A custom ``finalize`` that takes the pointer replaces all of this, the release of the memory
+included. It is also called for a pointer to a derived struct.
+
 Static arrays call ``finalize_dim`` generically, which finalizes all its values:
 
 .. code-block:: das
@@ -214,6 +217,17 @@ This expands to:
 A member of a structure, tuple or variant is finalized through ``_::finalize``, so a module that
 defines its own ``finalize`` for the member's type has it called. An ``array`` or ``table``
 member reaches ``builtin`finalize`` only when the deleting module defines no such overload.
+
+.. _finalizers_home_module:
+
+A struct's own ``finalize`` is found from any module. When the deleting module sees no ``finalize``
+for the struct, ``delete`` calls the one in the module that declares the struct. This works even when
+the deleting module does not require that module, or when the function is private. A ``finalize`` that
+needs a default argument to be filled in is not found this way.
+
+``clone``, ``operator =`` and ``operator <-`` are found the same way, from the type of the left side,
+but never in the module of an ancestor, because its function knows nothing of the fields that the
+derived struct adds.
 
 Lambdas and generators have their capture structure finalized.
 Lambdas can have custom finalizers defined as well (see :ref:`Lambdas <lambdas_finalizer>`).

@@ -10,7 +10,7 @@ namespace das {
 
     namespace devirt {
 
-        inline const Structure * classOf ( TypeDecl * type ) {
+        inline const Structure * classOf ( const TypeDecl * type ) {
             if ( type && type->isPointer() ) type = type->firstType;
             if ( !type || type->baseType != Type::tStructure ) return nullptr;
             return type->structType;

@@ -541,6 +541,7 @@ user's overload would not be found — the call would resolve in the
 This is why the built-in ``:=`` and ``delete`` operators are always emitted as
 ``_::clone`` and ``_::finalize`` — so that user-defined ``clone`` and
 ``finalize`` overloads are picked up when generics are instanced in user code.
+Both are also found in the module that declares the struct (see :ref:`Finalizers <finalizers_home_module>`).
 
 .. seealso::
 

@@ -274,6 +274,8 @@ Specifying an empty prefix is the same as specifying no prefix.
 
 Without the ``_`` or ``__`` module prefixes, overwritten functions would not be visible from generics.
 That is why the ``:=`` and ``delete`` operators are always replaced with ``_::clone`` or ``_::finalize`` calls.
+These two, and the operators ``=`` and ``<-``, are also looked up in the module that declares the struct
+(see :ref:`Finalizers <finalizers_home_module>`).
 
 .. seealso::
 
