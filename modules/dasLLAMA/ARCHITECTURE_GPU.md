@@ -256,7 +256,7 @@ tier, not the backend serving it. The roles:
   grid (`cud_mmq_split_tgs`; `ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-mmq-split`) - and the compiler they hold under
   (`cud_raced_nvrtc`, `cud_live_nvrtc`, `cud_picks_hold`), which of them a race or a profile has set (`cud_picks_on_record`, `cud_picks_unraced`), what each discrete home raced beside its picks and on which card (`CardRaces`: the other formats' knees), whether its picks hold there (`vk_picks_hold`), the Vulkan home's alternate-stamp set (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps`: the box knob `vk_alt_stamps` with `set_vk_alt_stamps`, its bits `VK_ALT_*`, the device rules `vk_alt_rule_bits` and `vk_alt_*_by_vendor` over `VK_VENDOR_AMD`, the race's shapes `ALT_*`), and an integrated GPU's cap on a prefill window (`PF_IGPU_KEY_ELEMS`, `pf_igpu_window_rows`; `ARCHITECTURE_GPU_VULKAN.md#vk-prefill-window-chain`); host arithmetic and the host clock only - each home
   dispatches its own stamps (Metal's scaffold `knee_split_rungs` in `dasllama_metal_kernels`, Vulkan's `vk_split_knee_race`
-  in `dasllama_vulkan_classes`, CUDA's `cud_split_knee_race`).
+  in `dasllama_vulkan_classes`, CUDA's `cud_split_knee_race`). A model's race of how many rows go as a step's halves in here (`rows_that_pay`) and is filed here (`vk_few_rows`).
 - **`dasllama_gpu_kernels_common.das`** - the kernels both kernel homes stamp, each one `class template`
   with its buffers, its argument struct and its body (`ARCHITECTURE_GPU_SHARED_KERNELS.md#gpu-shared-kernels`); it requires no backend.
   It holds the family constants its bodies read and the drivers check against the family before they serve:

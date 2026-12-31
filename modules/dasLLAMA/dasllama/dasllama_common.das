@@ -2473,6 +2473,7 @@ def private apply_i64_knob(rt : JsonValue const?; key : string; blk : block<(v :
 def private apply_vulkan_picks(rt : JsonValue const?) {
     let own = knees_in(rt, "vk")
     read_vk_knees(own.list, own.on)
+    read_vk_few_rows(read_json_field(rt, "vk_few_rows", ""), own.on)
     let knee = read_json_field(rt, "vk_split_k_tgs", -1l)
     let alt = read_json_field(rt, "vk_alt_stamps", -1l)
     return if (vk_picks_settled() || (knee < 0l && alt < 0l))
@@ -4450,7 +4451,9 @@ def public keep_vulkan_races : string {
     return keep_in_section_file() $(var runtime) {
         let own = knees_in(runtime, "vk")
         read_vk_knees(own.list, own.on)
+        read_vk_few_rows(read_json_field(runtime, "vk_few_rows", ""), own.on)
         put_rows(runtime, knee_rows("vk", vk_knee_list()))
+        update(runtime, "vk_few_rows", JV(vk_few_rows_list()))
         if (!vk_picks_unraced() && !vk_alt_pinned()) {
             put_rows(runtime, vulkan_pick_rows())
         }

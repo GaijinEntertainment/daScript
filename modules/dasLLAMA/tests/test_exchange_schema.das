@@ -343,6 +343,22 @@ def test_raced_card_sidecar(t : T?) {
     }
 }
 
+[test(description = "A sidecar that holds the few rows of two hundred models passes submission")]
+def test_few_rows_sidecar(t : T?) {
+    var own <- take_vk_splits()
+    with_put_back(${ put_vk_splits(own); }) {
+        for (i in range64(200l)) {
+            set_vk_few_rows("{hash(i)}", i % 33l)
+        }
+        var doc = JV((kernels = JV((dot = "vec8")), runtime = JV((vk_few_rows = vk_few_rows_list())),
+            provenance = JV((box = "a|b|c|d|e", engine_sha = "x", dasllama_version = "3"))))
+        var inscope errors : array<string>
+        let passed = validate_sidecar_submission(write_json(doc), errors)
+        t |> success(passed, "{length(vk_few_rows_list())} characters: {join(errors, "; ")}")
+        delete_json(doc)
+    }
+}
+
 [test(description = "A minimal versioned sidecar passes both grades and parses its info, while injection-shaped names, non-string winners, nested knobs, bad boxes, unknown sections, markup, and bad race demotion fields are rejected")]
 def test_hostile_sidecars(t : T?) {   // nolint:STYLE038 - flat one-shape-per-arm rejection list; no arm stands alone
     t |> run("a minimal versioned sidecar passes both grades") @(t : T?) {

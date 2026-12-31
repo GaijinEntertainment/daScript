@@ -807,6 +807,19 @@ def test_a_race_sizes_its_runs(t : T?) {
     t |> success(steps > KNEE_STEPS_FEWEST, "one quick run among slow ones sizes the run: {steps} steps")
 }
 
+[test(description = "The most rows that take no longer the second way are found from any place where that ends, none and all among them, in six tries of thirty-two")]
+def test_rows_that_pay(t : T?) {
+    for (last in range64(33l)) {
+        var tries = 0
+        let found = rows_that_pay(32l) $(rows : int64) : tuple<b : double; t : double> {
+            tries++
+            return (b = double(last) + 0.5lf, t = double(rows))
+        }
+        t |> equal(found, last)
+        t |> success(tries <= 6, "{tries} tries for {last}")
+    }
+}
+
 def private made_up_us(d, nsk, together : int64) : tuple<b : double; t : double> {
     let tiles = double(knee_short_tiles(d) * together)
     return tiles > 16.0lf ? (b = tiles, t = tiles * 1.08lf) : (b = 4.0lf, t = 4.0lf / double(nsk))

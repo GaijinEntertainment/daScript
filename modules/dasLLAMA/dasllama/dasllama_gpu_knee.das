@@ -351,17 +351,35 @@ def knee_cut_pick(rungs : array<CutRung>; alt_from : bool; off : int64; tag : st
     return best_cost >= 0.0lf && best_cost < base_total * 0.99lf ? best : off
 }
 
+//! the most rows, up to `most`, that take no longer the second way, where fewer do not either: halved in on. 0 = none do. `us(rows)` = the times both ways
+def rows_that_pay(most : int64; us : block<(rows : int64) : tuple<b : double; t : double>>) : int64 {
+    var least = 0l
+    var past = most + 1l
+    while (past - least > 1l) {
+        let rows = (least + past) / 2l
+        let took = invoke(us, rows)
+        if (took.t <= took.b) {
+            least = rows
+        } else {
+            past = rows
+        }
+    }
+    return least
+}
+
 //! A home's card, and what was raced on it beside the shared picks
 struct CardRaces {
     live : string               //!< the card this process drives, as its home names it; "" until a race or a model asks
     on : string                 //!< the one they were raced on; "" = none
     tgs : table<int; int64>     //!< each format's short-window knee but Q8_0's, raced over that format's own planes
+    few_rows : table<string; int64>     //!< up to how many rows a window of a model multiplies as a step does, by its driver's name for the model
 }
 
 //! `k` is of `card` from here on: what another one raced is none of its
 def private races_on(var k : CardRaces; card : string) {
     return if (k.on == card)
     k.tgs |> clear()
+    k.few_rows |> clear()
     k.on = clone_string(card)
 }
 
@@ -495,6 +513,33 @@ def vk_split_raced(f : KqFmt) : bool => knee_raced(g_vk_knees, f)
 
 //! Q8_0's where the format was not raced
 def vk_split_k_tgs(f : KqFmt) : int64 => f == KqFmt.q8 ? vk_split_k_tgs() : g_vk_knees.tgs?[int(f)] ?? vk_split_k_tgs()
+
+//! up to how many rows a window of `model`, as its driver names it, multiplies as a step does on this card; -1 = no race of it is on record
+def vk_few_rows(model : string) : int64 => g_vk_knees.few_rows?[model] ?? -1l
+
+def set_vk_few_rows(model : string; rows : int64) {
+    if (rows >= 0l) {
+        g_vk_knees.few_rows |> insert(clone_string(model), rows)
+    }
+}
+
+//! ... of every model on record, as a profile holds them: "0x1f-16,0x2e-9", a selection the sidecar exchange takes
+def vk_few_rows_list : string {
+    var inscope all <- [for (model, rows in keys(g_vk_knees.few_rows), values(g_vk_knees.few_rows)); "{model}-{rows}"]
+    sort(all)
+    return join(all, ",")
+}
+
+//! those of a profile's `list`, raced on the card `on`; what this process raced stands
+def read_vk_few_rows(list, on : string) {
+    return if (empty(on) || !hold_here(g_vk_knees, on))
+    races_on(g_vk_knees, on)
+    each_named(list) $(model, rows) {
+        if (!key_exists(g_vk_knees.few_rows, model)) {
+            set_vk_few_rows(model, rows)
+        }
+    }
+}
 
 //! the formats' own knees, which are then none, and the card they are of: a test cell puts them back (`put_vk_splits`)
 def take_vk_splits : CardRaces => <- take_knees(g_vk_knees)
