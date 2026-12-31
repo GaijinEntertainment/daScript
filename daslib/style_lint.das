@@ -5020,8 +5020,23 @@ class StyleLintVisitor : AstVisitor {
         }
     }
 
-    def is_lowered_unsafe_delete(expr : ExpressionPtr) : bool =>
-        expr is ExprCall && lowered_unsafe_delete(expr as ExprCall)
+    //! `unsafe(...)` wraps an expression: a delete, a move, a clone or an assignment inside it does
+    //! not parse, and the delete a `var inscope` adds has no text at all.
+    def has_no_expression_form(op : Expression?) : bool {
+        return true if (op is ExprDelete || op is ExprMove || op is ExprClone || op is ExprCopy)
+        return is_assignment_operator("{(op as ExprOp2).op}") if (op is ExprOp2)
+        return false if (!(op is ExprCall) || (op as ExprCall).func == null)
+        let call = op as ExprCall
+        return (lowered_unsafe_delete(call) || is_lowered_unsafe_clone(call)
+            || is_assignment_operator("{root_generic(call.func).name}"))
+    }
+
+    //! An operator on a property or an index ends with the operator's own
+    //! name; for a derived struct `=` calls copy`derived, and so on.
+    def is_assignment_operator(name : string) : bool =>
+        (name == "clone" || ends_with(name, "`clone") || ends_with(name, "`derived")
+            || ends_with(name, "<-")
+            || (ends_with(name, "=") && !(["==", "!=", "<=", ">="] |> has_value(name))))
 
     def variable_owns_unsafe(v : VariablePtr) : bool {
         let vt = v._type
@@ -5039,15 +5054,6 @@ class StyleLintVisitor : AstVisitor {
         return false if (!(expr is ExprLet))
         for (v in (expr as ExprLet).variables) {
             return true if (variable_owns_unsafe(v))
-        }
-        return false
-    }
-
-    //! `unsafe(delete p)` does not parse, so a block holding a delete anywhere in it has no narrow
-    //! form to offer, whichever of its statements the one unsafe operation turns out to be.
-    def block_holds_delete(blk : ExprBlock?) : bool {
-        for (st in blk.list) {
-            return true if (st is ExprDelete || is_lowered_unsafe_delete(st))
         }
         return false
     }
@@ -5282,38 +5288,18 @@ class StyleLintVisitor : AstVisitor {
         if (frame.count == 0 && !frame.has_non_local_let_ref) {
             style_warning("STYLE024: redundant 'unsafe \{ ... }' block; no statement requires " +
                 "unsafe - drop the wrap", expr.at, st024_unwrap_block_fix(expr))
-        } elif (frame.count == 1 &&
+        } elif (frame.count == 1 && !has_no_expression_form(frame.op) &&
                 !(blk.list[0] is ExprYield ||
-                  blk.list[0] is ExprDelete ||
                   blk.list[0] is ExprReturn ||
                   blk.list[0] is ExprNew ||
                   declaration_owns_unsafe(blk.list[0]) ||
                   is_module_with(blk.list[0]) ||
-                  block_holds_delete(blk) ||
                   block_holds_move_or_clone(blk))
                 && !frame.has_non_local_let_ref) {
-            var narrowable = true
-            if (blk.list[0] is ExprFor) {
-                let fbody = (blk.list[0] as ExprFor).body
-                if (fbody != null && fbody is ExprBlock) {
-                    let fblk = fbody as ExprBlock
-                    var all_deletes = !empty(fblk.list)
-                    for (s in fblk.list) {
-                        if (!(s is ExprDelete)) {
-                            all_deletes = false
-                        }
-                    }
-                    if (all_deletes) {
-                        narrowable = false
-                    }
-                }
-            }
-            if (narrowable) {
-                style_warning("STYLE025: 'unsafe \{ ... }' block scope is too broad; only one " +
-                    "operation requires unsafe - narrow to 'unsafe(<sub-expr>)' wrapping that " +
-                    "operation", expr.at,
-                    n > 0 && unsafe_block_stack[n - 1] > 0 ? LintFix() : st025_fix(expr, frame.op))
-            }
+            style_warning("STYLE025: 'unsafe \{ ... }' block scope is too broad; only one " +
+                "operation requires unsafe - narrow to 'unsafe(<sub-expr>)' wrapping that " +
+                "operation", expr.at,
+                n > 0 && unsafe_block_stack[n - 1] > 0 ? LintFix() : st025_fix(expr, frame.op))
         }
         return expr
     }

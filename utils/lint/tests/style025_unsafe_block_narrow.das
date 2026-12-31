@@ -32,10 +32,11 @@ options auto_inline_functions = false   // lint fixtures assert SOURCE shapes; s
 //   unsafe(my_unsafe_fn(plain_arg))
 //   my_plain_op(plain_arg)
 
-expect 31209:2
+expect 31209:4
 
 require daslib/style_lint
 require daslib/rtti
+require daslib/fio
 
 [unsafe_operation]
 def my_unsafe_void(a : int) : void {
@@ -110,4 +111,189 @@ def good_move_after_benign_statement() : void {
         g_move_dst <- g_move_src
     }
     print("{counted}\n")
+}
+
+// --- Regression: `unsafe(...)` takes no statement, at any depth ---
+
+def good_move_in_a_branch(flag : bool) : void {
+    unsafe {
+        if (flag) {
+            g_move_dst <- g_move_src
+        }
+    }
+}
+
+struct AssignedUnsafely {
+    id : int
+}
+
+[unsafe_operation]
+def operator =(var dst : AssignedUnsafely&; src : AssignedUnsafely) {
+    dst.id = src.id
+}
+
+[unsafe_operation]
+def operator :=(var dst : AssignedUnsafely&; src : AssignedUnsafely) {
+    dst.id = src.id
+}
+
+[unsafe_operation]
+def operator <-(var dst : AssignedUnsafely&; var src : AssignedUnsafely&) {
+    dst.id = src.id
+}
+
+[unsafe_operation]
+def operator +=(var dst : AssignedUnsafely&; src : AssignedUnsafely) {
+    dst.id += src.id
+}
+
+def good_assignment_after_benign_statement(var a, b : AssignedUnsafely&) : void {
+    unsafe {
+        print("{b.id}\n")
+        a = b
+    }
+}
+
+def good_clone_in_a_branch(var a, b : AssignedUnsafely&; flag : bool) : void {
+    unsafe {
+        if (flag) {
+            a := b
+        }
+    }
+}
+
+def good_compound_assignment(var a, b : AssignedUnsafely&) : void {
+    unsafe {
+        a += b
+    }
+}
+
+struct AssignedDerived : AssignedUnsafely {
+    extra : int
+}
+
+def good_derived_copy(var a, b : AssignedDerived&) : void {
+    unsafe {
+        a = b
+    }
+}
+
+def good_derived_clone(var a, b : AssignedDerived&) : void {
+    unsafe {
+        a := b
+    }
+}
+
+def good_derived_move(var a, b : AssignedDerived&) : void {
+    unsafe {
+        a <- b
+    }
+}
+
+struct AssignedFromAny {
+    id : int
+}
+
+[unsafe_operation]
+def operator =(var dst : AssignedFromAny&; src : auto(TT)) {
+    dst.id = int(src)
+}
+
+[unsafe_operation]
+def operator . value :=(var dst : AssignedFromAny&; src : auto(TT)) {
+    dst.id = int(src)
+}
+
+[unsafe_operation]
+def operator [] =(var dst : AssignedFromAny&; at : int; src : auto(TT)) {
+    dst.id = at + int(src)
+}
+
+def good_generic_assignment(var a : AssignedFromAny&) : void {
+    unsafe {
+        a = 3
+    }
+}
+
+def good_generic_property_clone(var a : AssignedFromAny&) : void {
+    unsafe {
+        a.value := 3
+    }
+}
+
+def good_generic_index_assignment(var a : AssignedFromAny&) : void {
+    unsafe {
+        a[1] = 3
+    }
+}
+
+// --- Regression: the delete `var inscope` adds needs the block ---
+
+struct FixturePoint {
+    x : int
+}
+
+struct FixtureOwner {
+    held : FixturePoint?
+}
+
+def good_inscope_pointer() : void {
+    unsafe {
+        var inscope p = new FixturePoint(x = 1)
+        print("{p.x}\n")
+    }
+}
+
+def good_inscope_owner_after_benign_statement() : void {
+    unsafe {
+        print("before\n")
+        var inscope owner : FixtureOwner
+        print("{owner.held == null}\n")
+    }
+}
+
+def good_inscope_native_pointer() : void {
+    unsafe {
+        var inscope stat : FStat?
+        print("{stat == null}\n")
+    }
+}
+
+def good_inscope_in_a_branch(flag : bool) : void {
+    unsafe {
+        if (flag) {
+            var inscope p = new FixturePoint(x = 1)
+            print("{p.x}\n")
+        }
+    }
+}
+
+def good_delete_in_a_loop(var points : array<FixturePoint?>) : void {
+    unsafe {
+        for (p in points) {
+            print("{p == null}\n")
+            delete p
+        }
+    }
+}
+
+def bad_delete_of_an_array(var numbers : array<int>) : void {
+    unsafe {                                          // STYLE025 — the array's delete is safe
+        my_unsafe_void(length(numbers))
+        delete numbers
+    }
+}
+
+def bad_inscope_array() : void {
+    unsafe {                                          // STYLE025 — the array's delete is safe
+        var inscope numbers <- [1, 2]
+        my_unsafe_void(length(numbers))
+    }
+}
+
+def good_inscope_tuple_of_a_pointer() : void {
+    unsafe {
+        var inscope pair : tuple<int; FixturePoint?>
+        print("{pair._0}\n")
+    }
 }

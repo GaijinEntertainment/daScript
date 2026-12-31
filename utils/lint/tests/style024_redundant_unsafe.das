@@ -41,7 +41,7 @@ options _nolint = "STYLE042"
 // only trip STYLE024 under `utils/lint/main.das`. The block form fires
 // under regular compile too.
 
-expect 31209:6
+expect 31209:7
 
 require daslib/style_lint
 require daslib/rtti
@@ -254,5 +254,26 @@ def good_block_assigns_through_ancestor(var a, b : UnsafeAssignedLeaf&) : void {
     unsafe {
         a = b
         b = a
+    }
+}
+
+// --- Regression: `var inscope` with a written finalize ---
+// infer takes the written `finalize` without `unsafe`.
+
+struct FinalizedOwner {
+    held : UnsafeAssigned?
+}
+
+def finalize(var owner : FinalizedOwner) {
+    unsafe {
+        delete owner.held
+    }
+}
+
+def bad_inscope_with_a_written_finalize() : void {
+    unsafe {                                          // STYLE024 — nothing in it needs unsafe
+        print("before\n")
+        var inscope owner : FinalizedOwner
+        print("{owner.held == null}\n")
     }
 }
