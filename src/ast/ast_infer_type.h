@@ -687,6 +687,8 @@ namespace das {
         ExpressionPtr inferAssignOperator(const string &opName, ExprOp2 *expr);
         bool userCloneReplacesBuiltin(ExprClone *expr) const;
 
+        bool verifyUnsafeAssign(const string &opName, const Function *fn, const LineInfo &at, bool isSafe);
+        bool initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at);
         ExpressionPtr promoteInitToAssign(const string &opName, const TypeDeclPtr &varType, const ExpressionPtr &init, const LineInfo &at);
 
         bool verifyCloneFunc(const MatchingFunctions &fnList, const LineInfo &at) const;

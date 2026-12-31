@@ -1351,6 +1351,12 @@ namespace das {
     bool InferTypes::verifyCloneFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
         return verifyAnyFunc(fnList, at);
     }
+    bool InferTypes::verifyUnsafeAssign(const string &opName, const Function *fn, const LineInfo &at, bool isSafe) {
+        if (!fn->unsafeOperation || isSafe) return true;
+        error("unsafe 'operator " + (opName == "clone" ? ":=" : opName) + "' must be inside the 'unsafe' block", describeFunction(fn), "",
+              at, CompilationError::unsafe_function_call);
+        return false;
+    }
     MatchingFunctions InferTypes::getAssignFunc(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, MatchingFunctions &generics) const {
         auto leftRef = new TypeDecl(*left);
         leftRef->ref = true;
@@ -1360,6 +1366,17 @@ namespace das {
         findMatchingFunctionsAndGenerics(fns, generics, "_::" + opName, argDummy, false, true);
         applyLSP(argDummy, fns);
         return fns;
+    }
+    // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
+    bool InferTypes::initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at) {
+        const string opName = viaMove ? "<-" : "=";
+        const auto pendingMark = pendingCandidateCount;
+        if (auto viaAssign = promoteInitToAssign(opName, type, init, at)) {
+            if (viaAssign != init) viaMove = !type->canCopy();
+            init = viaAssign;
+            return true;
+        }
+        return reportedPending(pendingMark, opName, at);
     }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     ExpressionPtr InferTypes::promoteInitToAssign(const string &opName, const TypeDeclPtr &varType, const ExpressionPtr &init, const LineInfo &at) {
@@ -1397,11 +1414,7 @@ namespace das {
             generics.resize(1);
         }
         const FunctionPtr &chosen = fns.empty() ? generics.front() : fns.front();
-        if ( chosen->unsafeOperation && !unsafeDepth ) {
-            error("unsafe call '" + opName + "' must be inside the 'unsafe' block", "", "",
-                  at, CompilationError::unsafe_function_call);
-            return nullptr;
-        }
+        if ( !verifyUnsafeAssign(opName, chosen, at, unsafeDepth!=0) ) return init;
         reportAstChanged();
         const char * helper = opName == "<-"
             ? (init->type->ref ? "_::move_to_move_ref" : "_::move_to_move")
