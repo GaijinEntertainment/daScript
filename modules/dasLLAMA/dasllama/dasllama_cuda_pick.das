@@ -214,7 +214,7 @@ def pick_cud_mul(a : CudAsk; box : CudPicks) : CudPlan {
 //! what a missing kernel costs, in words
 def cud_missing_words(m : CudHas) : array<string> {
     var out : array<string>
-    out |> push("no tensor core kernel for 5 streams and more: every 8 of them read all the weights again") if (m.cores)
+    out |> push("no tensor core kernel for a step of 5 rows and more: every 8 of them read all the weights again") if (m.cores)
     out |> push("no int8 kernel for a prompt: its weights are unpacked to half floats") if (m.bytes)
     out |> push("this card's tensor cores do not multiply FP4: a prompt's weights are unpacked to half floats") if (m.fp4)
     out |> push("some rows are not whole 256s of values (512s for some formats), as the int8 and FP4 kernels of a prompt take them: their weights are unpacked to half floats") if (m.loose)
