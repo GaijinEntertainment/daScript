@@ -2434,6 +2434,7 @@ struct GenericOne {
 
 struct GenericTwo {
     part : LevelPart
+    borrowed : LevelPart?
 }
 
 struct GenericLeaf : GenericOne {
@@ -2544,6 +2545,10 @@ def test_delete_calls_a_generic_finalize(t : T?) {
     var one = GenericOne(part = LevelPart(name = "a"))
     delete one
     t |> equal(g_level_log, ["generic:", "a"])
+    g_level_log |> clear()
+    var two = GenericTwo(part = LevelPart(name = "a"))
+    delete two
+    t |> equal(g_level_log, ["generic:", "a"], "its pointer field needs no unsafe")
     g_level_log |> clear()
     var leaf = GenericLeaf(part = LevelPart(name = "a"), leaf = LevelPart(name = "b"))
     delete leaf

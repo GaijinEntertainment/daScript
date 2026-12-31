@@ -70,11 +70,14 @@ def main() {   // nolint:STYLE038 - tutorial walkthrough, the sequence IS the le
     //
     // var inscope adds a finally block that deletes the pointer
     // when it goes out of scope. No manual delete needed.
+    // The delete is unsafe, so the declaration sits in an unsafe block.
 
     print("=== var inscope ===\n")
-    var inscope pt = new Point(x = 1.0, y = 2.0)
-    print("  pt.x = {pt.x}, pt.y = {pt.y}\n")
-    // pt is automatically deleted at end of scope
+    unsafe {
+        var inscope pt = new Point(x = 1.0, y = 2.0)
+        print("  pt.x = {pt.x}, pt.y = {pt.y}\n")
+        // pt is automatically deleted at end of scope
+    }
 
     // === addr() — pointer to existing variable ===
     //

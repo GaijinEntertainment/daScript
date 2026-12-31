@@ -123,7 +123,8 @@ for the `T` part and clones the added fields; a call `clone(a, b)` runs it alone
 `var inscope` adds an automatic `delete` to the enclosing scope's `finally`, covering anything
 deletable - structs with finalizers, plain `array`/`table` locals, heap pointers, `smart_ptr`. A
 plain `var arr : array<T>` does **not** free itself: declare it `var inscope`, `delete` it, or move
-it out with `<-`.
+it out with `<-`. Where that `delete` needs `unsafe` (see *unsafe*), the `var inscope` line sits in an
+`unsafe` block, and the cleanup runs at the end of that block.
 
 A container a call returns is under the same rule and has no name to put `inscope` on. Passed
 straight into another call, or left as a statement, it stays on the heap until the context's heap
@@ -290,7 +291,7 @@ need their own.
 | `addr(x)` | creates a raw pointer to a reference |
 | `p[i]`, `p += n` on a pointer | no bounds check |
 | `reinterpret<T>(e)`, `upcast<T>(e)` | arbitrary retyping |
-| `delete p` (any pointer, class, or lambda) | other aliases may still be live |
+| `delete p` (any pointer, class, or lambda, and a struct, tuple, variant or container that holds one), unless a written `finalize` takes that very value, or an ancestor's covers the field | other aliases may still be live |
 | `each(fixedArray)` outside a `for` | the iterator does not capture the array |
 | capture by reference / implicit capture by move | lifetime is not provable |
 | moving from a `smart_ptr` that is not a fresh `new` | lifetime is not obvious |

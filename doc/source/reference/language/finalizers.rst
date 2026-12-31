@@ -81,6 +81,11 @@ Finalizers obey the following rules:
 
 If a custom ``finalize`` is available, it is called instead of default one.
 
+``delete`` of a pointer or a lambda, or of a value that holds one, requires ``unsafe`` every time.
+It does not when a custom ``finalize`` takes the value itself. For a struct, the fields that
+the custom ``finalize`` of an ancestor covers do not count, and neither do ``@do_not_delete`` fields,
+smart pointers and ``void?``.
+
 For derived structs and classes, finalizers chain through the inheritance hierarchy — each level
 finalizes its own fields and runs the parent's finalizer via ``delete super.self``
 (written explicitly in user finalizers, generated automatically otherwise). See

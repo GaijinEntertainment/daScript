@@ -1575,18 +1575,11 @@ namespace das {
                 dep.insert(typ->structType);
                 if (typ->structType->isClass)
                     return notPodBecause(why, typ->structType->name + " is a class");
-                auto finFn = getFinalizeFunc(typ);
-                if (finFn.size() == 0) {
-                    if (hasGenericFinalize(typ))
-                        return notPodBecause(why, typ->structType->name + " has a user finalize");
-                } else if (finFn.size() == 1) {
-                    auto finFunc = finFn.back();
-                    if (!finFunc->generated)
-                        return notPodBecause(why, typ->structType->name + " has a user finalize");
-                } else {
-                    // seriously? more than one
+                const auto finalizers = getFinalizeFunc(typ);
+                if (finalizers.size() > 1)
                     return notPodBecause(why, typ->structType->name + " has more than one finalize");
-                }
+                if (hasWrittenFinalize(finalizers, typ))
+                    return notPodBecause(why, typ->structType->name + " has a user finalize");
                 if (auto ancestor = nearestFinalizedAncestor(typ->structType))
                     return notPodBecause(why, typ->structType->name + " has a user finalize in its ancestor " + ancestor->name);
                 for (const auto &fd : typ->structType->fields) {

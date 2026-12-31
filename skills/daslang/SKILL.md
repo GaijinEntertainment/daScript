@@ -174,9 +174,9 @@ alias one shared capture frame.
 ```das
 var p = new Foo(x = 1)              // heap allocation, type Foo?
 let x = p?.x ?? 0                   // safe navigation + null coalescing
-var inscope q = new Foo()           // auto-deleted at scope exit
 unsafe {
-    delete p                        // manual delete is unsafe
+    delete p                        // deleting a pointer is unsafe
+    var inscope q = new Foo()       // so is this: auto-deleted at the end of this block
 }
 ```
 

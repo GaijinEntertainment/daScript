@@ -479,7 +479,7 @@ def test_image_meta_carries_site_scales(t : T?) {
         var warch = Archive(reading = false, stream = meta)
         serialize_image_meta(warch, src)
         var blob <- meta->extractData()
-        delete meta
+        unsafe { delete meta; }
         var rmeta <- new MemSerializer(blob)
         var rarch = Archive(reading = true, stream = rmeta)
         var dst = Model()
@@ -495,7 +495,7 @@ def test_image_meta_carries_site_scales(t : T?) {
         t |> equal(got[1], 0.125, "expert 1's scale")
         t |> equal(got[2], 2.0, "expert 2's scale")
         delete got
-        delete rmeta
+        unsafe { delete rmeta; }
         delete blob
         delete dst
         delete src

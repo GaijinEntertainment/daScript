@@ -2762,7 +2762,7 @@ def private unwind_failed_runtime_load(id : string; prev_owner : int) {
             g_gpu_owner = -1
         }
         uninstall_slot_marks()
-        delete g_slots[ni]
+        unsafe { delete g_slots[ni]; }
         g_slots |> erase(ni)
         erase_token_pieces(ni)
     }
@@ -2969,7 +2969,7 @@ def private handle_model_unload(req : FrontReq; var resp : Reply) : http_status 
         detach_block_drafter()
         g_block_drafter_slot = ""
     }
-    delete g_slots[mi]
+    unsafe { delete g_slots[mi]; }
     g_slots |> erase(mi)
     erase_token_pieces(mi)
     // every slot index above mi shifted down one (the worker is immune: its tables key on names)

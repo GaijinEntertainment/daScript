@@ -659,9 +659,11 @@ def public bind_block_argument(blk : ExprBlock?; argname : string; var bound : E
         bblk.arguments |> erase(0)
     }
     remove_deref(argname, body)
-    var inscope rules : Template
+    var rules : Template
     rules |> replaceVariable(argname, bound)
-    return rules |> apply_template(at, body, false)
+    var res = rules |> apply_template(at, body, false)
+    unsafe { delete rules; }
+    return res
 }
 
 def public add_array_ptr_ref(var a : array<smart_ptr<auto(TT)>>) : array<smart_ptr<TT>> {
@@ -1410,7 +1412,7 @@ def public apply_qmacro_template_class(instance_name : string; var template_type
             method_renames.insert(func_name, func_clone_name)
         }
     })
-    var inscope rules : Template
+    var rules : Template
     invoke(blk, rules)
     rules |> replaceTypeWithTypeDecl(template_name) <| clone_type(instance_type)
     rules |> replaceStructWithTypeDecl(template_structure) <| clone_type(instance_type)
@@ -1477,13 +1479,14 @@ def public apply_qmacro_template_class(instance_name : string; var template_type
         }
     }
     mod |> add_structure(instance_structure)
+    unsafe { delete rules; }
     return instance_type
 }
 
 [clone(func)]
 def public apply_qmacro_template_function(func : FunctionPtr; blk : block<(var rules : Template) : void>) : FunctionPtr {
     //! Applies template rules to a function, cloning it with substituted types.
-    var inscope rules : Template
+    var rules : Template
     invoke(blk, rules)
     var func_clone = clone_function(func)
     func_clone.moreFlags.isTemplate = false
@@ -1491,6 +1494,7 @@ def public apply_qmacro_template_function(func : FunctionPtr; blk : block<(var r
     for (arg in func_clone.arguments) {
         arg._type  = apply_template(rules, arg.at, clone_type(arg._type))
     }
+    unsafe { delete rules; }
     return <- func_clone
 }
 

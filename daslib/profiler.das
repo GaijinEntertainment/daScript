@@ -202,7 +202,7 @@ class PerformanceProfilerAgent : ProfilerBaseAgent {
             if (!events[tid].silent) {
                 dump_context(ctx, tid)
             }
-            delete events[tid]
+            unsafe { delete events[tid]; }
         }
         instrumented |> erase(ctx.getCodeAllocatorId)
     }
@@ -427,7 +427,7 @@ class MemoryLeakProfilerAgent : ProfilerBaseAgent {
         instrument_context_allocations(ctx, false)
         if (ctxs |> key_exists(tid)) {
             dump_leaks(ctx, tid)
-            delete ctxs[tid]
+            unsafe { delete ctxs[tid]; }
         }
     }
     def override onInstrumentFunction(var ctx : Context; var fun : SimFunction?; entering : bool; userData : uint64) : void {

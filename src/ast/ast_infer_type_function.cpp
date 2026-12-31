@@ -1608,13 +1608,16 @@ namespace das {
             return isOwnGeneric(fn, type, anyType);
         });
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generic-finalize
+    bool InferTypes::hasWrittenFinalize(const MatchingFunctions &functions, const TypeDeclPtr &type) const {
+        if (functions.empty()) return hasGenericFinalize(type);
+        return any_of(functions.begin(), functions.end(), [](const Function *fn) { return !fn->generated; });
+    }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
     const Structure *InferTypes::nearestFinalizedAncestor(const Structure *st) const {
         for (auto ancestor = st->parent; ancestor; ancestor = ancestor->parent) {
             const auto ancestorType = new TypeDecl(ancestor);
-            const auto functions = getFinalizeFunc(ancestorType);
-            if (any_of(functions.begin(), functions.end(), [](const Function *fn) { return !fn->generated; })) return ancestor;
-            if (hasGenericFinalize(ancestorType)) return ancestor;
+            if (hasWrittenFinalize(getFinalizeFunc(ancestorType), ancestorType)) return ancestor;
         }
         return nullptr;
     }
@@ -1623,6 +1626,14 @@ namespace das {
         if (!finalizedAncestor) return type->isSafeToDelete();
         das_set<Structure *> dep = {type->structType};
         return type->structType->isSafeToDelete(dep, finalizedAncestor->fields.size());
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
+    bool InferTypes::verifySafeDelete(ExprDelete *expr, const Structure *finalizedAncestor) {
+        const auto &type = expr->subexpr->type;
+        if (!strictUnsafeDelete || safeExpression(expr) || isSafeToFinalize(type, finalizedAncestor)) return true;
+        error("delete of " + type->describe() + " requires unsafe", "", "",
+              expr->at, CompilationError::unsafe_delete);
+        return false;
     }
     bool InferTypes::verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
         return verifyAnyFunc(fnList, at);
