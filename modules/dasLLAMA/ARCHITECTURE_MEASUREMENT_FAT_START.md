@@ -61,8 +61,8 @@ folds it (`box_match_key`), one file for every program on the box. The default a
 (`apply_box_profile_runtime_checked` with `box_fallback` on, the form `apply_box_profile_runtime`
 runs for the program's own manifest) asks for it through the box-runtime hook
 (`set_box_runtime_hook`, registered by the `[init]` of `dasllama_box_runtime`: the engine requires
-that module, and so does each Metal driver of `modules/dasLLAMA_LLM`, which so needs no engine
-for its tensor twins) wherever that manifest holds no section of this box's own - absent, another box's, unreadable, or a kernels-only mint;
+that module, and so does each GPU driver of `modules/dasLLAMA_LLM`, which so needs no engine
+for its races) wherever that manifest holds no section of this box's own - absent, another box's, unreadable, or a kernels-only mint;
 an apply a caller points at a path of its own never falls back, since the path is the caller's
 choice. The hook (`dasllama_box_runtime_file`) answers "" for a process that keeps its manifest - a
 fat exe (its per-user sidecar above), an explicit `DAS_TUNE_MANIFEST`, a standalone exe with its
@@ -89,6 +89,18 @@ on a box shares one binary and a kernel edit moves the verdict without rebuildin
 at most once per process, so an unwritable home keeps the crowns for the process and says so. No
 kernels section is ever written to this file, so the tune framework's stale-sidecar merge cannot
 drop one from it.
+
+**A discrete card's races run at a load too, and the same file keeps them.** A `modules/dasLLAMA_LLM` load on CUDA or
+Vulkan races the card's shared picks where none on record hold for it, and the short window's knee of each format it
+multiplies a prompt's window by. It puts them beside the file's other rows (`keep_cuda_races`, `keep_vulkan_races`),
+so the next process on the card races nothing. Each home's rows name what they were raced on (`cud_raced_on` and
+`cud_split_on`, `vk_raced_on` and `vk_split_on`): the card, its driver, CUDA's compiler
+and the digest of the sources that home compiles its kernels from (`cud_card`, `vk_card`), or the program's own
+file where its kernels are inside it. With any of those another, they read as unraced: the defaults serve until the
+card's own races have run. The file's own `kernel_library` covers the Metal sources alone, and an edit of those drops the discrete homes' rows with
+the file. Under `DASLLAMA_VK_ALT_STAMPS` the alternates are the user's and no race's: a load keeps the formats' knees
+and no pick, and says so. A setting that swaps the kernels a race times, as `DASLLAMA_COOPMAT` does (`vk_kernel_settings`),
+has every load run the races it needs, and the file keeps none of their results.
 
 **The races of a step's rows run at a load, for the loaded model's formats alone** (`settle_step_tiles`): on
 an M5 Max the races of one format take one to eight seconds and those of all formats 82-87, about what the

@@ -7,11 +7,15 @@ require dastest/testing_boost public
 require _compares   // nan_wide_diff
 require _mul_planes
 require _vulkan_readback
+require dasllama/dasllama_common   // the box's file
+require dasllama/dasllama_env   // vk_alt_pinned
 require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_vulkan_common   // g_cm2_splitk
+require dasllama/dasllama_gpu_knee   // VkBoxPicks
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_vulkan_mul
 require math
+require daslib/fio
 require strings
 require vulkan
 
@@ -19,6 +23,13 @@ require vulkan
 
 let private WINDOW = 256l
 let private STEP = 20l
+
+//! `blk`, then the picks this process had before a kit raced its own
+def private with_own_picks(blk : block<() : void>) {
+    let was = vk_box_picks()
+    var own <- take_vk_splits()
+    with_put_back(${ put_vk_box_picks(was); put_vk_splits(own); }, blk)
+}
 
 //! a buffer for the length of a cell
 struct private Block {
@@ -167,11 +178,17 @@ def private format_cells(t : T?; f : KqFmt) {
     table_cell(t, k, f, near)
 }
 
+//! each format under a knee that is named, so no kit races it: the races have cells of their own (`run_vul_split_races`)
 def run_vul_formats(t : T?) {
     return if (!vk_up(t))
-    for (f in dev_formats()) {
-        t |> run("{f}") @(t : T?) {
-            format_cells(t, f)
+    with_own_picks() {
+        for (f in dev_formats()) {
+            if (f != KqFmt.q8) {
+                set_vk_split_k_tgs(f, KNEE_AS_FULL)
+            }
+            t |> run("{f}") @(t : T?) {
+                format_cells(t, f)
+            }
         }
     }
 }
@@ -181,18 +198,145 @@ def run_vul_shares(t : T?) {
     return if (!vk_up(t))
     let asked = g_cm2_splitk
     with_put_back(${ g_cm2_splitk = asked; }) {
-        g_cm2_splitk = 4l
-        for (f in [KqFmt.q8, KqFmt.k4]) {
-            var inscope k <- make_vul_kit(WINDOW)
-            k.split_most = vk_max_storage_range()       // a small card's own bound leaves no room for a second share
-            var inscope wide <- weights_of(t, f, [(d = 256l, n = 2048l), (d = 128l, n = 2048l)])
-            var inscope m <- vul_mul(k, wide.room, wide.planes)
-            t |> equal(land_vul_kit(k), "")
-            t |> success(mul_scratch(k, m) >= 4l * WINDOW * 256l * 4l, "{f}: there is room for four shares of the wider plane's sums")
-            for (rows in [40l, WINDOW]) {
-                check_mul(t, k, f, m, wide.file, window_rows(rows), 0l, false)
+        with_own_picks() {
+            g_cm2_splitk = 4l
+            for (f in [KqFmt.q8, KqFmt.k4]) {
+                var inscope k <- make_vul_kit(WINDOW)
+                k.split_most = vk_max_storage_range()       // a small card's own bound leaves no room for a second share
+                var inscope wide <- weights_of(t, f, [(d = 256l, n = 2048l), (d = 128l, n = 2048l)])
+                var inscope m <- vul_mul(k, wide.room, wide.planes)
+                t |> equal(land_vul_kit(k), "")
+                t |> success(mul_scratch(k, m) >= 4l * WINDOW * 256l * 4l, "{f}: there is room for four shares of the wider plane's sums")
+                for (rows in [40l, WINDOW]) {
+                    check_mul(t, k, f, m, wide.file, window_rows(rows), 0l, false)
+                }
             }
         }
+    }
+}
+
+//! windows of up to a tile's rows: whole at a knee of 0, in shares at one of 256 and as a full window is cut, the CPU's sums either way
+def run_vul_few_rows(t : T?) {
+    return if (!vk_up(t))
+    let splits = g_gpu.coopmat_mode == COOPMAT_CM2 && g_gpu.sm_count > 0       // a card that names no count of its cores cuts nothing
+    with_own_picks() {
+        for (f in [KqFmt.q8, KqFmt.k4]) {
+            var whole = ""
+            for (knee in [0l, 256l, KNEE_AS_FULL]) {
+                var inscope k <- make_vul_kit(WINDOW)
+                k.split_most = vk_max_storage_range()
+                set_vk_split_k_tgs(f, knee)
+                var inscope w <- weights_of(t, f, [(d = 256l, n = 2048l), (d = 128l, n = 2048l)])
+                var inscope m <- vul_mul(k, w.room, w.planes)
+                t |> equal(land_vul_kit(k), "")
+                let way = window_way(k, m, window_rows(32l))
+                whole = knee == 0l ? way : whole
+                t |> equal(way != whole, splits && knee != 0l, "{f} at a knee of {knee}: the sums are cut on the vendor's own matrix cores alone")
+                for (rows in [2l, 20l, 32l]) {
+                    check_mul(t, k, f, m, w.file, window_rows(rows), 0l, false)
+                    t |> equal(window_way(k, m, window_rows(rows)), way, "{f}, {rows} rows: padded to a tile's, they go one way")
+                }
+            }
+        }
+    }
+}
+
+//! a format's first multiply of a prompt's window races its knee, where the card has the matrix cores it splits on; later kits go by it
+def run_vul_split_races(t : T?) {
+    return if (!vk_up(t))
+    let races = g_gpu.coopmat_mode == COOPMAT_CM2
+    with_own_picks() {
+        for (f, turn in [KqFmt.iq4xs, KqFmt.iq4xs, KqFmt.k6], range(3)) {
+            var inscope k <- make_vul_kit(WINDOW)
+            let before = k.raced
+            var inscope w <- weights_of(t, f, [(d = 256l, n = 1024l)])
+            var inscope steps <- vul_mul(k, w.room, w.planes, true)
+            t |> success(k.raced == before && mul_scratch(k, steps) == 0l, "{f}, turn {turn}: planes multiplied by steps alone race nothing, and have no scratch")
+            t |> equal(refuse_mul(k, steps, STEP), "")
+            let pools = length(g_gpu.desc_pools)
+            var inscope m <- vul_mul(k, w.room, w.planes)
+            t |> equal(length(g_gpu.desc_pools), pools, "{f}, turn {turn}: the race's sets are gone with it")
+            t |> equal(k.raced - before, races && turn != 1 ? 1 : 0, "{f}, turn {turn}: raced once")
+            t |> equal(vk_split_raced(f), races, "... and on record")
+            t |> equal(k.knees[int(f)], vk_split_k_tgs(f), "... which the kit goes by")
+        }
+    }
+}
+
+//! a kit on a card with no race on record runs both and counts it, where the card has the room; one with a record leaves the picks alone
+def run_vul_raced_picks(t : T?) {
+    return if (!vk_up(t))
+    let none = VkBoxPicks()
+    with_own_picks() {
+        let marker = 1l << 40l          // a bit no alternate has
+        var inscope up <- make_vul_kit(WINDOW)
+        put_vk_box_picks(VkBoxPicks(split_k = 777l, alt = marker, raced_on = "another card"))
+        t |> success(!vul_race_picks(1ul << 46ul) && !vul_race_split_of(KqFmt.iq4xs, 1ul << 46ul) && vk_picks_unraced(), "a card with no room races nothing")
+        t |> equal([vk_split_k_tgs(), vk_alt_stamps(), vk_split_k_tgs(KqFmt.iq4xs)], [none.split_k, none.alt, none.split_k], "... and another card's picks are not its own")
+        for (on, raced in [vk_card(), "another card", ""], [0, 1, 1]) {
+            put_vk_box_picks(VkBoxPicks(split_k = 777l, alt = marker, raced_on = on))
+            var inscope k <- make_vul_kit(WINDOW)
+            t |> equal(k.err, "")
+            t |> equal(k.raced, raced, "with the races of '{on}' on record")
+            t |> equal(vk_alt_stamps() == marker, raced == 0 || (vk_alt_pinned() && on == ""), "... whose picks stand, and stand unraced under DASLLAMA_VK_ALT_STAMPS")
+            t |> success(on != "another card" || vk_split_k_tgs() != 777l, "a race the card has no kernels for leaves the default, not another card's")
+            t |> success(!vk_picks_unraced(), "on record from here on")
+        }
+        var inscope room <- block_of(t, 1024l)
+        t |> success(ensure_router_gemv_cls(), "a kernel a model's step binds")
+        vk_as(up.own) $ {
+            seat_router_gemv_cls(fixed_array(take(room.b, 64l), take(room.b, 64l), take(room.b, 64l), take(room.b, 64l)))
+        }
+        for (raced in [0, 1]) {
+            put_vk_box_picks(VkBoxPicks())
+            var inscope k <- make_vul_kit(WINDOW)
+            t |> equal(k.raced, raced, "beside a model with steps bound the picks' race waits, and once that is gone it runs")
+            t |> equal(vk_picks_unraced(), raced == 0)
+            vk_drop_owner(up.own)
+        }
+        let forced = g_coopmat_mode_force
+        with_put_back(${ g_coopmat_mode_force = forced; g_gpu.card = ""; }) {
+            var inscope cards : table<string>
+            for (mode in [-1, COOPMAT_SDOT4, COOPMAT_MM]) {
+                g_coopmat_mode_force = mode
+                g_gpu.card = ""
+                cards |> insert(vk_card())
+            }
+            t |> equal(length(cards), 3, "a card whose kernels a setting swaps is another one to a race, and another at each value")
+        }
+    }
+}
+
+//! what a load raced on this card is in the box's file: the next process on the card reads it there and races nothing
+def run_vul_races_kept(t : T?) {
+    return if (!vk_up(t))
+    if (vk_alt_pinned() || !empty(vk_kernel_settings())) {
+        t |> skip("{vk_alt_pinned() ? "DASLLAMA_VK_ALT_STAMPS" : vk_kernel_settings()} is set: no file keeps the races of a load")
+        return
+    }
+    let path = path_join(test_temp_dir(), "vulkan_box_races.json")
+    let splits = g_gpu.coopmat_mode == COOPMAT_CM2 ? 1 : 0
+    with_own_picks() {
+        t |> success(fwrite(path, "\{\"kernel_library\":\"\",\"runtime\":\{\"metal_tensor\":\"\"\}\}"), "a box's file with no race")
+        var picks : array<int64>
+        for (turn, raced in range(2), [1 + splits, 0]) {
+            put_vk_box_picks(VkBoxPicks())      // as a process starts
+            set_vk_card("")
+            apply_box_profile_runtime_at(path)
+            set_vk_card(vk_card())              // as its device comes up
+            var inscope k <- make_vul_kit(WINDOW)
+            var inscope w <- weights_of(t, KqFmt.k4, [(d = 256l, n = 1024l)])
+            var inscope m <- vul_mul(k, w.room, w.planes)
+            t |> equal(k.raced, raced, "load {turn}: the picks' races, and the format's on the vendor's own matrix cores")
+            t |> equal(land_vul_kit(k), "")
+            var inscope now <- [vk_split_k_tgs(), vk_alt_stamps(), vk_split_k_tgs(KqFmt.k4), k.knees[int(KqFmt.k4)]]
+            if (turn == 0) {
+                picks := now
+            }
+            t |> equal(now, picks, "load {turn}: the picks")
+        }
+        apply_box_profile_runtime(path)
+        remove(path)
     }
 }
 
@@ -247,10 +391,12 @@ def private block_cell(t : T?; f, g : KqFmt; run : MulRun) {
 
 def run_vul_blocks(t : T?) {
     return if (!vk_up(t))
-    for (f in [KqFmt.q8, KqFmt.k4, KqFmt.k6]) {
-        for (g in [KqFmt.q8, KqFmt.k4]) {
-            for (run in [step_rows(1l), step_rows(3l), step_rows(8l), step_rows(STEP), window_rows(40l)]) {
-                block_cell(t, f, g, run)
+    with_own_picks() {
+        for (f in [KqFmt.q8, KqFmt.k4, KqFmt.k6]) {
+            for (g in [KqFmt.q8, KqFmt.k4]) {
+                for (run in [step_rows(1l), step_rows(3l), step_rows(8l), step_rows(STEP), window_rows(40l)]) {
+                    block_cell(t, f, g, run)
+                }
             }
         }
     }
@@ -319,10 +465,12 @@ def private mixed_cell(t : T?; f : KqFmt; run : MulRun; read_q8, read_f, floats 
 
 def run_vul_mixed(t : T?) {
     return if (!vk_up(t))
-    for (f in [KqFmt.k4, KqFmt.iq4nl]) {
-        for (run in [step_rows(1l), step_rows(3l), step_rows(STEP), window_rows(40l)]) {
-            for (read_q8, read_f, floats in [true, true, true, false], [true, true, false, true], [false, true, true, true]) {
-                mixed_cell(t, f, run, read_q8, read_f, floats)
+    with_own_picks() {
+        for (f in [KqFmt.k4, KqFmt.iq4nl]) {
+            for (run in [step_rows(1l), step_rows(3l), step_rows(STEP), window_rows(40l)]) {
+                for (read_q8, read_f, floats in [true, true, true, false], [true, true, false, true], [false, true, true, true]) {
+                    mixed_cell(t, f, run, read_q8, read_f, floats)
+                }
             }
         }
     }
@@ -330,14 +478,16 @@ def run_vul_mixed(t : T?) {
 
 def run_vul_refusals(t : T?) {
     return if (!vk_up(t))
-    var inscope k <- make_vul_kit(WINDOW)
-    var inscope w <- weights_of(t, KqFmt.q8, [(d = 32l, n = 288l)])
-    var inscope m <- vul_mul(k, w.room, w.planes)
-    t |> equal(refuse_mul(k, m, STEP), "", "whole Q8_0 blocks are a row")
-    m.planes[0].fmt = KqFmt.k4
-    t |> success(refuse_mul(k, m, 1l) |> find("288") >= 0, "a row of 288 is no whole superblocks")
-    m.planes[0].fmt = KqFmt.mx4
-    t |> success(refuse_mul(k, m, 1l) |> find("mx4") >= 0)
-    t |> equal(refuse_norm(1024l), "")
-    t |> success(refuse_norm(8193l) |> find("8193") >= 0)
+    with_own_picks() {
+        var inscope k <- make_vul_kit(WINDOW)
+        var inscope w <- weights_of(t, KqFmt.q8, [(d = 32l, n = 288l)])
+        var inscope m <- vul_mul(k, w.room, w.planes)
+        t |> equal(refuse_mul(k, m, STEP), "", "whole Q8_0 blocks are a row")
+        m.planes[0].fmt = KqFmt.k4
+        t |> success(refuse_mul(k, m, 1l) |> find("288") >= 0, "a row of 288 is no whole superblocks")
+        m.planes[0].fmt = KqFmt.mx4
+        t |> success(refuse_mul(k, m, 1l) |> find("mx4") >= 0)
+        t |> equal(refuse_norm(1024l), "")
+        t |> success(refuse_norm(8193l) |> find("8193") >= 0)
+    }
 }

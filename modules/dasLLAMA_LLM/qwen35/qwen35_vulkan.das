@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module qwen35_vulkan shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_box_runtime   // nolint:STYLE030,LINT019 - [init]-only: the box's file of races, which the profile reads and a load keeps its own in
 require dasllama/dasllama_common   // the box profile
 require dasllama/dasllama_gpu_kernels_common
 require dasllama/dasllama_gpu_kernels_discrete
@@ -2031,23 +2032,23 @@ def private lay_scratch(var m : Qwen35Vulkan; var b : VulBump) {
     }
 }
 
-//! a layer's multiplies and norms
-def private lay_layer(var m : Qwen35Vulkan; y : Qwen35Layer) : LayerMuls {
+//! a layer's multiplies and norms; `steps_only` = of one no prompt's window goes through
+def private lay_layer(var m : Qwen35Vulkan; y : Qwen35Layer; steps_only : bool = false) : LayerMuls {
     let w & = unsafe(m.weights)
     var l = LayerMuls(deltanet = y.deltanet, nth = y.nth, attn_norm = m->norm(y.attn_norm), ffn_norm = m->norm(y.ffn_norm), decay_first = y.decay_first)
-    l.out <- vul_mul(m.k, w, [m->plane(y.o)])
-    l.gated <- vul_mul(m.k, w, [m->plane(y.gate), m->plane(y.up)])
-    l.down <- vul_mul(m.k, w, [m->plane(y.down)])
+    l.out <- vul_mul(m.k, w, [m->plane(y.o)], steps_only)
+    l.gated <- vul_mul(m.k, w, [m->plane(y.gate), m->plane(y.up)], steps_only)
+    l.down <- vul_mul(m.k, w, [m->plane(y.down)], steps_only)
     if (y.deltanet) {
-        l.ins <- vul_mul(m.k, w, [m->plane(y.q), m->plane(y.k)])
+        l.ins <- vul_mul(m.k, w, [m->plane(y.q), m->plane(y.k)], steps_only)
         if (m.file.weights.planes[y.v].norm) {
             l.f32_gates = m->norm(y.v)
         } else {
-            l.gates <- vul_mul(m.k, w, [m->plane(y.decay_first ? y.v : y.later), m->plane(y.decay_first ? y.later : y.v)])
+            l.gates <- vul_mul(m.k, w, [m->plane(y.decay_first ? y.v : y.later), m->plane(y.decay_first ? y.later : y.v)], steps_only)
         }
         l.own = delta_numbers(m.shape, y.nth)
     } else {
-        l.ins <- vul_mul(m.k, w, [m->plane(y.q), m->plane(y.k), m->plane(y.v)])
+        l.ins <- vul_mul(m.k, w, [m->plane(y.q), m->plane(y.k), m->plane(y.v)], steps_only)
         let q = m->norm(y.q_norm)
         let k = m->norm(y.k_norm)
         let first = min(q.off, k.off)
@@ -2063,7 +2064,7 @@ def private lay_layers(var m : Qwen35Vulkan) {
     let f & = unsafe(m.file)
     let w & = unsafe(m.weights)
     m.table_in = m->plane(f.embed)
-    m.table_out <- vul_mul(m.k, w, [m->plane(f.head)])
+    m.table_out <- vul_mul(m.k, w, [m->plane(f.head)], true)
     m.out_norm = m->norm(f.out_norm)
     m.layers |> reserve(long_length(f.layers) + 1l)
     for (y in f.layers) {
@@ -2072,7 +2073,7 @@ def private lay_layers(var m : Qwen35Vulkan) {
     if (m.drafts > 0l) {
         var ids = m->plane(f.head)
         ids.d = draft_ids(m.shape)
-        m.likely <- vul_mul(m.k, w, [ids])
+        m.likely <- vul_mul(m.k, w, [ids], true)
     }
     if (m.block_drafter != null) {
         m.block_drafter.lay_weights(m.k)
@@ -2082,7 +2083,7 @@ def private lay_layers(var m : Qwen35Vulkan) {
     }
     if (m.head) {
         let own & = unsafe(f.drafter)
-        m.layers |> emplace(lay_layer(m, own.layer))
+        m.layers |> emplace(lay_layer(m, own.layer, true))
         m.join <- vul_mul(m.k, w, [m->plane(own.join)])
         m.head_kv <- vul_mul(m.k, w, [m->plane(own.layer.k), m->plane(own.layer.v)])
         m.token_norm = m->norm(own.token_norm)

@@ -194,16 +194,7 @@ def private vk_plane_bytes(n, rows : int64; fmt : int) : int64 {
     return pb.wq + pb.ws
 }
 
-def private vk_device_name : string {
-    if (g_gpu == null) {
-        return ""
-    }
-    var props : VkPhysicalDeviceProperties
-    vkGetPhysicalDeviceProperties(g_gpu.phys, props)
-    unsafe {
-        return "{reinterpret<string>(addr(props.deviceName[0]))}"
-    }
-}
+def private vk_device_name : string => g_gpu == null ? "" : g_gpu.name
 
 //! Arm the vulkan MoE tier from the effective GPU want (env-else-programmatic). Registered as
 //! the ``moe_gpu_tier_arm_`` probe; ``[init]`` also runs it directly for the env-only path.

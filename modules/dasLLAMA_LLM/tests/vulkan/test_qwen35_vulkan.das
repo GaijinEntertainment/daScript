@@ -53,6 +53,8 @@ class private OnVulkan : Qwen35Home {
     def override const image_ready(path : string; how : LlmSettings) : bool => qwen35_vulkan_image_ready(path, how)
     def override const bake(path : string; how : LlmSettings) : string => bake_qwen35_vulkan(path, how)
     def override const load(path : string; how : LlmSettings; var why : string&) : LlmModel? => load_qwen35_vulkan(path, how, why)
+    //! on the vendor's own matrix cores a short window's multiplies are cut as each format's race found and a step's are not: up to 0.28 on an RTX PRO 4500
+    def override const near_tie : float => g_gpu.coopmat_mode == COOPMAT_CM2 ? 0.4 : 0.25
     def override const slot_of(m : LlmModel?; id : int64) : Slot? {
         var own = unsafe(reinterpret<Qwen35Vulkan?>(m))
         return unsafe(addr<Slot?>(own.book.slots[held(own.book, id)]))

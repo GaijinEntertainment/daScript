@@ -15,6 +15,7 @@ require dasllama/dasllama_gpu_kernels_common   // nolint:STYLE030,LINT019 — NM
 require dasllama/dasllama_convert   // nolint:STYLE030,LINT019 — the same
 require dasllama/dasllama_qwen3a   // nolint:STYLE030,LINT019 — QWEN3A_TOK_PER_CHUNK: the front movers' qwen3a fixture, inside the vulkan arm alone
 require ?vulkan vulkan
+require ?vulkan dasllama/dasllama_env   // vk_alt_pinned
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan dasllama/dasllama_vulkan_classes
 require ?vulkan dasllama/dasllama_vulkan_classes_dflash

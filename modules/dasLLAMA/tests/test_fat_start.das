@@ -78,21 +78,23 @@ def test_the_snapshot_needs_no_job_queue(t : T?) {
 //! every knob a first-start or box race writes, as a cell found them
 struct private RacedKnobs {
     crowns : string
-    q8, kq, rows, q8b, kqb, hmm, devw, vk, attn_tile, attn_pk, attn_all : int64
+    q8, kq, rows, q8b, kqb, hmm, devw, attn_tile, attn_pk, attn_all : int64
+    vulkan : VkBoxPicks = VkBoxPicks()
     cuda : CudBoxPicks = CudBoxPicks()
     cud_live_nvrtc : int64      //!< the NVRTC this process compiles with
     walks : int64[4]
 }
 
-//! the knobs as stored; until `put_back` the CUDA home is as in a process that has raced none, read no profile and has no card up
+//! the knobs as stored; until `put_back` both discrete homes are as in a process that has raced none, read no profile and has no card up
 def private raced_knobs() : RacedKnobs {
     var knobs = RacedKnobs(crowns = get_metal_tensor_crowns(), q8 = metal_split_k_tgs(), kq = metal_split_k_tgs_kq(),
         rows = metal_q8_n32_rows(), q8b = metal_split_k_tgs_base(), kqb = metal_split_k_tgs_kq_base(),
-        hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vk = vk_split_k_tgs(),
+        hmm = metal_split_k_tgs_hmm(), devw = metal_devw_min_tgs(), vulkan = vk_box_picks(),
         attn_tile = metal_attn_tile_tgs(), attn_pk = metal_attn_tilepk_tgs(), attn_all = metal_attn_all_tgs(),
         cuda = cud_box_picks(), cud_live_nvrtc = cud_live_nvrtc())
     set_cud_live_nvrtc(0l)
     put_cud_box_picks(CudBoxPicks())
+    put_vk_box_picks(VkBoxPicks())
     for (kdt, rows in METAL_SHARED_WALK_KV, knobs.walks) {
         rows = metal_shared_walk_rows(kdt)
     }
@@ -114,7 +116,7 @@ def private put_back(knobs : RacedKnobs) {
     for (kdt, rows in METAL_SHARED_WALK_KV, knobs.walks) {
         set_metal_shared_walk_rows(kdt, rows)
     }
-    set_vk_split_k_tgs(knobs.vk)
+    put_vk_box_picks(knobs.vulkan)
     put_cud_box_picks(knobs.cuda)
     let named = cud_live_nvrtc()   // nonzero only where a device that came up inside the cell named its compiler over the pin
     set_cud_live_nvrtc(named != 0l ? named : knobs.cud_live_nvrtc)
@@ -225,9 +227,9 @@ def private vk_cm2_device() : bool {
 }
 
 //! The Vulkan short window's knee race (`dasllama_vulkan_knee_race`, ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split): on a device
-//! with the cm2 s column the knee lands on a rung of its race, the card's slots or 0, and goes live in the knob the snapshot records; on any other
+//! with the cm2 s column the knee lands on a rung of its race, the card's slots, the full window's cut or 0, and goes live in the knob the snapshot records; on any other
 //! device, or with the GPU tier unasked, the knob stands. Which rung wins is the race's verdict, not this cell's.
-[test(description = "On a Vulkan device with the cm2 s column the short-window knee race overwrites a marker knob with a rung of its race, the card's slots or 0, recorded in the snapshot; on any other device the marker stands")]
+[test(description = "On a Vulkan device with the cm2 s column the short-window knee race overwrites a marker knob with a rung of its race, the card's slots, the full window's cut or 0, recorded in the snapshot; on any other device the marker stands")]
 def test_the_vulkan_knee_race_sets_the_knee(t : T?) {
     let saved = vk_split_k_tgs()
     let marker = 77l   // a knob no rung offers: the race either overwrites it or leaves it standing
@@ -247,7 +249,7 @@ def test_the_vulkan_knee_race_sets_the_knee(t : T?) {
     }
     let knee = vk_split_k_tgs()
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        t |> success(knee == 0l || knee == 2l * int64(g_gpu.sm_count) || has_value(rungs, knee), "the raced knee is a rung of its race, the card's slots, or 0 ({knee})")
+        t |> success(knee == 0l || knee == KNEE_AS_FULL || knee == 2l * int64(g_gpu.sm_count) || has_value(rungs, knee), "the raced knee is a rung of its race, the card's slots, the full window's cut, or 0 ({knee})")
     }
     var js = dasllama_runtime_snapshot("")
     t |> equal(read_json_field(js, "vk_split_k_tgs", -1l), knee, "the snapshot records the raced knee")
@@ -787,6 +789,24 @@ def test_a_race_burns_a_card_in(t : T?) {
     t |> equal(rounds, 2 + KNEE_ROUNDS, "one that just ran")
 }
 
+[test(description = "A race whose steps are recorded ahead takes for a timed run the even count of steps that fills its time, between the fewest and the most, by the quickest of its sizing runs")]
+def test_a_race_sizes_its_runs(t : T?) {
+    let fewest = int64(KNEE_STEPS_FEWEST)
+    for (steps in [6l, 8l, 16l, 22l]) {
+        t |> equal(knee_steps_in(KNEE_RUN_NS * fewest / steps), int(steps), "{steps} steps fill the time")
+    }
+    t |> equal(knee_steps_in(KNEE_RUN_NS * 3l), KNEE_STEPS_FEWEST, "steps that take longer than the time")
+    t |> equal(knee_steps_in(0l), KNEE_STEPS, "steps that take none")
+    knee_steps_of($ {})
+    var runs = 0
+    let steps = knee_steps_of($ {
+        runs++
+        sleep(uint(KNEE_RUN_NS / 1000000l) + 2u) if (runs != 7)
+    })
+    t |> equal(runs, 4 + KNEE_ROUNDS, "the sizing runs after two untimed rounds of two")
+    t |> success(steps > KNEE_STEPS_FEWEST, "one quick run among slow ones sizes the run: {steps} steps")
+}
+
 def private made_up_us(d, nsk, together : int64) : tuple<b : double; t : double> {
     let tiles = double(knee_short_tiles(d) * together)
     return tiles > 16.0lf ? (b = tiles, t = tiles * 1.08lf) : (b = 4.0lf, t = 4.0lf / double(nsk))
@@ -815,18 +835,27 @@ def test_the_shared_knee_rule_and_pricing(t : T?) {
     t |> equal(knee_price(rungs, shape, 300l), 64l, "... and loses where one does")
     // sites of up to sixteen tiles take a fourth of the time in four shares, wider ones 8% more
     var opened = 0
-    var inscope priced <- knee_rungs(KNEE_Q8_WIDTHS, KNEE_Q8_K, shape, [1l, 2l], $(d) => knee_short_tiles(d), $(_d) { opened++; }, $ { opened--; }) $(d, nsk, together) {
+    var inscope priced <- knee_rungs(KNEE_Q8_WIDTHS, KNEE_Q8_K, shape, [1l, 2l], $(d) => knee_short_tiles(d), $(_d, _together) => 0l, $(_d) { opened++; }, $ { opened--; }) $(d, nsk, together) {
         return made_up_us(d, nsk, together)
     }
     t |> equal(opened, 0, "each width's planes are released")
     t |> equal([for (r in priced); r.tiles], [8l, 16l, 16l, 32l, 32l, 64l, 64l, 128l, 128l, 256l], "a rung for a step of one site, and one of two")
     t |> equal(knee_price(priced, shape, 72l), 0l, "the control: by their sum the wide sites hide what the narrow ones gain")
     var inscope depths : array<int64>
-    let tgs = knee_short_race("TEST_KNEE", 72l, [1l, 2l], $(_d, k) { depths |> push(k); }, $ {}) $(d, _k, nsk, together) {
+    let tgs = knee_short_race("TEST_KNEE", 72l, [1l, 2l], $(_d, _k, _together) => 0l, $(_d, k) { depths |> push(k); }, $ {}) $(d, _k, nsk, together) {
         return made_up_us(d, nsk, together)
     }
     t |> equal(depths, [for (i in range(10)); i < 5 ? KNEE_Q8_K : KNEE_MODEL_K], "the models' widths are as deep as a model")
     t |> equal(tgs, 72l, "... and by its part of its own time each counts alike")
+    for (ways, want in [3l, 1l], [KNEE_AS_FULL, 72l]) {
+        var inscope timed : array<int64>
+        let pick = knee_short_race("TEST_KNEE", 72l, [1l, 2l], $(_d, _k, _together) => ways, $(_d, _k) {}, $ {}) $(d, _k, nsk, together) {
+            timed |> push(nsk)
+            return nsk == 3l ? (b = made_up_us(d, 2l, together).b, t = 0.01lf) : made_up_us(d, nsk, together)
+        }
+        t |> equal(pick, want, "a full window's own cut, {ways} ways, joins the race")
+        t |> equal(length([for (nsk in timed); nsk; where nsk == 3l]), ways == 3l ? 20 : 0, "... timed once a rung where no other arm is it")
+    }
     var inscope cuts <- [CutRung(x = 20l, base = 20.0lf, alt = 28.0lf), CutRung(x = 68l, base = 20.0lf, alt = 19.0lf),
         CutRung(x = 128l, base = 6.0lf, alt = 4.0lf)]
     t |> equal(knee_cut_pick(cuts, true, 1048576l, "TEST_CUT"), 68l, "the cutoff takes the other form from the first grid it wins on")

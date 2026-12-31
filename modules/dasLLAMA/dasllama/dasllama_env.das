@@ -1521,6 +1521,9 @@ def public env_set_knobs() : string {
     return text
 }
 
+//! whether `DASLLAMA_VK_ALT_STAMPS` pins the served set: the box's raced set is then unread, and its race has nothing to pick
+def vk_alt_pinned : bool => g_env_vulkan.vk_alt_stamps >= 0l
+
 //! a tri-state pin over an environment knob: -1 the environment's `env`, 0 off, any other value on
 def pin_over_env(pin : int; env : bool) : bool => pin < 0 ? env : pin != 0
 

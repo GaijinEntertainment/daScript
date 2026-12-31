@@ -16,7 +16,7 @@ anchor.
   reads: its path, validity check, race and writer (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`). Of the GPU homes' kernels it requires Metal's
   alone. The digests of the kernels' sources, which date a race, and how a card is spelled beside them (`card_line`) are `dasllama_kernel_sources.das`'s.
 - **`dasllama_fat_start.das`** - a fat exe's first start: the runtime-section snapshot the tuner's
-  kernel half also writes, the Vulkan and CUDA races (`dasllama_knee_races`, `dasllama_vulkan_alt_race`; no model),
+  kernel half also writes, the Vulkan and CUDA races (`dasllama_knee_races`, `dasllama_vulkan_races`; no model),
   the first-start hook it registers with the box-profile apply, and the per-user sidecar placement - the path, the
   one-time adoption of a sidecar beside the exe, and the placement hook the apply runs first
   (`ARCHITECTURE_MEASUREMENT_FAT_START.md#fat-first-start`). The placement hook is optional, unlike a

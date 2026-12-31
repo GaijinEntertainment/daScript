@@ -8,6 +8,8 @@ require dasllama/dasllama_env   // PF_ROWS_WIDE
 require dasllama/dasllama_lint public
 require dasllama/dasllama_gpu_kernels_common   // GkAddRmsArgs
 require dasllama/dasllama_gpu_kernels_discrete
+require dasllama/dasllama_common   // keep_vulkan_races
+require dasllama/dasllama_gpu_knee
 require dasllama/dasllama_gpu_math   // ar_epilogue_wgs
 require dasllama/dasllama_gpu_planes public
 require dasllama/dasllama_gpu_rail   // RailBuf
@@ -144,6 +146,9 @@ struct VulKit {
     split_most : int64              //!< the most bytes of partial sums a multiply takes
     words : array<uint>             //!< the table, until it is on the card
     @do_not_delete own : VkOwned?   //!< all its model has on the card: made with the kit, gone with it
+    raced : int                     //!< the races this kit had to run
+    knees : int64[KQ_FMT_COUNT]     //!< how a format's short windows split (`vk_split_k_tgs`), which `settle_split` fills in
+    settled : uint64                //!< a bit a format whose knee it has
     maps : array<int64>             //!< for every 32 rows a window may have, the workgroups its launches take; once landed, the word their map starts at
     tables : RailBuf
 }
@@ -163,6 +168,36 @@ def private count_at(k : VulKit) : int64 => pair_at(k) + LINE_WORDS
 
 def private line_of(k : VulKit; word : int64) : RailBuf => RailBuf(dev = k.tables.dev, bytes = LINE_WORDS * 4l, off = word * 4l)
 
+let VUL_RACE_ROOM = 2ul * uint64(KNEE_DISCRETE_RING_BYTES)
+
+//! the card has `room` bytes free for a race's planes; false = it has not, and the next model asks again
+def private room_to_race(room : uint64) : bool {
+    return true if (vul_plan_room() >= room)
+    to_log(LOG_WARNING, "SLOW PATH vulkan: the card has no {room >> 20ul} MB free to race its picks in, the defaults serve\n")
+    return false
+}
+
+//! the card's shared picks raced and on record; false = no `room` for it or a model that goes by them, and they read as they did
+def vul_race_picks(room : uint64 = VUL_RACE_ROOM) : bool {
+    if (vk_picks_in_use()) {
+        to_log(LOG_WARNING, "SLOW PATH vulkan: another model on the card goes by its picks, so their race waits for a load with none beside it; the defaults serve\n")
+        return false
+    }
+    return false if (!room_to_race(room))
+    vk_race_picks()
+    return true
+}
+
+//! `vk_split_knee_race` of `f`; false = the card has no `room` for it, and `vk_split_k_tgs` answers with Q8_0's
+def vul_race_split_of(f : KqFmt; room : uint64 = VUL_RACE_ROOM) : bool {
+    return false if (!room_to_race(room))
+    vk_aside() {
+        set_vk_split_k_tgs(f, vk_split_knee_race(f))
+    }
+    to_log(LOG_INFO, "dasLLAMA vulkan: short-window knee of {f} is {vk_split_k_tgs(f)}\n")
+    return true
+}
+
 def make_vul_kit(window : int64) : VulKit {
     var k = VulKit(window = padded_rows(window))
     let absent = vulkan_absent()
@@ -173,6 +208,9 @@ def make_vul_kit(window : int64) : VulKit {
     if (g_gpu.storage_align > LINE_WORDS * 4l) {
         k.err = "the card reads buffers from every {g_gpu.storage_align} bytes, and planes stand on every {LINE_WORDS * 4l}"
         return <- k
+    }
+    if (vk_picks_unraced() && vul_race_picks()) {
+        k.raced++
     }
     k.own = vk_new_owner()
     vk_as(k.own) $ {
@@ -205,6 +243,10 @@ def finalize(var k : VulKit) {
 
 //! the table onto the card: no multiply is recorded before it, and none is made after it. "" = it is there
 def land_vul_kit(var k : VulKit) : string {
+    if (k.raced > 0) {
+        let set = vk_kernel_settings()
+        say_load_races("vulkan", k.raced, empty(set) ? keep_vulkan_races() : "", set)
+    }
     var words = long_length(k.words)
     for (m in k.maps) {
         words += m
@@ -237,6 +279,7 @@ struct VulMul {
     join : DevJoin
     whole : PlaneSeats              //!< the joined planes', all of them
     pairs : int64
+    steps_only : bool               //!< no prompt's window is multiplied: what only a window needs is not raced, laid out or asked for
 }
 
 def private join_planes(var k : VulKit; var m : VulMul) {
@@ -252,10 +295,25 @@ def private join_planes(var k : VulKit; var m : VulMul) {
     k.words |> resize(padded_words(long_length(k.words)))
 }
 
-//! made at load, before `land_vul_kit`
-def vul_mul(var k : VulKit; w : VulWeights; planes : array<DevPlane>) : VulMul {
-    var m = VulMul(n = planes[0].n, planes := planes, seats <- [for (p in planes); plane_seats(w, p)])
+//! the short windows of `f` go by the race of its own tile, run now where none of this card's is on record
+def private settle_split(var k : VulKit; f : KqFmt) {
+    let bit = 1ul << uint64(int(f))
+    return if ((k.settled & bit) != 0ul)
+    k.settled |= bit
+    if (g_gpu.coopmat_mode == COOPMAT_CM2 && !vk_split_raced(f) && vul_race_split_of(f)) {
+        k.raced++
+    }
+    k.knees[int(f)] = vk_split_k_tgs(f)
+}
+
+//! made at load, before `land_vul_kit`. `steps_only` = by a model that gives these planes no prompt's window, only steps
+def vul_mul(var k : VulKit; w : VulWeights; planes : array<DevPlane>; steps_only : bool = false) : VulMul {
+    var m = VulMul(n = planes[0].n, planes := planes, seats <- [for (p in planes); plane_seats(w, p)], steps_only = steps_only)
     join_planes(k, m)
+    return <- m if (steps_only)
+    for (p in planes) {
+        settle_split(k, p.fmt)
+    }
     each_run(window_rows(k.window)) $(run) {
         for (i in range(length(planes))) {
             let p = window_plan(k, m, i, run)
@@ -287,7 +345,7 @@ def private window_plan(k : VulKit; m : VulMul; i : int; run : MulRun) : VulWind
         for (q, j in m.planes, count()) {
             beside += j != i ? cm2_tiles(q.d, w.rows) : 0l
         }
-        let pick = cm2_gemm_pick(p.d, w.rows, p.n, beside, k.split_most)
+        let pick = cm2_gemm_pick(p.d, w.rows, p.n, beside, k.split_most, k.knees[f], true)
         w.tile = pick.tc
         w.ways = pick.nsplit
         w.share = pick.ksplit
@@ -328,6 +386,7 @@ def mul_forms(m : VulMul; run : MulRun) : VulForms {
 
 //! the bytes of partial sums any window of these planes takes
 def mul_scratch(k : VulKit; m : VulMul) : int64 {
+    return 0l if (m.steps_only)
     var bytes = 0l
     each_run(window_rows(k.window)) $(run) {
         for (p, i in m.planes, count()) {
@@ -352,7 +411,7 @@ def refuse_mul(k : VulKit; m : VulMul; step : int64) : string {
         if (!vk_range_ok(max(s.quants.bytes, m.whole.quants.bytes))) return "a plane of {s.quants.bytes} bytes is more than the card's kernels reach"
         if (!gemv_cls_ensure(int(p.fmt)) || (step > 1l && !gemv_cls_ensure_n(int(p.fmt), step))) return "the card takes no kernel that multiplies a step's rows by {p.fmt} weights"
         var windows = true
-        each_run(window_rows(k.window)) $(run) {        // a window's tile goes by its rows
+        each_run(window_rows(m.steps_only ? 0l : k.window)) $(run) {        // a window's tile goes by its rows
             windows = windows && window_ensure(p.fmt, window_plan(k, m, i, run))
         }
         if (!windows) return "the card takes no kernel that multiplies a prompt's rows by {p.fmt} weights"
@@ -615,6 +674,7 @@ def run_mul(var s : VulCmd; k : VulKit; m : VulMul; run : MulRun; x : VulX; ys :
         step_launch(s, k, m.planes[0].fmt, m.whole, m.n, m.pairs, long_length(m.join.pairs) / 2l, m.join.piece, run, x, ys[0])
         return
     }
+    verify(run.step || !m.steps_only, "run_mul: a prompt's window over planes made for steps alone")
     for (p, w, y, i in m.planes, m.seats, ys, count()) {
         if (run.step) {
             step_launch(s, k, p.fmt, w, p.n, pair_at(k), 1l, p.d, run, x, y)

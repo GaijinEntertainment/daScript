@@ -19,6 +19,7 @@ require dasllama/dasllama_gpu_rail public   // the tower rail's roles and profil
 require dasllama/dasllama_gpu_kernels_discrete public   // the deltanet smalls layout and dispatch grids both discrete homes read
 require dasllama/dasllama_gpu_stream_cache public   // the expert cache both discrete homes keep: the stream stacks, the ring, the readers, par_memcpy
 require dasllama/dasllama_gemm_schema
+require dasllama/dasllama_kernel_sources
 require dasllama/dasllama_gpu_knee   // the short window's split rule and knee, shared with the Metal home
 require dasllama/dasllama_env
 require dasllama/dasllama_config
@@ -208,9 +209,11 @@ def cm2_tiles(d, cnt : int64) : int64 => cm2_tiles_at(d, cnt, cm2_tile_cols(d, c
 //! the partial sums a multiply cut along x may take on this device, in bytes: a tile's on every core
 def cm2_split_bytes : int64 => 262_144l * int64(g_gpu.sm_count)
 
-//! one dense GEMM's column and split-k, picked together: (tc, chunks, 256-aligned chunk), chunks 1 and chunk 0 = whole. `sib_tiles` = the workgroups of the roles this one co-runs beside; `scratch_bytes` bounds the partial planes
+//! one dense GEMM's column and split-k, picked together: (tc, chunks, 256-aligned chunk), chunks 1 and chunk 0 = whole. `sib_tiles` = the workgroups of the roles this one co-runs beside; `scratch_bytes` bounds the partial planes. A window short of a tile splits by `knee`,
+//! the raced one of its weights' format (`vk_split_k_tgs`), and so does one of a whole tile where `padded` says the caller pads every short one to it
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default")]
-def cm2_gemm_pick(d, cnt, n : int64; sib_tiles : int64 = 0l; scratch_bytes : int64 = 9_223_372_036_854_775_807l) : tuple<tc : int64; nsplit : int64; ksplit : int64> {
+def cm2_gemm_pick(d, cnt, n : int64; sib_tiles : int64 = 0l; scratch_bytes : int64 = 9_223_372_036_854_775_807l; knee : int64 = -1l;
+                  padded : bool = false) : tuple<tc : int64; nsplit : int64; ksplit : int64> {
     let tc0 = cm2_tile_cols(d, cnt)
     let cores = int64(g_gpu.sm_count)
     let khr = g_gpu.coopmat_mode == COOPMAT_MM
@@ -222,10 +225,19 @@ def cm2_gemm_pick(d, cnt, n : int64; sib_tiles : int64 = 0l; scratch_bytes : int
     if (cores == 0l) {
         return (tc = tc0, nsplit = 1l, ksplit = 0l)
     }
-    if (cnt < tc0 && tc0 == 32l && vk_split_k_tgs() > 0l && !khr) {
-        return short_split_pick(d, cnt, n, sib_tiles, scratch_bytes, vk_split_k_tgs())
+    if (tc0 == 32l && !khr && (cnt < tc0 || (padded && cnt == tc0))) {
+        let tgs = knee >= 0l ? knee : vk_split_k_tgs()
+        return tgs == KNEE_AS_FULL ? cm2_full_pick(tc0, d, tc0, n, sib_tiles, scratch_bytes) : short_split_pick(d, cnt, n, sib_tiles, scratch_bytes, tgs)
     }
-    if (n < 2048l || d < 128l || cnt < tc0) {
+    return cnt < tc0 ? (tc = tc0, nsplit = 1l, ksplit = 0l) : cm2_full_pick(tc0, d, cnt, n, sib_tiles, scratch_bytes)
+}
+
+//! ... of a window that fills its column `tc0`
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default")]
+def cm2_full_pick(tc0, d, cnt, n, sib_tiles, scratch_bytes : int64) : tuple<tc : int64; nsplit : int64; ksplit : int64> {
+    let cores = int64(g_gpu.sm_count)
+    let khr = g_gpu.coopmat_mode == COOPMAT_MM
+    if (cores == 0l || n < 2048l || d < 128l) {
         return (tc = tc0, nsplit = 1l, ksplit = 0l)
     }
     let two_cols = !khr && (tc0 == 128l || tc0 == 256l) && cnt > 128l && cm2_tile_env() <= 0l
@@ -409,6 +421,9 @@ struct GpuState {
     sg_own : uint            // the device's own subgroup width: what a class that opts out of the pin runs at (`vkd_own_wg_x`)
     max_wg_lanes : uint      // the widest one-dimensional workgroup the device runs: maxComputeWorkGroupSize[0] under maxComputeWorkGroupInvocations
     integrated : bool        // VkPhysicalDeviceType INTEGRATED_GPU: the prefill window submits one layer at a time (`pf_chunk_cap`)
+    name : string            // the device's own, and its driver's version
+    driver : uint
+    card : string            // `vk_card`, once it is asked
     vendor : uint            // VkPhysicalDeviceProperties.vendorID: an AMD device serves the load-ahead q8 GEMV (`vk_alt_gemv_by_vendor`)
     has_coopmat : bool       // device supports VK_KHR_cooperative_matrix (the f16/int8 tensor tiles)
     has_coopmat2 : bool      // device supports NV_cooperative_matrix2 (tensor-addressed wg tiles + decode fns)
@@ -1448,6 +1463,32 @@ def private probe_vulkan : string {
     return count > 0u ? "" : "vulkan loader present but 0 physical devices"
 }
 
+//! the settings that swap the kernels a race times or wait between them, each with its value (a folder's as its hash)
+def private vk_kernel_swaps : array<string> {
+    let env & = unsafe(g_env_vulkan)
+    let unset = VulkanEnv()
+    let matrix = g_coopmat_mode_force >= 0 ? "{g_coopmat_mode_force}" : env.coopmat
+    return <- [for (line, set in ["DASLLAMA_COOPMAT={matrix}", "DASLLAMA_VK_DECVEC={env.vk_decvec}", "DASLLAMA_VK_SUBGROUP={env.vk_subgroup}",
+            "DASLLAMA_VK_FULLSG={env.vk_fullsg}", "DASLLAMA_VK_SPV_OVERRIDE={hash(env.vk_spv_override)}", "DASLLAMA_VK_WG_CAP={env.vk_wg_cap}",
+            "DASLLAMA_VK_HAZARD_PARANOID={env.vk_hazard_paranoid}"],
+        [!empty(matrix) && matrix != "auto", env.vk_decvec != unset.vk_decvec, env.vk_subgroup != unset.vk_subgroup, env.vk_fullsg != unset.vk_fullsg,
+            env.vk_spv_override != unset.vk_spv_override, env.vk_wg_cap != unset.vk_wg_cap, env.vk_hazard_paranoid != unset.vk_hazard_paranoid]);
+        line; where set]
+}
+
+//! ... in a line, "" = none is set: what is raced under one is that setting's and not the card's
+def vk_kernel_settings : string => join(vk_kernel_swaps(), ", ")
+
+//! the card, its driver, the sources of its kernels and the settings that swap them: what a race's result holds for. The device is up
+def vk_card : string {
+    if (empty(g_gpu.card)) {
+        var inscope words <- [g_gpu.name, "driver {g_gpu.driver:d}", vulkan_kernel_sources_digest()]
+        words |> push_from(vk_kernel_swaps())
+        g_gpu.card = card_line(words)
+    }
+    return g_gpu.card
+}
+
 [cold_path, arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-class-pipeline-build"), arch(at="../ARCHITECTURE_GPU.md#gpu-backends")]
 def vk_moe_init : bool {
     if (g_init_failed) {   // checked FIRST: a partially-built g_gpu must never report ready
@@ -1565,6 +1606,10 @@ def vk_moe_init : bool {
     g_gpu.msr = int64(pdp.limits.maxStorageBufferRange)
     g_gpu.integrated = pdp.deviceType == VkPhysicalDeviceType.INTEGRATED_GPU
     g_gpu.vendor = pdp.vendorID
+    g_gpu.driver = pdp.driverVersion
+    unsafe {
+        g_gpu.name = clone_string(reinterpret<string>(addr(pdp.deviceName[0])))
+    }
     carve_out_rule(pdp.vendorID, pdp.deviceID)
     if (g_gpu.integrated) {
         to_log(LOG_INFO, "dasLLAMA vulkan tier: an integrated GPU - the prefill window submits one layer at a time (DASLLAMA_VK_CHUNK)\n")
@@ -1633,6 +1678,11 @@ def vk_moe_init : bool {
     if (dasllama_noisy()) {
         // storage-range is the limit that actually binds the arena; allocs/descriptors do not
         to_log(LOG_INFO, "dasLLAMA vulkan tier: limits allocs {pdp.limits.maxMemoryAllocationCount} storage-range {pdp.limits.maxStorageBufferRange} desc-storage {pdp.limits.maxDescriptorSetStorageBuffers}\n")
+    }
+    set_vk_card(vk_card())
+    set_vk_picks_used(@@vk_picks_in_use)
+    if (!vk_picks_hold()) {
+        to_log(LOG_WARNING, "dasLLAMA vulkan tier: the box's Vulkan picks (vk_split_k_tgs, vk_alt_stamps) were raced on {vk_box_picks().raced_on} and this process drives {vk_card()} - they read as unraced until they are raced again\n")
     }
     vk_alt_device_arm()
     vk_mint_dry_adopt()
@@ -2230,6 +2280,15 @@ def vk_new_owner : VkOwned? {
     return o
 }
 
+//! a model on the card may send commands again that bind the kernels of today's picks: the tier's own, or an owner with a set written for one
+def vk_picks_in_use : bool {
+    return false if (g_gpu == null)
+    for (o in g_vk_owners) {
+        return true if (!empty(o.set_bits))
+    }
+    return g_rd != null || !empty(g_gpu.stacks)
+}
+
 //! `blk` with `o` in turn: the buffers and the sets it makes are `o`'s, and a drop of the tier's own model leaves them alone
 [arch(at="../ARCHITECTURE_GPU_VULKAN_ROOM.md#vk-owners")]
 def vk_as(var o : VkOwned?; blk : block<void>) {
@@ -2253,6 +2312,16 @@ def vk_drop_owner(var o : VkOwned?&) {
         }
     }
     o = null
+}
+
+//! `blk` with an owner of its own in turn, and all it leaves on the card gone after: a race's buffers and sets are no model's
+[arch(at="../ARCHITECTURE_GPU_VULKAN_ROOM.md#vk-owners")]
+def vk_aside(blk : block<void>) {
+    var was = g_vk_turn
+    var own = vk_new_owner()
+    vk_as(own, blk)
+    vk_drop_owner(own)
+    vk_turn(was)
 }
 
 //! MoeGpuDropModelFn: destroy every model-owned device object — stacks, arenas, the resident
@@ -4038,9 +4107,6 @@ def vk_alt_served_of(pin, stored, device : int64) : int64 => pin >= 0l ? pin : (
 //! the alternate stamps the class slots serve: `DASLLAMA_VK_ALT_STAMPS` where set, else the box's raced set and the
 //! device's own (`vk_alt_device_set`)
 def vk_alt_served : int64 => vk_alt_served_of(g_env_vulkan.vk_alt_stamps, vk_alt_stamps(), vk_alt_device_set())
-
-//! whether `DASLLAMA_VK_ALT_STAMPS` pins the served set: the box's raced set is then unread, and its race has nothing to pick
-def vk_alt_pinned : bool => g_env_vulkan.vk_alt_stamps >= 0l
 
 //! whether the window's deltanet scan runs on the chunked stamp: the knob on, the box's set leaving the scan there, and the
 //! KHR tiles at subgroup 32 - the tests read the same answer the window acts on

@@ -20,6 +20,7 @@ require ?vulkan _vkd_oracles
 require ?vulkan _vk_codec_attn
 require ?vulkan vulkan
 require ?vulkan vulkan/vulkan_boost
+require ?vulkan dasllama/dasllama_env   // vk_alt_pinned
 require ?vulkan dasllama/dasllama_vulkan_common
 require ?vulkan dasllama/dasllama_vulkan_classes
 require ?vulkan dasllama/dasllama_gpu_knee   // vk_alt_stamps: the load-ahead cell toggles the served set

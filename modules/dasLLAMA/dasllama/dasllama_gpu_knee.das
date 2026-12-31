@@ -65,6 +65,8 @@ let KNEE_S_ROWS = fixed_array(31l, 32l)
 let KNEE_S_MOST = 32l
 let KNEE_MMQ_ROWS = 128l   //! the CUDA MMQ split race's window: one token tile, the leaf's emptiest grid a width
 let KNEE_STEPS = 24
+let KNEE_STEPS_FEWEST = 4
+let KNEE_RUN_NS = 3000000l     //! ... of steps recorded ahead, as few as fill this: the launch and the wait around a run cost some hundredths of it
 let KNEE_ROUNDS = 7
 let KNEE_DISCRETE_RING_BYTES = 192l << 20l
 let KNEE_IDLE_NS = 500000000l   //! a card no race has timed an arm on for so long may have left its working clock
@@ -84,25 +86,49 @@ def private knee_burn(whole : block<() : void>; split : block<() : void>) {
     }
 }
 
-//! both arms' best host wall a step - `whole` and `split` each issue `KNEE_STEPS` steps and wait for them - timed in turn, a
+//! how many steps fill `KNEE_RUN_NS` where `KNEE_STEPS_FEWEST` of them take `ns`, an even count since steps take two row counts in turn
+def knee_steps_in(ns : int64) : int {
+    let pairs = (KNEE_RUN_NS * int64(KNEE_STEPS_FEWEST) / max(ns, 1l) + 1l) / 2l
+    return int(clamp(pairs * 2l, int64(KNEE_STEPS_FEWEST), int64(KNEE_STEPS)))
+}
+
+//! the steps of a timed run on a card at its working clock, by the best of `KNEE_ROUNDS` runs of `KNEE_STEPS_FEWEST`: `run` issues
+//! those and waits
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
+def knee_steps_of(run : block<() : void>) : int {
+    knee_burn(run, run)
+    var best = LONG_MAX
+    for (_r in range(KNEE_ROUNDS)) {
+        let start = ref_time_ticks()   // clock: control - how long the timed runs are
+        invoke(run)
+        best = min(best, get_time_nsec(start))   // clock: control - as above
+    }
+    g_knee_timed_at = ref_time_ticks()   // clock: control - what `knee_burn` counts the idle time from
+    return knee_steps_in(best)
+}
+
+//! both arms' best host wall a step - `whole` and `split` each issue `steps` steps and wait for them - timed in turn, a
 //! round of each, over `KNEE_ROUNDS` rounds after the untimed ones, so drift between the arms' rounds prices neither
-def knee_arms_us(whole : block<() : void>; split : block<() : void>) : tuple<b : double; t : double> {
+def knee_arms_us(steps : int; whole : block<() : void>; split : block<() : void>) : tuple<b : double; t : double> {
     knee_burn(whole, split)
     var b = -1.0lf
     var t = -1.0lf
     for (_r in range(KNEE_ROUNDS)) {
         let t0 = ref_time_ticks()
         invoke(whole)
-        let us0 = double(get_time_usec(t0)) / double(KNEE_STEPS)
+        let us0 = double(get_time_usec(t0)) / double(steps)
         b = b < 0.0lf ? us0 : min(b, us0)
         let t1 = ref_time_ticks()
         invoke(split)
-        let us1 = double(get_time_usec(t1)) / double(KNEE_STEPS)
+        let us1 = double(get_time_usec(t1)) / double(steps)
         t = t < 0.0lf ? us1 : min(t, us1)
     }
     g_knee_timed_at = ref_time_ticks()   // clock: control - what `knee_burn` counts the idle time from
     return (b = b, t = t)
 }
+
+//! ... of `KNEE_STEPS` steps
+def knee_arms_us(whole : block<() : void>; split : block<() : void>) : tuple<b : double; t : double> => knee_arms_us(KNEE_STEPS, whole, split)
 
 //! a rung's synthetic q8 planes, word by word: hashed quants a copy `copy` of the ring, one small finite f16 scale in both
 //! halves, and f16 activation pairs over a 64-step ramp
@@ -125,22 +151,27 @@ def knee_candidates(widths : int64[5]; tiles_of : block<(n : int64) : int64>) : 
     return <- out
 }
 
+//! A knee that is none: a short window is cut as the home cuts a full one
+let KNEE_AS_FULL = 1l
+
 //! One split-K rung a knee race timed: a site of `tiles` workgroups over `kdim`, its whole tile and its split stamp at two,
-//! four and eight ways (a negative time: the way the race skipped)
+//! four and eight ways (a negative time: the way the race skipped), and as the home cuts a full window (negative: it has no rule for one)
 struct KneeRung {
     tiles : int64
     kdim : int64
     base : double
     split : double[3]
+    full : double = -1.0lf
 }
 
 //! One family's rungs over `widths` at depth `kdim`, one for each of `roles`, how many sites of the width a step issues together:
 //! a rung's grid is `tiles_of(n)` for each of them and its times `time(n, nsk, together)` - the whole tile and the split at `nsk`
 //! ways, each arm's best - at every count of `KNEE_WAYS` whose share `shape` admits (whole chunks, at least `min_k` deep); the
-//! others read negative, a way the pricing never takes. `open(n)` builds the width's planes before its first timing and `close()`
+//! others read negative, a way the pricing never takes. `full_ways(n, together)` is how many ways the home cuts a full window of
+//! the site, timed where no other arm is it; 0 = it has no rule for one. `open(n)` builds the width's planes before its first timing and `close()`
 //! releases them after its last
 def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; roles : array<int64>; tiles_of : block<(n : int64) : int64>;
-               open : block<(n : int64) : void>; close : block<() : void>;
+               full_ways : block<(n, together : int64) : int64>; open : block<(n : int64) : void>; close : block<() : void>;
                time : block<(n, nsk, together : int64) : tuple<b : double; t : double>>) : array<KneeRung> {
     var rungs : array<KneeRung>
     rungs |> reserve(length(widths) * length(roles))
@@ -155,6 +186,14 @@ def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; roles : array
                 rung.base = rung.base < 0.0lf ? pr.b : min(rung.base, pr.b)
                 rung.split[wi] = pr.t
             }
+            let ways = invoke(full_ways, n, together)
+            if (ways == 1l || ways == 2l || ways == 4l || ways == 8l) {
+                rung.full = ways == 1l ? rung.base : rung.split[knee_way_index(ways)]
+            } elif (ways > 0l) {
+                let pr = invoke(time, n, ways, together)
+                rung.base = min(rung.base, pr.b)
+                rung.full = pr.t
+            }
             rungs |> push(rung)
         }
         invoke(close)
@@ -166,7 +205,7 @@ def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; roles : array
 def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; tiles_of : block<(n : int64) : int64>;
                open : block<(n : int64) : void>; close : block<() : void>;
                time : block<(n, nsk : int64) : tuple<b : double; t : double>>) : array<KneeRung> =>
-    <- knee_rungs(widths, kdim, shape, [1l], tiles_of, open, close, $(n, nsk, _together : int64) => invoke(time, n, nsk))
+    <- knee_rungs(widths, kdim, shape, [1l], tiles_of, $(_n, _together : int64) => 0l, open, close, $(n, nsk, _together : int64) => invoke(time, n, nsk))
 
 //! `knee_rungs` over planes that outlive the widths (the Metal race's)
 def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; tiles_of : block<(n : int64) : int64>;
@@ -189,16 +228,17 @@ def knee_q8_race(tag : string; tiles_of : block<(d : int64) : int64>; make_site 
 def knee_short_tiles(d : int64) : int64 => cm2_tiles_at(d, KNEE_S_MOST, 32l)
 
 //! The discrete homes' short window race: the rungs of `knee_q8_race` and those of `KNEE_MODEL_WIDTHS`, each for steps of `roles`
-//! sites, and one more knee for them all to price, `slots`: the split fills the card's workgroup slots, as a full 32-row window's
-//! does. A rung is priced by the part of its whole tile's time: in microseconds the widest sites, which no knee splits, would hide
+//! sites, and two more knees for them all to price: `slots`, where the split fills the card's workgroup slots, and `KNEE_AS_FULL`,
+//! where `full_ways(d, k, together)` says how the home cuts a full 32-row window. A rung is priced by the part of its whole tile's time: in microseconds the widest sites, which no knee splits, would hide
 //! what the narrow ones gain
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
-def knee_short_race(tag : string; slots : int64; roles : array<int64>; make_site : block<(d, k : int64) : void>; release : block<() : void>;
+def knee_short_race(tag : string; slots : int64; roles : array<int64>; full_ways : block<(d, k, together : int64) : int64>; make_site : block<(d, k : int64) : void>; release : block<() : void>;
                     times : block<(d, k, nsk, together : int64) : tuple<b : double; t : double>>) : int64 {
     let shape = SplitKnee(min_k = 256l, align = 256l, exact = false)
     var inscope rungs : array<KneeRung>
     for (widths, k in [KNEE_Q8_WIDTHS, KNEE_MODEL_WIDTHS], [KNEE_Q8_K, KNEE_MODEL_K]) {
-        var inscope some <- knee_rungs(widths, k, shape, roles, $(d : int64) => knee_short_tiles(d), $(d : int64) { invoke(make_site, d, k); }, release,
+        var inscope some <- knee_rungs(widths, k, shape, roles, $(d : int64) => knee_short_tiles(d),
+            $(d, together : int64) => invoke(full_ways, d, k, together), $(d : int64) { invoke(make_site, d, k); }, release,
             $(d, nsk, together : int64) => invoke(times, d, k, nsk, together))
         rungs |> push_from(some)
     }
@@ -207,6 +247,7 @@ def knee_short_race(tag : string; slots : int64; roles : array<int64>; make_site
         for (ways in r.split) {
             ways /= r.base
         }
+        r.full /= r.base
         r.base = 1.0lf
     }
     return knee_price(rungs, shape, slots)
@@ -237,13 +278,17 @@ def private log_rungs(rungs : array<KneeRung>; tag, unit : string) {
             continue if (r.split[wi] < 0.0lf)
             to_log(LOG_INFO, "{tag} rung {r.tiles} tiles K {r.kdim}: split x{nsk} {r.split[wi]} {unit} timing-only\n")
         }
+        if (r.full >= 0.0lf) {
+            to_log(LOG_INFO, "{tag} rung {r.tiles} tiles K {r.kdim}: as a full window {r.full} {unit} timing-only\n")
+        }
     }
 }
 
-//! `knee_pick`'s pricing. `own_knee` is a candidate too, one the home names itself, priced ahead of the rungs'; 0 = none
+//! `knee_pick`'s pricing. `own_knee` is a candidate too, one the home names itself, priced ahead of the rungs'; 0 = none. So is
+//! `KNEE_AS_FULL`, which costs a rung with no time of its own for it the whole tile's
 def knee_price(rungs : array<KneeRung>; shape : SplitKnee; own_knee : int64) : int64 {
-    var inscope knees <- [own_knee]         // one of 0 costs what the whole tiles do, and is not taken
-    knees |> reserve(1 + length(rungs) * length(KNEE_MULS))
+    var inscope knees <- [KNEE_AS_FULL, own_knee]       // one of 0 costs what the whole tiles do, and is not taken
+    knees |> reserve(2 + length(rungs) * length(KNEE_MULS))
     for (r in rungs) {
         for (mul in KNEE_MULS) {
             knees |> push(r.tiles * mul)
@@ -268,7 +313,8 @@ def private knee_cost(rungs : array<KneeRung>; shape : SplitKnee; tgs : int64) :
     for (q in rungs) {
         let w = split_k_count(q.tiles, q.kdim, knee)
         let wi = knee_way_index(w)
-        cost += (w == 1l || q.split[wi] < 0.0lf) ? q.base : q.split[wi]
+        let other = tgs == KNEE_AS_FULL ? q.full : (w == 1l ? q.base : q.split[wi])
+        cost += other < 0.0lf ? q.base : other
     }
     return cost
 }
@@ -368,21 +414,104 @@ def private take_knees(var k : CardRaces) : CardRaces {
     return <- own
 }
 
-//! The Vulkan short window's split-K knee (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`): a window the s column serves
-//! whose tile grid, its co-running roles' included, is at most half this many workgroups splits its K; the default
-//! serves a box that was never raced. 0 leaves those windows whole. Raced by the mint (`vk_split_knee_race`); read at every pick.
-var private g_vk_split_k_tgs = 128l
+let private VK_SPLIT_K_TGS_UNRACED = 128l
 
-def set_vk_split_k_tgs(v : int64) {
-    set_raced_knob(g_vk_split_k_tgs, v, 0l, "set_vk_split_k_tgs")
+//! The Vulkan home's two picks as they are stored, and what is known of them
+struct VkBoxPicks {
+    split_k : int64 = VK_SPLIT_K_TGS_UNRACED
+    alt : int64
+    raced_on : string           //!< the card they were raced on, as `vk_card` names it; "" = none on record
+    raced_here : bool           //!< by this process's own race
 }
 
-def vk_split_k_tgs : int64 => g_vk_split_k_tgs
+var private g_vk_box = VkBoxPicks()
+var private g_vk_knees : CardRaces
+
+def vk_box_picks : VkBoxPicks => g_vk_box
+
+//! `VkBoxPicks()` = as in a process that has raced none and read no profile
+def put_vk_box_picks(p : VkBoxPicks) {
+    g_vk_box = p
+}
+
+def set_vk_card(card : string) {
+    drive_card(g_vk_knees, card)
+}
+
+def vk_live_card : string => g_vk_knees.live
+
+//! another card's picks, or another driver's or build's, read as unraced
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps")]
+def vk_picks_hold : bool => hold_here(g_vk_knees, g_vk_box.raced_on)
+
+//! the races of the Vulkan home have not run on this card, over these kernels
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps")]
+def vk_picks_unraced : bool => empty(g_vk_box.raced_on) || !vk_picks_hold()
+
+var private g_vk_picks_used : function<() : bool>
+
+//! `used` tells from here on whether a model on the card goes by the picks; answers what told it before
+def set_vk_picks_used(used : function<() : bool>) : function<() : bool> {
+    let old = g_vk_picks_used
+    g_vk_picks_used = used
+    return old
+}
+
+//! this process raced them, or a model on the card goes by them: a profile applied now does not change them
+def vk_picks_settled : bool => g_vk_box.raced_here || (g_vk_picks_used != null && invoke(g_vk_picks_used))
+
+//! both races of the Vulkan home have run, on `card`
+def vk_picks_ran(card : string) {
+    set_vk_card(card)
+    g_vk_box.raced_on = card
+    g_vk_box.raced_here = true
+}
+
+def vk_knee_list : tuple<list : string; on : string> => knee_list(g_vk_knees)
+
+def read_vk_knees(list, on : string) {
+    read_knees(g_vk_knees, list, on)
+}
+
+//! The Vulkan short window's split-K knee (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`): a window the s column serves
+//! whose tile grid, its co-running roles' included, is at most half this many workgroups splits its K; the default
+//! serves a box that was never raced. 0 leaves those windows whole. Raced by the mint or a load (`vk_split_knee_race`); read at every pick.
+def set_vk_split_k_tgs(v : int64) {
+    set_raced_knob(g_vk_box.split_k, v, 0l, "set_vk_split_k_tgs")
+}
+
+def vk_split_k_tgs : int64 => vk_picks_hold() ? g_vk_box.split_k : VK_SPLIT_K_TGS_UNRACED
+
+//! ... raced over Q8_0's planes. Each other format has a knee of its own, raced at the first load on this card that has it
+def set_vk_split_k_tgs(f : KqFmt; v : int64) {
+    if (f == KqFmt.q8) {
+        set_vk_split_k_tgs(v)
+    } else {
+        set_knee(g_vk_knees, f, v)
+    }
+}
+
+def vk_split_raced(f : KqFmt) : bool => knee_raced(g_vk_knees, f)
+
+//! Q8_0's where the format was not raced
+def vk_split_k_tgs(f : KqFmt) : int64 => f == KqFmt.q8 ? vk_split_k_tgs() : g_vk_knees.tgs?[int(f)] ?? vk_split_k_tgs()
+
+//! the formats' own knees, which are then none, and the card they are of: a test cell puts them back (`put_vk_splits`)
+def take_vk_splits : CardRaces => <- take_knees(g_vk_knees)
+
+def put_vk_splits(var own : CardRaces) {
+    delete g_vk_knees
+    g_vk_knees <- own
+}
 
 //! The alternate stamps the Vulkan home's class slots serve on this box (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-alt-stamps`), a
 //! bit a slot: a set bit builds the slot's pipeline from its alternate's words in place of the class's own. Raced by the mint
-//! (`vk_alt_stamp_race`); read at every pipeline build. 0 serves every class its own stamp.
-var private g_vk_alt_stamps = 0l
+//! or a load (`vk_alt_stamp_race`); read at every pipeline build. 0 serves every class its own stamp.
+def set_vk_alt_stamps(v : int64) {
+    set_raced_knob(g_vk_box.alt, v, 0l, "set_vk_alt_stamps")
+}
+
+def vk_alt_stamps : int64 => vk_picks_hold() ? g_vk_box.alt : 0l
 
 let VK_ALT_Q8_GEMV = 0   //! the q8 decode GEMV's load-ahead stamp
 let VK_ALT_KHR_ROT = 1   //! every format's KHR window tile with its K walk rotated a weight tile
@@ -478,12 +607,6 @@ let ALT_DN_ROWS = 512l
 let ALT_DN_KEY_HEADS = 16l
 let ALT_DN_VALUE_HEADS = 32l
 let ALT_DN_HEAD = 128l
-
-def set_vk_alt_stamps(v : int64) {
-    set_raced_knob(g_vk_alt_stamps, v, 0l, "set_vk_alt_stamps")
-}
-
-def vk_alt_stamps : int64 => g_vk_alt_stamps
 
 let CUD_SPLIT_K_TGS_UNRACED = 64l   //! the knee an unraced box keeps
 

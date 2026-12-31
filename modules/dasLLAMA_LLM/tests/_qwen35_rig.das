@@ -39,6 +39,7 @@ class Qwen35Home {
     def abstract const bake(path : string; how : LlmSettings) : string
     def abstract const load(path : string; how : LlmSettings; var why : string&) : LlmModel?
     def const keeps(_kv : KVDtype) : bool => true               //! this box's card keeps a cache so
+    def const near_tie : float => 0.25      //! two tokens whose logits lie no farther apart are told from each other by how a card rounds
     def const repeats : string => ""                            //! what the model goes on with word for word, told it over and over; "" = the checks' tale
     //! the driver's own record of a stream
     def const slot_of(_m : LlmModel?; _id : int64) : Slot? => null

@@ -25,6 +25,7 @@ require ?vulkan dasllama/dasllama_vulkan_classes
 require dasllama/dasllama_gpu_math
 require ?vulkan dasllama/dasllama_vulkan_prefill
 require ?vulkan dasllama/dasllama_vulkan_decode   // da_nsplit - the decode attention's key-split pick the tile-pick cell pins
+require ?vulkan dasllama/dasllama_lever   // with_put_back: the card a pick is asked of handed back
 require ?vulkan dasllama/dasllama_gpu_knee   // vk_split_k_tgs: the tile-pick cell pins the short window's knee
 require ?vulkan dasllama/dasllama_kqformat
 require dasllama/dasllama_gemm_schema   // nolint:STYLE029,LINT019 — kq_dev_ssb_i sizes the fixtures' device scale planes inside the vulkan arm; the darwin world reads only its kqformat re-export
@@ -1325,6 +1326,11 @@ def test_vk_coopmat_default_and_tile_pick(t0 : T?) {
             t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1024l, 130l)), "32x1x0")   //! ... and keeps it whole where the co-running roles fill the grid past half the knee
             t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 1536l)), "32x2x768")   //! a 1536-deep K stops doubling where the next share would leave the 256-wide chunks
             t |> equal(pick_str(cm2_gemm_pick(1024l, 32l, 1024l)), "32x1x0")   //! a full column is the wave model's whatever the knee
+            for (knee, want in [0l, 256l, KNEE_AS_FULL], ["32x1x0", "32x8x256", "32x4x512"]) {
+                t |> equal(pick_str(cm2_gemm_pick(1024l, 31l, 2048l, 0l, 1l << 40l, knee)), want, "31 rows by a knee of {knee}")
+                t |> equal(pick_str(cm2_gemm_pick(1024l, 32l, 2048l, 0l, 1l << 40l, knee, true)), want, "... padded to the column")
+            }
+            t |> equal(pick_str(cm2_gemm_pick(1024l, 32l, 2048l)), "32x4x512", "as a full one is cut")
             set_vk_split_k_tgs(saved_knee)
             t |> equal(cm2_gemm_pick(512l, 512l, 2048l, 80l).nsplit, 1l)       // ... beside q and the other kv projection (96 in the group): never
             t |> equal(cm2_gemm_pick(2048l, 512l, 2048l).nsplit, 1l)           // the 1B q shape: 32 l tiles in one wave, no split pays
@@ -1380,6 +1386,25 @@ def test_vk_coopmat_default_and_tile_pick(t0 : T?) {
         } else {
             t |> skip("dasVulkan not present")
         }
+    }
+}
+
+[test(description = "`knee_full_ways`, the pieces the short window's race cuts a full one into, is the 32-row column's count whatever column DASLLAMA_CM2_TILE names - the 128-row column's is another, the control - and one piece on a card that names no SM count")]
+def test_vk_knee_full_ways(t : T?) {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        var card = GpuState(sm_count = 36, coopmat_mode = COOPMAT_CM2)
+        var live = g_gpu
+        g_gpu = unsafe(addr(card))
+        with_put_back($ { g_gpu = live; }) {
+            for (d, together, ways in [1024l, 6144l, 1024l], [1l, 1l, 2l], [4l, 1l, 1l]) {
+                t |> equal(knee_full_ways(d, 2048l, together), ways, "{d} wide, {together} at once")
+            }
+            t |> equal(cm2_full_pick(128l, 6144l, 32l, 2048l, 0l, cm2_split_bytes()).nsplit, 8l, "the control: the 128-row column's count")
+            g_gpu.sm_count = 0
+            t |> equal(knee_full_ways(1024l, 2048l, 1l), 1l, "no SM count")
+        }
+    } else {
+        t |> skip("dasVulkan not present")
     }
 }
 

@@ -7259,7 +7259,7 @@ def cud_split_knee_race(f : KqFmt = KqFmt.q8) : int64 {
         return cud_split_k_tgs(f)
     }
     var site : array<CudKneeSite>   // the width the rungs time now
-    let tgs = knee_short_race("cuda knee {f}", 2l * int64(g_cud.sm_count), [1l], $(d, k : int64) {
+    let tgs = knee_short_race("cuda knee {f}", 2l * int64(g_cud.sm_count), [1l], $(_d, _k, _together : int64) => 0l, $(d, k : int64) {
         site |> emplace(knee_site(f, d, k))
     }, $ {
         knee_site_release(site[0])

@@ -101,3 +101,5 @@ def private card_word(word : string) : string {
         }
     }
 }
+
+def public vulkan_kernel_sources_digest : string => card_sources_digest_of(get_this_module_dir(), "dasllama_vulkan", neighbour_dir("dasSpirv", "spirv"))

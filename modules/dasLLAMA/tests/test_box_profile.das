@@ -335,6 +335,68 @@ def test_cuda_picks_missing_from_a_profile(t : T?) {
     remove(path)
 }
 
+//! runs `blk` as in a process that has raced no Vulkan pick, read no profile and has no card up, then puts the picks back as they were
+def private with_no_vk_picks(blk : block<void>) {
+    let picks = vk_box_picks()
+    var knees <- take_vk_splits()
+    with_put_back(${ put_vk_splits(knees); put_vk_box_picks(picks); }) {
+        set_vk_card("")
+        put_vk_box_picks(VkBoxPicks())
+        invoke(blk)
+    }
+}
+
+[test(description = "A runtime section holds the Vulkan home's races where it has both picks and names the card this process drives; one with a pick alone, no card or another leaves them to be run, another card's picks read as the defaults, and none changes what this process raced itself")]
+def test_vulkan_picks_hold_for_their_card(t : T?) {
+    let path = path_join(test_temp_dir(), "vulkan_picks.json")
+    let both = "\"vk_split_k_tgs\":192,\"vk_alt_stamps\":4"
+    let on = ",\"vk_raced_on\":\"card A\""
+    with_no_vk_picks() {
+        let none = VkBoxPicks().split_k
+        for (rows, live, unraced, knee in [both, "{both}{on}", "{both}{on}", "{both}{on}", "\"vk_split_k_tgs\":192{on}"], ["card A", "", "card A", "card B", "card A"], [true, false, false, true, true], [192l, 192l, 192l, none, 192l]) {
+            put_vk_box_picks(VkBoxPicks())
+            set_vk_card(live)
+            t |> success(fwrite(path, "\{\"runtime\":\{{rows}\}\}"), "a profile written")
+            apply_box_profile_runtime(path)
+            t |> equal(vk_split_k_tgs(), knee, "{rows}")
+            t |> equal(vk_picks_unraced(), unraced, "'{rows}' on '{live}'")
+        }
+        for (rows, alt in ["{both}{on}", "\"vk_split_k_tgs\":192"], [4l, 0l]) {
+            t |> success(fwrite(path, "\{\"runtime\":\{{rows}\}\}"), "a profile written")
+            apply_box_profile_runtime(path)
+            t |> equal(vk_alt_stamps(), alt, "'{rows}', one profile after the other: card A's other pick goes with its record")
+        }
+        set_vk_split_k_tgs(320l)
+        vk_picks_ran("card A")
+        apply_box_profile_runtime(path)
+        t |> success(vk_split_k_tgs() == 320l && !vk_picks_unraced(), "this process's own race stands")
+    }
+    remove(path)
+}
+
+def private picks_said : string {
+    let p = vk_box_picks()
+    return "{p.split_k} {p.alt} {p.raced_on}"
+}
+
+[test(description = "A profile applied while a model on the card goes by the Vulkan home's picks changes neither of them nor the card they are of; with no such model it does")]
+def test_vulkan_picks_stay_under_a_model(t : T?) {
+    let path = path_join(test_temp_dir(), "vulkan_picks_used.json")
+    with_no_vk_picks() {
+        put_vk_box_picks(VkBoxPicks(split_k = 192l, alt = 4l, raced_on = "card A"))
+        t |> success(fwrite(path, "\{\"runtime\":\{\"vk_split_k_tgs\":64,\"vk_alt_stamps\":2,\"vk_raced_on\":\"card B\"\}\}"), "a profile written")
+        let was = set_vk_picks_used(@@() => true)
+        with_put_back(${ set_vk_picks_used(was); }) {
+            apply_box_profile_runtime(path)
+            t |> equal(picks_said(), "192 4 card A", "a model goes by them")
+            set_vk_picks_used(@@() => false)
+            apply_box_profile_runtime(path)
+            t |> equal(picks_said(), "64 2 card B", "no model does")
+        }
+    }
+    remove(path)
+}
+
 [test(description = "A runtime section that names the card its CUDA picks were raced on holds for that card alone")]
 def test_cuda_picks_hold_for_their_card(t : T?) {
     let path = path_join(test_temp_dir(), "cuda_picks_card.json")
@@ -385,6 +447,28 @@ def test_cuda_races_are_kept(t : T?) {
             t |> equal(doc?["runtime"]?[key] ?? "", want, key)
         }
         delete_json(doc)
+        apply_box_profile_runtime(path)
+    }
+    remove(path)
+}
+
+[test(description = "The picks a load raced on a Vulkan card go into the box's file, and a later process on that card reads them, one on another card reads the defaults and races its own")]
+def test_vulkan_races_are_kept(t : T?) {
+    let path = path_join(test_temp_dir(), "vulkan_races_kept.json")
+    with_no_vk_picks() {
+        t |> success(fwrite(path, "\{\"kernel_library\":\"one\",\"runtime\":\{\"metal_tensor\":\"\"\}\}"), "the box's file written")
+        apply_box_profile_runtime_at(path)
+        set_vk_split_k_tgs(320l)
+        set_vk_alt_stamps(5l)
+        vk_picks_ran("card A")
+        t |> equal(keep_vulkan_races(), path)
+        for (live, picks in ["card A", "card B"], [[320l, 5l], [VkBoxPicks().split_k, 0l]]) {
+            put_vk_box_picks(VkBoxPicks())
+            set_vk_card(live)
+            apply_box_profile_runtime_at(path)
+            t |> equal([vk_split_k_tgs(), vk_alt_stamps()], picks, "the picks on {live}")
+            t |> equal(vk_picks_unraced(), live != "card A", "whether the races are to be run on {live}")
+        }
         apply_box_profile_runtime(path)
     }
     remove(path)

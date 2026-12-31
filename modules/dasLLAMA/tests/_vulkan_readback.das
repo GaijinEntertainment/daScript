@@ -4,6 +4,7 @@ options _dasllama_internal = true
 module _vulkan_readback shared public
 
 require dastest/testing_boost
+require dasllama/dasllama_gpu_knee   // vk_live_card
 require dasllama/dasllama_gpu_rail   // RailBuf
 require dasllama/dasllama_vulkan_common public
 require vulkan
@@ -24,7 +25,10 @@ def download(from : RailBuf; elem : auto(TT)) : array<TT -const> {
 
 //! the Vulkan device up, else the cell skipped
 def vk_up(t : T?) : bool {
-    return true if (vk_moe_init())
+    if (vk_moe_init()) {
+        t |> equal(vk_live_card(), vk_card(), "the device's start names the card its races are of")
+        return true
+    }
     t |> skip("no Vulkan device")
     return false
 }

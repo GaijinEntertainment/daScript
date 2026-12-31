@@ -84,14 +84,14 @@ Such a window takes the rule the Metal home serves (`dasllama_gpu_knee`: `split_
 while the role's grid, its co-running roles' included, is at most half the knee, and the chunk count doubles while the grid
 times it stays at or under the knee, up to eight, each chunk whole 256-wide steps and at least one deep, the last chunk short
 where K does not divide - `cm2_chunk`'s shares, so a gemma-3-1b down of K 6912 (27 steps) splits as the 32-row window's does
-(`short_split_pick` in `dasllama_gpu_knee`, the one rule body both discrete homes call under their own knee, `SplitKnee.exact` false). A full column stays the wave model's: the rule on its K-under-2048 roles reads
-slower there. The knee is raced by `vk_split_knee_race` (`dasllama_vulkan_classes`, beside the cm2 classes it races): the
+(`short_split_pick` in `dasllama_gpu_knee`, the one rule body both discrete homes call under their own knee, `SplitKnee.exact` false). A full column stays the wave model's, but where the caller pads its short windows to one. The knee is raced by `vk_split_knee_race` (`dasllama_vulkan_classes`, beside the cm2 classes it races): the
 shared q8 rung table, 2048 deep, and five widths of models' planes, 4096 deep (`knee_short_race`), at 31 rows and at 32 in turn - a window's own, which take the tile's partial store, and a padded window's -, a step one role and then two issued together - the grid the rule sizes on counts the
 co-runner, and roles that run side by side fill the card where one alone leaves it idle, so either shape alone misprices the
 other's windows - their weights streamed from a ring of copies past the card's last-level cache, each step waiting for the one
 before as a window's roles do, the s column whole
 against its split at two, four and eight chunks through the one partial-plane scratch and the reduces, the way a window's
-split roles serialize on it, priced by `knee_price` with the card's own workgroup slots as one more knee. A rung counts by the part of its whole tile's
+split roles serialize on it, priced by `knee_price` with the card's own workgroup slots as one more knee, and with `KNEE_AS_FULL`
+as another: every role cut as the wave model cuts a full 32-row window (`cm2_full_pick`), into any count from two to eight. A rung counts by the part of its whole tile's
 time, since in microseconds the widest sites, which no knee splits, hide what the narrow ones gain. 0 runs the window whole. The knob's default, 128, is the RTX PRO 4500's served window A/B.
 
 **The CUDA home serves the same short-window rule over its own stamps and knee.** `cud_cm2_pick` takes `short_split_pick`
@@ -110,14 +110,19 @@ column split at 31 rows) and `test_cud_short_window_pick` in `tests/test_cuda_ke
 clock for the first of its work: an RTX 5060 Ti at a model's load runs four times slower for 60 to 90 ms. Where no race has timed
 an arm in the last half second, the arms take turns untimed for 300 ms (`knee_burn`), and for two rounds otherwise.
 
-**On the CUDA home each format has a knee of its own.** What a share of the depth costs is the format's unpacking, so one format's knee
-misplaces another's: an RTX PRO 4500 races Q8_0 to 80 and K4, K5, K6 and IQ4_XS to 512, an RTX 5060 Ti Q8_0 to 72 and those four to 224
+**A run of the Vulkan race takes as few steps as fill 3 ms, from four to 24** (`knee_steps_of`), so the widest sites' runs are no longer than
+the others'. A card that draws a desktop too hands its queue to another program for 5 to 10 ms at a time, and a short run fits
+between two such turns where a long one never does: with a browser drawing on an RTX 5060 Ti, the best of seven rounds of the widest site's whole
+tiles is 616 us a step in short runs and 1362 in runs of 24 steps. The ring's planes are the card's own copies of one.
+
+**Each format has a knee of its own.** What a share of the depth costs is the format's unpacking, so one format's knee
+misplaces another's: on CUDA an RTX PRO 4500 races Q8_0 to 80 and K4, K5, K6 and IQ4_XS to 512, an RTX 5060 Ti Q8_0 to 72 and those four to 224
 and 256. On the first a 9B reads a window of 16 rows in 21.0 ms in IQ4_XS and in 22.8 in UD-Q5_K_XL, where Q8_0's knee takes 27.6 and
-29.5 and whole multiplies 36.9 and 38.0. Q8_0's is raced with the card's other picks; `cud_mul` races another's over that format's
-planes at the first load that multiplies a prompt's window by it (`cud_race_split_of`), in one to three seconds and at 32 rows alone,
-since that driver pads its windows, and the process keeps it. Planes a model multiplies by steps alone, its output table's, say so
-(`steps_only`) and are not raced for. A card with no room for the race goes by Q8_0's and says so. `cud_cm2_pick`, the shared engine's,
-goes by Q8_0's for every format. Depth moves a knee too, and one serves every depth: Q8_0's 80 is the best of a 0.8B's windows on the
+29.5 and whole multiplies 36.9 and 38.0. Q8_0's is raced with the card's other picks; `cud_mul` and `vul_mul` race another's over that
+format's planes at the first load that multiplies a prompt's window by it (`cud_race_split_of`, `vul_race_split_of`), on CUDA in 1.1 seconds on
+the RTX PRO 4500 and 1.3 to 2.7 on the RTX 5060 Ti, and at 32 rows alone, since those drivers pad their windows: up to 32 rows go by the knee. The box's file keeps it
+(`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`). Planes a model multiplies by steps alone, its output table's, say so (`steps_only`)
+and are not raced for. A card with no room for the race goes by Q8_0's and says so, and so does the shared engine for every format. Depth moves a knee too, and one serves every depth: Q8_0's 80 is the best of a 0.8B's windows on the
 RTX PRO 4500, 3.8 ms, and a 9B's take 24.4 where a knee of 448 gives 22.2.
 
 **The f16 feed admits q8, every kq superblock format (`kq_sb`) and the per-32 ones (`kq_block32`)** - the set the cm2 decode
@@ -198,12 +203,16 @@ and the grid are the class's own.
 the next ensure builds under it; a rebuilt slot drops its old pipeline, which a command recorded before the change
 still binds, so the set moves before a load and never under a driver that has recorded its steps.
 `vk_alt_stamp_race` (`dasllama_vulkan_classes`, beside the classes it races; the fat
-start and the mint run it through `dasllama_vulkan_alt_race`) times each alternate against its class through the two
+start and the mint run it through `dasllama_vulkan_races`) times each alternate against its class through the two
 dispatch surfaces, every slot serving its own stamp while the arms run: the shapes the decode dispatches the class at
 (`ALT_Q8_GEMV_N` wide by `ALT_Q8_GEMV_D` rows - a narrow, a model-width and two wide inputs, and a wide output), the
 weights streamed from a ring of copies past the card's last-level cache, the outputs alternating, `knee_arms_us`'s rounds.
 An alternate serves where its summed time is under 0.97 of the class's. The pin leaves nothing to race. The race loads
-no model: a mint or a fat exe's first start on the Vulkan home holds no weights, and the shapes stand in for them. Where a
+no model: a mint or a fat exe's first start on the Vulkan home holds no weights, and the shapes stand in for them. A
+`dasLLAMA_LLM` load runs it with the short window's (`vk_race_picks`, from `make_vul_kit`), ahead of the kit that reads the
+picks, where no race of this card is on record: the runtime section's `vk_raced_on` names the card one ran on, since the picks' own values
+are the defaults on a box that never raced, and the box's file keeps them (`ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file`). A card without room for the races' planes, or with a model on it that has steps bound (`vk_picks_in_use`), says so in a
+`SLOW PATH` line and runs the defaults, as it does where the picks on record are another card's. Where a
 served model gains from an alternate by more than its isolated dispatch does, the race is the wrong instrument and a
 device rule serves the alternate: its bits join the served set as the device comes up (`vk_alt_device_set`: the vendor's
 `vk_alt_rule_bits`, and the int8 columns after their check), whatever set the box stores - on an AMD device the load-ahead
