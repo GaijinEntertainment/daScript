@@ -2,35 +2,20 @@
 // Usage: node dastest_wasm.js <repo-root> <output-dir>
 //   repo-root  — path to daslang repo root (contains dastest/, tests/, daslib/)
 //   output-dir — path containing daslang_static.js + daslang.wasm
-const path = require('path');
+const { runDaslang } = require('./daslang_wasm.js');
 
-const repoRoot  = path.resolve(process.argv[2]);
-const outputDir = path.resolve(process.argv[3]);
-
-if (!repoRoot || !outputDir) {
+if (process.argv.length < 4) {
     console.error('usage: node dastest_wasm.js <repo-root> <output-dir>');
     process.exit(1);
 }
 
-// Emscripten implements exit() by throwing ExitStatus, which propagates as an
-// unhandled promise rejection. Intercept it to forward the exit code correctly.
-process.on('unhandledRejection', (reason) => {
-    if (reason && reason.name === 'ExitStatus') {
-        process.exit(reason.status);
-    }
-    console.error('WASM error:', reason);
-    process.exit(1);
-});
-
-const Module = require(outputDir + '/daslang_static.js');
-Module.onRuntimeInitialized = function() {
-    Module.FS.mkdir('/repo');
-    Module.FS.mount(Module.FS.filesystems.NODEFS, { root: repoRoot }, '/repo');
-
-    // daslib is already embedded at /daslib by --embed-file at build time.
-    // div_by_zero and try_recover use fatal C++ exceptions that escape the WASM
-    // callMain boundary before daslang's setjmp-based TryCatch can intercept them.
-    Module.callMain([
+// daslib is already embedded at /daslib by --embed-file at build time.
+// div_by_zero and try_recover use fatal C++ exceptions that escape the WASM
+// callMain boundary before daslang's setjmp-based TryCatch can intercept them.
+runDaslang({
+    repoRoot: process.argv[2],
+    outputDir: process.argv[3],
+    args: [
         '/repo/dastest/dastest.das', '--',
         '--color', '--timeout=0',
         // Excluded a bunch of tests with try/catch
@@ -45,5 +30,5 @@ Module.onRuntimeInitialized = function() {
         '--exclude', 'variant',
         '--exclude', 'vec_index',
         '--test', '/repo/tests/language'
-    ]);
-};
+    ]
+});

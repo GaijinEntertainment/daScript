@@ -232,18 +232,27 @@ A fast-math build has no such target: there the compiler may reorder the sums of
 and adds a check no tier of one box can give: the interpreter's rows against `_strict_bits.txt`,
 which is the same file on every box. A line of it is a row's name, a hash of all its values and 16
 of them; a NaN counts as one NaN. The file holds the rows strict math gives the same bits for
-everywhere, and only those rows are compared. A row joins the file when its bits are the same on
-every box checked - x86-64 and aarch64, a row at a time, so `tanh` of a vector is there and
+on every box checked, and only those rows are compared. A row joins the file when its bits are the
+same on x86-64 and aarch64 - a row at a time, so `tanh` of a vector is there and
 `tanh` of a float is not (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo root). `--save` puts
 this box's bits into the lines the file has, and writes every row when there is no file; a line
 that differs on another box is deleted by hand. In the rows of `sin`, `cos` and `sincos` a value
 whose angle is 2^31 or more, an infinity or a NaN counts as zero, in the comparison of the tiers too: strict
 math leaves those to the box. The strict run has no AOT tier.
 
+A WebAssembly build has one tier and starts no process, so its lane dumps and compares in runs of
+its own: the target `run_web_math_tests` (`web/CMakeLists.txt`, repo root) runs
+`tests/math/strict_math.das` under Node, then `_program_strict.das` with a folder of the build
+mounted for the rows, then `_compare.das --dumped` over that folder. `_compare.das` finds
+its program and `_strict_bits.txt` beside its own file, not under `get_das_root()` (`#web-lane`).
+The rows of `hypot` are in the file and are not compared there: the C library of the WebAssembly
+build rounds `hypot` of a float another way in the last place.
+
 ## What the web lane can read {#web-lane}
 
-The WebAssembly build runs `tests/language` under Node with the repo mounted at `/repo`, beside a
+The WebAssembly build runs `tests/language` and the strict math checks (`#math-bits-strict`) under
+Node with the repo mounted at `/repo`, beside a
 das root that holds only the embedded `daslib` and `dastest`. A test finds its own file there,
-and a path built from `get_das_root()` names nothing. `REVIEW.das` reports a `compile_file` on
-such a path in a file with no `"emscripten"` skip, unless the function passes the source with
+and a path built from `get_das_root()` names nothing. In `tests/language`, `REVIEW.das` reports a
+`compile_file` on such a path in a file with no `"emscripten"` skip, unless the function passes the source with
 `set_file_source` - that source is read from memory, so the path names no file to miss.

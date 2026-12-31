@@ -137,7 +137,8 @@ bodies that the header does not follow fails there. So does one to `v_quat_slerp
 backends do wherever the sign of the determinant is the same. The scalar backend is no reference
 for it: a `DAS_VECMATH_SCALAR` build does not build the test. `test_vecmath_fast_math` runs the four trigonometric bodies and `v_asin_unfused`, `v_acos_unfused`,
 `v_atan_unfused` and `v_atan2_unfused` under fast math.
-`tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give.
+`tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give; a WebAssembly
+build is excused the rows of `hypot`.
 
 ## No build contracts a product and a sum on its own {#no-contraction}
 
