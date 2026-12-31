@@ -1655,6 +1655,11 @@ DAS_API das::Context * jit_lib_create_finish ( das::Context * ctx, int32_t ok, c
     return nullptr;
 }
 
+DAS_API void jit_lib_free_error ( char ** err ) {
+    free(*err);
+    *err = nullptr;
+}
+
 DAS_API const char * jit_lib_last_error ( das::Context * ctx ) {
     return ctx ? ctx->getException() : nullptr;
 }
@@ -1690,6 +1695,14 @@ DAS_API void jit_shutdown () {
 DAS_API void jit_lib_shutdown ( int32_t guard ) {
     if ( guard!=1 ) return;
     das::Module::ShutdownStandalone();
+}
+
+static const int32_t JIT_LIB_FILEINFO_FREED = 3;
+
+DAS_API void jit_lib_free_fileinfo ( int32_t * guard, void (*destructor)() ) {
+    if ( *guard==0 || *guard==JIT_LIB_FILEINFO_FREED ) return;
+    destructor();
+    *guard = JIT_LIB_FILEINFO_FREED;
 }
 
 DAS_API void jit_set_exe_file_for_test_( const char * (*fn)() ) {

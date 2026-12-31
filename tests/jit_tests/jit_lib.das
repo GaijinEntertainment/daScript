@@ -57,7 +57,7 @@ def private lib_tier_ready(t : T?) : bool {
 }
 
 
-[test(description = "daslang -lib builds a shared library with a C header that a daslang host loads and calls correctly", timeout = 1200)]
+[test(description = "daslang -lib builds a shared library a daslang host loads and calls correctly, with a C header that calls the shutdown call optional", timeout = 1200)]
 def test_jit_lib_shared(t : T?) {
     if (!lib_tier_ready(t)) {
         return
@@ -69,6 +69,8 @@ def test_jit_lib_shared(t : T?) {
     t |> success(rc == 0, "daslang -lib exits clean")
     t |> success(fexist("{OUTPUT_DIR}/jit_lib_probe.h"),
                  "the C header is written beside the library")
+    t |> success(fread("{OUTPUT_DIR}/jit_lib_probe.h") |> find("Optional, and final") >= 0,
+                 "the C header of a shared library calls the shutdown call optional")
     t |> success(fexist(shared_artifact("{OUTPUT_DIR}/jit_lib_probe")),
                  "the shared library is written")
     var host_lines : array<string>
@@ -90,7 +92,7 @@ def test_jit_lib_shared(t : T?) {
 }
 
 
-[test(description = "a static -lib-export-all build writes its archive and exports every function to its host", timeout = 1200)]
+[test(description = "a static -lib-export-all build writes its archive and a C header that asks for the shutdown call, and a shared one exports a bare public function to its host", timeout = 1200)]
 def test_jit_lib_static_and_export_all(t : T?) {
     if (!lib_tier_ready(t)) {
         return
@@ -102,6 +104,10 @@ def test_jit_lib_static_and_export_all(t : T?) {
     report(static_lines, "static build")
     t |> success(static_rc == 0, "a static export-all build exits clean")
     t |> success(fexist(static_artifact("{OUTPUT_DIR}/jit_lib_probe_s")), "the archive is written")
+    let static_header = fread("{OUTPUT_DIR}/jit_lib_probe_s.h")
+    let asks_shutdown = "Call it once if jit_lib_probe_s_create was called at all"
+    t |> success(find(static_header, asks_shutdown) >= 0,
+                 "the C header of an archive asks for the shutdown call")
 
     var lines : array<string>
     let rc = build_lib(bin, "{FIXTURE_DIR}/_jit_lib_probe.das", "jit_lib_probe_all",
@@ -113,6 +119,91 @@ def test_jit_lib_static_and_export_all(t : T?) {
     report(host_lines, "host")
     t |> success(host_rc == 0,
                  "export-all reaches a bare public function, under the output name's prefix")
+}
+
+
+//! level 0: a higher level inlines the private FileInfo pair
+def private dump_lib_ir(t : T?; fixture, stem, jit_flags : string) : array<string> {
+    let path = "{OUTPUT_DIR}/{stem}.ll"
+    remove(path)
+    var lines : array<string>
+    let rc = build_lib(get_host_binary(), "{FIXTURE_DIR}/{fixture}", stem, "-no-module-cache",
+        "--jit-compile-only --jit-opt-level=0 \"--jit-dump={path}\" {jit_flags}", lines)
+    t |> equal(rc, 0, join(lines, "\n"))
+    return <- split(fread(path), "\n")
+}
+
+
+//! only a `call void` counts: every callee here returns nothing
+def private ir_calls(ir : array<string>; caller, callee : string) : bool {
+    var inside = false
+    for (ln in ir) {
+        if (ln |> starts_with("define ")) {
+            inside = find(ln, "@{caller}(") >= 0
+        } elif (ln |> starts_with("\}")) {
+            inside = false
+        } elif (inside && find(ln, "call void @{callee}(") >= 0) {
+            return true
+        }
+    }
+    return false
+}
+
+
+[test(description = "a static library and a cross-target object construct and free FileInfo in create and shutdown_runtime, a shared library in its load hooks, and each frees the text of a failed create in shutdown_runtime", timeout = 1200)]
+def test_jit_lib_fileinfo_lifetime(tt : T?) {
+    if (!llvm_jit_enabled()) {
+        tt |> success(true, "-lib needs the LLVM backend")
+        return
+    }
+    let kinds = [
+        (stem = "fileinfo_shared", flags = "", runs_fileinfo = false),
+        (stem = "fileinfo_static", flags = "--jit-static", runs_fileinfo = true),
+        (stem = "fileinfo_cross", flags = "--jit-target=x86_64-unknown-linux-gnu",
+            runs_fileinfo = true)
+    ]
+    for (kind in kinds) {
+        var inscope ir <- dump_lib_ir(tt, "_jit_lib_probe.das", kind.stem, kind.flags)
+        let shutdown = "{kind.stem}_shutdown_runtime"
+        tt |> equal(ir_calls(ir, "__das_lib_runtime_init", "__das_fileinfo_constructor"),
+            kind.runs_fileinfo,
+            "{kind.stem}: create constructs FileInfo")
+        tt |> equal(ir_calls(ir, shutdown, "jit_lib_free_fileinfo"), kind.runs_fileinfo,
+            "{kind.stem}: shutdown_runtime frees FileInfo")
+        let hands_destructor = count_with(ir, "call void @jit_lib_free_fileinfo(",
+            "@__das_fileinfo_destructor")
+        tt |> equal(hands_destructor, kind.runs_fileinfo ? 1 : 0,
+            "{kind.stem}: the free takes the FileInfo destructor")
+        tt |> success(ir_calls(ir, shutdown, "jit_lib_free_error"),
+            "{kind.stem}: shutdown_runtime frees the text of a failed create")
+        let load_hooks = count_with(ir, "@llvm.global_ctors =", "@__das_fileinfo_constructor,")
+        tt |> equal(load_hooks, kind.runs_fileinfo ? 0 : 1,
+            "{kind.stem}: a load hook constructs FileInfo")
+        let unload_hooks = count_with(ir, "@llvm.global_dtors =", "@__das_fileinfo_destructor,")
+        tt |> equal(unload_hooks, kind.runs_fileinfo ? 0 : 1,
+            "{kind.stem}: an unload hook frees FileInfo")
+    }
+}
+
+
+[test(description = "in a library named fileinfo the exported constructor and destructor are not the FileInfo pair", timeout = 1200)]
+def test_jit_lib_exports_fileinfo_names(tt : T?) {
+    if (!llvm_jit_enabled()) {
+        tt |> success(true, "-lib needs the LLVM backend")
+        return
+    }
+    for (kind in [(name = "shared", flags = ""), (name = "static", flags = "--jit-static")]) {
+        var inscope ir <- dump_lib_ir(tt, "_jit_lib_fileinfo_names.das", "fileinfo", kind.flags)
+        tt |> success(!ir_calls(ir, "fileinfo_constructor", "jit_initialize_fileinfo")
+            && count_with(ir, "@llvm.global_ctors =", "@fileinfo_constructor,") == 0,
+            "{kind.name}: the exported constructor is no load hook")
+        tt |> success(!ir_calls(ir, "fileinfo_destructor", "jit_free_fileinfo"),
+            "{kind.name}: the exported destructor frees no FileInfo")
+        tt |> success(ir_calls(ir, "__das_fileinfo_constructor", "jit_initialize_fileinfo"),
+            "{kind.name}: the internal constructor sets up FileInfo")
+        tt |> success(ir_calls(ir, "__das_fileinfo_destructor", "jit_free_fileinfo"),
+            "{kind.name}: the internal destructor frees FileInfo")
+    }
 }
 
 

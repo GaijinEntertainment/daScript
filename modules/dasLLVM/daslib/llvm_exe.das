@@ -1666,12 +1666,16 @@ def private emit_lib_globals(var types : PrimitiveTypes?) {
 
 
 def private emit_runtime_init(target : JitTarget; ctx : LLVMContextRef; prog : Program?;
-                              var types : PrimitiveTypes?;
+                              var types : PrimitiveTypes?; runs_fileinfo : bool;
                               register_all_modules : bool; var used_modules : table<string; bool>&;
                               var dynamic_modules : table<string; bool>&) : tuple<fn : LLVMOpaqueValue?; builder : LLVMBuilderRef; ships_dynamic : bool> {
     emit_lib_globals(types)
     let void_fn_type = jit_fn_type($() : void {})
     let made = new_function(ctx, LIB_RUNTIME_INIT, void_fn_type, false)
+    if (runs_fileinfo) {
+        let construct = declare_extern_fn(FILEINFO_CONSTRUCTOR, void_fn_type)
+        LLVMBuildCall2(made.builder, void_fn_type, construct, "")
+    }
     let fresh_init_modules = LLVMGetNamedFunction(g_mod, "initialize_modules") == null
     var init_modules = declare_extern_fn("initialize_modules", void_fn_type)
     if (fresh_init_modules) {
@@ -1745,7 +1749,8 @@ def public inject_lib(target : JitTarget; program_context : Context?; ctx : LLVM
                       prog : Program?; mod : LLVMOpaqueModule?; var types : PrimitiveTypes?;
                       var uids : UidNodes?;
                       strict : bool; export_all : bool; output_path : string;
-                      register_all_modules : bool = false) : tuple<fn : LLVMOpaqueValue?; link_whole_lib : bool> {
+                      runs_fileinfo : bool; register_all_modules : bool = false
+                      ) : tuple<fn : LLVMOpaqueValue?; link_whole_lib : bool> {
     g_lib_registration_once = true
     defer() {
         g_lib_registration_once = false
@@ -1775,14 +1780,15 @@ def public inject_lib(target : JitTarget; program_context : Context?; ctx : LLVM
     }
     var dynamic_modules : table<string; bool>
     let frame_size = lib_entry_frame_size(prog, sf.funcs)
-    let rt = emit_runtime_init(target, ctx, prog, types, register_all_modules, sf.used_modules,
-                               dynamic_modules)
+    let rt = emit_runtime_init(target, ctx, prog, types, runs_fileinfo, register_all_modules,
+                               sf.used_modules, dynamic_modules)
     let created = emit_create(target, ctx, program_context, prog, mod, types, uids, prefix, sf,
         rt.fn, rt.builder, register_all_modules, rt.ships_dynamic, dynamic_modules, frame_size)
     LLVMBuildRetVoid(rt.builder)
     LLVMDisposeBuilder(rt.builder)
     emit_fixed_entries(ctx, types, uids, sf.funcs, prefix, frame_size,
-        LLVMGetNamedGlobal(g_mod, LIB_GUARD_GLOBAL), LLVMGetNamedGlobal(g_mod, LIB_ERROR_GLOBAL))
+        LLVMGetNamedGlobal(g_mod, LIB_GUARD_GLOBAL), LLVMGetNamedGlobal(g_mod, LIB_ERROR_GLOBAL),
+        runs_fileinfo)
     var emitted : array<CExport>
     for (e in exports) {
         let thunk = emit_thunk(ctx, e, uids, types, export_all, frame_size)

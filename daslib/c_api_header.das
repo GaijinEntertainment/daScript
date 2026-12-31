@@ -742,7 +742,8 @@ def private write_prologue(var writer : StringBuilderWriter; names : CNames; gen
 }
 
 
-def private write_fixed_api(var writer : StringBuilderWriter; names : CNames) {
+def private write_fixed_api(var writer : StringBuilderWriter; names : CNames;
+                            runs_fileinfo : bool) {
     let p = names.prefix
     let guard = p |> to_upper()
     write(writer, "\n// One library instance and everything it owns: globals, heap, string heap. Drive one\n")
@@ -758,10 +759,28 @@ def private write_fixed_api(var writer : StringBuilderWriter; names : CNames) {
     write(writer, "{guard}_API void {p}_destroy({p}_ctx * ctx);\n")
     write(writer, "\n// NULL when the last call on `ctx` completed normally; otherwise that call's exception text,\n")
     write(writer, "// owned by the instance and valid until the next call on it. Pass NULL to read a failed\n")
-    write(writer, "// {p}_create. On a failed call the returned value is 0/false/NULL and `out` is left untouched.\n")
+    write(writer, "// {p}_create: that text is valid until the next failed {p}_create or " +
+                  "{p}_shutdown_runtime.\n")
+    write(writer, "// On a failed call the returned value is 0/false/NULL and `out` is left " +
+                  "untouched.\n")
     write(writer, "{guard}_API const char * {p}_last_error({p}_ctx * ctx);\n")
-    write(writer, "\n// Drains the daslang runtime for the whole process. Optional, and final: no instance of any\n")
-    write(writer, "// daslang library may be created or called afterwards.\n")
+    let finality = runs_fileinfo ? "Final" : "Optional, and final"
+    write(writer, "\n// Drains the daslang runtime for the whole process if the first " +
+                  "{p}_create started it; a\n")
+    write(writer, "// runtime the process already had stays live. {finality}: " +
+                  "no instance of this\n")
+    write(writer, "// library may be created or called afterwards, and after a drain none " +
+                  "of any daslang library.\n")
+    if (runs_fileinfo) {
+        write(writer, "// Also frees the memory of the library itself, the text of a failed " +
+                      "{p}_create included.\n")
+        write(writer, "// Call it once if {p}_create was called at all, also when that " +
+                      "returned NULL, and after the\n")
+        write(writer, "// last {p}_destroy: nothing else frees that memory, and a leak check " +
+                      "in the host reports it.\n")
+    }
+    write(writer, "// Call it on the thread of the first {p}_create: " +
+                  "a runtime that call started belongs to it.\n")
     write(writer, "{guard}_API void {p}_shutdown_runtime(void);\n")
     write(writer, "\n// A `const char *` an exported function returns points into the instance's string heap, and a\n")
     write(writer, "// returned `T *` into its object heap: copy what you need past the next call on that instance,\n")
@@ -771,10 +790,10 @@ def private write_fixed_api(var writer : StringBuilderWriter; names : CNames) {
 
 
 def private write_c_section(var writer : StringBuilderWriter; var exports : array<CExport>; names : CNames;
-                            generated_by, link_note : string) {
+                            generated_by, link_note : string; runs_fileinfo : bool = false) {
     var types <- collect_c_types(exports, names)
     write_prologue(writer, names, generated_by)
-    write_fixed_api(writer, names)
+    write_fixed_api(writer, names, runs_fileinfo)
     for (en in types.enums) {
         write_enum(writer, en, names)
     }
@@ -824,15 +843,23 @@ def private write_c_section(var writer : StringBuilderWriter; var exports : arra
 }
 
 
-def public build_c_header(var exports : array<CExport>; names : CNames; input_path, output_path, link_note : string) : string {
+//! `runs_fileinfo`: the shutdown call also frees the library's
+//! FileInfo, so the header asks for it
+def public build_c_header(var exports : array<CExport>; names : CNames;
+                          input_path, output_path, link_note : string;
+                          runs_fileinfo : bool = false) : string {
     return build_string() $(var writer) {
-        write_c_section(writer, exports, names, "daslang -lib {input_path} -output {output_path}", link_note)
+        write_c_section(writer, exports, names,
+                        "daslang -lib {input_path} -output {output_path}", link_note, runs_fileinfo)
     }
 }
 
 
-def public emit_c_header(var exports : array<CExport>; names : CNames; input_path, output_path, link_note : string) : bool {
-    let text = build_c_header(exports, names, input_path, output_path, link_note)
+//! `runs_fileinfo`: as in `build_c_header`
+def public emit_c_header(var exports : array<CExport>; names : CNames;
+                         input_path, output_path, link_note : string;
+                         runs_fileinfo : bool = false) : bool {
+    let text = build_c_header(exports, names, input_path, output_path, link_note, runs_fileinfo)
     let path = "{output_path}.h"
     var ok = false
     fopen(path, "wb") $(f) {
@@ -1122,9 +1149,14 @@ def public build_das_bindings(var exports : array<CExport>; names : CNames; b : 
         write_extern(writer, b, "{p}_create", "{p}_create() : {p}_ctx?")
         write(writer, "// Runs the [finalize] functions, then frees the instance and everything it returned.\n")
         write_extern(writer, b, "{p}_destroy", "{p}_destroy(ctx : {p}_ctx?) : void")
-        write(writer, "// The last call's exception text, or \"\" when it completed normally; null ctx reads a failed create.\n")
+        write(writer, "// The last call's exception text, or \"\" when it completed normally; " +
+                      "null ctx reads a failed create:\n")
+        write(writer, "// that text is valid until the next failed create or " +
+                      "{p}_shutdown_runtime.\n")
         write_extern(writer, b, "{p}_last_error", "{p}_last_error(ctx : {p}_ctx?) : string")
-        write(writer, "// Drains the daslang runtime for the whole process; no library may be used afterwards.\n")
+        write(writer, "// Final for this library. Drains the daslang runtime for the whole " +
+                      "process if this library started it:\n")
+        write(writer, "// after a drain no daslang library may be used.\n")
         write_extern(writer, b, "{p}_shutdown_runtime", "{p}_shutdown_runtime() : void")
         write(writer, "{EXPORT_SEPARATOR}\n\n")
         for (e in exports) {

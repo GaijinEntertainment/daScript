@@ -20,6 +20,7 @@ binding a second thread's `<P>_create` dereferences a null `getBound()->modules`
 `jit_init_extern_function`. The create-failure text sits in the library's slot for the same reason
 read from the other side: a C host reads it through `<P>_last_error(nullptr)`, which has no
 instance to ask, and a thread-local copy would answer null on every thread but the failing one.
+`<P>_shutdown_runtime` frees that text (`jit_lib_free_error`), whoever owns the runtime.
 
 **One daslang runtime fits in a process, and every artifact in it shares that one.**
 `jit_register_Module_*` (`REGISTER_MODULE_IN_NAMESPACE`) carries no already-created guard and
@@ -28,8 +29,10 @@ aborts on a second call, so every emitted registration goes through
 finds nothing and otherwise hands back the module already there. EVERY site means both of them -
 the require walk and the extern collector's `ensure_module`, which reaches a module no `require`
 names (an `ast_core` extern called from a library aborted the host until it did). A library that finds a populated
-environment is a GUEST, and the guard records which it is - 1 for the library that registered the
-runtime, 2 for one that joined a populated one, decided in `jit_lib_run_once` before the init call.
+environment is a GUEST, and the guard records which it is - 0 before the first `<P>_create`, 1 for
+the library that registered the runtime, 2 for one that joined a populated one, decided in
+`jit_lib_run_once` before the init call, and 3 once `jit_lib_free_fileinfo` freed the `FileInfo` of
+a linked-in library.
 A guest skips `Module::Initialize` so `g_envTotal` stays balanced, and it never drains what it did
 not create. Both facts are read back off the guard: `jit_initialize_modules_done` and
 `jit_lib_shutdown` take its value, so ownership needs no second flag and a library arriving later
@@ -49,7 +52,20 @@ interpreter's debug-info builder - finds none. `<P>_destroy` therefore emits the
 `[finalize]` / `[shutdown]` calls itself, the same way `<P>_create` emits its `[init]` calls. The
 process-level drain is the host's explicit, final `<P>_shutdown_runtime()` - never automatic, since
 a library cannot know whether the process is done with daslang, and an `atexit` hook would need
-process-global state to decide. It is a no-op unless this library's guard says it owns the runtime.
+process-global state to decide. The drain is a no-op unless this library's guard says it owns the
+runtime.
+
+**A linked-in library has no load hooks.** An exe, a DLL and a shared library construct and free
+their `FileInfo` globals from `llvm.global_ctors` / `llvm.global_dtors`. A static library or a
+cross-target object is part of the host image, where those would allocate before the host's `main`
+and free after its leak check, and lld does not run the `.ctors` form of an ELF object at all. There
+the runtime init under `<P>_create` constructs them, and `<P>_shutdown_runtime` hands the destructor
+to `jit_lib_free_fileinfo`, which runs it for an owner and for a guest, does nothing for a library
+never created, and leaves the guard at 3, so that a second call frees nothing and drains nothing.
+So the C header of such a library asks the host for that call, where the header of a shared library
+calls it optional. The host of an owner makes it on the thread of the first `<P>_create`:
+`Module::ShutdownStandalone` needs the environment that `jit_lib_run_once` made that thread own, and
+a binding alone does not give it to another thread.
 
 Every linked artifact leaves through one emitter, `write_artifact` (`llvm_jit_common.das`): the
 `JitArtifact` kind picks the file name, the linker flavor (an archiver for a static library, no

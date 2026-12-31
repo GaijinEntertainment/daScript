@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xd17db497297891eeul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0xcc0d1ab5f71c1698ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -1184,11 +1184,15 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             if (jit_flags.dll_cache) {
                 emit_jit_fn_table(prog, uids, funcs)
             }
+            let lib_kind = (!empty(target_triple) ? JitArtifact.object
+                : (lib_static ? JitArtifact.static_lib : JitArtifact.shared_lib))
+            // a shared library's host can unload it with no shutdown call
+            let runs_fileinfo = gen_lib && lib_kind != JitArtifact.shared_lib
             if (gen_lib) {
                 let export_marked = plan.lib_export_marked
                 let res = inject_lib(jit_target, ctx, g_ctx, prog, g_mod, g_prim_t, uids,
                     exe_strict, prog.policies.export_public_functions || export_marked,
-                    output_path, plan.register_all_modules)
+                    output_path, runs_fileinfo, plan.register_all_modules)
                 LINK_WHOLE_LIB = res.link_whole_lib
                 if (res.fn == null) {
                     finalize_jit(use_dll, gen_exe, g_dynamic_lib_handle)
@@ -1225,7 +1229,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
             }
             generate_global_ctors_dtors(jit_target, g_prim_t,
                                         emit_aot_object ? false : !(use_dll || gen_exe),
-                                        aot_ctor, aot_dtor)
+                                        aot_ctor, aot_dtor, runs_fileinfo)
             if (emit_aot_object) {
                 let plat = get_platform_name()
                 if (plat == "linux" || plat == "android") {
@@ -1262,8 +1266,6 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 emit_failed ||= !emit_object_only(jit_target, g_mod, output_path, use_host_cpu)
             } elif (gen_lib) {
                 mkdir_rec(dir_name(output_path))
-                let lib_kind = (!empty(target_triple) ? JitArtifact.object
-                    : (lib_static ? JitArtifact.static_lib : JitArtifact.shared_lib))
                 let written = (lib_kind == JitArtifact.object
                     ? write_cross_lib(jit_target, g_mod, output_path, target_triple, LINK_WHOLE_LIB)
                     : write_artifact(jit_target, g_mod, output_path, lib_kind, path_to_shared_lib,
@@ -1273,7 +1275,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
                 let lib_names = CNames(prefix = lib_prefix_from_path(output_path), this_module = prog.getThisModule)
                 let src_name = string(prog.getThisModule.fileName)
                 let header_ok = written && emit_c_header(g_lib_exports, lib_names, src_name,
-                    output_path, lib_link_note(jit_target, lib_kind, LINK_WHOLE_LIB))
+                    output_path, lib_link_note(jit_target, lib_kind, LINK_WHOLE_LIB), runs_fileinfo)
                 if (written && !header_ok) {
                     to_log(LOG_ERROR, "LLVM LIB: the library is written but its C header is " +
                         "not - {output_path}.h\n")

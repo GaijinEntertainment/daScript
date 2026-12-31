@@ -14,6 +14,7 @@ require llvm/daslib/llvm_jit
 require llvm/daslib/llvm_jit_common
 require llvm/daslib/llvm_dll_utils
 require llvm/daslib/llvm_dsl
+require llvm/daslib/ir_dsl
 require daslib/ast_boost
 require daslib/option
 require daslib/match
@@ -340,24 +341,34 @@ def private emit_last_error(ctx : LLVMContextRef; types : PrimitiveTypes?; prefi
 }
 
 
-def private emit_shutdown_runtime(ctx : LLVMContextRef; var types : PrimitiveTypes?; prefix : string;
-                                  guard_global : LLVMOpaqueValue?) {
+def private emit_shutdown_runtime(ctx : LLVMContextRef; prefix : string;
+                                  guard_global, error_global : LLVMOpaqueValue?;
+                                  runs_fileinfo : bool) {
     let made = new_function(ctx, "{prefix}_shutdown_runtime", jit_fn_type($() : void {}), true)
     let b = made.builder
     defer() {
         LLVMDisposeBuilder(b)
     }
     let shutdown_type = jit_fn_type($(guard : int) : void {})
-    var guard = LLVMBuildLoad2(b, types.t_int32, guard_global, "guard")
-    LLVMBuildCall2(b, shutdown_type, declare_extern_fn("jit_lib_shutdown", shutdown_type), array(guard), "")
+    let free_error_type = jit_fn_type($(err : void?) : void {})
+    ir_at(b, null, null) {
+        call(declare_extern_fn("jit_lib_shutdown", shutdown_type), [load32(ir(guard_global))])
+        call(declare_extern_fn("jit_lib_free_error", free_error_type), [ir(error_global)])
+        if (runs_fileinfo) {
+            let free_type = jit_fn_type($(guard, destructor : void?) : void {})
+            let destructor = declare_extern_fn(FILEINFO_DESTRUCTOR, jit_fn_type($() : void {}))
+            call(declare_extern_fn("jit_lib_free_fileinfo", free_type),
+                 [ir(guard_global), ir(destructor)])
+        }
+    }
     LLVMBuildRetVoid(b)
 }
 
 
 def public emit_fixed_entries(ctx : LLVMContextRef; var types : PrimitiveTypes?; var uids : UidNodes?;
                               var funcs : array<FunctionPtr>; prefix : string; frame_size : uint;
-                              guard_global, error_global : LLVMOpaqueValue?) {
+                              guard_global, error_global : LLVMOpaqueValue?; runs_fileinfo : bool) {
     emit_destroy(ctx, types, prefix, frame_size, emit_shutdown_trampoline(ctx, uids, funcs))
     emit_last_error(ctx, types, prefix, error_global)
-    emit_shutdown_runtime(ctx, types, prefix, guard_global)
+    emit_shutdown_runtime(ctx, prefix, guard_global, error_global, runs_fileinfo)
 }
