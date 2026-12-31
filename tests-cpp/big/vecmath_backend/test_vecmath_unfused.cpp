@@ -133,6 +133,10 @@ int main()
   check_same_bits("cos", edges, v_cos_unfused(e), v_cos(e));
   check_same_bits("tan", edges, v_tan_unfused(e), v_tan(e));
   check_same_bits("tanh", edges, v_tanh_unfused(e), v_tanh(e));
+  const vec4f unordered = v_cast_vec4f(v_make_vec4i(0x7fc00000, int(0xffc00000u), 0x7f800000, int(0xff800000u)));
+  float unordered_in[4];
+  v_stu(unordered_in, unordered);
+  check_same_bits("tanh", unordered_in, v_tanh_unfused(unordered), v_tanh(unordered));
 
   if (g_failed) { printf("%d of %d unfused vecmath lanes differ from vecmath built without FMA\n", g_failed, g_checked); return 1; }
   printf("all %d unfused vecmath lanes match vecmath built without FMA\n", g_checked);

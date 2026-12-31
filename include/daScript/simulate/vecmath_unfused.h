@@ -111,7 +111,8 @@ VECTORCALL VECMATH_FINLINE vec4f v_tanh_unfused(vec4f x)
   s = v_madd_unfused(s, x2, v_splats(_TANH_P3));
   s = v_madd_unfused(s, x2, V_C_ONE);
   vec4f res = v_btsel(quotient, v_mul(x, s), v_cmp_lt(v_abs(x), v_splats(0.25f)));
-  return v_btsel(x, res, v_cmp_eq(x, x));
+  vec4i nanBits = v_cmp_gti(v_andi(v_cast_vec4i(x), v_splatsi(0x7fffffff)), v_splatsi(0x7f800000));
+  return v_btsel(res, x, v_cast_vec4f(nanBits));
 }
 
 // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
