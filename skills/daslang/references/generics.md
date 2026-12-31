@@ -202,7 +202,8 @@ one the untyped form above.
 Inside a library generic, an unprefixed call to a function the caller defines fails with
 `module is not visible directly from <the generic's module>`. `:=` and `delete` are emitted as
 `_::clone` / `_::finalize` for the same reason. `_::clone`, `_::finalize`, `=` and `<-` also find the
-function in the module that declares the (left) struct, required here or not, private or not.
+function in the module that declares the (left) struct, required here or not, private or not;
+`delete`, and an assignment between two derived values, also search the modules of its ancestors.
 
 ## Types built from expressions
 

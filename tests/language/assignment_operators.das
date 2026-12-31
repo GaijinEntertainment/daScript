@@ -612,3 +612,388 @@ def test_compiler_made_locals_skip_the_assign_operator(t : T?) {
     make_and_delete_a_class()
     t |> equal(g_scalar_assigns, 0, "calls of the operator")
 }
+
+struct Root {
+    id : int
+}
+
+def operator =(var dst : Root&; src : Root) {
+    dst.id = src.id + 100
+}
+
+def operator :=(var dst : Root&; src : Root) {
+    dst.id = src.id + 200
+}
+
+def operator <-(var dst : Root&; var src : Root&) {
+    dst.id = src.id + 300
+    src.id = -1
+}
+
+def operator :=(var dst : Root&; src : int) {
+    dst.id = src
+}
+
+struct Middle : Root {
+    name : string
+    counted : Counted
+}
+
+struct Leaf : Middle {
+    extra : int
+}
+
+struct Listed : Middle {
+    items : array<int>
+}
+
+struct HoldsListed {
+    held : Listed
+}
+
+[test(description = "between two values of a derived struct with no operator of its own, =, := and <- run the operator of an ancestor for its fields and then copy, clone or move the fields of every level below it")]
+def test_ancestor_operator_keeps_derived_fields(t : T?) {
+    t |> run("=") @(t : T?) {
+        var from : Leaf  // nolint:STYLE013 - an initializer runs the operator
+        from.id = 1
+        from.name = "leaf"
+        from.extra = 7
+        var to : Leaf
+        to = from
+        t |> equal(to.id, 101)
+        t |> equal(to.name, "leaf")
+        t |> equal(to.extra, 7)
+        t |> equal(to.counted.copies, 0, "a field is copied as in a built-in copy")
+        let made = from
+        t |> equal(made.id, 101)
+        t |> equal(made.extra, 7)
+        let literal = Leaf(id = 1, name = "literal", extra = 8)
+        t |> equal(literal.id, 101)
+        t |> equal(literal.name, "literal")
+        t |> equal(literal.extra, 8)
+    }
+    t |> run(":=") @(t : T?) {
+        var from : Listed  // nolint:STYLE013 - an initializer runs the operator
+        from.id = 1
+        from.name = "listed"
+        from.items |> push(5)
+        var to : Listed
+        to := from
+        from.items[0] = 6
+        t |> equal(to.id, 201)
+        t |> equal(to.name, "listed")
+        t |> equal(to.items, [5])
+        t |> equal(to.counted.copies, 100, "a field is cloned by its own operator")
+        let made := to
+        t |> equal(made.id, 401)
+        t |> equal(made.items, [5])
+        var many : array<Listed>
+        many |> push_clone(to)
+        let copies := many
+        t |> equal(copies[0].id, 601)
+        t |> equal(copies[0].items, [5])
+        var holder : HoldsListed
+        holder.held.name = "held"
+        let held := holder
+        t |> equal(held.held.id, 200)
+        t |> equal(held.held.name, "held")
+    }
+    t |> run("<-") @(t : T?) {
+        var from : Listed  // nolint:STYLE013 - an initializer runs the operator
+        from.id = 1
+        from.name = "listed"
+        from.items |> push(5)
+        var to : Listed
+        to <- from
+        t |> equal(to.id, 301)
+        t |> equal(to.name, "listed")
+        t |> equal(to.items, [5])
+        t |> equal(from.id, -1)
+        t |> equal(length(from.items), 0)
+        let made <- to
+        t |> equal(made.id, 601)
+        t |> equal(made.items, [5])
+    }
+}
+
+[test(description = "a clone of an ancestor's value or of an int into a derived struct runs the ancestor's operator := and leaves the added fields alone, and between two derived structs every field that both have is cloned")]
+def test_ancestor_operator_between_levels(t : T?) {
+    var root : Root
+    root.id = 1
+    var leaf : Leaf  // nolint:STYLE013 - an initializer runs the operator
+    leaf.name = "kept"
+    leaf.extra = 7
+    leaf := root
+    t |> equal(leaf.id, 201)
+    t |> equal(leaf.name, "kept")
+    leaf := 5
+    t |> equal(leaf.id, 5)
+    t |> equal(leaf.name, "kept")
+    var middle : Middle
+    middle.name = "middle"
+    leaf := middle
+    t |> equal(leaf.id, 200)
+    t |> equal(leaf.name, "middle")
+    t |> equal(leaf.extra, 7)
+    leaf.name = "leaf"
+    middle := leaf
+    t |> equal(middle.id, 400)
+    t |> equal(middle.name, "leaf")
+    var listed : Listed
+    listed.items |> push(5)
+    listed := leaf
+    t |> equal(listed.id, 400)
+    t |> equal(listed.name, "leaf", "siblings share the fields of Middle")
+    t |> equal(listed.items, [5])
+}
+
+struct FixedTag : Root {
+    size : int const = 2
+    origin : int? const
+    counted : Counted const
+}
+
+[test(description = "=, := and <- of a derived struct through the operator of its ancestor write its constant fields too, and := clones each with the operator of its type")]
+def test_ancestor_operator_writes_constant_fields(t : T?) {
+    var number = 7
+    var from = FixedTag(size = 9, origin = unsafe(addr(number)))
+    from.id = 1
+    var to = FixedTag(id = 0)
+    to = from
+    t |> equal(to.id, 101)
+    t |> equal(to.size, 9)
+    t |> equal(to.counted.copies, from.counted.copies)
+    var cloned = FixedTag(id = 0)
+    cloned := from
+    t |> equal(cloned.id, 201)
+    t |> equal(cloned.size, 9)
+    t |> equal(*cloned.origin, 7)
+    t |> equal(cloned.counted.copies, from.counted.copies + 100)
+    var moved = FixedTag(id = 0)
+    moved <- from
+    t |> equal(moved.id, 301)
+    t |> equal(moved.size, 9)
+}
+
+struct OwnPlain : Root {
+    name : string
+}
+
+def operator :=(var dst : OwnPlain&; src : OwnPlain) {
+    cast<Root>(dst) := src
+    dst.id = -dst.id
+    dst.name = "own"
+}
+
+struct OwnPlainLeaf : OwnPlain {
+    extra : int
+}
+
+struct OwnGeneric : Root {
+    name : string
+}
+
+def operator :=(var dst : OwnGeneric&; src : auto) {
+    dst.id = -src.id
+    dst.name = "generic"
+}
+
+[test(description = "a derived struct's own operator := wins over the one of its ancestor, a generic one that names the struct included, reaches the ancestor's with a cast, and serves as the nearest one for the structs below it")]
+def test_own_operator_wins_over_the_ancestor(t : T?) {
+    var plain : OwnPlain
+    plain.id = 3
+    let plain_clone := plain
+    t |> equal(plain_clone.id, -203)
+    t |> equal(plain_clone.name, "own")
+    var leaf : OwnPlainLeaf  // nolint:STYLE013 - an initializer runs the operator
+    leaf.id = 3
+    leaf.extra = 7
+    let leaf_clone := leaf
+    t |> equal(leaf_clone.id, -203)
+    t |> equal(leaf_clone.name, "own")
+    t |> equal(leaf_clone.extra, 7)
+    var generic : OwnGeneric
+    generic.id = 3
+    let generic_clone := generic
+    t |> equal(generic_clone.id, -3)
+    t |> equal(generic_clone.name, "generic")
+}
+
+class Shape {
+    id : int
+    def kind : string => "shape"
+}
+
+def operator :=(var dst : Shape&; src : Shape) {
+    dst.id = src.id + 200
+}
+
+class Crate : Shape {
+    private title : string
+    size : int const = 2
+    def override kind : string => "crate {title} {size}"
+    def lid : string => "crate lid"
+    def set_title(value : string) {
+        title = value
+    }
+}
+
+class OpenCrate : Crate {
+    def override lid : string => "none"
+}
+
+[test(description = "a clone of a derived class through the operator of its ancestor copies private and constant fields too, and leaves the methods of the destination alone")]
+def test_ancestor_operator_keeps_class_methods(t : T?) {
+    var open = new OpenCrate(id = 1, size = 9)
+    open->set_title("open")
+    var from : Crate? = open
+    var to = new Crate()
+    *to := *from
+    t |> equal(to.id, 201)
+    t |> equal(to->kind(), "crate open 9")
+    t |> equal(to->lid(), "crate lid")
+    unsafe {
+        delete open
+        delete to
+    }
+}
+
+struct Steps {
+    count : int
+    each_step : iterator<int>
+}
+
+def operator :=(var dst : Steps&; src : Steps) {
+    dst.count = src.count + 1
+}
+
+struct Walk : Root {
+    steps : Steps
+}
+
+struct Tick {
+    count : int
+}
+
+def operator :=(var dst : Tick&; src : Tick) {
+    dst.count = src.count + 1
+}
+
+def operator :=(var dst : Tick&; var src : Tick& ==const) {
+    dst.count = src.count + 10
+    src.count = 0
+}
+
+struct Ticking : Root {
+    tick : Tick const
+}
+
+struct Graded {
+    id : int
+}
+
+[unsafe_operation]
+def operator :=(var dst : Graded&; src : auto) {
+    dst.id = 1
+}
+
+def operator :=(var dst : Graded&; src : Graded | int) {
+    dst.id = 2
+}
+
+struct Grading : Root {
+    grade : Graded
+}
+
+[test(description = "a clone through the operator of an ancestor clones an added field by the operator := of its type, for a type with no built-in clone too, passes a constant field as a constant source, and needs unsafe only when the most specialized generic does")]
+def test_ancestor_operator_clones_fields_by_their_operators(t : T?) {
+    var walk : Walk
+    walk.steps.count = 5
+    var walk_copy : Walk
+    walk_copy := walk
+    t |> equal(walk_copy.id, 200)
+    t |> equal(walk_copy.steps.count, 6)
+    var ticking = Ticking(tick = Tick(count = 5))
+    var ticking_copy : Ticking
+    ticking_copy := ticking
+    t |> equal(ticking_copy.tick.count, 6)
+    t |> equal(ticking.tick.count, 5)
+    var grading : Grading
+    grading.id = 5
+    var grading_copy : Grading
+    grading_copy := grading
+    t |> equal(grading_copy.id, 205)
+    t |> equal(grading_copy.grade.id, 2)
+}
+
+[test(description = "a derived struct is cloned through the operator of its ancestor both in the module that declares it and in this one")]
+def test_ancestor_operator_used_in_two_modules(t : T?) {
+    let leaf = RemoteLeaf(id = 1, name = "leaf")
+    let made := leaf
+    t |> equal(made.id, 201)
+    t |> equal(made.name, "leaf")
+    t |> equal(id_of_clone(leaf), 201)
+}
+
+struct UnsafeRoot {
+    id : int
+}
+
+[unsafe_operation]
+def operator =(var dst : UnsafeRoot&; src : UnsafeRoot) {
+    dst.id = src.id + 1
+}
+
+struct UnsafeLeaf : UnsafeRoot {
+    name : string
+}
+
+struct OpenRoot {
+    id : int
+}
+
+def operator :=(var dst : OpenRoot&; src : OpenRoot | #) {
+    dst.id = src.id + 200
+}
+
+struct OpenLeaf : OpenRoot {
+    name : string
+}
+
+struct OwnTemporary : OpenRoot {
+    name : string
+}
+
+def operator :=(var dst : OwnTemporary&#; src : OwnTemporary) {
+    dst.id = src.id + 7
+}
+
+def clone_into_temporary(var target : OwnTemporary&#; source : OwnTemporary) {
+    target := source
+}
+
+def clone_of_temporary(source : OpenLeaf#) : OpenLeaf {
+    var made : OpenLeaf
+    made := source
+    return made
+}
+
+[test(description = "an ancestor's unsafe operator = runs for a derived struct inside unsafe, an ancestor's operator := that takes a temporary value runs for a temporary value of the derived struct, and the struct's own one for a temporary destination wins")]
+def test_ancestor_operator_in_unsafe_and_from_a_temporary(t : T?) {
+    let from : UnsafeLeaf
+    unsafe {  // nolint:STYLE025 - the initializer needs it too
+        var to : UnsafeLeaf
+        to = from
+        t |> equal(to.id, 1)
+        let made = from
+        t |> equal(made.id, 1)
+    }
+    let open = OpenLeaf(id = 1, name = "open")
+    let cloned = clone_of_temporary(unsafe(reinterpret<OpenLeaf#>(open)))
+    t |> equal(cloned.id, 201)
+    t |> equal(cloned.name, "open")
+    let own = OwnTemporary(id = 1)
+    var target : OwnTemporary
+    clone_into_temporary(unsafe(reinterpret<OwnTemporary&#>(target)), own)
+    t |> equal(target.id, 8, "the struct's own operator for a temporary destination")
+}

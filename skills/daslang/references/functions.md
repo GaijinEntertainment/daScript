@@ -281,6 +281,9 @@ Not init sites: argument defaults, `return` values, array/tuple/variant literal 
 compiler-made copy (inlined return, yield, lambda capture) - those are built-in copies. Inside the
 body, the raw form (`dst !== src`, `dst !<- src`, `dst !:= src`) is the built-in operation, so a
 same-pair overload does not call itself; a property setter or `[]=` on the left side still runs.
+Between two values of a derived struct with no operator of its own, the ancestor's operator assigns the
+ancestor's fields, then the added fields are copied, moved or cloned; one that can't be is a compile
+error. From a source of the ancestor's type the added fields stay as they are.
 Exception: a non-copyable type's built-in clone (generated field-wise, or a builtin generic) is what
 an `operator :=` on the pair replaces, so `!:=` there is a compile error - clone the fields.
 

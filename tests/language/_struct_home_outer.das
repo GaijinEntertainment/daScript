@@ -79,6 +79,18 @@ struct public ParcelBox {
     one : Parcel
 }
 
+struct public LongStamp : Stamp {
+    extra : int
+}
+
+struct public LongParcel : Parcel {
+    extra : int
+}
+
+struct public LongWalker : Walker {
+    extra : int
+}
+
 def public make_handles() : HandleBox {
     var box : HandleBox
     box.one.id = 1
@@ -102,6 +114,12 @@ def public make_stamp(id : int) : StampBox {
 }
 
 def public make_parcel() : ParcelBox => <- ParcelBox(one = Parcel(id = 1))
+
+def public make_long_stamp() : LongStamp => LongStamp(id = 1, extra = 2)
+
+def public make_long_parcel() : LongParcel => <- LongParcel(id = 1, extra = 2)
+
+def public make_long_walker() : LongWalker => <- LongWalker(id = 1, extra = 2)
 
 def public make_tail() : Tail => Tail(id = 1)
 

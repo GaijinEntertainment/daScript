@@ -499,6 +499,57 @@ namespace das {
         return fn;
     }
 
+    static ExprCast * makeParentCast ( const string & self, Structure * parent, const LineInfo & at, bool temporary = false ) {
+        auto parentType = new TypeDecl(parent);
+        parentType->temporary = temporary;
+        parentType->at = at;
+        return new ExprCast(at, new ExprVar(at, self), parentType);
+    }
+
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#assign-chain
+    FunctionPtr generateDerivedAssign ( const string & name, const string & opName, const TypeDeclPtr & left, const TypeDeclPtr & right ) {
+        const auto str = left->structType;
+        const auto at = str->at;
+        auto makeArgument = [&]( const char * argName, TypeDecl * type ) {
+            auto arg = new Variable();
+            arg->name = argName;
+            arg->at = at;
+            arg->type = type;
+            arg->type->at = at;
+            arg->type->isExplicit = true;
+            return arg;
+        };
+        auto leftType = new TypeDecl(str);
+        leftType->temporary = left->temporary;
+        auto rightType = new TypeDecl(right->structType);
+        rightType->constant = right->constant;
+        rightType->temporary = right->temporary;
+        auto fn = new Function();
+        fn->name = name;
+        fn->generated = true;
+        fn->safeImplicit = true;
+        fn->privateFunction = true;
+        fn->macroFunction = str->macroInterface;
+        fn->at = fn->atDecl = at;
+        fn->result = new TypeDecl(Type::tVoid, at);
+        fn->arguments.push_back(makeArgument("a", leftType));
+        fn->arguments.push_back(makeArgument("b", rightType));
+        auto block = new ExprBlock();
+        block->at = at;
+        auto parentPart = makeAssign(opName, at, makeParentCast("a", str->parent, at, left->temporary), new ExprVar(at, "b"), false);
+        parentPart->alwaysSafe = true;
+        block->list.push_back(parentPart);
+        for ( size_t fi=str->parent->fields.size(), fis=str->fields.size(); fi!=fis; ++fi ) {
+            const auto & field = str->fields[fi];
+            if ( field.classMethod ) continue;
+            auto assign = makeFieldAssign(opName, field, right->constant);
+            assign->alwaysSafe = true;
+            block->list.push_back(assign);
+        }
+        fn->body = block;
+        return fn;
+    }
+
     void wrapInUnsafe ( const FunctionPtr & func ) {
         auto blk = new ExprBlock();
         blk->at = func->body->at;
@@ -592,9 +643,7 @@ namespace das {
 
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
     ExprDelete * makeParentDelete ( const string & self, Structure * parent, const LineInfo & at ) {
-        auto parentType = new TypeDecl(parent);
-        parentType->at = at;
-        auto del = new ExprDelete(at, new ExprCast(at, new ExprVar(at, self), parentType));
+        auto del = new ExprDelete(at, makeParentCast(self, parent, at));
         del->alwaysSafe = true;
         return del;
     }

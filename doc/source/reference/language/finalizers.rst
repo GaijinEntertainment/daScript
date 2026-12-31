@@ -247,9 +247,9 @@ needs a default argument to be filled in is not found this way.
 The ``finalize`` of every ancestor is found the same way, so ``delete`` of a derived struct and
 ``delete super.self`` reach it from any module.
 
-``clone``, ``operator =`` and ``operator <-`` are found the same way, from the type of the left side,
-but never in the module of an ancestor, because its function knows nothing of the fields that the
-derived struct adds.
+``clone``, ``operator =`` and ``operator <-`` are found the same way, from the type of the left side.
+Between two values of a derived struct the one of an ancestor is found too, and it assigns the
+ancestor's part (see :ref:`Copy, move and clone operators <functions_derived_assign>`).
 
 Lambdas and generators have their capture structure finalized.
 Lambdas can have custom finalizers defined as well (see :ref:`Lambdas <lambdas_finalizer>`).

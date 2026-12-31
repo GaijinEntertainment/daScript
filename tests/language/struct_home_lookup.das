@@ -86,6 +86,38 @@ def test_assign_operators_of_an_unrequired_module(t : T?) {
     t |> equal(target.one.id, before + 100)
 }
 
+[test(description = "= and <- of a derived struct call the private operators that the unrequired module of its ancestor has, and keep the field the struct adds")]
+def test_assign_operators_of_an_unrequired_ancestor(t : T?) {
+    let stamp = make_long_stamp()
+    var stamp_copy = make_long_stamp()
+    stamp_copy.extra = 0
+    let before = stamp.id
+    stamp_copy = stamp
+    t |> equal(stamp_copy.id, before + 100)
+    t |> equal(stamp_copy.extra, 2)
+    var parcel <- make_long_parcel()
+    var target <- make_long_parcel()
+    target.extra = 0
+    let parcel_before = parcel.id
+    target <- parcel
+    t |> equal(target.id, parcel_before + 100)
+    t |> equal(target.extra, 2)
+    let stamp_init = stamp
+    t |> equal(stamp_init.id, before + 100)
+    t |> equal(stamp_init.extra, 2)
+    let parcel_init <- target
+    t |> equal(parcel_init.id, parcel_before + 200)
+    t |> equal(parcel_init.extra, 2)
+}
+
+[test(description = "a let is initialized with := from a derived struct through the clone of its ancestor when the ancestor has an iterator")]
+def test_clone_of_a_derived_struct_with_an_iterator(t : T?) {
+    let walker <- make_long_walker()
+    let walker_copy := walker
+    t |> equal(walker_copy.id, walker.id + 100)
+    t |> equal(walker_copy.extra, 2)
+}
+
 [test(description = "the finalize of the nearest ancestor runs when only a farther ancestor's is in sight here")]
 def test_nearest_ancestor_wins(t : T?) {
     var tail = make_tail()
@@ -94,7 +126,7 @@ def test_nearest_ancestor_wins(t : T?) {
     t |> equal(log, ["middle 1"])
 }
 
-[test(description = "a clone of an unrequired module that takes any source runs, one that module only requires does not, and an ancestor's does not run for the derived struct")]
+[test(description = "a clone of an unrequired module that takes any source runs, one that module only requires does not, and an ancestor's runs for the parent part of a derived struct")]
 def test_clone_of_the_struct_module_only(t : T?) {
     let box <- make_mixed()
     let tagged := box.tagged
@@ -108,21 +140,24 @@ def test_clone_of_the_struct_module_only(t : T?) {
     let hub_leaf := box.hub_leaf
     t |> equal(hub_leaf.id, 101, "the generic of the ancestor is in sight here")
     let long_tagged := box.long_tagged
-    t |> equal(long_tagged.id, 1)
+    t |> equal(long_tagged.id, 101)
     t |> equal(long_tagged.extra, 2)
     var long_sealed := box.long_sealed
-    t |> equal(long_sealed.id, 1)
+    t |> equal(long_sealed.id, 101)
     t |> equal(long_sealed.extra, 2)
     delete long_sealed
     let of_sealed <- take_finalize_log()
-    t |> equal(of_sealed, ["sealed 1"])
+    t |> equal(of_sealed, ["sealed 101"])
     let long_handle <- make_long_handle()
+    var raw_box <- make_mixed()
+    raw_box.long_tagged !:= box.long_tagged
+    t |> equal(raw_box.long_tagged.id, 1, "a raw clone runs no operator of the ancestor")
     var copy := long_handle
-    t |> equal(copy.id, 1)
+    t |> equal(copy.id, 101)
     t |> equal(copy.extra, 2)
     delete copy
     let log <- take_finalize_log()
-    t |> equal(log, ["handle 1"])
+    t |> equal(log, ["handle 101"])
 }
 
 [test(description = "a finalize of an unrequired module that needs a default argument is left alone, and a private one of a required module runs")]

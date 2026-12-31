@@ -57,7 +57,9 @@ However, if a custom clone function exists, it is immediately called regardless 
     cl := l                 // invokes clone(cl,l)
 
 A ``clone`` in the module that declares the struct is found even when the cloning module does not
-require that module (see :ref:`Finalizers <finalizers_home_module>`).
+require that module (see :ref:`Finalizers <finalizers_home_module>`). A derived struct with no ``clone``
+of its own is cloned by the ``clone`` of its ancestor and then field by field for the fields it adds
+(see :ref:`Copy, move and clone operators <functions_derived_assign>`).
 
 Cloning is permitted across the regular/temporary boundary: a temporary value can be cloned into a regular one and vice versa (see :ref:`Temporary types <temporary>`).
 
@@ -225,7 +227,7 @@ type makes the result a regular (non-temporary) value:
 A second overload with a ``var`` source exists, so that a mutable value can be cloned too.
 
 Note that for non-cloneable types, Daslang will not promote ``:=`` initialize into ``clone_to_move``,
-unless the type has a custom ``clone``.
+unless the type or its ancestor has a custom ``clone``.
 
 .. seealso::
 
