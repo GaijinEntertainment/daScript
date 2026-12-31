@@ -4933,51 +4933,56 @@ def race_x_f16(count : int) : array<float16> {
     return <- xa
 }
 
-// the half-payload envelope twin: same bands over float16 buffers
-def race_envelope_ok_h(ba, bb : MetalBuffer?; count : int; var note : string&) : bool {
+//! f16 staging passes and a garbage twin lands at the size of the values; a number that is none is as far off as they come
+def private within_envelope(pb, pt : auto(TT) const?; count : int; var note : string&) : bool {
     var maxref = 0.0lf
     var maxdiff = 0.0lf
     unsafe {
-        let pb = reinterpret<float16?>(metal_buffer_contents(ba))
-        let pt = reinterpret<float16?>(metal_buffer_contents(bb))
         for (i in range(count)) {
+            let diff = abs(double(float(pt[i])) - double(float(pb[i])))
             maxref = max(maxref, abs(double(float(pb[i]))))
-            maxdiff = max(maxdiff, abs(double(float(pt[i])) - double(float(pb[i]))))
+            maxdiff = diff <= DBL_MAX ? max(maxdiff, diff) : DBL_MAX
         }
     }
-    if (maxdiff > 0.05lf * maxref + 1e-6lf) {
-        note = "twin OUTPUT MISMATCH maxdiff={maxdiff} maxref={maxref}"
-        return false
-    }
-    return true
+    let ok = maxdiff < DBL_MAX && maxdiff <= 0.05lf * maxref + 1e-6lf
+    note = ok ? "twin within envelope: maxdiff={maxdiff} <= 5% of maxref={maxref}" : "twin OUTPUT MISMATCH maxdiff={maxdiff} maxref={maxref}"
+    return ok
 }
 
-// eligibility envelope: f16-staging noise passes, a garbage twin lands at O(max)
-def race_envelope_ok(ba, bb : MetalBuffer?; count : int; var note : string&) : bool {
-    var maxref = 0.0lf
-    var maxdiff = 0.0lf
+//! ... of payloads in f16
+def race_envelope_ok_h(ba, bb : MetalBuffer?; count : int; var note : string&) : bool {
     unsafe {
-        let pb = reinterpret<float?>(metal_buffer_contents(ba))
-        let pt = reinterpret<float?>(metal_buffer_contents(bb))
+        return within_envelope(reinterpret<float16 const?>(metal_buffer_contents(ba)), reinterpret<float16 const?>(metal_buffer_contents(bb)), count, note)
+    }
+}
+
+def race_envelope_ok(ba, bb : MetalBuffer?; count : int; var note : string&) : bool {
+    unsafe {
+        return within_envelope(reinterpret<float const?>(metal_buffer_contents(ba)), reinterpret<float const?>(metal_buffer_contents(bb)), count, note)
+    }
+}
+
+//! none of the payload's numbers is a NaN or endless
+def private all_finite(by : MetalBuffer?; count : int; half : bool) : bool {
+    unsafe {
+        let p = metal_buffer_contents(by)
         for (i in range(count)) {
-            maxref = max(maxref, abs(double(pb[i])))
-            maxdiff = max(maxdiff, abs(double(pt[i]) - double(pb[i])))
+            return false if (!is_finite(half ? float(reinterpret<float16 const?>(p)[i]) : reinterpret<float const?>(p)[i]))
         }
     }
-    if (maxdiff > 0.05lf * maxref + 1e-6lf) {
-        note = "twin OUTPUT MISMATCH maxdiff={maxdiff} maxref={maxref}"
-        return false
-    }
-    note = "twin within envelope: maxdiff={maxdiff} <= 5% of maxref={maxref}"
     return true
 }
 
-//! Both arms timed and within the envelope -> the faster wins; "tensor" is the second arm.
-//! `half` compares the two payloads as f16.
+//! Both arms timed and within the envelope -> the faster wins; "tensor" is the second arm. A first arm that writes
+//! numbers that are none is no measure of the second: the race has no winner. `half` compares the two payloads as f16.
 def kq_race_verdict(var res : MetalTensorRaceResult; by_a, by_b : MetalBuffer?; count : int; half : bool = false) {
     if (res.base_ms < 0.0lf || res.twin_ms < 0.0lf) {
         res.winner = res.base_ms < 0.0lf ? "" : "simdgroup"
         res.note = "dispatch failed"
+    } elif (!all_finite(by_a, count, half)) {
+        res.winner = ""
+        res.note = "the kernel in use wrote a NaN or an endless number"
+        to_log(LOG_WARNING, "dasLLAMA metal: the race {res.family} is void: {res.note}\n")
     } elif (!(half ? race_envelope_ok_h(by_a, by_b, count, res.note) : race_envelope_ok(by_a, by_b, count, res.note))) {
         res.winner = "simdgroup"
     } else {

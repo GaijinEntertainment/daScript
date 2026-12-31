@@ -304,6 +304,15 @@ def test_step_races(t : T?) {
     }
 }
 
+[test(description = "A new arm that gives other numbers than the old one, or a number that is none, loses however fast it is, and an old arm that gives one leaves the race with no winner")]
+def test_race_verdicts(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        run_race_verdicts(t)
+    } else {
+        t->skip("no Metal in this build")
+    }
+}
+
 [test(description = "The kernel table has what the kernel classes' names say, and its gaps are the known ones")]
 def test_kernel_table(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
