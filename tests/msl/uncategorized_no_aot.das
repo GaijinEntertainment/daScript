@@ -68,6 +68,8 @@ def test_fail_closed_rejections(t : T?) {   // nolint:STYLE038 - one check_rejec
         check_rejects(t, "_fc_ptr_untraceable", "has no traceable address space")
         check_rejects(t, "_fc_ustruct_field", "fields and 64-bit integers lower")
         check_rejects(t, "_fc_ustruct_nested", "fields and 64-bit integers lower")
+        check_rejects(t, "_fc_ustruct_tile",
+            "@uniform struct `coopmatA_f16_16x16` is an opaque shader type, not data")
         check_rejects(t, "_fc_method_recursion", "method `mrec` is recursive")
         check_rejects(t, "_fc_method_abstract", "has no resolvable body")
         check_rejects(t, "_fc_base_method_call",

@@ -601,6 +601,26 @@ def private compile_source(name, source : string;
     }
 }
 
+[test(description = "the size-0 error of a fixed_array literal points at the literal, and no error points at no source line")]
+def test_size_0_literal_error_location(t : T?) {
+    let source = [
+        "options gen2",
+        "struct NoFields \{\}",
+        "def take(_a) \{ pass; \}",
+        "[export]",
+        "def main \{",
+        "    take(fixed_array(NoFields(), NoFields()))",
+        "\}",
+        ""
+    ] |> join("\n")
+    compile_source("_size_0.das", source) $[unused_argument(program)] (ok; program; issues) {
+        t |> success(!ok, "a fixed array of a struct with no fields is refused")
+        let text = string(issues)
+        t |> success(find(text, "_size_0.das:6:9") >= 0, text)
+        t |> success(find(text, "c++ binding") < 0, text)
+    }
+}
+
 def private declared_result_caller_source() : string {
     return [
         "options gen2",

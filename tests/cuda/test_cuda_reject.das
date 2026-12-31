@@ -337,6 +337,39 @@ def test_cuda_reject_helpers(t : T?) {
     }
 }
 
+[test(description = "A cooperative matrix type with no CUDA form, a read or an initializer of the placeholder field, and a matrix type as a buffer element or args struct are refused, a sampler as an args struct too.", timeout = 1200)]
+def test_cuda_reject_tile(t : T?) {
+    t |> run("a cooperative matrix CUDA does not lower, or one used as data") <| @(t : T?) {
+        check_arms(t, [
+            decl_arm("_reject_other_tile", "`coopmatA_s8_16x16` has no CUDA form here",
+                "",
+                "        var a : coopmatA_s8_16x16\n        coopmatLoad(a, o, 0u, 16, 0)\n        o[gl_GlobalInvocationID.x] = 1.0"),
+            decl_arm("_reject_tile_field", "can't access private field 'placeholder'",
+                "",
+                "        var a : coopmatAcc_f32_16x16\n        o[gl_GlobalInvocationID.x] = float(a.placeholder)"),
+            decl_arm("_reject_tile_init", "field placeholder is private, can't be initialized",
+                "",
+                "        var a = coopmatWgA_f16_64x16(placeholder = 1u)\n        o[gl_GlobalInvocationID.x] = 1.0"),
+            member_arm("_reject_tile_buffer", "@ssbo member `w` element type `coopmatAcc_f32_16x16` is an opaque shader type, not data",
+                "",
+                "    @ssbo @binding = 0 o : array<float>\n    @ssbo @binding = 1 w : array<coopmatAcc_f32_16x16>",
+                "        var a = w[1]\n        coopmatStore(a, o, 0, 16, 0)"),
+            member_arm("_reject_tile_kargs", "@kargs struct `coopmatA_s8_16x16` is an opaque shader type, not data",
+                "",
+                "    @ssbo @binding = 0 o : array<float>\n    @kargs a : coopmatA_s8_16x16",
+                "        o[gl_GlobalInvocationID.x] = 1.0"),
+            member_arm("_reject_fp4_tile_kargs", "@kargs struct `coopmatA_e2m1_16x64` is an opaque shader type, not data",
+                "",
+                "    @ssbo @binding = 0 o : array<float>\n    @kargs a : coopmatA_e2m1_16x64",
+                "        o[gl_GlobalInvocationID.x] = 1.0"),
+            member_arm("_reject_sampler_kargs", "@kargs struct `sampler2D` is an opaque shader type, not data",
+                "",
+                "    @ssbo @binding = 0 o : array<float>\n    @kargs a : sampler2D",
+                "        o[gl_GlobalInvocationID.x] = 1.0")
+        ])
+    }
+}
+
 [test(description = "A kernel class member or element struct the emitter cannot lower fails to compile with a specific diagnostic.", timeout = 1200)]
 def test_cuda_reject_class(t : T?) {
     t |> run("a member or an element struct the class carries") <| @(t : T?) {

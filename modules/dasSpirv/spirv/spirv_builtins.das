@@ -385,9 +385,9 @@ def public rayQueryGetIntersectionTEXT(var rq : rayQueryEXT; committed : bool) :
 // the result out. The stub bodies never run — only the call AST is read (declare_local_var + the
 // visitExprCall coopmat arms do the lowering). `layout` is a compile-time constant: 0 = row-major, 1 =
 // column-major (SpvCooperativeMatrixLayout).
-struct coopmatA_f16_16x16 {}
-struct coopmatB_f16_16x16 {}
-struct coopmatAcc_f32_16x16 {}
+struct coopmatA_f16_16x16 { private placeholder : uint }
+struct coopmatB_f16_16x16 { private placeholder : uint }
+struct coopmatAcc_f32_16x16 { private placeholder : uint }
 
 // `src` / `dst` are untyped: the emitter reads the buffer operand STRUCTURALLY (its @ssbo or @workgroup
 // global + the element index), so the param type is irrelevant to lowering and this one signature accepts
@@ -413,7 +413,7 @@ def public coopmatMulAdd(a : coopmatA_f16_16x16; b : coopmatB_f16_16x16; c : coo
 // The f16-ACCUMULATOR variant (llama.cpp's NV default): halves accumulator register pressure so
 // big-tile kernels (many fragments per subgroup) stay register-resident. coopmatConvert widens the
 // accumulated tile to f32 (componentwise OpFConvert) for the f32 store path.
-struct coopmatAcc_f16_16x16 {}
+struct coopmatAcc_f16_16x16 { private placeholder : uint }
 
 [unused_argument(mat, dst, idx, stride, layout), sideeffects]
 def public coopmatStore(mat : coopmatAcc_f16_16x16; dst; idx, stride, layout : int) : void {}
@@ -426,9 +426,9 @@ def public coopmatConvert(var dst : coopmatAcc_f32_16x16; src : coopmatAcc_f16_1
 // The native INT8 path (s8 x s8 -> s32), the Q8-weight tile: K=32 (double the f16 tile), A is 16x32 and
 // B is 32x16, s32 accumulator (16x16). Loading Q8_0 weights as s8 coopmat tiles feeds the tensor cores
 // directly, no dequant. The integer MulAdd carries a signed-components operands mask (added by the emitter).
-struct coopmatA_s8_16x32 {}
-struct coopmatB_s8_32x16 {}
-struct coopmatAcc_s32_16x16 {}
+struct coopmatA_s8_16x32 { private placeholder : uint }
+struct coopmatB_s8_32x16 { private placeholder : uint }
+struct coopmatAcc_s32_16x16 { private placeholder : uint }
 
 // idx also takes uint: s8 element offsets run 4x larger than the uint-word offsets the packed
 // kernels index by, so a >2GB weight arena overflows int32 while still fitting uint.
@@ -443,8 +443,8 @@ def public coopmatMulAdd(a : coopmatA_s8_16x32; b : coopmatB_s8_32x16; c : coopm
     c
 
 [arch(at="../ARCHITECTURE_COOPMAT.md#coopmat-elem")]
-struct coopmatA_s8_16x16 {}
-struct coopmatB_s8_16x16 {}
+struct coopmatA_s8_16x16 { private placeholder : uint }
+struct coopmatB_s8_16x16 { private placeholder : uint }
 
 [unused_argument(dst, src, idx, stride, layout), sideeffects]
 def public coopmatLoad(var dst : coopmatA_s8_16x16; src; idx : int | uint;
@@ -464,71 +464,71 @@ def public coopmatElem(mat : coopmatAcc_s32_16x16; e : uint) : int => 0
 // A cm2 tile is WORKGROUP-scoped (the whole workgroup owns one MxN tile; the driver manages staging)
 // and is addressed through tensor LAYOUT objects (dims + strides + a per-load slice window + an
 // optional q8-style block size) instead of a flat (idx, stride) pair.
-struct coopmatWgA_f16_64x16 {}
-struct coopmatWgB_f16_16x16 {}
-struct coopmatWgB_f16_16x32 {}
-struct coopmatWgB_f16_16x64 {}
-struct coopmatWgAcc_f16_64x16 {}
-struct coopmatWgAcc_f16_64x32 {}
-struct coopmatWgAcc_f16_64x64 {}
-struct coopmatWgAcc_f32_64x16 {}
-struct coopmatWgAcc_f32_64x32 {}
-struct coopmatWgAcc_f32_64x64 {}
+struct coopmatWgA_f16_64x16 { private placeholder : uint }
+struct coopmatWgB_f16_16x16 { private placeholder : uint }
+struct coopmatWgB_f16_16x32 { private placeholder : uint }
+struct coopmatWgB_f16_16x64 { private placeholder : uint }
+struct coopmatWgAcc_f16_64x16 { private placeholder : uint }
+struct coopmatWgAcc_f16_64x32 { private placeholder : uint }
+struct coopmatWgAcc_f16_64x64 { private placeholder : uint }
+struct coopmatWgAcc_f32_64x16 { private placeholder : uint }
+struct coopmatWgAcc_f32_64x32 { private placeholder : uint }
+struct coopmatWgAcc_f32_64x64 { private placeholder : uint }
 // the l-tile GEMM shapes (llama.cpp's cm2 quant "l" geometry: BM=128, BN=256, BK=64)
-struct coopmatWgA_f16_128x64 {}
-struct coopmatWgB_f16_64x256 {}
-struct coopmatWgAcc_f16_128x256 {}
-struct coopmatWgAcc_f32_128x256 {}
+struct coopmatWgA_f16_128x64 { private placeholder : uint }
+struct coopmatWgB_f16_64x256 { private placeholder : uint }
+struct coopmatWgAcc_f16_128x256 { private placeholder : uint }
+struct coopmatWgAcc_f32_128x256 { private placeholder : uint }
 // the m-tile siblings (llama.cpp's cm2 quant "m": BN=128, same A / BK)
-struct coopmatWgB_f16_64x128 {}
-struct coopmatWgAcc_f16_128x128 {}
-struct coopmatWgAcc_f32_128x128 {}
+struct coopmatWgB_f16_64x128 { private placeholder : uint }
+struct coopmatWgAcc_f16_128x128 { private placeholder : uint }
+struct coopmatWgAcc_f32_128x128 { private placeholder : uint }
 // the s-tile shapes (BN=32): the MoE expert-bucket shape, ~32 rows per region; the 32-deep A serves the s and e stamps' 32-deep k step (their B tiles are the 32-row coopmatWgB_f16_32x* markers below)
-struct coopmatWgA_f16_128x32 {}
-struct coopmatWgB_f16_64x32 {}
-struct coopmatWgAcc_f16_128x32 {}
-struct coopmatWgAcc_f32_128x32 {}
+struct coopmatWgA_f16_128x32 { private placeholder : uint }
+struct coopmatWgB_f16_64x32 { private placeholder : uint }
+struct coopmatWgAcc_f16_128x32 { private placeholder : uint }
+struct coopmatWgAcc_f32_128x32 { private placeholder : uint }
 
-struct coopmatWgA_f16_64x32 {}
-struct coopmatWgA_f16_64x64 {}
-struct coopmatWgA_f16_64x128 {}
-struct coopmatWgB_f16_32x32 {}
-struct coopmatWgB_f16_32x128 {}
-struct coopmatWgB_f16_64x64 {}
-struct coopmatWgB_f16_128x32 {}
+struct coopmatWgA_f16_64x32 { private placeholder : uint }
+struct coopmatWgA_f16_64x64 { private placeholder : uint }
+struct coopmatWgA_f16_64x128 { private placeholder : uint }
+struct coopmatWgB_f16_32x32 { private placeholder : uint }
+struct coopmatWgB_f16_32x128 { private placeholder : uint }
+struct coopmatWgB_f16_64x64 { private placeholder : uint }
+struct coopmatWgB_f16_128x32 { private placeholder : uint }
 [arch(at="../ARCHITECTURE_COOPMAT.md#cm2-tile-markers")]
-struct coopmatWgAcc_f16_64x128 {}
-struct coopmatWgAcc_f32_64x128 {}
+struct coopmatWgAcc_f16_64x128 { private placeholder : uint }
+struct coopmatWgAcc_f32_64x128 { private placeholder : uint }
 // the h96 flash tile's shapes (phi-3's heads)
-struct coopmatWgA_f16_64x96 {}
-struct coopmatWgB_f16_96x32 {}
-struct coopmatWgB_f16_32x96 {}
-struct coopmatWgAcc_f16_64x96 {}
-struct coopmatWgAcc_f32_64x96 {}
-struct coopmatWgA_f16_64x256 {}
+struct coopmatWgA_f16_64x96 { private placeholder : uint }
+struct coopmatWgB_f16_96x32 { private placeholder : uint }
+struct coopmatWgB_f16_32x96 { private placeholder : uint }
+struct coopmatWgAcc_f16_64x96 { private placeholder : uint }
+struct coopmatWgAcc_f32_64x96 { private placeholder : uint }
+struct coopmatWgA_f16_64x256 { private placeholder : uint }
 [arch(at="../ARCHITECTURE_COOPMAT.md#cm2-tile-markers")]
-struct coopmatWgA_f16_128x256 {}
-struct coopmatWgB_f16_256x32 {}
-struct coopmatWgAcc_f32_256x32 {}   // Q^T ahead of its f16 convert (the cm2 gather tile)
-struct coopmatWgB_f16_32x256 {}
-struct coopmatWgAcc_f16_64x256 {}
-struct coopmatWgAcc_f32_64x256 {}
+struct coopmatWgA_f16_128x256 { private placeholder : uint }
+struct coopmatWgB_f16_256x32 { private placeholder : uint }
+struct coopmatWgAcc_f32_256x32 { private placeholder : uint }   // Q^T before its f16 convert
+struct coopmatWgB_f16_32x256 { private placeholder : uint }
+struct coopmatWgAcc_f16_64x256 { private placeholder : uint }
+struct coopmatWgAcc_f32_64x256 { private placeholder : uint }
 [arch(at="../ARCHITECTURE_COOPMAT.md#cm2-tile-markers")]
-struct coopmatWgA_f16_64x512 {}
-struct coopmatWgB_f16_512x32 {}
-struct coopmatWgB_f16_32x512 {}
-struct coopmatWgB_f16_512x16 {}
-struct coopmatWgB_f16_16x512 {}
-struct coopmatWgAcc_f16_64x512 {}
-struct coopmatWgAcc_f32_64x512 {}
+struct coopmatWgA_f16_64x512 { private placeholder : uint }
+struct coopmatWgB_f16_512x32 { private placeholder : uint }
+struct coopmatWgB_f16_32x512 { private placeholder : uint }
+struct coopmatWgB_f16_512x16 { private placeholder : uint }
+struct coopmatWgB_f16_16x512 { private placeholder : uint }
+struct coopmatWgAcc_f16_64x512 { private placeholder : uint }
+struct coopmatWgAcc_f32_64x512 { private placeholder : uint }
 // the int8 twins (q8 x q8 -> s32 at workgroup scope; K-tile 32)
-struct coopmatWgA_s8_64x32 {}
-struct coopmatWgB_s8_32x16 {}
-struct coopmatWgB_s8_32x32 {}
-struct coopmatWgB_s8_32x64 {}
-struct coopmatWgAcc_s32_64x16 {}
-struct coopmatWgAcc_s32_64x32 {}
-struct coopmatWgAcc_s32_64x64 {}
+struct coopmatWgA_s8_64x32 { private placeholder : uint }
+struct coopmatWgB_s8_32x16 { private placeholder : uint }
+struct coopmatWgB_s8_32x32 { private placeholder : uint }
+struct coopmatWgB_s8_32x64 { private placeholder : uint }
+struct coopmatWgAcc_s32_64x16 { private placeholder : uint }
+struct coopmatWgAcc_s32_64x32 { private placeholder : uint }
+struct coopmatWgAcc_s32_64x64 { private placeholder : uint }
 
 // wg-scope MulAdd twins (the emitter arm is shape-agnostic; these type the das call)
 [unused_argument(a, b), sideeffects]
@@ -800,8 +800,9 @@ def public coopmatMulElem(var dst; a; b) : void {}
 // mat *= s (OpMatrixTimesScalar; s converts to the component width)
 [unused_argument(mat, s), sideeffects]
 def public coopmatScale(var mat; s : float) : void {}
-// dst = src, same tile type (plain das assignment does not move coopmat locals — the markers are
-// empty phantom structs; llama.cpp's `Mold = M` snapshot before the online-softmax max update)
+// dst = src, same tile type (plain das assignment does not move
+// coopmat locals - the markers hold no tile data; llama.cpp's
+// `Mold = M` snapshot before the online-softmax max update)
 [unused_argument(dst, src), sideeffects]
 def public coopmatCopy(var dst; src) : void {}
 // every element of `mat` = v (a `var` tile declaration zero-fills; this is the non-zero fill)

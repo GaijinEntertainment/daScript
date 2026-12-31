@@ -489,6 +489,7 @@ namespace das {
         uint32_t resDim = uint32_t(expr->variants.size());
         if (resDim > 1) {
             resT = makeFixedArrayTypeDecl(int32_t(resDim), resT);
+            resT->at = expr->at;
         }
         expr->type = resT;
         verifyType(expr->type);
@@ -1170,11 +1171,13 @@ namespace das {
             resT = new TypeDecl(*expr->makeType);   // keep declared shape
         } else if (resDim != 1) {
             resT = makeFixedArrayTypeDecl(int32_t(resDim), new TypeDecl(*mkBaseT));
+            resT->at = expr->at;
         } else {
             if (mkSingleDim && expr->makeType->fixedDim == 1) {
                 resT = new TypeDecl(*expr->makeType);   // keep [1]
             } else if (mkSingleDim && expr->makeType->fixedDim == TypeDecl::dimAuto) {
                 resT = makeFixedArrayTypeDecl(1, new TypeDecl(*mkBaseT));
+                resT->at = expr->at;
                 expr->makeType->fixedDim = 1;
                 reportAstChanged();
             } else {
@@ -1707,10 +1710,12 @@ namespace das {
         } else if (expr->gen2) {
             // wrap outermost - element count is the outer dimension (old dim.push_back was inner-first, latent order bug)
             resT = makeFixedArrayTypeDecl(int32_t(resDim), new TypeDecl(*expr->makeType));
+            resT->at = expr->at;
         } else if (resDim != 1 || expr->makeType->baseType==Type::tFixedArray) {
             auto mkBaseT = expr->makeType;
             while (mkBaseT->baseType==Type::tFixedArray && mkBaseT->firstType) mkBaseT = mkBaseT->firstType;
             resT = makeFixedArrayTypeDecl(int32_t(resDim), new TypeDecl(*mkBaseT));
+            resT->at = expr->at;
         } else {
             DAS_ASSERT(expr->values.size() == 1);
             auto eval = expr->values[0];

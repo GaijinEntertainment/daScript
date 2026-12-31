@@ -52,9 +52,9 @@ def public mma_scale_acc(var f : coopmatAcc_f32_16x16; s : coopmatAcc_s32_16x16;
 
 //! the FP4 tensor rung (sm_120a): an e2m1 A fragment of 16 rows x 64 k - four words a lane, k 8t..8t+7 and 32+8t.. of rows g
 //! and g + 8, the s8 fragment's lane map over nibbles
-struct coopmatA_e2m1_16x64 {}
+struct coopmatA_e2m1_16x64 { private placeholder : uint }
 //! its B fragment of 64 k x 16 n as two n-halves of two words
-struct coopmatB_e2m1_64x16 {}
+struct coopmatB_e2m1_64x16 { private placeholder : uint }
 
 [unused_argument(m, p), sideeffects, arch(at = "../ARCHITECTURE_EMIT.md#cuda-kernel-vocabulary-tiers")]
 def public ldmatrix(var m : coopmatA_e2m1_16x64; p : uint4?) : void {}

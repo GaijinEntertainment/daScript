@@ -10,6 +10,7 @@ options gen2
 module shader_block_layout shared public
 
 require math
+require strings
 require daslib/ast
 require daslib/math_boost
 
@@ -182,13 +183,15 @@ def public block_member_align(t : TypeDecl?; rules : BlockLayoutRules) : int {
     return block_scalar_align(value_base_type(t), rules)
 }
 
-//! True for a struct that stands for a shader resource: a
-//! sampler, an image or an acceleration structure. Its field is
-//! a placeholder, so a shader can't hold one as a value.
 def public is_opaque_resource(st : Structure?) : bool {
+    //! True for a struct that stands for an opaque shader type: a
+    //! sampler, an image, an acceleration structure or a cooperative
+    //! matrix. Its field means nothing to a shader.
     if (st == null || (st._module.name != "shader_lingua_franca" &&
-        st._module.name != "spirv_builtins")) return false
+        st._module.name != "spirv_builtins" &&
+        st._module.name != "cuda_intrinsics")) return false
     let n = "{st.name}"
+    if (n |> starts_with("coopmat")) return true
     return (n == "sampler2D" || n == "sampler3D" || n == "samplerCube" || n == "sampler2DArray" ||
         n == "samplerCubeArray" || n == "sampler2DShadow" || n == "image2D" || n == "image3D" ||
         n == "image2DArray" || n == "imageCubeArray" || n == "accelerationStructureEXT")
@@ -199,7 +202,7 @@ def public is_opaque_resource(st : Structure?) : bool {
 def public compute_block_layout(sname : string; st : Structure?; var fields : array<BlockField>; var errors : array<string>; rules : BlockLayoutRules = BlockLayoutRules.std140) : tuple<ok : bool; size : int; align : int> {  // nolint:STYLE038 - one arm per field shape, each advancing the shared offset/alignment cursor and fail-closing the whole layout
     fields |> clear
     if (is_opaque_resource(st)) {
-        errors |> push("'{sname}': shader resource '{st.name}' can't be stored in a buffer")
+        errors |> push("'{sname}': opaque shader type '{st.name}' can't be stored in a buffer")
         return (ok = false, size = 0, align = 0)
     }
     if (st == null || empty(st.fields)) {

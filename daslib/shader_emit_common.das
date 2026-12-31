@@ -273,6 +273,11 @@ def public scalar_args_struct(var ctx : auto(CT); st : StructurePtr; at : LineIn
         shader_error(ctx, at, "{annotation_name} struct member has no structure type")
         return ""
     }
+    if (is_opaque_resource(st)) {
+        shader_error(ctx, at,
+            "{annotation_name} struct `{st.name}` is an opaque shader type, not data")
+        return ""
+    }
     let sname = shader_safe_name(reserved, string(st.name))
     return sname if (key_exists(ctx.arg_structs, sname))
     var lines : array<string>
