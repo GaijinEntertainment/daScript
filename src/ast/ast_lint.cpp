@@ -158,7 +158,7 @@ namespace das {
             if ( !mangled.empty() ) {
                 return call->name == mangled || call->name == ("_::" + mangled);
             }
-            if ( !call->func || call->func->name != "finalize" ) return false;
+            if ( !call->func || call->func->getWrittenName() != "finalize" ) return false;
             if ( call->arguments.empty() ) return false;
             auto arg = call->arguments[0];
             if ( !arg || !arg->rtti_isCast() ) return false;

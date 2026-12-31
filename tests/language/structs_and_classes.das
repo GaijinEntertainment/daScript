@@ -2428,6 +2428,72 @@ class LevelClassLeaf : LevelClassUser {
     leaf : LevelPart
 }
 
+struct GenericOne {
+    part : LevelPart
+}
+
+struct GenericTwo {
+    part : LevelPart
+}
+
+struct GenericLeaf : GenericOne {
+    leaf : LevelPart
+}
+
+struct GenericNamedLeaf : GenericOne {
+    leaf : LevelPart
+}
+
+def finalize(var level : GenericOne | GenericTwo | GenericNamedLeaf) {
+    g_level_log |> push("generic:")
+    delete level.part
+}
+
+struct GenericUnder : LevelRoot {
+    under : LevelPart
+}
+
+struct GenericUnderToo : LevelRoot {
+    under : LevelPart
+}
+
+def finalize(var self : GenericUnder | GenericUnderToo) {
+    g_level_log |> push("under:")
+    delete self.under
+    delete super.self
+}
+
+class GenericClassOne {
+    id : int
+}
+
+class GenericClassTwo {
+    id : int
+}
+
+def finalize(var level : GenericClassOne | GenericClassTwo; step : int = 10) {
+    g_level_log |> push("class {level.id + step}")
+}
+
+class GenericClassLeaf : GenericClassOne {
+    def operator delete {
+        g_level_log |> push("leaf")
+        delete super.self
+    }
+}
+
+struct GenericHandleOne {
+    id : int
+}
+
+struct GenericHandleTwo {
+    id : int
+}
+
+def finalize(var handle : GenericHandleOne? | GenericHandleTwo?) {
+    g_level_log |> push("handle {handle.id}")
+}
+
 def private make_level_leaf() : LevelLeaf {
     return LevelLeaf(root = LevelPart(name = "a"), plain = LevelPart(name = "b"),
         user = LevelPart(name = "c"), leaf = LevelPart(name = "d"),
@@ -2471,4 +2537,36 @@ def test_delete_goes_level_by_level(t : T?) {
         }
         check_levels(t)
     }
+}
+
+[test(description = "delete calls a generic finalize that names the struct, the class or the pointer, also as the parent part of a derived one and under a parent with a plain finalize")]
+def test_delete_calls_a_generic_finalize(t : T?) {
+    var one = GenericOne(part = LevelPart(name = "a"))
+    delete one
+    t |> equal(g_level_log, ["generic:", "a"])
+    g_level_log |> clear()
+    var leaf = GenericLeaf(part = LevelPart(name = "a"), leaf = LevelPart(name = "b"))
+    delete leaf
+    t |> equal(g_level_log, ["b", "generic:", "a"])
+    g_level_log |> clear()
+    var named_leaf = GenericNamedLeaf(part = LevelPart(name = "a"), leaf = LevelPart(name = "b"))
+    delete named_leaf
+    t |> equal(g_level_log, ["b", "generic:", "a"], "the first name that fits counts")
+    g_level_log |> clear()
+    var under = GenericUnder(root = LevelPart(name = "a"), under = LevelPart(name = "b"))
+    delete under
+    t |> equal(g_level_log, ["under:", "b", "root:", "a"])
+    g_level_log |> clear()
+    var object = new GenericClassOne(id = 1)
+    var object_leaf = new GenericClassLeaf(id = 3)
+    var handle = new GenericHandleTwo(id = 2)
+    let kept = handle
+    unsafe {
+        delete object
+        delete object_leaf
+        delete handle
+    }
+    t |> equal(g_level_log, ["class 11", "leaf", "class 13", "handle 2"])
+    t |> equal(kept.id, 2)
+    g_level_log |> clear()
 }

@@ -112,6 +112,11 @@ def public clone(var dst : Strider; src : auto) {
     dst.id = src.id + 100
 }
 
+def private finalize(var self : Walker | Strider) {
+    g_finalize_log |> push("steps {self.id}")
+    delete self.steps
+}
+
 struct public HubLeaf : Hub {
     extra : int
 }
@@ -122,6 +127,10 @@ struct public HubLeafOther : Hub {
 
 def private clone(var dst : HubLeaf | HubLeafOther; src : auto) {
     dst.id = src.id + 100
+}
+
+def private finalize(var self : HubLeaf | HubLeafOther) {
+    g_finalize_log |> push("hub leaf {self.id}")
 }
 
 struct public Pinned {

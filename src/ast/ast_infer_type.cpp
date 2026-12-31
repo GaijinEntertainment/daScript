@@ -3287,7 +3287,7 @@ namespace das {
                 auto eVar = static_cast<ExprVar *>(eField->value);
                 if (eVar->name == "super") {
                     // finalizer shape: name=="finalize", exactly 1 arg named "self" of struct type
-                    if (!func || func->name != "finalize" || func->arguments.size() != 1) {
+                    if (!func || func->getWrittenName() != "finalize" || func->arguments.size() != 1) {
                         error("delete super.self is only allowed inside operator delete (a finalizer)",
                               "", "", expr->at, CompilationError::cant_delete_super);
                         return Visitor::visit(expr);
@@ -3330,8 +3330,9 @@ namespace das {
         if (!expr->native) {
             const auto pendingMark = pendingCandidateCount;
             auto fnList = getFinalizeFunc(expr->subexpr->type);
+            const bool genericFinalize = fnList.empty() && hasGenericFinalize(expr->subexpr->type);
             if (reportedPending(pendingMark, "delete", expr->at)) return Visitor::visit(expr);
-            if (fnList.size()) {
+            if (fnList.size() || genericFinalize) {
                 if (verifyFinalizeFunc(fnList, expr->at)) {
                     reportAstChanged();
                     // auto fn = fnList[0];

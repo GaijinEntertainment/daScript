@@ -886,6 +886,7 @@ namespace das
         FunctionPtr addToModule ( Module & mod, SideEffects seFlags );
         FunctionPtr getOrigin() const;
         Function * getOriginPtr() const;
+        const string & getWrittenName() const { return fromGeneric ? getOriginPtr()->name : name; }
         void serialize ( AstSerializer & ser );
         void gc_collect ( gc_root * target, gc_root * from );
         void notInferred();

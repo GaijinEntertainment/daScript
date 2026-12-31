@@ -1262,6 +1262,7 @@ namespace das {
         findMatchingFunctionsAndGenerics(resultFunctions, resultGenerics, moduleName, inWhichModule, funcName, types, inferBlock, visCheck);
         if (isUnderscoreScoped && hasBuiltinForm(funcName)) {
             addHomeFunctions(resultFunctions, &resultGenerics, funcName, types, inferBlock);
+            if (funcName == "finalize" && types.size() == 1 && types[0]->isStructure()) preferOwnGeneric(resultFunctions, resultGenerics, types[0]);
         }
     }
     MatchingFunctions InferTypes::findStructFunc(const string &funcName, const vector<TypeDeclPtr> &types) const {
@@ -1415,12 +1416,39 @@ namespace das {
         }
         return functions;
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generic-finalize
+    void InferTypes::preferOwnGeneric(MatchingFunctions &functions, MatchingFunctions &generics, const TypeDeclPtr &type) {
+        const auto isOwn = [&](bool anyType) {
+            return [&type, anyType](const Function *fn) { return takesTypeItself(fn->arguments[0]->type, type, anyType); };
+        };
+        if (any_of(generics.begin(), generics.end(), isOwn(false))) {
+            functions.erase(remove_if(functions.begin(), functions.end(), [&](const Function *fn) {
+                return devirt::classOf(fn->arguments[0]->type) != type->structType;
+            }), functions.end());
+        }
+        const auto own = isOwn(!type->isClass());
+        if (functions.empty() && any_of(generics.begin(), generics.end(), own)) {
+            generics.erase(remove_if(generics.begin(), generics.end(), [&](const Function *fn) { return !own(fn); }), generics.end());
+        }
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generic-finalize
+    bool InferTypes::hasGenericFinalize(const TypeDeclPtr &type) const {
+        const bool isUserStruct = type->isStructure() && !type->structType->isLambda && !type->structType->generated;
+        if (!isUserStruct && !type->isTuple() && !type->isVariant() && !type->isPointer()) return false;
+        MatchingFunctions functions, generics;
+        findMatchingFunctionsAndGenerics(functions, generics, "_::finalize", {type}, false, true);
+        const bool anyType = !type->isPointer() && !type->isClass();
+        return functions.empty() && any_of(generics.begin(), generics.end(), [&](const Function *fn) {
+            return isUserFunction(fn) && takesTypeItself(fn->arguments[0]->type, type, anyType);
+        });
+    }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
     const Structure *InferTypes::nearestFinalizedAncestor(const Structure *st) const {
         for (auto ancestor = st->parent; ancestor; ancestor = ancestor->parent) {
             const auto ancestorType = new TypeDecl(ancestor);
             const auto functions = getFinalizeFunc(ancestorType);
             if (any_of(functions.begin(), functions.end(), [](const Function *fn) { return !fn->generated; })) return ancestor;
+            if (hasGenericFinalize(ancestorType)) return ancestor;
         }
         return nullptr;
     }

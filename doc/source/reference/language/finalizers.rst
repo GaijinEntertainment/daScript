@@ -40,8 +40,7 @@ If the memory model allows deallocation, standard finalizers also free the memor
     var src <- [1,2,3,4]
     delete src                      // memory of src will be freed here
 
-Custom finalizers can be defined for any type by overriding the ``finalize`` function.
-Generic custom finalizers are also allowed:
+Custom finalizers can be defined for any type by overriding the ``finalize`` function:
 
 .. code-block:: das
 
@@ -53,6 +52,26 @@ Generic custom finalizers are also allowed:
     }
     var f = Foo(a = 5)
     delete f                    // prints 'we kill foo' here
+
+A custom finalizer can be generic. A plain function for the same type wins over it:
+
+.. code-block:: das
+
+    struct Cat {
+        name : string
+    }
+    struct Dog {
+        name : string
+    }
+    def finalize ( var pet : Cat | Dog ) {
+        print("goodbye {pet.name}\n")
+    }
+    var cat = Cat(name = "Tom")
+    delete cat                  // prints 'goodbye Tom' here
+
+``delete`` of a class or a pointer calls a generic finalizer only when its argument names that class,
+or is a pointer type. One that takes any type (``auto``) runs for tuples, variants, and structs with no
+ancestor that has a plain ``finalize``.
 
 --------------------------------
 Rules and implementation details

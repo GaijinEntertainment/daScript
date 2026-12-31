@@ -1566,7 +1566,8 @@ namespace das {
                     return notPodBecause(why, typ->structType->name + " is a class");
                 auto finFn = getFinalizeFunc(typ);
                 if (finFn.size() == 0) {
-                    // ok, no finalize - there will be one generated
+                    if (hasGenericFinalize(typ))
+                        return notPodBecause(why, typ->structType->name + " has a user finalize");
                 } else if (finFn.size() == 1) {
                     auto finFunc = finFn.back();
                     if (!finFunc->generated)
