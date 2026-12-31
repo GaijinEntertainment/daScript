@@ -2728,8 +2728,32 @@ def test_rows8_grid_rule(t : T?) {
     }
 }
 
+//! segments of a window of 4096 rows at most, over 32768 keys at most: as many rows in each, and one of the most beside short ones
+def private split_room_of_several(t : T?; matrix_unit : bool; kdt : KVDtype; hs, heads : int64) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        let be = matrix_unit ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup
+        let (window, ctx) = (4096l, 32768l)
+        let one = attn_flash_split_bytes_max(be, kdt, hs, heads, window, ctx)
+        var most = 0ul
+        var short = 0
+        for (segments in range64(1l, 33l)) {
+            let room = attn_flash_split_bytes_all(be, kdt, hs, heads, window, ctx, segments)
+            for (rows, nk in [1l, 16l, 32l, 33l, 64l, 65l, window / segments, window / segments], [ctx, 2056l, ctx, 300l, 2056l, ctx, 4096l, ctx]) {
+                continue if (rows * segments > window)
+                let part = attn_flash_split_plan(be, kdt, hs, heads, rows, nk, 0l).part_bytes
+                let rest = attn_flash_split_plan(be, kdt, hs, heads, window - rows * (segments - 1l), ctx, 0l).part_bytes
+                let asked = part * uint64(segments - 1l) + max(part, rest)
+                most = max(most, asked)
+                short += asked > room ? 1 : 0
+            }
+        }
+        t |> equal(short, 0, "{be} {kdt} head {hs}: segments that ask for more than their room")
+        t |> success(most > one, "the control, {be} {kdt} head {hs}: several segments ask more than any one does")
+    }
+}
+
 //! the key-split flash's partial plane, sized for a segment, against the plan of every prefix of its rows - device-free
-[test(description = "The key-split flash's partial plane sized for a segment's rows holds the plan of every prefix of them, an indexer layer's dense rows included: fewer rows take more splits, at every head the flash stamps, on both back ends.")]
+[test(description = "The key-split flash's partial plane sized for a segment's rows holds the plan of every prefix of them, an indexer layer's dense rows included, and one sized for several segments their plans together: fewer rows take more splits, at every head the flash stamps, on both back ends.")]
 def test_attn_flash_split_plane_holds_prefixes(t : T?) {
     t |> run("split plane: a segment's size covers each prefix's plan") <| @(t : T?) {
         static_if (typeinfo builtin_module_exists(das_metal)) {
@@ -2746,6 +2770,19 @@ def test_attn_flash_split_plane_holds_prefixes(t : T?) {
                 }
                 t |> success(attn_flash_split_plan(be, KVDtype.f16, 128l, 16l, 32l, 2048l, 0l).part_bytes > attn_flash_split_plan(be, KVDtype.f16, 128l, 16l, 40l, 2056l, 0l).part_bytes,
                     "the control, back end {be}: at a head of 128 the 32-row prefix asks a larger plane than all 40 rows")
+            }
+        } else {
+            t |> skip("no dasMetal in this build; the split plan lives in the Metal prefill module")
+        }
+    }
+    t |> run("split plane: a room for several segments covers their plans together") <| @(t : T?) {
+        static_if (typeinfo builtin_module_exists(das_metal)) {
+            for (matrix_unit in [true, false]) {
+                for (kdt in [KVDtype.f16, KVDtype.q8_0]) {
+                    for ((hs, heads) in [(64l, 32l), (96l, 30l), (128l, 16l), (256l, 4l), (512l, 2l)]) {
+                        split_room_of_several(t, matrix_unit, kdt, hs, heads)
+                    }
+                }
             }
         } else {
             t |> skip("no dasMetal in this build; the split plan lives in the Metal prefill module")

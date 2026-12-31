@@ -30,7 +30,8 @@ require math
 
 let private IMAGE = ImageKind(family = "llama", home = "metal", version = 1ul)     //!< the version goes up with the order the file's planes are taken in
 let private WINDOW = 4096l              //! the rows of one prefill pass
-let private SEGMENTS = 8l               //! the streams of one
+let private SEGMENTS = METAL_STEP_ROWS  //! the streams of one
+let private SURE_TO_FIT = 8l            //! ... whose partial sums the scratch has room for at once, however many keys they have
 let private LAYERS_A_COMMIT = 4l        //! the GPU starts on a pass's first layers while the rest is encoded
 let private OPENER = 8l                //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
 
@@ -80,8 +81,8 @@ struct private WindowSpans {
     q_half : MetalSpan
     k : MetalSpan
     v : MetalSpan
-    parts : MetalSpan                   //! `SEGMENTS` pieces of `part_bytes`
-    part_bytes : uint64
+    parts : MetalSpan                   //! the partial sums of segments whose attention goes at once, one behind the other
+    part_bytes : uint64                 //! ... and their room: any one segment's fit
     att : MulX
     gate : MulX
     up : MetalSpan
@@ -188,9 +189,9 @@ def private lay_window(var b : MetalBump; s : LlamaShape; ctx : int64; back : At
     w.q_half = take(b, uint64(WINDOW * q_dim(s)) * 2ul)
     w.k = take_floats(b, WINDOW, kv_dim(s))
     w.v = take_floats(b, WINDOW, kv_dim(s))
-    w.part_bytes = max(attn_flash_split_bytes_max(back, KVDtype.f16, s.head, s.heads, WINDOW, ctx),
-        uint64(attn_d_part_floats(tile_keys, s.heads, s.head, 1l)) * 4ul) + 255ul & ~255ul
-    w.parts = take(b, w.part_bytes * uint64(SEGMENTS))
+    w.part_bytes = max(attn_flash_split_bytes_all(back, KVDtype.f16, s.head, s.heads, WINDOW, ctx, SURE_TO_FIT),
+        uint64(SURE_TO_FIT * attn_d_part_floats(tile_keys, s.heads, s.head, 1l)) * 4ul) + uint64(SURE_TO_FIT) * 256ul
+    w.parts = take(b, w.part_bytes)
     w.att = take_rows(b, WINDOW, q_dim(s), false)
     b.at = fork
     w.gate = take_rows(b, WINDOW, s.ffn, false)
@@ -486,17 +487,41 @@ class LlamaMetal : LlmModel {
 
     //! each segment's rows over the keys their stream has, into `w.att`
     def window_attend(l : int64; at : array<Segment>) {
-        for (g, i in at, count()) {
-            let part = w.parts + uint64(i) * w.part_bytes
+        var first = 0l
+        while (first < long_length(at)) {
+            first = attend_together(l, at, first)
+        }
+    }
+
+    //! the bytes a segment's partial sums take of the scratch: none where one piece takes its keys
+    def partial_bytes(g : Segment) : uint64 {
+        let bytes = (g.start + g.rows < tile_keys() ? uint64(attn_d_part_floats(g.rows, shape.heads, shape.head, 1l)) * 4ul
+            : split_of(g).nsplit > 1l ? split_of(g).part_bytes : 0ul)
+        return scratch_aligned(bytes)
+    }
+
+    //! ... of the segments from `first` on, as many as the partial sums' room takes at once; the first one left
+    def attend_together(l : int64; at : array<Segment>; first : int64) : int64 {
+        var past = first
+        var used = 0ul
+        while (past < long_length(at) && used + partial_bytes(at[past]) <= w.part_bytes) {
+            let g & = unsafe(at[past])
+            let part = w.parts + used
             if (g.start + g.rows < tile_keys()) {
                 routed_attention(l, w.q + uint64(g.row0 * q_dim(shape)) * 4ul, q_dim(shape), part, w.route + uint64(g.route) * ROUTE_ROW_BYTES, g.rows, 1l)
             } else {
                 tiled_attention(l, g, part)
             }
+            used += partial_bytes(g)
+            past++
         }
+        verify(past > first, "a stream's partial sums outgrow their room")
         fence(enc)
-        for (g, i in at, count()) {
-            let part = w.parts + uint64(i) * w.part_bytes
+        used = 0ul
+        for (i in range64(first, past)) {
+            let g & = unsafe(at[i])
+            let part = w.parts + used
+            used += partial_bytes(g)
             let rows_at = w.att.f32 + uint64(g.row0 * q_dim(shape)) * 4ul
             if (g.start + g.rows < tile_keys()) {
                 use_kernel(enc, k, "metal_sq_attn_comb_d")
@@ -512,6 +537,7 @@ class LlamaMetal : LlmModel {
             }
         }
         fence(enc)
+        return past
     }
 
     def bind_merge(part, out, route : MetalSpan; pieces : int64) {

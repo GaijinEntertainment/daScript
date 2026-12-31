@@ -304,6 +304,37 @@ def private thirty_five_as_eight(t : T?; var m : LlmModel?; words : ModelText) {
     many_as_eight(t, m, words, 35)
 }
 
+//! `prompts` end in one pass, and each says what `want` has
+def private read_in_one_pass(t : T?; var m : LlmModel?; prompts, want : array<array<int64>>; what : string) {
+    var inscope said <- greedy(m, prompts, 12l, 128l)
+    t |> equal(length(unsafe(reinterpret<Qwen35Metal?>(m)).segs), length(prompts), "every prompt ends in one pass")
+    for (x, y, i in said, want, count()) {
+        t |> equal(x, y, "prompt {i}, {what}")
+    }
+}
+
+//! a pass that ends thirty-one prompts, whose attention goes all at once or, with room for no more partial sums, five streams at a time: each says what it
+//! says among eight
+def private thirty_one_prompts(t : T?; var m : LlmModel?; words : ModelText) {
+    var own = unsafe(reinterpret<Qwen35Metal?>(m))
+    var inscope tale <- encode_(words, TALE, false)
+    var inscope prompts <- [for (i in range64(31l)); told(tale, i, 280l)]
+    var inscope want : array<array<int64>>
+    want |> reserve(31)
+    for (first in [0, 8, 16, 24]) {
+        var inscope eight <- [for (i in range(first, min(first + 8, 31))); clone_to_move(prompts[i])]
+        var inscope said <- greedy(m, eight, 12l, 128l)
+        want |> push_clone_from(said)
+    }
+    read_in_one_pass(t, m, prompts, want, "all at once")
+    let room = own.w.part_bytes
+    let part = own.partial_bytes(own.segs[0])
+    t |> success(part > 0ul && 31ul * part <= room, "each has partial sums, {part} bytes, and there is room for all")
+    own.w.part_bytes = 5ul * part
+    read_in_one_pass(t, m, prompts, want, "five at a time")
+    own.w.part_bytes = room
+}
+
 //! a load compiles no multiply of the matrix unit where the box's races and the probe of the eight-row kernels gave it none
 def private none_of_the_unit(t : T?; k : MetalKit) {
     return if (box_has_matrix_unit() || k.rows8)
@@ -323,9 +354,10 @@ def private twenty_by_the_race(t : T?; var m : LlmModel?; words : ModelText) {
     twenty_as_eight(t, m, words)
 }
 
-[test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, twenty by whichever form won the box's race of so many rows, with no kernel of a matrix unit where the box has none, and twenty drawn by a sampler what they say drawn from whole rows, their steps sent ahead of the asking", timeout = 240)]
+[test(description = "twenty streams in one step and thirty-five, more than a step takes, say what each says among eight, and so do thirty-one whose prompts end in one pass, twenty by whichever form won the box's race of so many rows, with no kernel of a matrix unit where the box has none, and twenty drawn by a sampler what they say drawn from whole rows, their steps sent ahead of the asking", timeout = 240)]
 def test_many_streams(t : T?) {
-    ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 35l, checkpoints = 1l), [("twenty", @@twenty_as_eight), ("thirty-five", @@thirty_five_as_eight), ("twenty drawn by a sampler", @@twenty_drawn)])
+    ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 35l, checkpoints = 1l), [("twenty", @@twenty_as_eight), ("thirty-five", @@thirty_five_as_eight), ("twenty drawn by a sampler", @@twenty_drawn),
+        ("thirty-one prompts read in one pass, their attention at once and in turns", @@thirty_one_prompts)])
     either_step_race() {
         ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 20l, checkpoints = 1l), [(g_tiles_won ? "twenty in one tile" : "twenty by eights", @@twenty_by_the_race)])
     }

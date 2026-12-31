@@ -10499,6 +10499,15 @@ def attn_flash_split_bytes_max(be : AttnSplitBackEnd; kdt : KVDtype; hs, heads, 
     return most
 }
 
+//! ... and that `segments` splits can ask between them, `rows` rows in all: a split has a threadgroup a head for each of its
+//! tiles, and fewer than `PF_ATTN_SPLIT_TGS` past those
+def attn_flash_split_bytes_all(be : AttnSplitBackEnd; kdt : KVDtype; hs, heads, rows, nk, segments : int64) : uint64 {
+    let lay = attn_flash_split_layout(be, kdt, hs)
+    let tile = lay.row_groups * 16l
+    let tiles = (rows + tile - 1l) / tile + segments * (1l + (PF_ATTN_SPLIT_TGS + heads - 1l) / heads)
+    return min(uint64(tiles * tile * heads * lay.head_parts * (lay.part_dims + 4l) * 4l), uint64(segments) * attn_flash_split_bytes_max(be, kdt, hs, heads, rows, nk))
+}
+
 //! The key-split stamp of a codec region at head `hs` on back end `be`: a codec's stamps at a head share one encoder, the q8_0
 //! stamp's, through the codec's pipeline
 def private pf_enc_split_codec(enc : MetalComputeEncoder?; pso : MetalComputePipeline?; be : AttnSplitBackEnd; hs : int64; bqh : MetalBuffer?; qhoff : uint64;
