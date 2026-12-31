@@ -95,16 +95,16 @@ the right adapts to the getter's type before the setter is looked up.
 
 ## Overloads of `=`, `<-` and `:=` (`ast_infer_type_op.cpp`, `ast_infer_type_function.cpp`) {#assign-operator-lookup}
 
-An `ExprCopy` or `ExprMove` whose `no_promotion` flag is clear first looks for a user function
-named `=` or `<-` whose two parameters take the left type as a mutable reference and the right
-type, by the ordinary overload rules (`inferAssignOperator`); a match replaces the node with a
-call to it, and the built-in operation runs only when there is none. An `ExprClone` runs the
-same lookup for `clone`, the name `operator :=` declares. Each lookup starts with the
-pass's name probe (`namedInLibrary`), so a program that declares no such
-operator pays no temporary call per copy or move, and it does not run while either operand's
-type is still unresolved, void, or an expression type. While a candidate's own signature is
-unresolved the lookup is pending (`#pending-signature`): the pass reports it and is not the
-last one, so the next pass repeats the lookup, and `:=` returns before its built-in rewrite.
+An `ExprCopy` or `ExprMove` whose `no_promotion` flag is clear first looks for a user function named
+`=` or `<-` whose two parameters take the left type as a mutable reference and the right type, by
+the ordinary overload rules and then in the left struct's own module (`inferAssignOperator`,
+`ARCHITECTURE_STRUCT_FUNCTIONS.md#struct-home-lookup`); a match replaces the node with a call to it, and
+the built-in operation runs only when there is none. An `ExprClone` runs the same lookup for
+`clone`, the name `operator :=` declares. Each lookup starts with the pass's name probe
+(`namedInLibrary`), so a program with no such operator pays no temporary call, and it does not run
+while either operand's type is still unresolved, void, or an expression type. While a candidate's
+own signature is unresolved the lookup is pending (`#pending-signature`): the pass reports it and is
+not the last one, so the next pass repeats the lookup, and `:=` returns before its built-in rewrite.
 
 The raw forms `!==`, `!<-` and `!:=` set the flag, and a rewrite of a flagged node - the
 relaxed-assign move, the in-scope POD move, the `ExprCopy` the built-in clone of a copyable

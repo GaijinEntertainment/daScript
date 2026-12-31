@@ -656,7 +656,8 @@ Copy, move and clone operators
 ``=``, ``<-`` and ``:=`` overload like any other operator, and the overload the pair of types
 selects, by the usual overload rules, wins over the built-in copy, move or clone - the same
 rule as ``operator .`` over field access. The first parameter is the destination, a mutable
-reference; the second is the source, of any type, a generic ``auto`` included:
+reference; the second is the source, of any type, a generic ``auto`` included. The overload may also
+come from the module that declares the struct on the left (see :ref:`Finalizers <finalizers_home_module>`):
 
 .. das-doc: given typedef distinct SoundHandle = uint
 .. code-block:: das

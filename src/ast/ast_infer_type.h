@@ -633,6 +633,10 @@ namespace das {
 
         void findMatchingFunctionsAndGenerics(MatchingFunctions &resultFunctions, MatchingFunctions &resultGenerics, const string &name, const vector<TypeDeclPtr> &types, bool inferBlock = false, bool visCheck = true) const;
 
+        void findMatchingFunctionsAndGenerics(MatchingFunctions &resultFunctions, MatchingFunctions &resultGenerics, const string &moduleName, Module *inWhichModule, const string &funcName, const vector<TypeDeclPtr> &types, bool inferBlock, bool visCheck) const;
+
+        void addHomeFunctions(MatchingFunctions &functions, MatchingFunctions *generics, const string &funcName, const vector<TypeDeclPtr> &types, bool inferBlock) const;
+
         Function * lockedNameGenericOrigin(const string &name, const MatchingFunctions &functions) const;
 
         bool trySeedTupleShorthand(ExprLooksLikeCall *expr, bool visCheck);
@@ -671,6 +675,7 @@ namespace das {
 
         bool verifyAnyFunc(const MatchingFunctions &fnList, const LineInfo &at) const;
 
+        MatchingFunctions findStructFunc(const string &funcName, const vector<TypeDeclPtr> &types) const;
         MatchingFunctions getCloneFunc(const TypeDeclPtr &left, const TypeDeclPtr &right) const;
 
         MatchingFunctions getAssignFunc(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, MatchingFunctions &generics) const;

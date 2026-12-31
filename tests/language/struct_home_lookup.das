@@ -1,0 +1,132 @@
+options gen2
+
+require dastest/testing_boost public
+require _struct_home_outer
+require _struct_home_root
+
+[test(description = "delete and := call a struct's own finalize and clone, private ones too, and delete through a pointer calls the finalize, when its module is not required here")]
+def test_struct_of_an_unrequired_module(t : T?) {
+    t |> run("delete a member, an array, a table and a fixed array of it") @(t : T?) {
+        var box <- make_handles()
+        delete box.one
+        delete box.many
+        delete box.by_key
+        delete box.pair
+        let log <- take_finalize_log()
+        t |> equal(log, ["handle 1", "handle 2", "handle 3", "handle 4", "handle 5"])
+    }
+    t |> run("clone it") @(t : T?) {
+        var box <- make_handles()
+        var one := box.one
+        var many := box.many
+        t |> equal(one.id, 101)
+        t |> equal(many[0].id, 102)
+        delete one
+        delete many
+        let log <- take_finalize_log()
+        t |> equal(log, ["handle 101", "handle 102"])
+        delete box
+        let rest <- take_finalize_log()
+        t |> equal(length(rest), 5)
+    }
+    t |> run("private functions of its module") @(t : T?) {
+        var box <- make_sealed()
+        var one := box.one
+        t |> equal(one.id, 101)
+        delete one
+        delete box.one
+        let log <- take_finalize_log()
+        t |> equal(log, ["sealed 101", "sealed 1"])
+    }
+    t |> run("a pointer to it") @(t : T?) {
+        var box <- make_pointer()
+        unsafe {
+            delete box.one
+        }
+        let log <- take_finalize_log()
+        t |> equal(log, ["handle 1"])
+    }
+}
+
+[test(description = "= and <- of a struct from a module this one does not require call the private operators that module has for it")]
+def test_assign_operators_of_an_unrequired_module(t : T?) {
+    let from = make_stamp(1)
+    var into = make_stamp(2)
+    into.one = from.one
+    t |> equal(into.one.id, from.one.id + 100)
+    let parcel <- make_parcel()
+    let before = parcel.one.id
+    var target : ParcelBox
+    target.one <- parcel.one
+    t |> equal(target.one.id, before + 100)
+}
+
+[test(description = "a clone of an unrequired module that takes any source runs, one that module only requires does not, and an ancestor's does not run for the derived struct")]
+def test_clone_of_the_struct_module_only(t : T?) {
+    let box <- make_mixed()
+    let tagged := box.tagged
+    t |> equal(tagged.id, 101)
+    let plain := box.plain
+    t |> equal(plain.id, 1)
+    t |> equal(plain.foreign, 0)
+    let marked = make_marked()
+    let copied := marked.one
+    t |> equal(copied.foreign, 1)
+    let hub_leaf := box.hub_leaf
+    t |> equal(hub_leaf.id, 101, "the generic of the ancestor is in sight here")
+    let long_tagged := box.long_tagged
+    t |> equal(long_tagged.id, 1)
+    t |> equal(long_tagged.extra, 2)
+    var long_sealed := box.long_sealed
+    t |> equal(long_sealed.id, 1)
+    t |> equal(long_sealed.extra, 2)
+    let long_handle <- make_long_handle()
+    var copy := long_handle
+    t |> equal(copy.id, 1)
+    t |> equal(copy.extra, 2)
+}
+
+[test(description = "a finalize of an unrequired module that needs a default argument is left alone, and a private one of a required module runs")]
+def test_which_finalize_is_taken(t : T?) {
+    var box <- make_mixed()
+    delete box.defaulted
+    let none <- take_finalize_log()
+    t |> equal(length(none), 0)
+    var hidden = Hidden(id = 1)
+    delete hidden
+    let log <- take_finalize_log()
+    t |> equal(log, ["hidden 1"])
+}
+
+[test(description = "the clone of an unrequired module copies a struct that has an iterator")]
+def test_clone_of_a_struct_with_an_iterator(t : T?) {
+    let box <- make_mixed()
+    var walker := box.walker
+    walker.id ++
+    t |> equal(walker.id, 102)
+}
+
+[test(description = "a finalize of an unrequired module that takes the pointer itself runs alone on delete of the pointer, and of a pointer to a derived struct")]
+def test_finalize_of_a_pointer(t : T?) {
+    var box <- make_mixed()
+    let kept = box.pinned
+    delete box.pinned
+    t |> success(box.pinned == null)
+    t |> equal(kept.id, 1)
+    unsafe { // nolint:STYLE024 - LongPinned?& to Pinned?& needs it
+        delete box.long_pinned
+    }
+    t |> success(box.long_pinned == null)
+    let log <- take_finalize_log()
+    t |> equal(log, ["pinned 1", "pinned 2"])
+}
+
+[test(description = "the finalize and clone a required module has for a struct win over those of the struct's own module")]
+def test_visible_functions_come_first(t : T?) {
+    var box <- make_mixed()
+    let copy := box.seen_twice
+    t |> equal(copy.id, 201)
+    delete box.seen_twice
+    let log <- take_finalize_log()
+    t |> equal(log, ["outer 1"])
+}

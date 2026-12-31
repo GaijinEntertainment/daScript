@@ -1,0 +1,19 @@
+options gen2
+options no_coverage
+module _struct_home_root shared public
+
+var public g_finalize_log : array<string>
+
+struct public Hub {
+    id : int
+}
+
+struct public HubOther {
+    id : int
+}
+
+def public clone(var dst : Hub | HubOther; src : auto) {
+    dst.id = src.id + 1000
+}
+
+def public take_finalize_log() : array<string> => <- g_finalize_log

@@ -6,6 +6,9 @@
 #include "ast_parse.h"
 #include "daScript/ast/ast_visitor.h"
 #include "daScript/simulate/das_qsort_r.h"
+#include "devirtualize.h"
+
+#include <iterator>
 
 namespace das {
 
@@ -25,6 +28,10 @@ namespace das {
         string moduleName, funcName;
         splitTypeName(callName, moduleName, funcName);
         return isPlainIdentifier(funcName);
+    }
+
+    static bool hasBuiltinForm(const string &funcName) {
+        return funcName == "finalize" || funcName == "clone" || funcName == "=" || funcName == "<-";
     }
 
     void InferTypes::foreachMacroModule(const callable<bool (Module * module)> & visitModule) const {
@@ -109,6 +116,7 @@ namespace das {
         }
         return false;
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#struct-home-lookup
     bool InferTypes::isVisibleInstanceFunc(Module *inWhichModule, Function *pFn) const {
         if (isVisibleFunc(inWhichModule, pFn->getOrigin()->module))
             return true;
@@ -120,6 +128,8 @@ namespace das {
         // their overload sets exactly as before
         if (!moduleScope.empty() && moduleScope.back()
             && moduleScope.back()->isVisibleDirectly(pFn->getOrigin()->module))
+            return true;
+        if (inWhichModule == thisModule && pFn->module == thisModule)
             return true;
         return false;
     }
@@ -1121,10 +1131,7 @@ namespace das {
                 }
                 return true; }, moduleName);
     }
-    void InferTypes::findMatchingFunctionsAndGenerics(MatchingFunctions &resultFunctions, MatchingFunctions &resultGenerics, const string &name, const vector<TypeDeclPtr> &types, bool inferBlock, bool visCheck) const {
-        string moduleName, funcName;
-        splitTypeName(name, moduleName, funcName);
-        auto inWhichModule = getSearchModule(moduleName);
+    void InferTypes::findMatchingFunctionsAndGenerics(MatchingFunctions &resultFunctions, MatchingFunctions &resultGenerics, const string &moduleName, Module *inWhichModule, const string &funcName, const vector<TypeDeclPtr> &types, bool inferBlock, bool visCheck) const {
         auto hFuncName = hash64z(funcName.c_str());
         uint64_t argHash = fragile_bit_set::key(getLookupHash(types));
         forEachModuleNaming(moduleName, hFuncName, [&](Module *mod) -> bool {
@@ -1196,6 +1203,64 @@ namespace das {
                 }
                 return true; });
     }
+    static bool takesTypeItself(const TypeDecl *param, const TypeDecl *type, bool anyType) {
+        if (param->baseType == Type::option) {
+            for (auto arm : param->argTypes) {
+                if (takesTypeItself(arm, type, anyType)) return true;
+                if (arm->isStructure() && type->isStructure() && arm->structType->isCompatibleCast(*type->structType)) return false;
+            }
+            return false;
+        }
+        if (param->baseType == Type::tStructure) return param->structType == type->structType;
+        if (param->isAutoOrAlias() && !param->isPointer()) return anyType;
+        return param->baseType == type->baseType;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#struct-home-lookup
+    void InferTypes::addHomeFunctions(MatchingFunctions &functions, MatchingFunctions *generics, const string &funcName, const vector<TypeDeclPtr> &types, bool inferBlock) const {
+        if (types.empty()) return;
+        const Structure *argStruct = devirt::classOf(types[0]);
+        const bool ancestorsToo = funcName == "finalize" && types[0]->isPointer();
+        for (auto st = argStruct; st; st = ancestorsToo ? st->parent : nullptr) {
+            const auto takesStruct = [&](const Function *fn) { return devirt::classOf(fn->arguments[0]->type) == st; };
+            if (any_of(functions.begin(), functions.end(), takesStruct)) {
+                if (ancestorsToo) functions.erase(remove_if(functions.begin(), functions.end(), [&](const Function *fn) { return !takesStruct(fn); }), functions.end());
+                return;
+            }
+            if (!st->module || st->module == thisModule) continue;
+            MatchingFunctions found, foundGenerics, homeFunctions;
+            findMatchingFunctionsAndGenerics(found, foundGenerics, "*", st->module, funcName, types, inferBlock, true);
+            const auto isHomeCandidate = [&](const Function *fn) {
+                return fn->module == st->module && !fn->generated && fn->arguments.size() == types.size();
+            };
+            copy_if(found.begin(), found.end(), back_inserter(homeFunctions), [&](const Function *fn) { return isHomeCandidate(fn) && takesStruct(fn); });
+            const auto takesArgument = [&](const Function *fn) { return takesTypeItself(fn->arguments[0]->type, types[0], true); };
+            if (generics && st == argStruct && none_of(generics->begin(), generics->end(), takesArgument)) {
+                MatchingFunctions homeGenerics;
+                copy_if(foundGenerics.begin(), foundGenerics.end(), back_inserter(homeGenerics), [&](const Function *fn) { return isHomeCandidate(fn) && takesArgument(fn); });
+                if (!homeGenerics.empty()) *generics = das::move(homeGenerics);
+            }
+            if (!homeFunctions.empty()) {
+                functions = das::move(homeFunctions);
+                return;
+            }
+        }
+    }
+    void InferTypes::findMatchingFunctionsAndGenerics(MatchingFunctions &resultFunctions, MatchingFunctions &resultGenerics, const string &name, const vector<TypeDeclPtr> &types, bool inferBlock, bool visCheck) const {
+        string moduleName, funcName;
+        splitTypeName(name, moduleName, funcName);
+        const bool isUnderscoreScoped = moduleName == "_";
+        auto inWhichModule = getSearchModule(moduleName);
+        findMatchingFunctionsAndGenerics(resultFunctions, resultGenerics, moduleName, inWhichModule, funcName, types, inferBlock, visCheck);
+        if (isUnderscoreScoped && hasBuiltinForm(funcName)) {
+            addHomeFunctions(resultFunctions, &resultGenerics, funcName, types, inferBlock);
+        }
+    }
+    MatchingFunctions InferTypes::findStructFunc(const string &funcName, const vector<TypeDeclPtr> &types) const {
+        auto functions = findMatchingFunctions("*", thisModule, funcName, types);
+        addHomeFunctions(functions, nullptr, funcName, types, false);
+        applyLSP(types, functions);
+        return functions;
+    }
     MatchingFunctions InferTypes::findDefaultConstructor(const string &sna) const {
         vector<TypeDeclPtr> argDummy;
         return findMatchingFunctions(thisModule->name, thisModule, sna, argDummy); // "__::sna"
@@ -1255,10 +1320,7 @@ namespace das {
         }
     }
     MatchingFunctions InferTypes::getCloneFunc(const TypeDeclPtr &left, const TypeDeclPtr &right) const {
-        vector<TypeDeclPtr> argDummy = {left, right};
-        auto clones = findMatchingFunctions("*", thisModule, "clone", argDummy); // "_::clone"
-        applyLSP(argDummy, clones);
-        return clones;
+        return findStructFunc("clone", {left, right});
     }
     bool InferTypes::verifyCloneFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
         return verifyAnyFunc(fnList, at);
@@ -1327,10 +1389,8 @@ namespace das {
         return call;
     }
     MatchingFunctions InferTypes::getFinalizeFunc(const TypeDeclPtr &subexpr) const {
-        vector<TypeDeclPtr> argDummy = {subexpr};
-        auto fins = findMatchingFunctions("*", thisModule, "finalize", argDummy); // "_::finalize"
-        applyLSP(argDummy, fins);
-        return fins;
+        auto functions = findStructFunc("finalize", {subexpr});
+        return functions;
     }
     bool InferTypes::verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
         return verifyAnyFunc(fnList, at);

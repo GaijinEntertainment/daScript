@@ -436,6 +436,10 @@ SET(AOT_LANGUAGE_MODULE_FILES
     tests/language/_struct_alias_helper.das
     tests/language/_struct_alias_unrequired.das
     tests/language/_struct_alias_twin.das
+    tests/language/_struct_home_generic.das
+    tests/language/_struct_home_inner.das
+    tests/language/_struct_home_outer.das
+    tests/language/_struct_home_root.das
     tests/language/_swizzle_default_helper.das
     tests/language/_with_module_helper.das
 )
