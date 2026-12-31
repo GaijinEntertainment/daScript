@@ -7479,17 +7479,33 @@ def cud_fa_masked_race {
     cuda_mem_free(fixed_array(q, ksh, vsh, kmir, mask, ys[0], ys[1]))
 }
 
-//! Every pick of the card's, raced and left set, with the compiler they were raced under; the card is up. false = it has no `room` bytes to
-//! give, the ring of weights with a race's other planes, so nothing is raced and the picks stand as they were
-[arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave"),
-  arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
-def cud_race_picks(room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) : bool {
+//! the card has `room` bytes free: a race's ring of weights with its other planes
+def private room_to_race(room : int64) : bool {
     let probe = cuda_mem_alloc(uint64(room))
     if (probe == 0ul) {
-        to_log(LOG_WARNING, "dasLLAMA cuda: SLOW PATH: the card has no {room >> 20l} MB free to race its picks in, the defaults serve\n")
+        to_log(LOG_WARNING, "dasLLAMA cuda: SLOW PATH: the card has no {room >> 20l} MB free to race its picks in, those it has serve\n")
         return false
     }
     cuda_mem_free(probe)
+    return true
+}
+
+//! `cud_split_knee_race` of `f` where this process has not raced it; false = the card has no `room` for it, and `cud_split_k_tgs` answers with Q8_0's
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
+def cud_race_split_of(f : KqFmt; room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) : bool {
+    return true if (cud_split_raced(f))
+    return false if (!room_to_race(room))
+    set_cud_split_k_tgs(f, cud_split_knee_race(f))
+    to_log(LOG_INFO, "dasLLAMA cuda: short-window knee of {f} is {cud_split_k_tgs(f)}\n")
+    return true
+}
+
+//! Every pick of the card's, raced and left set, with the compiler they were raced under; the card is up. false = it has no `room`,
+//! so nothing is raced and the picks stand as they were
+[arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave"),
+  arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
+def cud_race_picks(room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) : bool {
+    return false if (!room_to_race(room))
     set_cud_raced_nvrtc(int64(cuda_nvrtc_version()))
     let tgs = cud_split_knee_race()
     to_log(LOG_INFO, "dasLLAMA cuda: short-window knee cud_split_k_tgs={tgs}\n")

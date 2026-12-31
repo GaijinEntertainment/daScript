@@ -419,7 +419,7 @@ def set_vk_alt_stamps(v : int64) {
 
 def vk_alt_stamps : int64 => g_vk_alt_stamps
 
-let private CUD_SPLIT_K_TGS_UNRACED = 64l   //! the knee an unraced box keeps
+let CUD_SPLIT_K_TGS_UNRACED = 64l   //! the knee an unraced box keeps
 
 //! The CUDA picks a race of this process or the box's profile has set. A profile written where the home was not raced has every knob at its
 //! default: its waves are 0, which no race leaves
@@ -517,6 +517,14 @@ def cud_split_raced(f : KqFmt) : bool => f == KqFmt.q8 || key_exists(g_cud_split
 
 //! Q8_0's where the format was not raced
 def cud_split_k_tgs(f : KqFmt) : int64 => f == KqFmt.q8 ? cud_split_k_tgs() : g_cud_split_own?[int(f)] ?? cud_split_k_tgs()
+
+//! the formats' own knees, which are then none: a test cell puts them back (`put_cud_splits`)
+def take_cud_splits : table<int; int64> => <- g_cud_split_own
+
+def put_cud_splits(var own : table<int; int64>) {
+    delete g_cud_split_own
+    g_cud_split_own <- own
+}
 
 //! The CUDA decode attention's wave over a float mirror (f16, f32), in workgroups a row; 0 = unraced.
 def set_cud_attn_wave(v : int64) {

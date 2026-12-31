@@ -6,6 +6,7 @@ options _dasllama_internal = true
 require dastest/testing_boost public
 require dasllama/dasllama
 require dasllama/dasllama_cuda_pick
+require dasllama/dasllama_gpu_knee   // short_split_pick
 require dasllama/dasllama_kqformat
 require ?cuda _cuda_mul_cells
 require daslib/cmp
@@ -19,6 +20,12 @@ require dasllama/dasllama_gpu_planes
 // none. The refusal by a row's width skips on a build with no CUDA.
 
 let private CARDS <- [CudPicks(), CudPicks(cores = 36l, fp4 = true, split_bytes = 32l), CudPicks(cores = 170l, fp4 = true, split_bytes = 256l), CudPicks(cores = 60l, use_bytes = 0l)]
+def private splitting(card : CudPicks; f : KqFmt; tgs : int64) : CudPicks {
+    var box = card
+    box.split_tiles[int(f)] = tgs
+    return box
+}
+
 let private KERNELS <- [CudHas(), CudHas.bytes | CudHas.cores, CudHas.bytes | CudHas.bytes_sums, CudHas.bytes | CudHas.bytes_unsure, CudHas.fp4]
 
 [test(description = "Every window gets a plan whose tiles cover its rows and whose shares cover a row of x")]
@@ -26,11 +33,12 @@ def test_window_plans(t : T?) {
     for (box in CARDS) {
         for (has in KERNELS) {
             for (f in [KqFmt.q8, KqFmt.k4]) {
+                let card = splitting(box, f, 64l)
                 for (d in [16l, 512l, 1024l, 17408l]) {
                     for (n in [256l, 1024l, 1152l, 3584l, 5120l]) {
                         continue if (n % kq_group_elems(f) != 0l)
                         for (rows in range64(1l, 300l)) {
-                            let p = pick_cud_mul(CudAsk(fmt = f, has = has, d = d, n = n, rows = rows), box)
+                            let p = pick_cud_mul(CudAsk(fmt = f, has = has, d = d, n = n, rows = rows), card)
                             let grid = (d + 127l) / 128l * ((p.rows + p.tile - 1l) / p.tile) * p.ways
                             let whole = p.ways == 1l || (p.share * p.ways >= n && p.share * (p.ways - 1l) < n && p.share % 256l == 0l)
                             let room = p.ways == 1l ? 0ul : uint64(p.ways * p.rows * d) * 4ul
@@ -59,18 +67,27 @@ def test_tower_windows(t : T?) {
     t |> success(pick_cud_mul(ask, card).tile != pick_cud_mul(ask, prompt).tile, "the control: a prompt's window of that shape takes another")
 }
 
-[test(description = "A window of fewer than 32 rows is padded to 32 and split as a window of 32 is, on every card")]
+[test(description = "A window of fewer than 32 rows is padded to 32 and split as the card's race of short windows has it: whole at 0, and at a knee of the card's workgroup slots no less than a power of two under a window of 32")]
 def test_few_rows(t : T?) {
     var split = 0
-    for (box in CARDS) {
+    for (card in CARDS) {
         for (d in [512l, 5120l, 17408l]) {
             for (n in [1024l, 5120l, 17408l]) {
-                let whole = pick_cud_mul(CudAsk(fmt = KqFmt.k4, d = d, n = n, rows = 32l), box)
+                let full = pick_cud_mul(CudAsk(fmt = KqFmt.k4, d = d, n = n, rows = 32l), card)
                 for (rows in [1l, 7l, 31l]) {
-                    let few = pick_cud_mul(CudAsk(fmt = KqFmt.k4, d = d, n = n, rows = rows), box)
-                    t |> equal("{few}", "{whole}", "{rows} rows of {n} by {d} on {box}")
+                    let ask = CudAsk(fmt = KqFmt.k4, d = d, n = n, rows = rows)
+                    let say = "{rows} rows of {n} by {d} on {card}"
+                    let whole = pick_cud_mul(ask, splitting(card, KqFmt.q8, 1024l))
+                    t |> success(whole.form == CudForm.tiles && whole.tile == 32l && whole.rows == 32l && whole.ways == 1l, "{say}: whole, whatever another format's race says")
+                    let slots = pick_cud_mul(ask, splitting(card, KqFmt.k4, 2l * card.cores))
+                    t |> success(slots.ways <= full.ways && slots.ways * 2l > full.ways, "{say}: {slots.ways} ways and {full.ways}")
+                    for (tgs in [16l, 64l, 1024l]) {
+                        let p = pick_cud_mul(ask, splitting(card, KqFmt.k4, tgs))
+                        let raced = short_split_pick(d, rows, n, 0l, LONG_MAX, tgs)
+                        t |> equal([p.ways, p.share, p.tile, p.groups], [raced.nsplit, raced.ksplit, 32l, cm2_tiles_at(d, 32l, 32l) * raced.nsplit], "{say}, a knee of {tgs}")
+                        split += p.ways > 1l ? 1 : 0
+                    }
                 }
-                split += whole.ways > 1l ? 1 : 0
             }
         }
     }
@@ -251,6 +268,17 @@ def test_cud_raced_picks(t : T?) {
     static_if (typeinfo builtin_module_exists(cuda)) {
         if (cud_init()) {
             run_cud_raced_picks(t)
+            return
+        }
+    }
+    t->skip("no CUDA card")
+}
+
+[test(description = "The first multiply of a format in a process races how its own short windows split, a later kit goes by that, and a card with no room for the race goes by Q8_0's", timeout = 60)]
+def test_cud_split_races(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        if (cud_init()) {
+            run_cud_split_races(t)
             return
         }
     }

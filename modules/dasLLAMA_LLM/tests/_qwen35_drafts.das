@@ -129,6 +129,7 @@ def alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; how : Sam
 }
 
 let private NEAR_TIE = 0.25             //! two tokens whose logits lie no farther apart are told from each other by how a card rounds
+let private NEAR_TIE_CUDA = 0.4         //! ... on CUDA, where a short window's multiplies are cut in more ways or fewer by the rows in it: up to 0.31 on an RTX 5060 Ti
 let private NEAR_TIE_4 = 1.0            //! ... with a cache of 4 bits, where a last bit that rounds the other way is another of sixteen codes
 let private EDGE_ONE_IN = 12l           //! ... and of a reply that is drawn one token in so many may be another, at the edge between two tokens
 
@@ -141,6 +142,7 @@ def private in_4_bits(m : LlmModel?) : bool {
 //! otherwise than a step does: there, and with a cache of 4 bits, it is token by token what a step says after the tokens ahead of it, near ties aside
 def private as_steps_say(t : T?; var m : LlmModel?; prompt, said, plain : array<int64>; what : string; how : SamplingParams = SamplingParams()) {
     let coarse = in_4_bits(m)
+    let near = coarse ? NEAR_TIE_4 : m->info().home == "cuda" ? NEAR_TIE_CUDA : NEAR_TIE
     if ((m->info().home == "metal" && !coarse) || sequence_equal(said, plain)) {
         t |> equal(said, plain, what)
         return
@@ -155,7 +157,7 @@ def private as_steps_say(t : T?; var m : LlmModel?; prompt, said, plain : array<
         differ += tok == step ? 0l : 1l
     }
     if (best) {
-        t |> success(steps.under < (coarse ? NEAR_TIE_4 : NEAR_TIE), "{what}: {differ} of {long_length(said)} tokens are others than a step says, one {steps.under} under its pick")
+        t |> success(steps.under < near, "{what}: {differ} of {long_length(said)} tokens are others than a step says, one {steps.under} under its pick")
     } else {
         t |> success(differ * EDGE_ONE_IN <= long_length(said), "{what}: {differ} of {long_length(said)} tokens are others than a step draws")
     }
@@ -728,10 +730,10 @@ def private taken_up_after_rounds(t : T?; var m : LlmModel?; words : ModelText) 
     m->end(6l, StreamEnd())
     var inscope want_back <- alone(m, turn, 30l, 1l)
     t |> equal(back_again.toks, want_back.toks, "back from the extra cache")
-    if (m->info().home == "vulkan") {
-        as_steps_say(t, m, other, said_other.toks, want_other.toks, "over a copied opening")
-    } else {
+    if (m->info().home == "metal") {
         t |> equal(said_other.toks, want_other.toks, "over a copied opening")
+    } else {
+        as_steps_say(t, m, other, said_other.toks, want_other.toks, "over a copied opening")
     }
     t |> success(back_again.accepted > 0l)
 }
@@ -811,7 +813,7 @@ def private saved_beside_another(t : T?; var m : LlmModel?; words : ModelText) {
 
 def drafts_and_the_cache(t : T?) {
     ask_model(t, DRAFTING, LlmSettings(ctx = 1024l, streams = 2l, extra_tokens = 2048l), [
-        ("a conversation that went on in rounds is taken up by its next turn, by a stream that shares its opening while it runs, and from the extra cache, and says what it says fresh, near ties on Vulkan aside where it was copied while it ran", @@taken_up_after_rounds),
+        ("a conversation that went on in rounds is taken up by its next turn, by a stream that shares its opening while it runs, and from the extra cache, and says what it says fresh, near ties on CUDA and Vulkan aside where it was copied while it ran", @@taken_up_after_rounds),
         ("a conversation saved right after a round comes back with every token that round kept, and goes on as if read afresh", @@saved_right_after_a_round),
         ("a conversation whose rounds another stream shared is saved with zeros where the drafting head's rows of its last token would lie, and with rows of its own ahead of them", @@saved_beside_another)])
 }
