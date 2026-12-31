@@ -26,6 +26,12 @@ and classes, and for a `finalize` that is a free function or a class method.
   (`findChainFinalizerAncestor`): a class method, or a free `finalize` that names the ancestor and is
   visible to the class, or sits in the ancestor's module and needs no default argument.
 
+## Private fields in generated functions (`ast_infer_type_helper.cpp`) {#private-field-access}
+
+A private field is open to the methods of its class. A generated function that handles every field of a
+struct is not a method, so `verifyPrivateFieldLookup` also lets in a generated function whose first
+argument is that struct.
+
 ## A generic `finalize` (`ast_infer_type_function.cpp`) {#generic-finalize}
 
 `delete` generates a finalizer when it finds no function, and the generated one is a plain function,

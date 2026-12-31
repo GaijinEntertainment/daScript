@@ -2570,3 +2570,20 @@ def test_delete_calls_a_generic_finalize(t : T?) {
     t |> equal(kept.id, 2)
     g_level_log |> clear()
 }
+
+struct PrivateParts {
+    private numbers : array<int>
+    names : array<string>
+}
+
+[test(description = "a struct with a private field that owns memory can be cloned and deleted outside of its methods")]
+def test_clone_and_delete_with_a_private_field(t : T?) {
+    var from : PrivateParts
+    from.names |> push("a")
+    var to : PrivateParts
+    to := from
+    delete from
+    t |> equal(to.names, ["a"])
+    t |> equal(length(from.names), 0)
+    delete to
+}
