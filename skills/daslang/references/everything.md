@@ -5909,7 +5909,7 @@ The DECS module implements a Data-oriented Entity Component System. Entities are
 
 - `CTypeInfo` - Type information for the individual component subtype.
 - `Component` - Single ECS component.
-- `EntityId`
+- `EntityId` - Unique identifier of the entity.
 - `Archetype` - ECS archetype.
 - `ComponentValue` - Value of the component during creation or transformation.
 - `EcsRequestPos` - Location of the ECS request in the code (source file and line number).
