@@ -653,9 +653,9 @@ namespace das {
             addExternInline<DAS_BIND_FUN(fsafe_asin)>(*this, lib, "safe_asin", SideEffects::none, "fsafe_asin")->arg("x");
             addExternInline<DAS_BIND_FUN(fsafe_acos)>(*this, lib, "safe_acos", SideEffects::none, "fsafe_acos")->arg("x");
             addExternInline<DAS_BIND_FUN(fatan)>(*this, lib, "atan", SideEffects::none, "fatan")->arg("x");
-            addExternInline<DAS_BIND_FUN(fatan_est)>(*this, lib, "atan_est", SideEffects::none, "fatan_est")->arg("x");
+            withStrictNode<DAS_BIND_FUN(strict_fatan_est)>(addExternInline<DAS_BIND_FUN(fatan_est)>(*this, lib, "atan_est", SideEffects::none, "fatan_est"))->arg("x");
             addExternInline<DAS_BIND_FUN(fatan2)>(*this, lib, "atan2", SideEffects::none, "fatan2")->args({"y","x"});
-            addExternInline<DAS_BIND_FUN(fatan2_est)>(*this, lib, "atan2_est", SideEffects::none, "fatan2_est")->args({"y","x"});
+            withStrictNode<DAS_BIND_FUN(strict_fatan2_est)>(addExternInline<DAS_BIND_FUN(fatan2_est)>(*this, lib, "atan2_est", SideEffects::none, "fatan2_est"))->args({"y","x"});
             addExternInline<DAS_BIND_FUN(fsinh)>(*this, lib, "sinh", SideEffects::none, "fsinh")->arg("x");
             addExternInline<DAS_BIND_FUN(fcosh)>(*this, lib, "cosh", SideEffects::none, "fcosh")->arg("x");
             addExternInline<DAS_BIND_FUN(ftanh)>(*this, lib, "tanh", SideEffects::none, "ftanh")->arg("x");
@@ -670,30 +670,30 @@ namespace das {
             addExternInline<DAS_BIND_FUN(fhypot)>(*this, lib, "hypot", SideEffects::none, "fhypot")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(ffmod)>(*this, lib, "fmod", SideEffects::none, "ffmod")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(fremainder)>(*this, lib, "remainder", SideEffects::none, "fremainder")->args({"x","y"});
-            addExternInlineEx<float2(float2),DAS_BIND_FUN(vasin)>(*this, lib, "asin", SideEffects::none, "vasin")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(vasin)>(*this, lib, "asin", SideEffects::none, "vasin")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(vasin)>(*this, lib, "asin", SideEffects::none, "vasin")->arg("x");
-            addExternInlineEx<float2(float2),DAS_BIND_FUN(vacos)>(*this, lib, "acos", SideEffects::none, "vacos")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(vacos)>(*this, lib, "acos", SideEffects::none, "vacos")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(vacos)>(*this, lib, "acos", SideEffects::none, "vacos")->arg("x");
-            addExternInlineEx<float2(float2),DAS_BIND_FUN(vsafe_asin)>(*this, lib, "safe_asin", SideEffects::none, "vsafe_asin")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(vsafe_asin)>(*this, lib, "safe_asin", SideEffects::none, "vsafe_asin")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(vsafe_asin)>(*this, lib, "safe_asin", SideEffects::none, "vsafe_asin")->arg("x");
-            addExternInlineEx<float2(float2),DAS_BIND_FUN(vsafe_acos)>(*this, lib, "safe_acos", SideEffects::none, "vsafe_acos")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(vsafe_acos)>(*this, lib, "safe_acos", SideEffects::none, "vsafe_acos")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(vsafe_acos)>(*this, lib, "safe_acos", SideEffects::none, "vsafe_acos")->arg("x");
-            addExternInlineEx<float2(float2),DAS_BIND_FUN(vatan)>(*this, lib, "atan", SideEffects::none, "vatan")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(vatan)>(*this, lib, "atan", SideEffects::none, "vatan")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(vatan)>(*this, lib, "atan", SideEffects::none, "vatan")->arg("x");
-            addExternInlineEx<float2(float2),DAS_BIND_FUN(vatan_est)>(*this, lib, "atan_est", SideEffects::none, "vatan_est")->arg("x");
-            addExternInlineEx<float3(float3),DAS_BIND_FUN(vatan_est)>(*this, lib, "atan_est", SideEffects::none, "vatan_est")->arg("x");
-            addExternInlineEx<float4(float4),DAS_BIND_FUN(vatan_est)>(*this, lib, "atan_est", SideEffects::none, "vatan_est")->arg("x");
-            addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(vatan2)>(*this, lib, "atan2", SideEffects::none, "vatan2")->args({"y","x"});
-            addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(vatan2)>(*this, lib, "atan2", SideEffects::none, "vatan2")->args({"y","x"});
-            addExternInlineEx<float4(float4,float4),DAS_BIND_FUN(vatan2)>(*this, lib, "atan2", SideEffects::none, "vatan2")->args({"y","x"});
-            addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(vatan2_est)>(*this, lib, "atan2_est", SideEffects::none, "vatan2_est")->args({"y","x"});
-            addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(vatan2_est)>(*this, lib, "atan2_est", SideEffects::none, "vatan2_est")->args({"y","x"});
-            addExternInlineEx<float4(float4,float4),DAS_BIND_FUN(vatan2_est)>(*this, lib, "atan2_est", SideEffects::none, "vatan2_est")->args({"y","x"});
+            ADD_MATH_STRICT_FN(float2(float2), vasin, strict_asin, "asin")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), vasin, strict_asin, "asin")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), vasin, strict_asin, "asin")->arg("x");
+            ADD_MATH_STRICT_FN(float2(float2), vacos, strict_acos, "acos")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), vacos, strict_acos, "acos")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), vacos, strict_acos, "acos")->arg("x");
+            ADD_MATH_STRICT_FN(float2(float2), vsafe_asin, strict_safe_asin, "safe_asin")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), vsafe_asin, strict_safe_asin, "safe_asin")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), vsafe_asin, strict_safe_asin, "safe_asin")->arg("x");
+            ADD_MATH_STRICT_FN(float2(float2), vsafe_acos, strict_safe_acos, "safe_acos")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), vsafe_acos, strict_safe_acos, "safe_acos")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), vsafe_acos, strict_safe_acos, "safe_acos")->arg("x");
+            ADD_MATH_STRICT_FN(float2(float2), vatan, strict_atan, "atan")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), vatan, strict_atan, "atan")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), vatan, strict_atan, "atan")->arg("x");
+            ADD_MATH_STRICT_FN(float2(float2), vatan_est, strict_atan_est, "atan_est")->arg("x");
+            ADD_MATH_STRICT_FN(float3(float3), vatan_est, strict_atan_est, "atan_est")->arg("x");
+            ADD_MATH_STRICT_FN(float4(float4), vatan_est, strict_atan_est, "atan_est")->arg("x");
+            ADD_MATH_STRICT_FN(float2(float2,float2), vatan2, strict_atan2, "atan2")->args({"y","x"});
+            ADD_MATH_STRICT_FN(float3(float3,float3), vatan2, strict_atan2, "atan2")->args({"y","x"});
+            ADD_MATH_STRICT_FN(float4(float4,float4), vatan2, strict_atan2, "atan2")->args({"y","x"});
+            ADD_MATH_STRICT_FN(float2(float2,float2), vatan2_est, strict_atan2_est, "atan2_est")->args({"y","x"});
+            ADD_MATH_STRICT_FN(float3(float3,float3), vatan2_est, strict_atan2_est, "atan2_est")->args({"y","x"});
+            ADD_MATH_STRICT_FN(float4(float4,float4), vatan2_est, strict_atan2_est, "atan2_est")->args({"y","x"});
             addExternInlineEx<float2(float2),DAS_BIND_FUN(vsinh)>(*this, lib, "sinh", SideEffects::none, "vsinh")->arg("x");
             addExternInlineEx<float3(float3),DAS_BIND_FUN(vsinh)>(*this, lib, "sinh", SideEffects::none, "vsinh")->arg("x");
             addExternInlineEx<float4(float4),DAS_BIND_FUN(vsinh)>(*this, lib, "sinh", SideEffects::none, "vsinh")->arg("x");
@@ -787,14 +787,14 @@ namespace das {
             ADD_WIDE_FN(WT, wide_map3, smoothstep_vec, "smoothstep", "edge0", "edge1", "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, radians_vec,    "radians",    "deg") \
             ADD_WIDE_FN1(WT, WT, wide_map1, degrees_vec,    "degrees",    "rad") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, vasin,          "asin",       "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, vacos,          "acos",       "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, vsafe_asin,     "safe_asin",  "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, vsafe_acos,     "safe_acos",  "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, vatan,          "atan",       "x") \
-            ADD_WIDE_FN1(WT, WT, wide_map1, vatan_est,      "atan_est",   "x") \
-            ADD_WIDE_FN(WT, wide_map2, vatan2,         "atan2",      "y", "x") \
-            ADD_WIDE_FN(WT, wide_map2, vatan2_est,     "atan2_est",  "y", "x") \
+            ADD_WIDE_STRICT_FN1(WT, vasin, strict_asin, "asin", "x") \
+            ADD_WIDE_STRICT_FN1(WT, vacos, strict_acos, "acos", "x") \
+            ADD_WIDE_STRICT_FN1(WT, vsafe_asin, strict_safe_asin, "safe_asin", "x") \
+            ADD_WIDE_STRICT_FN1(WT, vsafe_acos, strict_safe_acos, "safe_acos", "x") \
+            ADD_WIDE_STRICT_FN1(WT, vatan, strict_atan, "atan", "x") \
+            ADD_WIDE_STRICT_FN1(WT, vatan_est, strict_atan_est, "atan_est", "x") \
+            ADD_WIDE_STRICT_FN(WT, wide_map2, vatan2, strict_atan2, "atan2", "y", "x") \
+            ADD_WIDE_STRICT_FN(WT, wide_map2, vatan2_est, strict_atan2_est, "atan2_est", "y", "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vsinh,          "sinh",       "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vcosh,          "cosh",       "x") \
             ADD_WIDE_STRICT_FN1(WT, vtanh, strict_tanh, "tanh", "x") \

@@ -190,9 +190,10 @@ Optimization
      - bool
      - false
      - Makes ``mad`` of a float, a double and a float vector of any width, ``sin``, ``cos`` and
-       ``tan`` of a float and a float vector of any width, ``sincos`` of a float, and ``tanh``
-       of a float vector of any width give the same bits on every box, in the interpreter and
-       both JITs. They round every product and
+       ``tan`` of a float and a float vector of any width, ``sincos`` of a float, ``tanh``,
+       ``asin``, ``acos``, ``safe_asin``, ``safe_acos``, ``atan`` and ``atan2`` of a float
+       vector of any width, and ``atan_est`` and ``atan2_est`` of a float and a float vector of
+       any width give the same bits on every box, in the interpreter and both JITs. They round every product and
        sum apart instead of fusing them where the runtime was built to. So do ``*`` of a
        matrix by a matrix and by a vector, ``rotate``, ``orthonormal_inverse``, ``inverse`` of
        ``float4x4`` and ``float3x4``, and ``determinant`` of ``float4x4``. A sum over the lanes of a
@@ -202,8 +203,8 @@ Optimization
        ``float3``, in ``determinant`` of ``float3x3`` and ``float3x4``, ``inverse`` of
        ``float3x4`` and ``look_at``, and (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4`` and in
        ``hadd`` of a wide vector (``vfloat8``, ``vfloat16``). None of the rewrites of
-       ``fast_math`` applies. These keep the bits of the box: ``asin``, ``acos``, ``atan`` and
-       ``atan2`` of a vector; the quaternion functions, ``compose`` and ``decompose``; the
+       ``fast_math`` applies. These keep the bits of the box: the quaternion functions,
+       ``compose`` and ``decompose``; the
        functions the C library
        computes; ``rcp_est`` and ``rsqrt_est``; ``sin``, ``cos`` and ``sincos`` of an angle of
        2^31 and above; ``cross``, and ``determinant`` of ``float3x3`` and ``float3x4``,

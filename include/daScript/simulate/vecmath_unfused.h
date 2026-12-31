@@ -115,6 +115,110 @@ VECTORCALL VECMATH_FINLINE vec4f v_tanh_unfused(vec4f x)
   return v_btsel(res, x, v_cast_vec4f(nanBits));
 }
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(precise, on, push)
+#endif
+// include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#unfused-bodies
+VECTORCALL VECMATH_FINLINE vec4f v_asin_terms_unfused(vec4f ax, vec4f outer, vec4f &rootHigh, vec4f &low)
+{
+  namespace op = vecmath_ieee;
+  vec4f zOuter = v_nmsub_unfused(ax, V_C_HALF, V_C_HALF);
+  vec4f root = v_sqrt(zOuter);
+  vec4f z = v_sel(op::mul(ax, ax), zOuter, outer);
+
+  vec4f y = v_madd_unfused(z, v_splats(_ASIN_P0), v_splats(_ASIN_P1));
+  y = v_madd_unfused(y, z, v_splats(_ASIN_P2));
+  y = v_madd_unfused(y, z, v_splats(_ASIN_P3));
+  y = v_madd_unfused(y, z, v_splats(_ASIN_P4));
+  vec4f yz = op::mul(y, z);
+
+  rootHigh = v_and(root, v_cast_vec4f(v_splatsi(int(0xFFFFF000u))));
+  vec4f rootSum = v_max(op::add(root, rootHigh), v_splats(1e-30f));
+  vec4f rootLow = op::div(v_nmsub_unfused(rootHigh, rootHigh, zOuter), rootSum);
+  low = v_madd_unfused(root, yz, rootLow);
+  return yz;
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_acos_unfused(vec4f ang)
+{
+  namespace op = vecmath_ieee;
+  vec4f absVal = v_and(ang, v_cast_vec4f(v_splatsi(0x7FFFFFFF)));
+  vec4f outer = v_cmp_ge(absVal, V_C_HALF);
+  vec4f rootHigh, low, yz = v_asin_terms_unfused(absVal, outer, rootHigh, low);
+
+  vec4f middle = op::sub(v_splats(_ACOS_PIO2_HI), op::sub(ang, v_nmsub_unfused(ang, yz, v_splats(_ACOS_PIO2_LO))));
+  vec4f above = op::add(rootHigh, low);
+  vec4f below = op::sub(op::sub(v_splats(_ACOS_PIO2_HI13), rootHigh), op::sub(low, v_splats(_ACOS_PIO2_LO13)));
+  vec4f half = v_sel(above, below, ang);
+
+  vec4f res = v_sel(middle, op::add(half, half), outer);
+  return v_or(res, v_cmp_gt(absVal, V_C_ONE));
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_asin_unfused(vec4f ang)
+{
+  namespace op = vecmath_ieee;
+  vec4f absVal = v_and(ang, v_cast_vec4f(v_splatsi(0x7FFFFFFF)));
+  vec4f outer = v_cmp_ge(absVal, V_C_HALF);
+  vec4f rootHigh, low, yz = v_asin_terms_unfused(absVal, outer, rootHigh, low);
+
+  vec4f half = op::sub(op::sub(v_splats(_ACOS_PIO4_HI13), rootHigh), op::sub(low, v_splats(_ACOS_PIO4_LO13)));
+  vec4f res = v_sel(v_madd_unfused(absVal, yz, absVal), op::add(half, half), outer);
+  return v_or(v_xor(res, v_and(ang, V_CI_SIGN_MASK)), v_cmp_gt(absVal, V_C_ONE));
+}
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma float_control(pop)
+#endif
+
+VECTORCALL VECMATH_FINLINE vec4f v_safe_asin_unfused(vec4f ang) { return v_asin_unfused(v_clamp(ang, v_neg(V_C_ONE), V_C_ONE)); }
+VECTORCALL VECMATH_FINLINE vec4f v_safe_acos_unfused(vec4f ang) { return v_acos_unfused(v_clamp(ang, v_neg(V_C_ONE), V_C_ONE)); }
+
+// include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#unfused-bodies
+VECTORCALL VECMATH_FINLINE vec4f v_atan_unfused(vec4f x)
+{
+  vec4f offs, t = v_atan_reduce_internal(v_abs(x), offs);
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd_unfused(z, v_splats(_ATAN_P0), v_splats(_ATAN_P1));
+  p = v_madd_unfused(p, z, v_splats(_ATAN_P2));
+  p = v_madd_unfused(p, z, v_splats(_ATAN_P3));
+  vec4f absAtan = v_madd_unfused(p, vecmath_ieee::mul(z, t), vecmath_ieee::add(t, offs));
+  return v_xor(absAtan, v_and(x, V_CI_SIGN_MASK));
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_atan_est_unfused(vec4f x)
+{
+  vec4f offs, t = v_atan_reduce_internal(v_abs(x), offs);
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd_unfused(z, v_splats(_ATAN2_EST_P0), v_splats(_ATAN2_EST_P1));
+  return v_xor(v_add(v_madd_unfused(v_mul(p, z), t, t), offs), v_and(x, V_CI_SIGN_MASK));
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_atan2_unfused(vec4f y, vec4f x)
+{
+  vec4f ax = v_abs(x), ay = v_abs(y);
+  vec4f hi = v_max(v_max(ax, v_splats(_ATAN2_MIN_HI)), ay), lo = v_min(ay, ax);
+  vec4f r = v_div(lo, hi);
+  vec4f reduce = v_cmp_gt(r, v_splats(_ATAN_Q1));
+  vec4f t = v_sel(r, v_div(v_sub(r, V_C_ONE), v_add(r, V_C_ONE)), reduce);
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd_unfused(z, v_splats(_ATAN_P0), v_splats(_ATAN_P1));
+  p = v_madd_unfused(p, z, v_splats(_ATAN_P2));
+  p = v_madd_unfused(p, z, v_splats(_ATAN_P3));
+  vec4f atanT = v_madd_unfused(p, vecmath_ieee::mul(z, t), t);
+  return v_atan2_octant_internal(atanT, reduce, y, x, ax, ay);
+}
+
+VECTORCALL VECMATH_FINLINE vec4f v_atan2_est_unfused(vec4f y, vec4f x)
+{
+  vec4f ax = v_abs(x), ay = v_abs(y);
+  vec4f hi = v_max(v_max(ax, v_splats(_ATAN2_MIN_HI)), ay), lo = v_min(ay, ax);
+  vec4f reduce = v_cmp_gt(lo, v_mul(hi, v_splats(_ATAN_Q1)));
+  vec4f t = v_div(v_sub(lo, v_and(hi, reduce)), v_add(hi, v_and(lo, reduce)));
+  vec4f z = v_mul(t, t);
+  vec4f p = v_madd_unfused(z, v_splats(_ATAN2_EST_P0), v_splats(_ATAN2_EST_P1));
+  return v_atan2_octant_internal(v_madd_unfused(v_mul(p, z), t, t), reduce, y, x, ax, ay);
+}
+
 // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
 VECTORCALL VECMATH_FINLINE vec4f v_dot3_x_strict(vec4f a, vec4f b)
 {

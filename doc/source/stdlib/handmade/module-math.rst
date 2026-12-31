@@ -3,8 +3,9 @@ The MATH module contains floating point math functions and constants
 Floating point results are rounded, and how depends on the build and the box. A build for
 aarch64 has a fused multiply-add. So has a build for x86-64, unless the CMake option
 ``DAS_AVX2_FMA`` (on by default) is off. Such a build rounds ``mad`` and the multiply-adds inside
-``sin``, ``cos``, ``tan``, ``sincos``, the vector ``tanh``, the matrix products, ``rotate``,
-``inverse``, ``orthonormal_inverse`` and ``determinant`` of ``float4x4`` once. Any other build
+``sin``, ``cos``, ``tan``, ``sincos``, ``atan_est`` and ``atan2_est``, inside ``tanh``, ``asin``,
+``acos``, ``safe_asin``, ``safe_acos``, ``atan`` and ``atan2`` of a vector, and inside the matrix
+products, ``rotate``, ``inverse``, ``orthonormal_inverse`` and ``determinant`` of ``float4x4`` once. Any other build
 rounds them twice. In a module with ``options strict_math`` the interpreter and the JITs round
 them twice on every box. There they also add the lanes of a vector in one order on
 every box in ``dot``,

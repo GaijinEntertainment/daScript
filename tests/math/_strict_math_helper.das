@@ -22,6 +22,12 @@ def called_sine(x : float) : float {
 }
 
 [never_inline]
+def called_arcs(p : float4) : float4 => float4(asin(p).x, acos(p).y, atan(p).z, atan_est(p).w)
+
+[never_inline]
+def called_slopes(rise, run : float4) : float2 => float2(atan2(rise, run).x, atan2_est(rise, run).y)
+
+[never_inline]
 def called_determinant(m : float4x4) : float => determinant(m)
 
 [never_inline]
