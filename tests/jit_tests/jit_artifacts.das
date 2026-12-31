@@ -417,7 +417,7 @@ def private elf_machine(path : string) : int {
 let ELF_AARCH64 = int(0xB7)
 
 
-[test(description = "an aarch64 Android -lib build writes one aarch64 ELF object and its header, and a 32-bit arm library is refused", timeout = 1200)]
+[test(description = "an aarch64 Android -lib build writes one aarch64 ELF object and a header that asks for the shutdown call, and a 32-bit arm library is refused", timeout = 1200)]
 def test_jit_lib_android(tt : T?) {
     if (!llvm_jit_enabled()) {
         tt |> success(true, "-lib needs the LLVM backend")
@@ -430,7 +430,10 @@ def test_jit_lib_android(tt : T?) {
         let output = join(lines, "\n")
         t |> equal(rc, 0, output)
         t |> equal(elf_machine("{stem}.o"), ELF_AARCH64, output)
-        t |> success(fexist("{stem}.h"), "the C header is written")
+        let header = fread("{stem}.h")
+        t |> success(find(header, "Call it once if jit_lib_aarch64_create was called at all") >= 0
+            && find(header, "Optional, and final") < 0,
+            "the C header asks for the shutdown call:\n{header}")
         t |> success(!fexist(static_artifact(stem)) && !fexist(shared_artifact(stem)),
             "no host archive or shared library is written")
         t |> success(!fexist("{stem}_c.das"), "no dasbind bindings are written")

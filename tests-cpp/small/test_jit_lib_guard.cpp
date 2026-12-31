@@ -19,6 +19,8 @@ extern "C" {
                                              void * frame,
                                              int32_t frameSize );
     DAS_API das::Context * jit_lib_create_finish ( das::Context * ctx, int32_t ok, char ** err );
+    DAS_API void jit_lib_free_error ( char ** err );
+    DAS_API void jit_lib_free_fileinfo ( int32_t * guard, void (*destructor)() );
     DAS_API const char * jit_lib_last_error ( das::Context * ctx );
     DAS_API void jit_destroy_standalone_ctx ( das::Context * ctx );
     DAS_API int32_t jit_lib_run_once ( int32_t * guard, void ** env, void (*fn)() );
@@ -40,6 +42,9 @@ static void tramp_raises ( das::Context * ctx, void * ) {
 
 static int g_once_calls = 0;
 static void bump_once () { g_once_calls ++; }
+
+static int g_fileinfo_frees = 0;
+static void count_fileinfo_free () { g_fileinfo_frees ++; }
 
 static das::Context * make_ctx () {
     return jit_create_standalone_ctx(0, 1, 0, 0, 0, false, 16 * 1024);
@@ -74,7 +79,7 @@ TEST_CASE("jit_lib_invoke_guarded turns a das panic into a return code plus a me
     jit_destroy_standalone_ctx(ctx);
 }
 
-TEST_CASE("jit_lib_create_finish drops a context whose init raised, and keeps the message") {
+TEST_CASE("jit_lib_create_finish drops a context whose init raised, and keeps the message until jit_lib_free_error") {
     das::Context * ctx = make_ctx();
     REQUIRE(ctx != nullptr);
     jit_lib_invoke_guarded(ctx, &tramp_raises, nullptr, 256);
@@ -88,7 +93,28 @@ TEST_CASE("jit_lib_create_finish drops a context whose init raised, and keeps th
     CHECK(jit_lib_create_finish(good, 1, &slot) == good);
     CHECK(jit_lib_last_error(nullptr) == nullptr);
     jit_destroy_standalone_ctx(good);
-    free(slot);
+    jit_lib_free_error(&slot);
+    CHECK(slot == nullptr);
+}
+
+TEST_CASE("jit_lib_free_fileinfo frees the FileInfo of a created library, once") {
+    g_fileinfo_frees = 0;
+    int32_t never_created = 0;
+    jit_lib_free_fileinfo(&never_created, &count_fileinfo_free);
+    CHECK(g_fileinfo_frees == 0);
+    CHECK(never_created == 0);
+
+    int32_t owner = 1;
+    jit_lib_free_fileinfo(&owner, &count_fileinfo_free);
+    CHECK(g_fileinfo_frees == 1);
+    CHECK(owner == 3);
+    jit_lib_free_fileinfo(&owner, &count_fileinfo_free);
+    CHECK(g_fileinfo_frees == 1);
+
+    int32_t guest = 2;
+    jit_lib_free_fileinfo(&guest, &count_fileinfo_free);
+    CHECK(g_fileinfo_frees == 2);
+    CHECK(guest == 3);
 }
 
 TEST_CASE("jit_lib_run_once runs a library's init in a process that already carries a runtime") {

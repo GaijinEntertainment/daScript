@@ -157,6 +157,10 @@ def get_file_info_global(_g_builder : LLVMOpaqueBuilder?; types : PrimitiveTypes
     return fileInfo
 }
 
+//! `__das_` keeps them apart from an export `<stem>_<function>`
+let public FILEINFO_CONSTRUCTOR = "__das_fileinfo_constructor"
+let public FILEINFO_DESTRUCTOR = "__das_fileinfo_destructor"
+
 /*
  * Initialize all file info names, fileInfo content still empty.
  * @names for all names will be create FileInfo ptr with correct filename
@@ -172,8 +176,8 @@ def generate_fileinfo_ctor_dtor(types : PrimitiveTypes; names : table<string>; j
 
     let functionType = jit_fn_type($() : void {})
 
-    let constructor = LLVMAddFunctionWithType(g_mod, "fileinfo_constructor", functionType)
-    let destructor = LLVMAddFunctionWithType(g_mod, "fileinfo_destructor", functionType)
+    let constructor = declare_extern_fn(FILEINFO_CONSTRUCTOR, functionType)
+    let destructor = declare_extern_fn(FILEINFO_DESTRUCTOR, functionType)
 
     if (!jit_mode) {
         set_private_linkage(constructor)
@@ -8451,12 +8455,14 @@ def public generate_llvm_code(var dll : DLLHandle?; fmna : DllName; dll_enabled 
     return code
 }
 
-// Emit the module's load/unload ctors into llvm.global_ctors/dtors: the FileInfo ctor/dtor, plus an
-// optional pre-built pair (the LLVM-AOT self-registration ctor, built by llvm_aot). aot_ctor==null skips it.
+// Emit load/unload ctors into llvm.global_ctors/dtors: the FileInfo
+// pair unless the library runs it itself, plus an optional pre-built
+// pair (llvm_aot's self-registration ctor). aot_ctor==null skips it.
 [macro_function]
 def public generate_global_ctors_dtors(target : JitTarget; types : PrimitiveTypes?; jit_mode : bool;
                                        aot_ctor : LLVMOpaqueValue? = null;
-                                       aot_dtor : LLVMOpaqueValue? = null) {
+                                       aot_dtor : LLVMOpaqueValue? = null;
+                                       runs_fileinfo : bool = false) {
     // nolint:STYLE014 - the failure is silent at both ends; both halves of the WHY must survive
     // Mach-O codegen lowers llvm.global_dtors into __cxa_atexit(.., extern_weak @__dso_handle)
     // registrations, and an in-memory image can satisfy neither end: RuntimeDyld's failed
@@ -8467,10 +8473,11 @@ def public generate_global_ctors_dtors(target : JitTarget; types : PrimitiveType
     // and keep it. (If another lowering ever references __dso_handle, a defined hidden
     // dummy global by that name keeps resolution self-contained.)
     let in_memory_darwin = jit_mode && get_platform_name() == "darwin"
-    var ctor_dtor <- [
-        // FileInfo
-        generate_fileinfo_ctor_dtor(*types, active_filenames, jit_mode)
-    ]
+    var fileinfo_pair = generate_fileinfo_ctor_dtor(*types, active_filenames, jit_mode)
+    var ctor_dtor : array<tuple<LLVMOpaqueValue?, LLVMOpaqueValue?>>
+    if (!runs_fileinfo) {
+        ctor_dtor |> push(fileinfo_pair)
+    }
     if (aot_ctor != null) {
         ctor_dtor |> push((aot_ctor, aot_dtor))
     }

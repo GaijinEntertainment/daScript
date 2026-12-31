@@ -91,3 +91,10 @@ standalone context, `inject_lib` for `daslang -lib`.
   built from them exports nothing for dasbind to load.
 - **A `fixed_array` argument crosses (as `const T *`, which the das ABI already passes) but a
   `fixed_array` result does not** - that is a CMRES of an array, a pointer nothing in C sizes.
+- **The lifecycle text of a `daslang -lib` header describes code in two other places.** What
+  `write_fixed_api` and `build_das_bindings` say about `<P>_create`, `<P>_last_error(NULL)` and
+  `<P>_shutdown_runtime` is what `emit_shutdown_runtime` (`modules/dasLLVM/daslib/jit_standalone.das`)
+  emits and what `jit_lib_run_once`, `jit_lib_create_finish`, `jit_lib_shutdown`,
+  `jit_lib_free_error` and `jit_lib_free_fileinfo` (`src/builtin/jit_runtime.cpp`) do.
+  `runs_fileinfo` picks the text of a library in the host's own image, where the shutdown call also
+  frees the library's `FileInfo`.
