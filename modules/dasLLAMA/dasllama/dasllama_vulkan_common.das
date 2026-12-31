@@ -4803,6 +4803,7 @@ def upload_float_ranges(dev : uint64; ranges : array<tuple<p : float const?; n :
 
 //! a device buffer of `bytes` whose words `fill` writes into the staging buffer, staged up once
 def make_staged_buf(bytes : int64; fill : block<(var words : uint?) : void>) : uint64 {
+    verify(bytes <= STAGING_BYTES, "dasLLAMA vulkan: a buffer staged whole is no larger than the staging buffer")
     let dev = make_device_buf(bytes)
     invoke(fill, unsafe(reinterpret<uint?>(g_gpu.staging.mapped)))
     staged_upload(dev, 0l, bytes)

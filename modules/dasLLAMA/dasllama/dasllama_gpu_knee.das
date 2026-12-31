@@ -5,6 +5,7 @@ options _dasllama_internal = true
 //! home times its own stamps and hands the times here, so the rule a window serves and the rule its race prices are one.
 module dasllama_gpu_knee shared public
 require dasllama/dasllama_lint public
+require dasllama/dasllama_kqformat
 require dasllama/dasllama_gpu_math public   // SplitKnee, split_k_share: the share arithmetic the cm2 chunk is
 require math
 
@@ -41,6 +42,10 @@ def short_split_pick(d, cnt, n, sib_tiles, scratch_bytes, tgs : int64) : tuple<t
 //! (a 27B's model width) to a 34816-wide one - and the split counts a rung times
 let KNEE_Q8_K = 2048l
 let KNEE_Q8_WIDTHS = fixed_array(1024l, 2048l, 4096l, 8192l, 16384l)
+//! ... and five widths of models' planes, as deep as a 9B's: their grids lie between that table's, where a knee read off it alone cuts them short,
+//! and a deeper site gains from more ways
+let KNEE_MODEL_K = 4096l
+let KNEE_MODEL_WIDTHS = fixed_array(3584l, 5120l, 6144l, 12288l, 17408l)
 let KNEE_KQ_K = 5120l
 let KNEE_KQ_WIDTHS = fixed_array(2048l, 4096l, 8192l, 17408l, 34816l)
 let KNEE_WAYS = fixed_array(2l, 4l, 8l)
@@ -49,10 +54,12 @@ let KNEE_MULS = fixed_array(2l, 4l, 8l, 16l)   //! the knobs a rung offers the p
 //! the `KneeRung.split` slot of a way count: two, four and eight ways
 def knee_way_index(nsk : int64) : int => nsk == 2l ? 0 : (nsk == 4l ? 1 : 2)
 
-//! The discrete homes' race shape: a site under the s column's 32 rows, the steps one timed run issues, the best of the rounds,
+//! The discrete homes' race shape: a window's rows - one short of the s column's 32, which takes the tile's partial store, and the full
+//! tile a driver that pads its windows runs - in turn from step to step, the steps one timed run issues, the best of the rounds,
 //! and the weight copies a rung walks - past the card's last-level cache, so a rung reads its weights as a window does (the
 //! Metal race keeps its own `KNEE_RING_BYTES` and 32-row site in `dasllama_metal_kernels`)
-let KNEE_S_ROWS = 31l
+let KNEE_S_ROWS = fixed_array(31l, 32l)
+let KNEE_S_MOST = 32l
 let KNEE_MMQ_ROWS = 128l   //! the CUDA MMQ split race's window: one token tile, the leaf's emptiest grid a width
 let KNEE_STEPS = 24
 let KNEE_ROUNDS = 7
@@ -124,37 +131,46 @@ struct KneeRung {
     split : double[3]
 }
 
-//! One family's rungs over `widths` at depth `kdim`: a rung's grid is `tiles_of(n)` and its times `time(n, nsk)` - the whole tile
-//! and the split at `nsk` ways, each arm's best - at every count of `KNEE_WAYS` whose share `shape` admits (whole chunks, at
-//! least `min_k` deep); the others read negative, a way the pricing never takes. `open(n)` builds the width's planes before its
-//! first timing and `close()` releases them after its last
-def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; tiles_of : block<(n : int64) : int64>;
+//! One family's rungs over `widths` at depth `kdim`, one for each of `roles`, how many sites of the width a step issues together:
+//! a rung's grid is `tiles_of(n)` for each of them and its times `time(n, nsk, together)` - the whole tile and the split at `nsk`
+//! ways, each arm's best - at every count of `KNEE_WAYS` whose share `shape` admits (whole chunks, at least `min_k` deep); the
+//! others read negative, a way the pricing never takes. `open(n)` builds the width's planes before its first timing and `close()`
+//! releases them after its last
+def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; roles : array<int64>; tiles_of : block<(n : int64) : int64>;
                open : block<(n : int64) : void>; close : block<() : void>;
-               time : block<(n, nsk : int64) : tuple<b : double; t : double>>) : array<KneeRung> {
+               time : block<(n, nsk, together : int64) : tuple<b : double; t : double>>) : array<KneeRung> {
     var rungs : array<KneeRung>
-    rungs |> reserve(length(widths))
+    rungs |> reserve(length(widths) * length(roles))
     for (n in widths) {
         invoke(open, n)
-        var rung = KneeRung(tiles = invoke(tiles_of, n), kdim = kdim, base = -1.0lf)
-        for (wi, nsk in range(3), KNEE_WAYS) {
-            rung.split[wi] = -1.0lf
-            continue if (split_k_share(kdim, nsk, shape) == 0l || kdim / nsk < shape.min_k)
-            let pr = invoke(time, n, nsk)
-            rung.base = rung.base < 0.0lf ? pr.b : min(rung.base, pr.b)
-            rung.split[wi] = pr.t
+        for (together in roles) {
+            var rung = KneeRung(tiles = invoke(tiles_of, n) * together, kdim = kdim, base = -1.0lf)
+            for (wi, nsk in range(3), KNEE_WAYS) {
+                rung.split[wi] = -1.0lf
+                continue if (split_k_share(kdim, nsk, shape) == 0l || kdim / nsk < shape.min_k)
+                let pr = invoke(time, n, nsk, together)
+                rung.base = rung.base < 0.0lf ? pr.b : min(rung.base, pr.b)
+                rung.split[wi] = pr.t
+            }
+            rungs |> push(rung)
         }
         invoke(close)
-        rungs |> push(rung)
     }
     return <- rungs
 }
+
+//! ... of steps of one site
+def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; tiles_of : block<(n : int64) : int64>;
+               open : block<(n : int64) : void>; close : block<() : void>;
+               time : block<(n, nsk : int64) : tuple<b : double; t : double>>) : array<KneeRung> =>
+    <- knee_rungs(widths, kdim, shape, [1l], tiles_of, open, close, $(n, nsk, _together : int64) => invoke(time, n, nsk))
 
 //! `knee_rungs` over planes that outlive the widths (the Metal race's)
 def knee_rungs(widths : int64[5]; kdim : int64; shape : SplitKnee; tiles_of : block<(n : int64) : int64>;
                time : block<(n, nsk : int64) : tuple<b : double; t : double>>) : array<KneeRung> =>
     <- knee_rungs(widths, kdim, shape, tiles_of, $(_n : int64) {}, $ {}, time)
 
-//! The discrete homes' q8 knee race: the rung table (`KNEE_Q8_WIDTHS` at `KNEE_Q8_K`) under the s column's share rule, a width's
+//! The CUDA MMQ split's knee race: the rung table (`KNEE_Q8_WIDTHS` at `KNEE_Q8_K`) under the s column's share rule, a width's
 //! synthetic site built by `make_site` before its rungs and freed by `release` after them, each rung's grid `tiles_of` and its two
 //! arms' times `times`, priced by `knee_pick` under `tag` in microseconds. Returns the knob; the home gates the race and sets it
 def knee_q8_race(tag : string; tiles_of : block<(d : int64) : int64>; make_site : block<(d : int64) : void>; release : block<() : void>;
@@ -164,6 +180,33 @@ def knee_q8_race(tag : string; tiles_of : block<(d : int64) : int64>; make_site 
     let tgs = knee_pick(rungs, shape, tag, "us")
     delete rungs
     return tgs
+}
+
+//! the s column's tiles over a site `d` rows of weights wide
+def knee_short_tiles(d : int64) : int64 => cm2_tiles_at(d, KNEE_S_MOST, 32l)
+
+//! The discrete homes' short window race: the rungs of `knee_q8_race` and those of `KNEE_MODEL_WIDTHS`, each for steps of `roles`
+//! sites, and one more knee for them all to price, `slots`: the split fills the card's workgroup slots, as a full 32-row window's
+//! does. A rung is priced by the part of its whole tile's time: in microseconds the widest sites, which no knee splits, would hide
+//! what the narrow ones gain
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
+def knee_short_race(tag : string; slots : int64; roles : array<int64>; make_site : block<(d, k : int64) : void>; release : block<() : void>;
+                    times : block<(d, k, nsk, together : int64) : tuple<b : double; t : double>>) : int64 {
+    let shape = SplitKnee(min_k = 256l, align = 256l, exact = false)
+    var inscope rungs : array<KneeRung>
+    for (widths, k in [KNEE_Q8_WIDTHS, KNEE_MODEL_WIDTHS], [KNEE_Q8_K, KNEE_MODEL_K]) {
+        var inscope some <- knee_rungs(widths, k, shape, roles, $(d : int64) => knee_short_tiles(d), $(d : int64) { invoke(make_site, d, k); }, release,
+            $(d, nsk, together : int64) => invoke(times, d, k, nsk, together))
+        rungs |> push_from(some)
+    }
+    log_rungs(rungs, tag, "us")
+    for (r in rungs) {
+        for (ways in r.split) {
+            ways /= r.base
+        }
+        r.base = 1.0lf
+    }
+    return knee_price(rungs, shape, slots)
 }
 
 //! A raced knob's setter: a value under `floor` is refused with a warning naming the setter, the stored value standing
@@ -179,33 +222,51 @@ def set_raced_knob(var g : int64&; v, floor : int64; name : string) {
 //! share floor and chunk), and the cheapest total wins - a candidate under 1% of the whole-tile total keeps the tiles whole (0).
 //! Every arm's time logs on a line of its own, `timing-only` - no arm's output is read back - in the home's `unit`
 def knee_pick(rungs : array<KneeRung>; shape : SplitKnee; tag : string; unit : string = "ms") : int64 {
-    var whole = 0.0lf
+    log_rungs(rungs, tag, unit)
+    return knee_price(rungs, shape, 0l)
+}
+
+def private log_rungs(rungs : array<KneeRung>; tag, unit : string) {
     for (r in rungs) {
-        whole += r.base
         to_log(LOG_INFO, "{tag} rung {r.tiles} tiles K {r.kdim}: whole {r.base} {unit} timing-only\n")
         for (wi, nsk in range(3), KNEE_WAYS) {
             continue if (r.split[wi] < 0.0lf)
             to_log(LOG_INFO, "{tag} rung {r.tiles} tiles K {r.kdim}: split x{nsk} {r.split[wi]} {unit} timing-only\n")
         }
     }
-    var best = 0l
-    var best_cost = whole
+}
+
+//! `knee_pick`'s pricing. `own_knee` is a candidate too, one the home names itself, priced ahead of the rungs'; 0 = none
+def knee_price(rungs : array<KneeRung>; shape : SplitKnee; own_knee : int64) : int64 {
+    var inscope knees <- [own_knee]         // one of 0 costs what the whole tiles do, and is not taken
+    knees |> reserve(1 + length(rungs) * length(KNEE_MULS))
     for (r in rungs) {
         for (mul in KNEE_MULS) {
-            let knee = SplitKnee(tgs = r.tiles * mul, min_k = shape.min_k, align = shape.align)
-            var cost = 0.0lf
-            for (q in rungs) {
-                let w = split_k_on(q.tiles, q.kdim, knee) ? split_k_ways(q.tiles, q.kdim, knee) : 1l
-                let wi = knee_way_index(w)
-                cost += (w == 1l || q.split[wi] < 0.0lf) ? q.base : q.split[wi]
-            }
-            if (cost < best_cost * 0.99lf) {
-                best_cost = cost
-                best = knee.tgs
-            }
+            knees |> push(r.tiles * mul)
+        }
+    }
+    var best = 0l
+    var best_cost = knee_cost(rungs, shape, 0l)
+    for (knee in knees) {
+        let cost = knee_cost(rungs, shape, knee)
+        if (cost < best_cost * 0.99lf) {
+            best_cost = cost
+            best = knee
         }
     }
     return best
+}
+
+//! what the rungs take together under the knee `tgs`
+def private knee_cost(rungs : array<KneeRung>; shape : SplitKnee; tgs : int64) : double {
+    let knee = SplitKnee(tgs = tgs, min_k = shape.min_k, align = shape.align)
+    var cost = 0.0lf
+    for (q in rungs) {
+        let w = split_k_count(q.tiles, q.kdim, knee)
+        let wi = knee_way_index(w)
+        cost += (w == 1l || q.split[wi] < 0.0lf) ? q.base : q.split[wi]
+    }
+    return cost
 }
 
 //! One cutoff rung: at a site of size `x` (a grid, a row count) the current form took `base` and the other form `alt`
@@ -241,8 +302,8 @@ def knee_cut_pick(rungs : array<CutRung>; alt_from : bool; off : int64; tag : st
 }
 
 //! The Vulkan short window's split-K knee (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`): a window the s column serves
-//! whose tile grid, its co-running roles' included, is at most half this many workgroups splits its K; the default is the
-//! RTX PRO 4500's race. 0 leaves those windows whole. Raced by the mint (`vk_split_knee_race`); read at every pick.
+//! whose tile grid, its co-running roles' included, is at most half this many workgroups splits its K; the default
+//! serves a box that was never raced. 0 leaves those windows whole. Raced by the mint (`vk_split_knee_race`); read at every pick.
 var private g_vk_split_k_tgs = 128l
 
 def set_vk_split_k_tgs(v : int64) {
@@ -382,7 +443,7 @@ def cud_picks_hold : bool => g_cud_raced_nvrtc == 0l || g_cud_live_nvrtc == 0l |
 
 //! The CUDA short window's split-K knee, the Vulkan knob's twin over the CUDA home's own stamps: a window the s column serves
 //! whose tile grid is at most half this many blocks splits its K; 0 leaves those windows whole. Raced by the mint
-//! (`cud_split_knee_race`); read at every pick. The default is the race's pick on the RTX PRO 4500 and the RTX 5060 Ti alike.
+//! (`cud_split_knee_race`); read at every pick. The default serves a box that was never raced.
 var private g_cud_split_k_tgs = CUD_SPLIT_K_TGS_UNRACED
 
 def set_cud_split_k_tgs(v : int64) {
@@ -390,6 +451,22 @@ def set_cud_split_k_tgs(v : int64) {
 }
 
 def cud_split_k_tgs : int64 => cud_picks_hold() ? g_cud_split_k_tgs : CUD_SPLIT_K_TGS_UNRACED
+
+//! ... raced over Q8_0's planes. Each other format has a knee of its own, raced at the first load that has it, for the process
+var private g_cud_split_own : table<int; int64>
+
+def set_cud_split_k_tgs(f : KqFmt; v : int64) {
+    if (f == KqFmt.q8) {
+        set_cud_split_k_tgs(v)
+    } elif (v >= 0l) {
+        g_cud_split_own |> insert(int(f), v)
+    }
+}
+
+def cud_split_raced(f : KqFmt) : bool => f == KqFmt.q8 || key_exists(g_cud_split_own, int(f))
+
+//! Q8_0's where the format was not raced
+def cud_split_k_tgs(f : KqFmt) : int64 => f == KqFmt.q8 ? cud_split_k_tgs() : g_cud_split_own?[int(f)] ?? cud_split_k_tgs()
 
 //! The CUDA decode attention's wave over a float mirror (f16, f32), in workgroups a row; 0 = unraced.
 var private g_cud_attn_wave = 0l

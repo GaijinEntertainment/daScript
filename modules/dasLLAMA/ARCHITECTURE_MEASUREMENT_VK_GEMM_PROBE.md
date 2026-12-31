@@ -25,7 +25,9 @@ hazard). Three forms hold one output plane and one hazard rail on purpose: the `
 not the overlapped throughput, the `lastwg` arm (an f32 row GEMV then `cls_ar` against the
 GEMV whose last workgroup runs the epilogue) is the hand-off's retained reference beside the
 shipped `Q8GemvAr`, and the `wh` arm reads the serialized cost of the whisper encoder's GEMMs the
-way its chain pays them, one dependent dispatch after another. The `khrx` arm is the second axis for the KHR kq
+way its chain pays them, one dependent dispatch after another. The box race of the short window's split
+holds one output for each role of a step for the same reason (`ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split`).
+The `khrx` arm is the second axis for the KHR kq
 tile. It runs eight arms: a resync copy of the shipped k4 tile with no lever moved
 (`khrpx_ship`), five copies each with one lever moved back - the weight stage as a constant fill
 or as the four-wide callback on the plane element, f32 accumulators, a 16-row strip tiling, and

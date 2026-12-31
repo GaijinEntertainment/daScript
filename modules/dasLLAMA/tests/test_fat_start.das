@@ -20,6 +20,7 @@ require dasllama/dasllama_gpu_tier   // gpu_want_arms_tier: the ask the Vulkan d
 require ?das_metal dasllama/dasllama_metal_kernels   // metal_knee_tiles: a Metal rung's grid
 require ?das_metal dasllama/dasllama_metal_prefill   // metal_devw_race_grids, METAL_N32_ROWS: the dev-W and one-way races' candidates
 require ?vulkan dasllama/dasllama_vulkan_common   // g_gpu: whether the device the Vulkan knee race ran on serves the cm2 s column
+require ?cuda dasllama/dasllama_cuda_common   // g_cud: the card's SMs, whose slots are a knee of the CUDA race
 require ?cuda cuda/das_cuda_boost   // cuda_device_bytes_allocated: the CUDA knee race's planes come back
 require dasllama/dasllama_env   // dasllama_home_dir_from - the box file's path under a child's redirected home
 
@@ -230,9 +231,9 @@ def private vk_cm2_device() : bool {
 }
 
 //! The Vulkan short window's knee race (`dasllama_vulkan_knee_race`, ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split): on a device
-//! with the cm2 s column the knee lands on a rung of its race, or 0, and goes live in the knob the snapshot records; on any other
+//! with the cm2 s column the knee lands on a rung of its race, the card's slots or 0, and goes live in the knob the snapshot records; on any other
 //! device, or with the GPU tier unasked, the knob stands. Which rung wins is the race's verdict, not this cell's.
-[test(description = "On a Vulkan device with the cm2 s column the short-window knee race overwrites a marker knob with a rung of its race or 0, recorded in the snapshot; on any other device the marker stands")]
+[test(description = "On a Vulkan device with the cm2 s column the short-window knee race overwrites a marker knob with a rung of its race, the card's slots or 0, recorded in the snapshot; on any other device the marker stands")]
 def test_the_vulkan_knee_race_sets_the_knee(t : T?) {
     let saved = vk_split_k_tgs()
     let marker = 77l   // a knob no rung offers: the race either overwrites it or leaves it standing
@@ -244,9 +245,16 @@ def test_the_vulkan_knee_race_sets_the_knee(t : T?) {
         t |> skip("no Vulkan device with the cm2 s column under an asked GPU tier - the knee race ran nothing")
         return
     }
-    var inscope rungs <- knee_candidates(KNEE_Q8_WIDTHS) $(d) => 2l * ((d + 127l) / 128l)
+    var rungs : array<int64>
+    for (roles in [1l, 2l]) {
+        var inscope shallow <- knee_candidates(KNEE_Q8_WIDTHS) $(d) => roles * knee_short_tiles(d)
+        var inscope models <- knee_candidates(KNEE_MODEL_WIDTHS) $(d) => roles * knee_short_tiles(d)
+        rungs |> push_from(shallow, models)
+    }
     let knee = vk_split_k_tgs()
-    t |> success(knee == 0l || has_value(rungs, knee), "the raced knee is a rung of its race, or 0 ({knee})")
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        t |> success(knee == 0l || knee == 2l * int64(g_gpu.sm_count) || has_value(rungs, knee), "the raced knee is a rung of its race, the card's slots, or 0 ({knee})")
+    }
     var js = dasllama_runtime_snapshot("")
     t |> equal(read_json_field(js, "vk_split_k_tgs", -1l), knee, "the snapshot records the raced knee")
     delete_json(js)
@@ -334,7 +342,7 @@ def test_the_dn_token_bit_moves_the_scan(t : T?) {
     set_vk_alt_stamps(saved)
 }
 
-[test(description = "Under the CUDA home the box race sets each pick it writes - the short window's knee on a rung of its race or 0, both decode attention waves on counts of the wave race's row, the masked wide tile's form, the MMQ leaf's split grid on a rung of its race or 0, and the NVRTC it raced under - each recorded in the snapshot, and a second race leaves device bytes allocated unchanged; with no CUDA device every pick stands")]
+[test(description = "Under the CUDA home the box race sets each pick it writes - the short window's knee on a rung of its race, the card's slots or 0, both decode attention waves on counts of the wave race's row, the masked wide tile's form, the MMQ leaf's split grid on a rung of its race or 0, and the NVRTC it raced under - each recorded in the snapshot, and a second race leaves device bytes allocated unchanged; with no CUDA device every pick stands")]
 def test_the_cuda_box_race_sets_its_picks(t : T?) {
     let before = raced_knobs()
     let marker = 77l   // a knob no rung offers: the race either overwrites it or leaves it standing
@@ -356,8 +364,10 @@ def test_the_cuda_box_race_sets_its_picks(t : T?) {
     }
     static_if (typeinfo builtin_module_exists(cuda)) {   // the race ran: a CUDA device answered
         var inscope rungs <- knee_candidates(KNEE_Q8_WIDTHS) $(d) => (d + 127l) / 128l
+        var inscope more <- knee_candidates(KNEE_MODEL_WIDTHS) $(d) => (d + 127l) / 128l
+        rungs |> push_from(more)
         let knee = cud_split_k_tgs()
-        t |> success(knee == 0l || has_value(rungs, knee), "the raced knee is a rung of its race, or 0 ({knee})")
+        t |> success(knee == 0l || knee == 2l * int64(g_cud.sm_count) || has_value(rungs, knee), "the raced knee is a rung of its race, the card's slots, or 0 ({knee})")
         var js = dasllama_runtime_snapshot("")
         t |> equal(read_json_field(js, "cud_split_k_tgs", -1l), knee, "the snapshot records the raced knee")
         for (wave, key in fixed_array(cud_attn_wave(), cud_attn_wave_blk()), fixed_array("cud_attn_wave", "cud_attn_wave_blk")) {
@@ -756,6 +766,11 @@ def test_a_race_burns_a_card_in(t : T?) {
     t |> equal(rounds, 2 + KNEE_ROUNDS, "one that just ran")
 }
 
+def private made_up_us(d, nsk, together : int64) : tuple<b : double; t : double> {
+    let tiles = double(knee_short_tiles(d) * together)
+    return tiles > 16.0lf ? (b = tiles, t = tiles * 1.08lf) : (b = 4.0lf, t = 4.0lf / double(nsk))
+}
+
 //! The rule both GPU homes serve and the pricing their knee races share (`dasllama_gpu_knee`): the split engages at half the
 //! knee, doubles to eight while the grid fits, keeps each share whole chunks - even, or the last one short - and the pickers
 //! crown the cheapest priced knob or cutoff, each standing down under a 1% gain
@@ -774,6 +789,23 @@ def test_the_shared_knee_rule_and_pricing(t : T?) {
         KneeRung(tiles = 128l, kdim = 2048l, base = 47.0lf, split = fixed_array(52.0lf, 49.0lf, 51.0lf))]
     t |> equal(knee_pick(rungs, SplitKnee(min_k = 256l, align = 256l, exact = false), "TEST_KNEE"), 64l,
         "the least knee that splits the small grid eight ways and leaves the wide one whole")
+    let shape = SplitKnee(min_k = 256l, align = 256l, exact = false)
+    t |> equal(knee_price(rungs, shape, 72l), 72l, "a knee the home names itself is one more candidate, and stands where no rung's beats it")
+    t |> equal(knee_price(rungs, shape, 300l), 64l, "... and loses where one does")
+    // sites of up to sixteen tiles take a fourth of the time in four shares, wider ones 8% more
+    var opened = 0
+    var inscope priced <- knee_rungs(KNEE_Q8_WIDTHS, KNEE_Q8_K, shape, [1l, 2l], $(d) => knee_short_tiles(d), $(_d) { opened++; }, $ { opened--; }) $(d, nsk, together) {
+        return made_up_us(d, nsk, together)
+    }
+    t |> equal(opened, 0, "each width's planes are released")
+    t |> equal([for (r in priced); r.tiles], [8l, 16l, 16l, 32l, 32l, 64l, 64l, 128l, 128l, 256l], "a rung for a step of one site, and one of two")
+    t |> equal(knee_price(priced, shape, 72l), 0l, "the control: by their sum the wide sites hide what the narrow ones gain")
+    var inscope depths : array<int64>
+    let tgs = knee_short_race("TEST_KNEE", 72l, [1l, 2l], $(_d, k) { depths |> push(k); }, $ {}) $(d, _k, nsk, together) {
+        return made_up_us(d, nsk, together)
+    }
+    t |> equal(depths, [for (i in range(10)); i < 5 ? KNEE_Q8_K : KNEE_MODEL_K], "the models' widths are as deep as a model")
+    t |> equal(tgs, 72l, "... and by its part of its own time each counts alike")
     var inscope cuts <- [CutRung(x = 20l, base = 20.0lf, alt = 28.0lf), CutRung(x = 68l, base = 20.0lf, alt = 19.0lf),
         CutRung(x = 128l, base = 6.0lf, alt = 4.0lf)]
     t |> equal(knee_cut_pick(cuts, true, 1048576l, "TEST_CUT"), 68l, "the cutoff takes the other form from the first grid it wins on")

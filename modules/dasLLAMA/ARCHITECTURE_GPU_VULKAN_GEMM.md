@@ -86,15 +86,20 @@ times it stays at or under the knee, up to eight, each chunk whole 256-wide step
 where K does not divide - `cm2_chunk`'s shares, so a gemma-3-1b down of K 6912 (27 steps) splits as the 32-row window's does
 (`short_split_pick` in `dasllama_gpu_knee`, the one rule body both discrete homes call under their own knee, `SplitKnee.exact` false). A full column stays the wave model's: the rule on its K-under-2048 roles reads
 slower there. The knee is raced by `vk_split_knee_race` (`dasllama_vulkan_classes`, beside the cm2 classes it races): the
-shared q8 rung table at 31 rows, each step two roles issued together - the grid the rule sizes on counts the co-runner -
-their weights streamed from a ring of copies past the card's last-level cache, the outputs alternating, the s column whole
+shared q8 rung table, 2048 deep, and five widths of models' planes, 4096 deep (`knee_short_race`), at 31 rows and at 32 in turn - a window's own, which take the tile's partial store, and a padded window's -, a step one role and then two issued together - the grid the rule sizes on counts the
+co-runner, and roles that run side by side fill the card where one alone leaves it idle, so either shape alone misprices the
+other's windows - their weights streamed from a ring of copies past the card's last-level cache, each step waiting for the one
+before as a window's roles do, the s column whole
 against its split at two, four and eight chunks through the one partial-plane scratch and the reduces, the way a window's
-split roles serialize on it, priced by `knee_pick`. 0 runs the window whole. The knob's default, 128, is the RTX PRO 4500's served window A/B: the race on that card reads the split a loss at every rung, so its pick (0) and the served windows disagree.
+split roles serialize on it, priced by `knee_price` with the card's own workgroup slots as one more knee. A rung counts by the part of its whole tile's
+time, since in microseconds the widest sites, which no knee splits, hide what the narrow ones gain. 0 runs the window whole. The knob's default, 128, is the RTX PRO 4500's served window A/B.
 
 **The CUDA home serves the same short-window rule over its own stamps and knee.** `cud_cm2_pick` takes `short_split_pick`
 for a window under the s column's rows, under `cud_split_k_tgs` (the Vulkan knob's twin in `dasllama_gpu_knee`, a grid alone
 since the one stream co-runs no roles), the partial planes within the split scratch. `cud_split_knee_race` prices the knee as
-`vk_split_knee_race` does - the shared rung loop (`knee_rungs`) over the same q8 rung table at 31 rows, the weights from the
+`vk_split_knee_race` does (`knee_short_race`) - the shared rung loop (`knee_rungs`) over the same q8 rung table and row counts and over
+the models' widths (`KNEE_MODEL_WIDTHS`), whose grids lie between the table's and which are deeper (`KNEE_MODEL_K`), with one more knee to price, the card's own workgroup
+slots, under which a short window splits as a full one of 32 rows does - the weights from the
 same ring of copies past the cache, the s column whole against its split at two, four and eight ways, one role a step on the
 one stream, host wall over a synced run of launches (`knee_arms_us`) - and the
 fat start, the mint (`dasllama_cuda_knee_race`) and a `dasLLAMA_LLM` load run it through `cud_race_picks`, the knob landing in the runtime section as
