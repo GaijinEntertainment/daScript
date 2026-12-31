@@ -538,6 +538,7 @@ namespace das {
             auto & seg = stackTopStack.back();
             seg.maxStack = max(seg.maxStack, stackTop);
             for ( auto var : it->second ) {
+                if ( var->type->getSizeOf()==0 ) continue;
                 stackTop = slots.release(var->stackTop, stackTop);
                 if ( log ) logs << "\t" << var->stackTop << "\tdead " << var->name << ", line " << stmt->at.line << "\n";
             }

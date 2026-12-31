@@ -80,7 +80,8 @@ module that another thread reads, so the walk is a `ConstVisitor`
 ## A local whose address a call may keep (`ast_allocate_stack.cpp`) {#kept-argument-address}
 
 The stack allocator gives a local's slot to a later local after the last statement that names it
-(`localDeaths`). A pointer to the local outlives that statement, so a local whose address is taken
+(`localDeaths`). A local of size 0 owns no slot, and another local can have its offset, so its end
+frees nothing. A pointer to the local outlives that statement, so a local whose address is taken
 keeps its slot to the end of its block. `addr(x)` and a reference to `x` say so in the function
 itself. A call does not: `attach(info, x)` passes `x` by reference, and `attach` may store
 `addr(x)` in `info`.
