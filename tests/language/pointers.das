@@ -30,17 +30,21 @@ def test_new_and_fields(t : T?) {
         }
     }
     t |> run("auto-deref field access") @(t : T?) {
-        var inscope p = new TestStruct(x = 42, y = 99)
-        // p.x auto-dereferences the pointer — no -> needed
-        t |> equal(p.x, 42)
-        t |> equal(p.y, 99)
+        unsafe {
+            var inscope p = new TestStruct(x = 42, y = 99)
+            // p.x auto-dereferences the pointer — no -> needed
+            t |> equal(p.x, 42)
+            t |> equal(p.y, 99)
+        }
     }
     t |> run("modify through pointer") @(t : T?) {
-        var inscope p = new TestStruct(x = 1, y = 2)
-        p.x = 100
-        p.y = 200
-        t |> equal(p.x, 100)
-        t |> equal(p.y, 200)
+        unsafe {
+            var inscope p = new TestStruct(x = 1, y = 2)
+            p.x = 100
+            p.y = 200
+            t |> equal(p.x, 100)
+            t |> equal(p.y, 200)
+        }
     }
 }
 
@@ -105,9 +109,11 @@ def test_null_pointer(t : T?) {
 [test(description = "?. with ?? reads the field through a valid pointer and yields the fallback through a null pointer")]
 def test_safe_navigation(t : T?) {
     t |> run("?. on valid pointer") @(t : T?) {
-        var inscope p = new TestStruct(x = 42, y = 99)
-        t |> equal(p?.x ?? -1, 42)
-        t |> equal(p?.y ?? -1, 99)
+        unsafe {
+            var inscope p = new TestStruct(x = 42, y = 99)
+            t |> equal(p?.x ?? -1, 42)
+            t |> equal(p?.y ?? -1, 99)
+        }
     }
     t |> run("?. on null pointer") @(t : T?) {
         var p : TestStruct?
@@ -272,8 +278,10 @@ def test_delete(t : T?) {
     t |> run("var inscope auto-deletes") @(t : T?) {
         // var inscope p = new ... — p is deleted at scope exit
         // We just verify it works without crash
-        var inscope p = new TestStruct(x = 5, y = 6)
-        t |> equal(p.x, 5)
+        unsafe {
+            var inscope p = new TestStruct(x = 5, y = 6)
+            t |> equal(p.x, 5)
+        }
     }
 }
 

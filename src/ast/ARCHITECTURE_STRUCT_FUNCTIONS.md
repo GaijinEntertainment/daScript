@@ -18,6 +18,9 @@ and classes, and for a `finalize` that is a free function or a class method.
 
 - The fields up to the nearest ancestor with a written `finalize` are that function's to delete, so a
   pointer among them does not make the `delete` require `unsafe` (`isSafeToFinalize`).
+- A generated finalizer stays in the module, and the next `delete` of the type finds it as it would a
+  written one. Only a written one lifts the need for `unsafe`, so `verifySafeDelete` runs for a
+  generated one too.
 - Collection at scope exit runs no user code, so a struct with such an ancestor is not collected
   (`isPodDelete`).
 - A `finalize` that takes a pointer replaces the whole delete of the pointer, the release of the memory
@@ -82,7 +85,7 @@ argument is that struct.
 which wins over a generic in every later call. So before it generates, and for every ancestor
 `nearestFinalizedAncestor` looks at, `hasGenericFinalize` asks whether a call of `_::finalize` picks a
 user's generic. Then the `delete` becomes that call, and the struct counts as one with a written
-`finalize`.
+`finalize` (`hasWrittenFinalize`).
 
 - For a struct value, a generic whose parameter names another struct is not taken: it is an ancestor's,
   and leaves out the fields the derived struct adds. In a union `A | B` the first name that fits is the

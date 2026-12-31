@@ -1,9 +1,11 @@
 //! delete super.self does not compile without a base class or a
 //! finalizer above, outside operator delete, or in any other
 //! misplaced form; delete of a struct needs unsafe for a pointer it
-//! finalizes itself, not for one an ancestor's finalize deletes
+//! finalizes itself, not for one an ancestor's finalize deletes, and
+//! needs it again after an unsafe delete of the same type, also in a
+//! var inscope
 options gen2
-expect 30144:2, 30808:7, 30827, 30829, 30838:7, 30920:3, 31009:3
+expect 30144:2, 30808:7, 30827, 30829, 30838:7, 30920:3, 31009:13
 
 class Base {
 }
@@ -95,6 +97,53 @@ struct Unfinalized : Plain {
 
 def finalize(var self : Unfinalized) {
     delete super.self                               // 30829: no finalizer above
+}
+
+struct Nested {
+    plain : Plain
+}
+
+variant Choice {
+    held : StructX?
+    n : int
+}
+
+def delete_again {
+    var plain : Plain
+    var nested : Nested
+    var loud : LoudOwner
+    var pair : tuple<int; StructX?>
+    var choice : Choice
+    var ptr : Plain?
+    unsafe {
+        delete plain
+        delete nested
+        delete loud
+        delete pair
+        delete choice
+        delete ptr
+    }
+    delete plain                                    // 31009
+    delete nested                                   // 31009
+    delete loud                                     // 31009
+    delete pair                                     // 31009
+    delete choice                                   // 31009
+    delete ptr                                      // 31009
+    var quiet : QuietOwner
+    delete quiet
+    delete quiet
+}
+
+def inscope_deletes_too(var callback : lambda<() : void>) {
+    unsafe {
+        var inscope first : Plain?
+    }
+    var inscope second : Plain?                     // 31009
+    var inscope holder : Plain                      // 31009
+    var inscope quiet : QuietOwner
+    var pair : tuple<int; lambda<() : void>>
+    delete callback                                 // 31009
+    delete pair                                     // 31009
 }
 
 [export]

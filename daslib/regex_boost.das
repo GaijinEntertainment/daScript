@@ -68,7 +68,9 @@ class RegexReader : AstReaderMacro {
             return null
         }
         var re_data = convert_to_expression(regex, expr.at)
-        delete regex
+        unsafe {
+            delete regex
+        }
         var creg = new ExprCall(at = expr.at, name := "regex::regex_compile")
         emplace(creg.arguments, re_data)
         return <- creg

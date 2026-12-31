@@ -3320,13 +3320,20 @@ namespace das {
             return Visitor::visit(expr);
         if (expr->sizeexpr && !expr->sizeexpr->type)
             return Visitor::visit(expr);
+        const Structure *finalizedAncestor = nullptr;
+        if (expr->subexpr->type->isStructure()) {
+            const auto pendingMark = pendingCandidateCount;
+            finalizedAncestor = nearestFinalizedAncestor(expr->subexpr->type->structType);
+            if (reportedPending(pendingMark, "delete", expr->at)) return Visitor::visit(expr);
+        }
         // lets see if there is clone operator already (a user operator can ignore all the rules bellow)
         if (!expr->native) {
             const auto pendingMark = pendingCandidateCount;
             auto fnList = getFinalizeFunc(expr->subexpr->type);
-            const bool genericFinalize = fnList.empty() && hasGenericFinalize(expr->subexpr->type);
+            const bool isWritten = hasWrittenFinalize(fnList, expr->subexpr->type);
             if (reportedPending(pendingMark, "delete", expr->at)) return Visitor::visit(expr);
-            if (fnList.size() || genericFinalize) {
+            if (fnList.size() || isWritten) {
+                if (!isWritten && !verifySafeDelete(expr, finalizedAncestor)) return Visitor::visit(expr);
                 if (verifyFinalizeFunc(fnList, expr->at)) {
                     reportAstChanged();
                     // auto fn = fnList[0];
@@ -3354,18 +3361,7 @@ namespace das {
                       expr->at, CompilationError::invalid_delete_size_type);
             }
         }
-        const Structure *finalizedAncestor = nullptr;
-        if (expr->subexpr->type->isStructure()) {
-            const auto pendingMark = pendingCandidateCount;
-            finalizedAncestor = nearestFinalizedAncestor(expr->subexpr->type->structType);
-            if (reportedPending(pendingMark, "delete", expr->at)) return Visitor::visit(expr);
-        }
-        // strict unsafe delete
-        if (strictUnsafeDelete && !safeExpression(expr) && !isSafeToFinalize(expr->subexpr->type, finalizedAncestor)) {
-            error("delete of " + expr->subexpr->type->describe() + " requires unsafe", "", "",
-                  expr->at, CompilationError::unsafe_delete);
-            return Visitor::visit(expr);
-        }
+        if (!verifySafeDelete(expr, finalizedAncestor)) return Visitor::visit(expr);
         // infer
         if (!expr->subexpr->type->canDelete()) {
             error("can't delete " + describeType(expr->subexpr->type), "", "",

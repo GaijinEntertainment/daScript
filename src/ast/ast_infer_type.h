@@ -710,8 +710,10 @@ namespace das {
         MatchingFunctions getFinalizeFunc(const TypeDeclPtr &subexpr) const;
         static void preferOwnGeneric(MatchingFunctions &functions, MatchingFunctions &generics, const TypeDeclPtr &type, bool takeAnyType);
         bool hasGenericFinalize(const TypeDeclPtr &type) const;
+        bool hasWrittenFinalize(const MatchingFunctions &functions, const TypeDeclPtr &type) const;
         const Structure *nearestFinalizedAncestor(const Structure *st) const;
         static bool isSafeToFinalize(const TypeDeclPtr &type, const Structure *finalizedAncestor);
+        bool verifySafeDelete(ExprDelete *expr, const Structure *finalizedAncestor);
 
         bool verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const;
 

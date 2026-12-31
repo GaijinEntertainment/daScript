@@ -40,10 +40,13 @@ Fields get default values when omitted::
   var q = new Point()     // x = 0.0, y = 0.0
 
 Heap pointers must be freed explicitly with ``delete`` (requires ``unsafe``),
-or use ``var inscope`` for automatic cleanup::
+or use ``var inscope`` for automatic cleanup. The delete it adds is ``unsafe``
+too, so the declaration sits in an ``unsafe`` block::
 
-  var inscope pt = new Point(x = 1.0, y = 2.0)
-  // pt is automatically deleted when it goes out of scope
+  unsafe {
+      var inscope pt = new Point(x = 1.0, y = 2.0)
+      // pt is automatically deleted when it goes out of scope
+  }
 
 addr and safe_addr
 ==================
@@ -80,8 +83,10 @@ Both panic if the pointer is null::
 
 For struct pointers, ``.`` auto-dereferences — no ``->`` operator::
 
-  var inscope pt = new Point(x = 5.0, y = 6.0)
-  print("{pt.x}\n")           // 5 — same as (*pt).x
+  unsafe {
+      var inscope pt = new Point(x = 5.0, y = 6.0)
+      print("{pt.x}\n")       // 5 — same as (*pt).x
+  }
 
 Null safety
 ===========

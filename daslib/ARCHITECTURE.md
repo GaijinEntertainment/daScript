@@ -55,12 +55,12 @@ Companion documents carry separate concerns.
 ## templates_boost
 
 - **A `Template`'s substitution tables are freed once, by whichever mechanism the local
-  declares** - `var inscope rules` finalizes at scope exit; a plain `var rules` does not and
-  needs an explicit `delete rules`. Declaring both double-finalizes, and the double is
-  silent: inscope-only, inscope+delete and plain+delete all leak nothing, so a heap count
-  cannot tell a double-finalize from a correct form; only a plain local with no delete
-  leaks. Both `apply_qmacro_template_*` appliers are inscope-only; the three plain-local
-  `apply_template` overloads pair the declaration with the delete.
+  declares** - `var inscope rules` (inside an `unsafe` block) finalizes at scope exit; a plain
+  `var rules` does not and needs an explicit `delete rules`. Declaring both double-finalizes,
+  and the double is silent: inscope-only, inscope+delete and plain+delete all leak nothing, so
+  a heap count cannot tell a double-finalize from a correct form; only a plain local with no
+  delete leaks. Both `apply_qmacro_template_*` appliers, `bind_block_argument` and the three
+  `apply_template` overloads with a block pair a plain local with the delete.
 - **`apply_template` returns a possibly-NEW root.** `apply_template(rules, at, expr,
   forceAt)` takes `expr` by value, and the block-form overloads take `Expression?&` only to
   forward it - none writes the new root back. A substitution that replaces the ROOT node -
