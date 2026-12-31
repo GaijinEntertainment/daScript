@@ -981,7 +981,7 @@ def clone_of_temporary(source : OpenLeaf#) : OpenLeaf {
 [test(description = "an ancestor's unsafe operator = runs for a derived struct inside unsafe, an ancestor's operator := that takes a temporary value runs for a temporary value of the derived struct, and the struct's own one for a temporary destination wins")]
 def test_ancestor_operator_in_unsafe_and_from_a_temporary(t : T?) {
     let from : UnsafeLeaf
-    unsafe {  // nolint:STYLE025 - the initializer needs it too
+    unsafe {
         var to : UnsafeLeaf
         to = from
         t |> equal(to.id, 1)
