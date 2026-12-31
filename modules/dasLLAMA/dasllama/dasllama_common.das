@@ -2467,6 +2467,28 @@ def private apply_i64_knob(rt : JsonValue const?; key : string; blk : block<(v :
     }
 }
 
+//! `rt` has one of the CUDA home's five picks or more
+def private names_cuda_picks(rt : JsonValue const?) : bool {
+    for (key in fixed_array("cud_split_k_tgs", "cud_attn_wave", "cud_attn_wave_blk", "cud_fa_masked_fp4", "cud_mmq_split_tgs")) {
+        return true if (read_json_field(rt, key, -1l) >= 0l)
+    }
+    return false
+}
+
+//! the CUDA home's picks of one profile, with the compiler they were raced under: a profile that names one of them replaces them all, and
+//! one that names a compiler alone dates no pick. So two profiles that each lack a pick do not pass for a raced one
+[arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
+def private apply_cuda_picks(rt : JsonValue const?) {
+    return if (cud_picks_on_record().raced_here || !names_cuda_picks(rt))
+    put_cud_box_picks(CudBoxPicks())
+    apply_i64_knob(rt, "cud_split_k_tgs") $(v) { set_cud_split_k_tgs(v) }
+    apply_i64_knob(rt, "cud_attn_wave") $(v) { set_cud_attn_wave(v) }
+    apply_i64_knob(rt, "cud_attn_wave_blk") $(v) { set_cud_attn_wave_blk(v) }
+    apply_i64_knob(rt, "cud_fa_masked_fp4") $(v) { set_cud_fa_masked_fp4(v) }
+    apply_i64_knob(rt, "cud_mmq_split_tgs") $(v) { set_cud_mmq_split_tgs(v) }
+    apply_i64_knob(rt, "cud_raced_nvrtc") $(v) { set_cud_raced_nvrtc(v) }
+}
+
 //! Apply the runtime knobs from the app tune sidecar's optional "runtime" section (see
 //! tune_for_this_box.md): token block, L2 budget, threading thresholds, chunk multipliers, and an
 //! optional kernel-backend pin. Missing/STALE file or missing section = no-op; every applied entry logs.
@@ -2713,12 +2735,7 @@ def apply_box_profile_runtime_at(ppath : string) {   // nolint:STYLE038 — a fl
     }
     apply_i64_knob(rt, "vk_split_k_tgs") $(v) { set_vk_split_k_tgs(v) }
     apply_i64_knob(rt, "vk_alt_stamps") $(v) { set_vk_alt_stamps(v) }
-    apply_i64_knob(rt, "cud_split_k_tgs") $(v) { set_cud_split_k_tgs(v) }
-    apply_i64_knob(rt, "cud_attn_wave") $(v) { set_cud_attn_wave(v) }
-    apply_i64_knob(rt, "cud_attn_wave_blk") $(v) { set_cud_attn_wave_blk(v) }
-    apply_i64_knob(rt, "cud_fa_masked_fp4") $(v) { set_cud_fa_masked_fp4(v) }
-    apply_i64_knob(rt, "cud_mmq_split_tgs") $(v) { set_cud_mmq_split_tgs(v) }
-    apply_i64_knob(rt, "cud_raced_nvrtc") $(v) { set_cud_raced_nvrtc(v) }
+    apply_cuda_picks(rt)
     apply_i64_knob(rt, "metal_split_k_tgs_kq_base") $(v) { set_metal_split_k_tgs_kq_base(v) }
     apply_i64_knob(rt, "mtp_depth_nextn") $(v) { set_mtp_depth_nextn(v) }
     apply_i64_knob(rt, "mtp_depth_assistant") $(v) { set_mtp_depth_assistant(v) }

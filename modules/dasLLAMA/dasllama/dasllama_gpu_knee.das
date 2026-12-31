@@ -209,13 +209,14 @@ def knee_short_race(tag : string; slots : int64; roles : array<int64>; make_site
     return knee_price(rungs, shape, slots)
 }
 
-//! A raced knob's setter: a value under `floor` is refused with a warning naming the setter, the stored value standing
-def set_raced_knob(var g : int64&; v, floor : int64; name : string) {
+//! A raced knob's setter: a value under `floor` is refused with a warning naming the setter, the stored value standing; true = taken
+def set_raced_knob(var g : int64&; v, floor : int64; name : string) : bool {
     if (v < floor) {
         to_log(LOG_WARNING, "dasLLAMA: {name}({v}) out of range - keeping {g}\n")
-        return
+        return false
     }
     g = v
+    return true
 }
 
 //! the knob the rungs' times pick: each candidate prices every rung at the ways `split_k_ways` gives it under `shape` (its
@@ -420,15 +421,66 @@ def vk_alt_stamps : int64 => g_vk_alt_stamps
 
 let private CUD_SPLIT_K_TGS_UNRACED = 64l   //! the knee an unraced box keeps
 
-//! The NVRTC the box's CUDA picks were raced under, as the driver reads its version (13040 is 13.4); 0 = none on record.
-var private g_cud_raced_nvrtc = 0l
-var private g_cud_live_nvrtc = 0l   //! the NVRTC this process compiles with; 0 until the CUDA home's device is up
-
-def set_cud_raced_nvrtc(v : int64) {
-    set_raced_knob(g_cud_raced_nvrtc, v, 0l, "set_cud_raced_nvrtc")
+//! The CUDA picks a race of this process or the box's profile has set. A profile written where the home was not raced has every knob at its
+//! default: its waves are 0, which no race leaves
+bitfield CudPicked {
+    split_k
+    wave
+    wave_blk
+    masked
+    mmq
+    raced_here      //!< by this process's own race, which a profile applied later does not change
 }
 
-def cud_raced_nvrtc : int64 => g_cud_raced_nvrtc
+let private ALL_PICKED = CudPicked.split_k | CudPicked.wave | CudPicked.wave_blk | CudPicked.masked | CudPicked.mmq
+
+//! The CUDA home's five picks as they are stored, and what is known of them: one race's or one profile's, never some of each
+struct CudBoxPicks {
+    split_k : int64 = CUD_SPLIT_K_TGS_UNRACED
+    wave : int64
+    wave_blk : int64
+    masked : int64
+    mmq : int64
+    raced_nvrtc : int64         //!< the NVRTC they were raced under, as the driver reads its version (13040 is 13.4); 0 = none on record
+    on_record : CudPicked       //!< `CudPicked()` = as in a process that has raced none and read no profile
+}
+
+var private g_cud_box = CudBoxPicks()
+
+def cud_box_picks : CudBoxPicks => g_cud_box
+
+//! `CudBoxPicks()` = as in a process that has raced none and read no profile
+def put_cud_box_picks(p : CudBoxPicks) {
+    g_cud_box = p
+}
+
+//! a setter of a CUDA pick: `v` stored and the pick on record where it is `least` or more; a refused one changes neither
+def private set_cud_pick(var g : int64&; pick : CudPicked; v, least : int64; name : string) {
+    if (set_raced_knob(g, v, 0l, name)) {
+        g_cud_box.on_record = v >= least ? g_cud_box.on_record | pick : g_cud_box.on_record & ~pick
+    }
+}
+
+//! every race of the CUDA home has run on this card: one whose kernels the card lacks leaves its pick as it was, and is not run again
+def cud_picks_ran {
+    g_cud_box.on_record = ALL_PICKED | CudPicked.raced_here
+}
+
+//! the picks a race or the box's profile has set
+def cud_picks_on_record : CudPicked => g_cud_box.on_record
+
+def set_cud_picks_on_record(v : CudPicked) {
+    g_cud_box.on_record = v
+}
+
+var private g_cud_live_nvrtc = 0l   //! the NVRTC this process compiles with; 0 until the CUDA home's device is up
+
+//! the NVRTC the box's CUDA picks were raced under; 0 = none on record
+def set_cud_raced_nvrtc(v : int64) {
+    set_raced_knob(g_cud_box.raced_nvrtc, v, 0l, "set_cud_raced_nvrtc")
+}
+
+def cud_raced_nvrtc : int64 => g_cud_box.raced_nvrtc
 
 //! the CUDA home names the NVRTC it compiles with, once its device is up
 def set_cud_live_nvrtc(v : int64) {
@@ -439,18 +491,16 @@ def cud_live_nvrtc : int64 => g_cud_live_nvrtc
 
 //! the box's CUDA picks are this compiler's: no NVRTC recorded, no device up yet, or the recorded NVRTC is the live one
 [arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
-def cud_picks_hold : bool => g_cud_raced_nvrtc == 0l || g_cud_live_nvrtc == 0l || g_cud_raced_nvrtc == g_cud_live_nvrtc
+def cud_picks_hold : bool => g_cud_box.raced_nvrtc == 0l || g_cud_live_nvrtc == 0l || g_cud_box.raced_nvrtc == g_cud_live_nvrtc
 
 //! The CUDA short window's split-K knee, the Vulkan knob's twin over the CUDA home's own stamps: a window the s column serves
 //! whose tile grid is at most half this many blocks splits its K; 0 leaves those windows whole. Raced by the mint
 //! (`cud_split_knee_race`); read at every pick. The default serves a box that was never raced.
-var private g_cud_split_k_tgs = CUD_SPLIT_K_TGS_UNRACED
-
 def set_cud_split_k_tgs(v : int64) {
-    set_raced_knob(g_cud_split_k_tgs, v, 0l, "set_cud_split_k_tgs")
+    set_cud_pick(g_cud_box.split_k, CudPicked.split_k, v, 0l, "set_cud_split_k_tgs")
 }
 
-def cud_split_k_tgs : int64 => cud_picks_hold() ? g_cud_split_k_tgs : CUD_SPLIT_K_TGS_UNRACED
+def cud_split_k_tgs : int64 => cud_picks_hold() ? g_cud_box.split_k : CUD_SPLIT_K_TGS_UNRACED
 
 //! ... raced over Q8_0's planes. Each other format has a knee of its own, raced at the first load that has it, for the process
 var private g_cud_split_own : table<int; int64>
@@ -469,47 +519,39 @@ def cud_split_raced(f : KqFmt) : bool => f == KqFmt.q8 || key_exists(g_cud_split
 def cud_split_k_tgs(f : KqFmt) : int64 => f == KqFmt.q8 ? cud_split_k_tgs() : g_cud_split_own?[int(f)] ?? cud_split_k_tgs()
 
 //! The CUDA decode attention's wave over a float mirror (f16, f32), in workgroups a row; 0 = unraced.
-var private g_cud_attn_wave = 0l
-
 def set_cud_attn_wave(v : int64) {
-    set_raced_knob(g_cud_attn_wave, v, 0l, "set_cud_attn_wave")
+    set_cud_pick(g_cud_box.wave, CudPicked.wave, v, 1l, "set_cud_attn_wave")
 }
 
-def cud_attn_wave : int64 => cud_picks_hold() ? g_cud_attn_wave : 0l
+def cud_attn_wave : int64 => cud_picks_hold() ? g_cud_box.wave : 0l
 
 //! ... and over a block-codec mirror (q8_0, tq4, nvfp4), whose stamps carry more work a workgroup
-var private g_cud_attn_wave_blk = 0l
-
 def set_cud_attn_wave_blk(v : int64) {
-    set_raced_knob(g_cud_attn_wave_blk, v, 0l, "set_cud_attn_wave_blk")
+    set_cud_pick(g_cud_box.wave_blk, CudPicked.wave_blk, v, 1l, "set_cud_attn_wave_blk")
 }
 
-def cud_attn_wave_blk : int64 => cud_picks_hold() ? g_cud_attn_wave_blk : 0l
+def cud_attn_wave_blk : int64 => cud_picks_hold() ? g_cud_box.wave_blk : 0l
 
 let CUD_FA_MASKED_F16 = 1l       //! `cud_fa_masked_fp4`: the f16 stamp over the shadow won this card's race
 let CUD_FA_MASKED_PRODUCT = 2l   //! ... the e2m1 product stamp over the K mirror did
 
 //! The masked wide tile's form over an nvfp4 mirror on this card, a `CUD_FA_MASKED_*` value; 0 = unraced, the f16 stamp.
-var private g_cud_fa_masked_fp4 = 0l
-
 def set_cud_fa_masked_fp4(v : int64) {
-    set_raced_knob(g_cud_fa_masked_fp4, v, 0l, "set_cud_fa_masked_fp4")
+    set_cud_pick(g_cud_box.masked, CudPicked.masked, v, 0l, "set_cud_fa_masked_fp4")
 }
 
-def cud_fa_masked_fp4 : int64 => cud_picks_hold() ? g_cud_fa_masked_fp4 : 0l
+def cud_fa_masked_fp4 : int64 => cud_picks_hold() ? g_cud_box.masked : 0l
 
 //! The Q8_0 MMQ leaf's split grid in blocks (`crd_mmq_split`); 0 = unraced, and every site walks its width whole.
-var private g_cud_mmq_split_tgs = 0l
-
 def set_cud_mmq_split_tgs(v : int64) {
-    set_raced_knob(g_cud_mmq_split_tgs, v, 0l, "set_cud_mmq_split_tgs")
+    set_cud_pick(g_cud_box.mmq, CudPicked.mmq, v, 0l, "set_cud_mmq_split_tgs")
 }
 
-def cud_mmq_split_tgs : int64 => cud_picks_hold() ? g_cud_mmq_split_tgs : 0l
+def cud_mmq_split_tgs : int64 => cud_picks_hold() ? g_cud_box.mmq : 0l
 
-//! no pick that holds is there, by those every race sets, the two waves, and the MMQ split's grid
+//! a race of the home has not run: one pick or more is not on record, or they do not hold
 [arch(at="../ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave")]
-def cud_picks_unraced : bool => cud_attn_wave() == 0l && cud_attn_wave_blk() == 0l && cud_mmq_split_tgs() == 0l
+def cud_picks_unraced : bool => (g_cud_box.on_record & ALL_PICKED) != ALL_PICKED || !cud_picks_hold()
 
 //! the key pieces a row of `row_wgs` workgroups takes under `wave`: the most whose workgroups stay inside it, `cap` at most
 def attn_wave_nsplit(wave, row_wgs, cap : int64) : int64 => clamp(wave / max(row_wgs, 1l), 1l, cap)

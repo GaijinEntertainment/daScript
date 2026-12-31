@@ -7499,6 +7499,7 @@ def cud_race_picks(room : int64 = 2l * KNEE_DISCRETE_RING_BYTES) : bool {
     to_log(LOG_INFO, "dasLLAMA cuda: masked wide tile form cud_fa_masked_fp4={cud_fa_masked_fp4()}\n")
     let mmq_tgs = cud_mmq_split_race()
     to_log(LOG_INFO, "dasLLAMA cuda: the MMQ leaf's split grid cud_mmq_split_tgs={mmq_tgs}\n")
+    cud_picks_ran()
     return true
 }
 

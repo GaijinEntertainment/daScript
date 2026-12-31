@@ -41,25 +41,16 @@ def private put(at : uint64; a : array<auto(TT)>) {
 
 //! the picks this process had before a kit raced its own, set again at the end of a cell
 struct private PicksBefore {
-    split_k, wave, wave_blk, masked, mmq, raced : int64
+    box : CudBoxPicks = CudBoxPicks()
 }
 
 def private picks_now() : PicksBefore {
-    let raced = cud_raced_nvrtc()
-    set_cud_raced_nvrtc(0l)             // so that each reads as it is stored
-    let picks = PicksBefore(split_k = cud_split_k_tgs(), wave = cud_attn_wave(), wave_blk = cud_attn_wave_blk(), masked = cud_fa_masked_fp4(),
-        mmq = cud_mmq_split_tgs(), raced = raced)
-    set_cud_raced_nvrtc(raced)
-    return picks
+    var picks = PicksBefore(box = cud_box_picks())
+    return <- picks
 }
 
 def finalize(var p : PicksBefore) {
-    set_cud_split_k_tgs(p.split_k)
-    set_cud_attn_wave(p.wave)
-    set_cud_attn_wave_blk(p.wave_blk)
-    set_cud_fa_masked_fp4(p.masked)
-    set_cud_mmq_split_tgs(p.mmq)
-    set_cud_raced_nvrtc(p.raced)
+    put_cud_box_picks(p.box)
 }
 
 //! planes of format `f` made of random blocks, on the card
@@ -314,12 +305,13 @@ def run_cud_refusals(t : T?) {
     t |> success(refuse_mul(k, m, 1l) |> find("mx4") >= 0)
 }
 
-//! a kit races the card's picks where none that holds is on record, and leaves those that hold as they are
+//! a kit races the card's picks where one is not on record or none holds, and leaves those that hold as they are
 def run_cud_raced_picks(t : T?) {
     var inscope before <- picks_now()
     set_cud_attn_wave(0l)
     set_cud_attn_wave_blk(0l)
     set_cud_mmq_split_tgs(0l)
+    set_cud_picks_on_record(CudPicked())
     t |> success(!cud_race_picks(1l << 46l) && cud_picks_unraced(), "a card with no room for the race: no pick is set")
     for (stale in [0l, cud_live_nvrtc() + 1l]) {
         set_cud_raced_nvrtc(stale)
@@ -332,4 +324,11 @@ def run_cud_raced_picks(t : T?) {
         var inscope k <- make_cud_kit(WINDOW)
         t |> equal([cud_mmq_split_tgs(), cud_raced_nvrtc()], [777l, record], "picks that hold stand")
     }
+    set_cud_picks_on_record(CudPicked())
+    set_cud_split_k_tgs(777l)
+    set_cud_attn_wave(777l)
+    set_cud_attn_wave_blk(777l)
+    set_cud_fa_masked_fp4(CUD_FA_MASKED_F16)
+    var inscope k <- make_cud_kit(WINDOW)
+    t |> success(k.err == "" && cud_split_k_tgs() != 777l && cud_attn_wave() != 777l, "four of the five on record: all are raced")
 }
