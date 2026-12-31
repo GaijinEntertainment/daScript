@@ -174,7 +174,9 @@ model allows.
 | variant | finalize only the active element, then `memzero` |
 | lambda / generator | finalize the capture frame |
 
-Define `def finalize(var x : T)` for any type to replace the generated one; `@do_not_delete` on a
+Define `def finalize(var x : T)` for any type to replace the generated one, generic (`A | B`,
+`auto`) included - for a class only a generic that names it, and `auto` not ahead of an ancestor's
+plain `finalize`; `@do_not_delete` on a
 struct field excludes it entirely (nothing finalized, nothing freed) - how a struct holds a
 *borrowed* reference:
 

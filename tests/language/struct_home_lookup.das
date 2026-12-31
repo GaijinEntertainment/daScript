@@ -145,6 +145,20 @@ def test_clone_of_a_struct_with_an_iterator(t : T?) {
     t |> equal(walker.id, 102)
 }
 
+[test(description = "delete calls the generic finalize of an unrequired module, a private one, and one that takes any type runs for a derived struct and a tuple, but not for a class nor ahead of one that names the struct")]
+def test_generic_finalize(t : T?) {
+    var box <- make_mixed()
+    delete box.walker
+    delete box.strider
+    let of_steps <- take_finalize_log()
+    t |> equal(of_steps, ["steps 1", "steps 1"])
+    delete box.hub_leaf
+    let of_leaf <- take_finalize_log()
+    t |> equal(of_leaf, ["hub leaf 1"], "the generic of the ancestor is in sight here")
+    let swept <- sweep_log()
+    t |> equal(swept, ["named 1", "any", "any", "root 4"])
+}
+
 [test(description = "a let, and a var or let whose struct has a generic clone, are initialized with := from a struct that has an iterator, locals and globals")]
 def test_clone_into_a_let_and_by_a_generic(t : T?) {
     let box <- make_mixed()

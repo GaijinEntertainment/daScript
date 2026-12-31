@@ -109,6 +109,11 @@ def public make_long_handle() : LongHandle => <- LongHandle(id = 1, extra = 2)
 
 def public make_marked() : MarkedBox => MarkedBox(one = Marked(id = 1))
 
+def public sweep_log() : array<string> {
+    sweep()
+    return <- take_finalize_log()
+}
+
 def public make_mixed() : MixedBox {
     var box : MixedBox
     box.tagged.id = 1

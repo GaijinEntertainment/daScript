@@ -24,4 +24,8 @@ def public clone(var dst : Hub | HubOther; src : auto) {
     dst.id = src.id + 1000
 }
 
+def public finalize(var self : Hub | HubOther) {
+    g_finalize_log |> push("hub {self.id}")
+}
+
 def public take_finalize_log() : array<string> => <- g_finalize_log

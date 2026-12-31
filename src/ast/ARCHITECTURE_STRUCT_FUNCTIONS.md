@@ -26,6 +26,24 @@ and classes, and for a `finalize` that is a free function or a class method.
   (`findChainFinalizerAncestor`): a class method, or a free `finalize` that names the ancestor and is
   visible to the class, or sits in the ancestor's module and needs no default argument.
 
+## A generic `finalize` (`ast_infer_type_function.cpp`) {#generic-finalize}
+
+`delete` generates a finalizer when it finds no function, and the generated one is a plain function,
+which wins over a generic in every later call. So before it generates, and for every ancestor
+`nearestFinalizedAncestor` looks at, `hasGenericFinalize` asks whether a call of `_::finalize` picks a
+user's generic. Then the `delete` becomes that call, and the struct counts as one with a written
+`finalize`.
+
+- For a struct value, a generic whose parameter names another struct is not taken: it is an ancestor's,
+  and leaves out the fields the derived struct adds. In a union `A | B` the first name that fits is the
+  one that counts, because the parameter gets that type.
+- One that names the struct wins over an ancestor's plain function, and one that takes any type wins
+  over an ancestor's generic, not over an ancestor's plain function. The overload rules pick the
+  ancestor's in the first two cases, so a search for `_::finalize` drops it (`preferOwnGeneric`).
+- A structure the compiler makes, the capture frame of a lambda for one, takes no generic.
+- One that takes any type is not taken for a class, whose finalizer is a method that chains to the
+  parent class, nor for a pointer, where it would replace the release of the memory.
+
 ## Where `finalize`, `clone`, `=` and `<-` of a struct are found (`ast_infer_type_function.cpp`) {#struct-home-lookup}
 
 These four names have a built-in form, so a lookup that misses the user's function is usually silent:
