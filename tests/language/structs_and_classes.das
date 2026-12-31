@@ -2587,3 +2587,37 @@ def test_clone_and_delete_with_a_private_field(t : T?) {
     t |> equal(length(from.names), 0)
     delete to
 }
+
+struct FixedSize {
+    size : int const = 2
+    origin : int? const
+    items : array<int>
+}
+
+struct WithProperty {
+    size : int
+    items : array<string>
+}
+
+def operator . items(self : WithProperty) : int => length(self!.items)
+
+[test(description = "a generated clone writes a constant field, and a generated clone and finalizer use the field a property of the same name hides")]
+def test_generated_functions_use_the_fields(t : T?) {
+    var number = 7
+    var fixed <- FixedSize(size = 5, origin = unsafe(addr(number)))
+    fixed.items |> push(1)
+    var fixed_copy <- FixedSize()
+    fixed_copy := fixed
+    t |> equal(fixed_copy.size, 5)
+    t |> equal(*fixed_copy.origin, 7)
+    t |> equal(fixed_copy.items, [1])
+    var from : WithProperty
+    from!.items |> push("a")
+    var to : WithProperty
+    to := from
+    delete from
+    t |> equal(to.items, 1)
+    t |> equal(to!.items, ["a"])
+    t |> equal(from.items, 0)
+    delete to
+}

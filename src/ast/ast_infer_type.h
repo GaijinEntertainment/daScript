@@ -682,6 +682,7 @@ namespace das {
         bool hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const;
 
         MatchingFunctions getAssignFunc(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, MatchingFunctions &generics) const;
+        bool copiesConstantField(const TypeDeclPtr &type) const;
 
         ExpressionPtr inferAssignOperator(const string &opName, ExprOp2 *expr);
         bool userCloneReplacesBuiltin(ExprClone *expr) const;

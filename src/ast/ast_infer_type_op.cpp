@@ -1102,6 +1102,15 @@ namespace das {
         setPlainType(expr->type, Type::tVoid, LineInfo()); // we return nothing
         return Visitor::visit(expr);
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generated-field-access
+    static bool readsConstantField(ExprClone *expr) {
+        if (!expr->generated || !expr->right->rtti_isField()) return false;
+        const auto source = static_cast<ExprField *>(expr->right);
+        const auto owner = source->value->type;
+        if (!source->no_promotion || !owner->isStructure() || owner->constant) return false;
+        const auto field = owner->structType->findField(source->name);
+        return field && field->type->constant;
+    }
     void InferTypes::preVisit(ExprClone *expr) {
         Visitor::preVisit(expr);
         markTableStoreTarget(expr->left);
@@ -1231,6 +1240,13 @@ namespace das {
             reportCantClone("type " + describeType(expr->left->type) + " can't be cloned from " + describeType(expr->right->type),
                             expr->left->type, expr->at);
         } else if (!relaxedPointerConst && expr->right->type->constant && !expr->right->type->canCloneFromConst()) {
+            if (readsConstantField(expr) && copiesConstantField(expr->right->type)) {
+                reportAstChanged();
+                auto raw = new ExprCopy(expr->at, expr->left, makeMutable(expr->at, expr->right, expr->right->type), true);
+                raw->generated = true;
+                raw->alwaysSafe = expr->alwaysSafe;
+                return raw;
+            }
             reportCantCloneFromConst("type can't be cloned from const type", CompilationError::cant_copy,
                                      expr->right->type, expr->at);
         } else {
