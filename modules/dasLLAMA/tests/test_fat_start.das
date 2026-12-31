@@ -744,6 +744,18 @@ def test_fat_sidecar_lives_per_user(t : T?) {
     }
 }
 
+[test(description = "A race of the discrete homes works a card at rest untimed for the burn's time before it times an arm, and one that has just timed an arm for two rounds")]
+def test_a_race_burns_a_card_in(t : T?) {
+    var rounds = 0
+    sleep(uint(KNEE_IDLE_NS / 1000000l) + 50u)
+    let start = ref_time_ticks()
+    knee_arms_us($ { rounds++; sleep(5u); }, $ {})
+    t |> success(get_time_nsec(start) >= KNEE_BURN_NS && rounds > 2 + KNEE_ROUNDS, "a card at rest: {rounds} rounds")
+    rounds = 0
+    knee_arms_us($ { rounds++; }, $ {})
+    t |> equal(rounds, 2 + KNEE_ROUNDS, "one that just ran")
+}
+
 //! The rule both GPU homes serve and the pricing their knee races share (`dasllama_gpu_knee`): the split engages at half the
 //! knee, doubles to eight while the grid fits, keeps each share whole chunks - even, or the last one short - and the pickers
 //! crown the cheapest priced knob or cutoff, each standing down under a 1% gain

@@ -96,10 +96,14 @@ for a window under the s column's rows, under `cud_split_k_tgs` (the Vulkan knob
 since the one stream co-runs no roles), the partial planes within the split scratch. `cud_split_knee_race` prices the knee as
 `vk_split_knee_race` does - the shared rung loop (`knee_rungs`) over the same q8 rung table at 31 rows, the weights from the
 same ring of copies past the cache, the s column whole against its split at two, four and eight ways, one role a step on the
-one stream, host wall over a synced run of launches (`knee_best_us`) - and the
+one stream, host wall over a synced run of launches (`knee_arms_us`) - and the
 fat start, the mint (`dasllama_cuda_knee_race`) and a `dasLLAMA_LLM` load run it through `cud_race_picks`, the knob landing in the runtime section as
 `cud_split_k_tgs`. The cells are `test_cud_q8_cm2s_split`, `test_cud_cm2s_short_split_family` (every per-format tile row's s
 column split at 31 rows) and `test_cud_short_window_pick` in `tests/test_cuda_kernels.das`.
+
+**A card at rest is worked before a race times it.** The races of both homes read the host's wall, and a card that stood idle keeps a low
+clock for the first of its work: an RTX 5060 Ti at a model's load runs four times slower for 60 to 90 ms. Where no race has timed
+an arm in the last half second, the arms take turns untimed for 300 ms (`knee_burn`), and for two rounds otherwise.
 
 **The f16 feed admits q8, every kq superblock format (`kq_sb`) and the per-32 ones (`kq_block32`)** - the set the cm2 decode
 callbacks cover (`ARCHITECTURE_GPU_SHARED_GEMM.md#cm2-decode-16bit-lanes`) - and each (format, tile) pair has ONE stamped class, reached through

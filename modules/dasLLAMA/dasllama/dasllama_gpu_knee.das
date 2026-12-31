@@ -57,14 +57,27 @@ let KNEE_MMQ_ROWS = 128l   //! the CUDA MMQ split race's window: one token tile,
 let KNEE_STEPS = 24
 let KNEE_ROUNDS = 7
 let KNEE_DISCRETE_RING_BYTES = 192l << 20l
+let KNEE_IDLE_NS = 500000000l   //! a card no race has timed an arm on for so long may have left its working clock
+let KNEE_BURN_NS = 300000000l   //! ... and takes this much untimed work to be back at it
+var private g_knee_timed_at = 0l        //! the host clock when the last arm was timed; 0 = none yet
 
-//! both arms' best host wall a step - `whole` and `split` each issue `KNEE_STEPS` steps and wait for them - timed in turn, a
-//! round of each, over `KNEE_ROUNDS` rounds after two untimed rounds of each, so drift between the arms' rounds prices neither
-def knee_arms_us(whole : block<() : void>; split : block<() : void>) : tuple<b : double; t : double> {
-    for (_w in range(2)) {
+//! two untimed rounds of each arm, and on a card at rest as many as fill `KNEE_BURN_NS`
+[arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
+def private knee_burn(whole : block<() : void>; split : block<() : void>) {
+    let at_rest = g_knee_timed_at == 0l || get_time_nsec(g_knee_timed_at) > KNEE_IDLE_NS   // clock: control - whether the card is worked first
+    let start = ref_time_ticks()   // clock: control - the end of that work
+    var rounds = 0
+    while (rounds < 2 || (at_rest && get_time_nsec(start) < KNEE_BURN_NS)) {   // clock: control - as above
         invoke(whole)
         invoke(split)
+        rounds++
     }
+}
+
+//! both arms' best host wall a step - `whole` and `split` each issue `KNEE_STEPS` steps and wait for them - timed in turn, a
+//! round of each, over `KNEE_ROUNDS` rounds after the untimed ones, so drift between the arms' rounds prices neither
+def knee_arms_us(whole : block<() : void>; split : block<() : void>) : tuple<b : double; t : double> {
+    knee_burn(whole, split)
     var b = -1.0lf
     var t = -1.0lf
     for (_r in range(KNEE_ROUNDS)) {
@@ -77,6 +90,7 @@ def knee_arms_us(whole : block<() : void>; split : block<() : void>) : tuple<b :
         let us1 = double(get_time_usec(t1)) / double(KNEE_STEPS)
         t = t < 0.0lf ? us1 : min(t, us1)
     }
+    g_knee_timed_at = ref_time_ticks()   // clock: control - what `knee_burn` counts the idle time from
     return (b = b, t = t)
 }
 
