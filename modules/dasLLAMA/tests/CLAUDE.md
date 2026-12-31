@@ -2216,7 +2216,7 @@ in the full suite alone (`test_first_start_race_writes_the_section_the_apply_rea
 outside `DASLLAMA_PARITY_FULL=1` - the Metal twins and knees race their whole ladders, past the test wall; so does the
 Metal knee race's cell `test_the_knee_race_sets_the_split_knees`),
 the Vulkan short window's knee race (`test_the_vulkan_knee_race_sets_the_knee`: under an asked GPU tier on a cm2 device the
-knob, set to a value no rung offers first, lands on a rung of the race or 0 and the snapshot records it; elsewhere it
+knob, set to a value no rung offers first, lands on a rung of the race, on the card's slots or 0 and the snapshot records it; elsewhere it
 stands - a correctness cell, not a verdict on which rung wins), the box-profile apply firing an installed race hook exactly once for a missing section, and the
 fat hook declining outside a fat exe; and the per-user sidecar placement - the `~/.dasllama/tune`
 path, the one-time adoption of a sidecar beside the exe, the placement hook's wiring (registered

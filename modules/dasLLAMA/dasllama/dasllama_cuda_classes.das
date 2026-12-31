@@ -7151,19 +7151,21 @@ def public cud_dev_zeroed(bytes : int64) : uint64 {
 
 // ===== the short window's split-K knee race (ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split) over this file's q8 s column and reduce: synthetic planes, no model =====
 
-//! a width's synthetic planes on the device: a ring of hashed q8 weight copies (`d` x K), `KNEE_S_ROWS` f16 activation rows,
-//! the output, the split's partial planes and the one-region schedule of each split count (the map zero: every block region 0)
+//! a width's synthetic planes on the device: a ring of hashed weight copies of one format (`d` x K), a full tile's f16 activation
+//! rows, the output, the split's partial planes and the one-region schedule of each row count and split count (the map zero: every
+//! block region 0)
 struct private CudKneeSite {
     wq, ws : array<uint64>
     xf, y, part : uint64
-    sched : uint64[4]
+    sched : uint64[2][4]
 }
 
-//! a race's ring of q8 planes of `blocks` blocks: one hashed plane uploaded, the rest its device copies - an address each defeats the cache
-def private knee_q8_ring(blocks : int64; var wq, ws : array<uint64>) {
-    let copies = int(max(2l, KNEE_DISCRETE_RING_BYTES / (blocks * Q8_BLOCK_BYTES) + 1l))
-    var inscope quant_words <- [for (i in range64(blocks * (Q8_QPB / 4l))); knee_q8_word(uint(i), 0u)]
-    var inscope scale_words <- [for (_i in range64((blocks * Q8_SPB + 3l) / 4l)); KNEE_Q8_SCALE_WORD]
+//! a race's ring of planes of `f`, `d` rows of `n` values: one hashed plane uploaded, the rest its device copies - an address each defeats the cache
+def private knee_ring(f : KqFmt; d, n : int64; var wq, ws : array<uint64>) {
+    let bytes = dev_rows_bytes(f, n, d)
+    let copies = int(max(2l, KNEE_DISCRETE_RING_BYTES / (bytes.q + bytes.s) + 1l))
+    var inscope quant_words <- [for (i in range64((bytes.q + 3l) / 4l)); knee_q8_word(uint(i), 0u)]
+    var inscope scale_words <- [for (_i in range64((bytes.s + 3l) / 4l)); KNEE_Q8_SCALE_WORD]
     let qbytes = uint64(long_length(quant_words) * 4l)
     let sbytes = uint64(long_length(scale_words) * 4l)
     wq |> reserve(copies)
@@ -7183,17 +7185,19 @@ def private knee_q8_ring(blocks : int64; var wq, ws : array<uint64>) {
     }
 }
 
-def private knee_site(d, n : int64) : CudKneeSite {
-    var inscope xf_words <- [for (i in range64((KNEE_S_ROWS + TILE_READ_SLACK) * n / 2l)); knee_xf_word(uint(i))]
-    var st = CudKneeSite(xf = buf_upload(xf_words, g_cud.stream), y = cud_dev_zeroed(KNEE_S_ROWS * d * 4l), part = cud_dev_zeroed(8l * KNEE_S_ROWS * d * 4l))
-    knee_q8_ring(d * n / Q8_BLOCK_ELEMS, st.wq, st.ws)
+def private knee_site(f : KqFmt; d, n : int64) : CudKneeSite {
+    var inscope xf_words <- [for (i in range64((KNEE_S_MOST + TILE_READ_SLACK) * n / 2l)); knee_xf_word(uint(i))]
+    var st = CudKneeSite(xf = buf_upload(xf_words, g_cud.stream), y = cud_dev_zeroed(KNEE_S_MOST * d * 4l), part = cud_dev_zeroed(8l * KNEE_S_MOST * d * 4l))
+    knee_ring(f, d, n, st.wq, st.ws)
     let groups = (d + 127l) / 128l
-    for (si, nsk in range(4), [1l, 2l, 4l, 8l]) {
-        var inscope words : array<uint>
-        words |> resize(4l + groups * nsk)
-        var cur = 4l
-        batch_sched_map(unsafe(addr(words[0])), cur, 0l, 0l, KNEE_S_ROWS, groups * nsk)
-        st.sched[si] = buf_upload(words, g_cud.stream)
+    for (ri, rows in range(2), KNEE_S_ROWS) {
+        for (si, nsk in range(4), [1l, 2l, 4l, 8l]) {
+            var inscope words : array<uint>
+            words |> resize(4l + groups * nsk)
+            var cur = 4l
+            batch_sched_map(unsafe(addr(words[0])), cur, 0l, 0l, rows, groups * nsk)
+            st.sched[ri][si] = buf_upload(words, g_cud.stream)
+        }
     }
     return <- st
 }
@@ -7208,58 +7212,62 @@ def private knee_site_release(var st : CudKneeSite) {
     for (b in [st.xf, st.y, st.part]) {
         cuda_mem_free(b)
     }
-    for (b in st.sched) {
-        cuda_mem_free(b)
+    for (of_rows in st.sched) {
+        for (b in of_rows) {
+            cuda_mem_free(b)
+        }
     }
     delete st
 }
 
 //! One width's times at `nsk` chunks: a step is one role on the one stream - a window's GEMM waits on the role before it, so its
 //! latency is the cost - its weights the next copy of the ring; the whole arm the s column into the output, the split arm through
-//! the partial-plane scratch and its reduce
-def private knee_times(st : CudKneeSite; d, n, nsk : int64) : tuple<b : double; t : double> {
+//! the partial-plane scratch and its reduce. Q8_0's knee serves windows of their own rows and padded ones; another format's padded alone
+def private knee_times(f : KqFmt; st : CudKneeSite; d, n, nsk : int64) : tuple<b : double; t : double> {
     let groups = (d + 127l) / 128l
     let nring = length(st.wq)
     let ck = split_k_share(n, nsk, SplitKnee(align = 256l, exact = false))
     var cur = 0   // the ring cursor, carried across the runs: each run reads the copies after the last run's
     return knee_arms_us($ {
-        for (_i in range(KNEE_STEPS)) {
+        for (i in range(KNEE_STEPS)) {
+            let ri = f == KqFmt.q8 ? i & 1 : 1
             var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = 0u)
-            cud_cm2_enc(int(KqFmt.q8), CUD_CM2_TC_S, g_cud.stream, fixed_array(st.wq[cur % nring], st.ws[cur % nring], st.sched[0], st.xf, st.y), pc, groups)
+            cud_cm2_enc(int(f), CUD_CM2_TC_S, g_cud.stream, fixed_array(st.wq[cur % nring], st.ws[cur % nring], st.sched[ri][0], st.xf, st.y), pc, groups)
             cur++
         }
         panic("dasLLAMA cuda: the knee race's whole arm did not land ({cuda_last_error()})") if (!cud_sync())
     }) $ {
-        for (_i in range(KNEE_STEPS)) {
+        for (i in range(KNEE_STEPS)) {
+            let ri = f == KqFmt.q8 ? i & 1 : 1
             var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = uint(ck))
-            cud_cm2_enc(int(KqFmt.q8), CUD_CM2_TC_S, g_cud.stream, fixed_array(st.wq[cur % nring], st.ws[cur % nring], st.sched[knee_way_index(nsk) + 1], st.xf, st.part), pc, groups * nsk)
-            var pr = SkRedArgs(nelem = uint(KNEE_S_ROWS * d), k = uint(nsk), ybase = 0u)
-            enc_splitk_reduce_cls(g_cud.stream, fixed_array(st.part, st.y), pr, splitk_reduce_wgs(KNEE_S_ROWS * d))
+            cud_cm2_enc(int(f), CUD_CM2_TC_S, g_cud.stream, fixed_array(st.wq[cur % nring], st.ws[cur % nring], st.sched[ri][knee_way_index(nsk) + 1], st.xf, st.part), pc, groups * nsk)
+            var pr = SkRedArgs(nelem = uint(KNEE_S_ROWS[ri] * d), k = uint(nsk), ybase = 0u)
+            enc_splitk_reduce_cls(g_cud.stream, fixed_array(st.part, st.y), pr, splitk_reduce_wgs(KNEE_S_ROWS[ri] * d))
             cur++
         }
         panic("dasLLAMA cuda: the knee race's split arm did not land ({cuda_last_error()})") if (!cud_sync())
     }
 }
 
-//! The box's short-window knee on the CUDA s column (`cud_split_k_tgs`): the q8 rung table (`knee_q8_race`) at 31 rows, one role
+//! The box's short-window knee on the CUDA s column of `f` (`cud_split_k_tgs`): the rung tables (`knee_short_race`), one role
 //! a rung - the one stream co-runs none - priced as the other homes price theirs; the knob stands where the device serves no s
 //! column. Leaves the knob set.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
-def cud_split_knee_race : int64 {
-    if (!ensure_q8_batch_cm2s_cls() || !ensure_splitk_reduce_cls()) {
-        to_log(LOG_INFO, "dasLLAMA cuda: short-window knee race skipped - no q8 s column on this device\n")
-        return cud_split_k_tgs()
+def cud_split_knee_race(f : KqFmt = KqFmt.q8) : int64 {
+    if (!cud_cm2_ensure(int(f), CUD_CM2_TC_S) || !ensure_splitk_reduce_cls()) {
+        to_log(LOG_INFO, "dasLLAMA cuda: short-window knee race skipped - no {f} s column on this device\n")
+        return cud_split_k_tgs(f)
     }
     var site : array<CudKneeSite>   // the width the rungs time now
-    let tgs = knee_q8_race("cuda knee", $(d : int64) => (d + 127l) / 128l, $(d : int64) {
-        site |> emplace(knee_site(d, KNEE_Q8_K))
+    let tgs = knee_short_race("cuda knee {f}", 2l * int64(g_cud.sm_count), [1l], $(d, k : int64) {
+        site |> emplace(knee_site(f, d, k))
     }, $ {
         knee_site_release(site[0])
         site |> clear()
-    }) $(d, nsk : int64) : tuple<b : double; t : double> {
-        return knee_times(site[0], d, KNEE_Q8_K, nsk)
+    }) $(d, k, nsk, _together : int64) : tuple<b : double; t : double> {
+        return knee_times(f, site[0], d, k, nsk)
     }
-    set_cud_split_k_tgs(tgs)
+    set_cud_split_k_tgs(f, tgs)
     return tgs
 }
 
@@ -7275,7 +7283,7 @@ def private mmq_knee_site(d, n : int64) : CudMmqKneeSite {
     var inscope xs_rows <- [for (_i in range64(KNEE_MMQ_ROWS * n / Q8_BLOCK_ELEMS)); 0.125]
     var st = CudMmqKneeSite(xq = buf_upload(xq_words, g_cud.stream), xs = buf_upload(xs_rows, g_cud.stream),
         y = cud_dev_zeroed(KNEE_MMQ_ROWS * d * 4l), part = cud_dev_zeroed(8l * KNEE_MMQ_ROWS * d * 4l))
-    knee_q8_ring(d * n / Q8_BLOCK_ELEMS, st.wq, st.ws)
+    knee_ring(KqFmt.q8, d, n, st.wq, st.ws)
     return <- st
 }
 

@@ -14006,30 +14006,41 @@ class TtsPkRope : GkRopeTab {
 
 // ===== the short window's split-K knee race (ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split): synthetic q8 planes, no model =====
 
-//! a width's synthetic planes: a ring of hashed q8 weight copies (`d` x K), `KNEE_S_ROWS` f16 activation rows, four outputs the
-//! steps alternate, the split's one partial-plane scratch, and the one-region schedule of each split count
+//! a width's synthetic planes: a ring of hashed q8 weight copies (`d` x K), a full tile's f16 activation rows, an output for
+//! each role of a step, the split's one partial-plane scratch, and the one-region schedule of each row count and split count
 struct private KneeSite {
     wq, ws : array<uint64>
     xf, part : uint64
-    ys : uint64[4]
+    ys : uint64[2]
     wq_bytes, ws_bytes, xf_bytes, y_bytes, part_bytes : int64
-    sched : uint64[4]
+    sched : uint64[2][4]
     sched_bytes : int64[4]
+}
+
+//! copy `copy` of a plane's hashed quants, `bytes` of them; the widest plane outgrows the staging buffer
+def private knee_weights(bytes : int64; copy : uint) : uint64 {
+    let dev = make_device_buf(bytes)
+    for (part in range64((bytes + STAGING_BYTES - 1l) / STAGING_BYTES)) {
+        let at = part * STAGING_BYTES
+        let fits = min(bytes - at, STAGING_BYTES)
+        var words = unsafe(reinterpret<uint?>(g_gpu.staging.mapped))
+        for (i in range64(fits / 4l)) {
+            unsafe(words[i]) = knee_q8_word(uint(at / 4l + i), copy)
+        }
+        staged_upload(dev, at, fits)
+    }
+    return dev
 }
 
 def private knee_site(d, n : int64) : KneeSite {
     let rb = dev_rows_bytes(KqFmt.q8, n, d)
-    var st = KneeSite(wq_bytes = rb.q, ws_bytes = rb.s, xf_bytes = KNEE_S_ROWS * n * 2l, y_bytes = KNEE_S_ROWS * d * 4l,
-        part_bytes = 8l * KNEE_S_ROWS * d * 4l)
+    var st = KneeSite(wq_bytes = rb.q, ws_bytes = rb.s, xf_bytes = KNEE_S_MOST * n * 2l, y_bytes = KNEE_S_MOST * d * 4l,
+        part_bytes = 8l * KNEE_S_MOST * d * 4l)
     let copies = int(max(2l, KNEE_DISCRETE_RING_BYTES / (rb.q + rb.s) + 1l))
     st.wq |> reserve(copies)
     st.ws |> reserve(copies)
     for (c in range(copies)) {
-        st.wq |> push(make_staged_buf(st.wq_bytes) $(var words) {
-            for (i in range64(st.wq_bytes / 4l)) {
-                unsafe(words[i]) = knee_q8_word(uint(i), uint(c))
-            }
-        })
+        st.wq |> push(knee_weights(st.wq_bytes, uint(c)))
         st.ws |> push(make_staged_buf(st.ws_bytes) $(var words) {
             for (i in range64(st.ws_bytes / 4l)) {
                 unsafe(words[i]) = KNEE_Q8_SCALE_WORD
@@ -14041,16 +14052,18 @@ def private knee_site(d, n : int64) : KneeSite {
             unsafe(words[i]) = knee_xf_word(uint(i))
         }
     }
-    for (i in range(4)) {
+    for (i in range(2)) {
         st.ys[i] = make_device_buf(st.y_bytes)
     }
     st.part = make_device_buf(st.part_bytes)
     let groups = (d + 127l) / 128l
     for (si, nsk in range(4), [1l, 2l, 4l, 8l]) {
         st.sched_bytes[si] = (4l + groups * nsk) * 4l
-        st.sched[si] = make_staged_buf(st.sched_bytes[si]) $(var words) {
-            var cur = 4l
-            batch_sched_map(words, cur, 0l, 0l, KNEE_S_ROWS, groups * nsk)
+        for (ri, rows in range(2), KNEE_S_ROWS) {
+            st.sched[ri][si] = make_staged_buf(st.sched_bytes[si]) $(var words) {
+                var cur = 4l
+                batch_sched_map(words, cur, 0l, 0l, rows, groups * nsk)
+            }
         }
     }
     return <- st
@@ -14066,79 +14079,86 @@ def private knee_site_release(var st : KneeSite) {
     for (b in st.ys) {
         destroy_device_buf(b)
     }
-    for (b in st.sched) {
-        destroy_device_buf(b)
+    for (of_rows in st.sched) {
+        for (b in of_rows) {
+            destroy_device_buf(b)
+        }
     }
     destroy_device_buf(st.xf)
     destroy_device_buf(st.part)
     delete st
 }
 
-//! one arm's `KNEE_STEPS` steps of `rec` recorded once: a submit a timed run
+//! one arm's `KNEE_STEPS` steps of `rec` recorded once: a submit a timed run. The race frees it (`free_transient_cmd`)
 def private knee_arm_cmd(rec : block<(raw : VkCommandBuffer) : void>) : VkCommandBuffer {
-    var raw = alloc_cmd()
+    var raw = alloc_transient_cmd()
     record_cmd(raw, false) $(r; var _h) {
         invoke(rec, r)
     }
     return raw
 }
 
-//! the cm2 s column's set over copy `c` of the ring into output `y` with the split count's schedule
-def private knee_set(st : KneeSite; c, si : int; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet {
-    return cm2_cls_set(int(KqFmt.q8), 32l, fixed_array(st.wq[c], st.ws[c], st.sched[si], st.xf, y),
+//! the cm2 s column's set over copy `c` of the ring into output `y` with the schedule of a row count and a split count
+def private knee_set(st : KneeSite; c, ri, si : int; y : uint64; y_bytes : int64; ybit : uint) : VkDescriptorSet {
+    return cm2_cls_set(int(KqFmt.q8), 32l, fixed_array(st.wq[c], st.ws[c], st.sched[ri][si], st.xf, y),
         fixed_array(st.wq_bytes, st.ws_bytes, st.sched_bytes[si], st.xf_bytes, y_bytes), fixed_array(1u, 2u, 0u, 4u, ybit))
 }
 
-//! One width's times at `nsk` chunks: a step is two roles a window issues together (q beside k, gate beside up), their weights
-//! from two copies of the ring - the whole arm both roles on the s column into the outputs the step alternates, the split arm
-//! both through the one partial-plane scratch and each its reduce, the way a window's split roles serialize on it; one hazard
-//! rail, so a step waits on the outputs it reuses
-def private knee_times(st : KneeSite; d, n, nsk : int64) : tuple<b : double; t : double> {
+//! One width's times at `nsk` chunks: a step is one role, or two a window issues together (gate beside up), each with a copy of the
+//! ring for its weights - the whole arm on the s column, the split arm through the one partial-plane scratch and a reduce for each,
+//! the way a window's split roles serialize on it. Every step writes the same outputs, so on the one hazard rail it waits for the
+//! step before, as a window's does for its input
+def private knee_times(st : KneeSite; d, n, nsk : int64; together : int) : tuple<b : double; t : double> {
     let groups = (d + 127l) / 128l
     let nring = length(st.wq)
     let wi = knee_way_index(nsk)
     let ck = split_k_share(n, nsk, SplitKnee(align = 256l, exact = false))
     var whole, split : table<int; VkDescriptorSet>
-    var red <- [for (yi in range(4)); set_splitk_reduce_cls(fixed_array(st.part, st.ys[yi]), fixed_array(st.part_bytes, st.y_bytes),
+    var red <- [for (yi in range(2)); set_splitk_reduce_cls(fixed_array(st.part, st.ys[yi]), fixed_array(st.part_bytes, st.y_bytes),
         fixed_array(256u, 16u << uint(yi)))]
-    for (i in range(KNEE_STEPS)) {
-        for (j in range(2)) {
-            let c = (2 * i + j) % nring
-            let yi = (i & 1) * 2 + j
-            if (!key_exists(whole, c * 4 + yi)) {
-                whole[c * 4 + yi] = knee_set(st, c, 0, st.ys[yi], st.y_bytes, 16u << uint(yi))
+    let runs = (nring + KNEE_STEPS * together - 1) / (KNEE_STEPS * together)     // that walk the whole ring between them
+    for (i in range(runs * KNEE_STEPS)) {
+        for (j in range(together)) {
+            let c = (together * i + j) % nring
+            let ri = i & 1
+            if (!key_exists(whole, c * 4 + ri * 2 + j)) {
+                whole[c * 4 + ri * 2 + j] = knee_set(st, c, ri, 0, st.ys[j], st.y_bytes, 16u << uint(j))
             }
-            if (!key_exists(split, c)) {
-                split[c] = knee_set(st, c, wi + 1, st.part, st.part_bytes, 256u)
+            if (!key_exists(split, c * 2 + ri)) {
+                split[c * 2 + ri] = knee_set(st, c, ri, wi + 1, st.part, st.part_bytes, 256u)
             }
         }
     }
-    var raw_b = knee_arm_cmd() $(raw) {
+    var raw_b <- [for (run in range(runs)); knee_arm_cmd() $(raw) {
         var h : VkHaz
-        for (i in range(KNEE_STEPS)) {
-            for (j in range(2)) {
-                let yi = (i & 1) * 2 + j
-                var set = whole[((2 * i + j) % nring) * 4 + yi]
+        for (i in range(run * KNEE_STEPS, (run + 1) * KNEE_STEPS)) {
+            for (j in range(together)) {
+                var set = whole[((together * i + j) % nring) * 4 + (i & 1) * 2 + j]
                 var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = 0u)
                 cm2_cls_enc(int(KqFmt.q8), 32l, raw, h, set, pc, groups)
             }
         }
-    }
-    var raw_t = knee_arm_cmd() $(raw) {
+    }]
+    var raw_t <- [for (run in range(runs)); knee_arm_cmd() $(raw) {
         var h : VkHaz
-        for (i in range(KNEE_STEPS)) {
-            for (j in range(2)) {
-                var set = split[(2 * i + j) % nring]
+        for (i in range(run * KNEE_STEPS, (run + 1) * KNEE_STEPS)) {
+            for (j in range(together)) {
+                var set = split[((together * i + j) % nring) * 2 + (i & 1)]
                 var pc = BatchArgs(n = uint(n), d = uint(d), map_off = 4u, ksplit = uint(ck))
                 cm2_cls_enc(int(KqFmt.q8), 32l, raw, h, set, pc, groups * nsk)
-                splitk_reduce_enc(raw, h, red[(i & 1) * 2 + j], KNEE_S_ROWS * d, nsk)
+                splitk_reduce_enc(raw, h, red[j], KNEE_S_ROWS[i & 1] * d, nsk)
             }
         }
-    }
+    }]
+    var nth_b, nth_t = 0
     let times = knee_arms_us($ {
-        submit_wait(raw_b)
+        submit_wait(raw_b[nth_b++ % runs])
     }) $ {
-        submit_wait(raw_t)
+        submit_wait(raw_t[(nth_t++ + (runs + 1) / 2) % runs])       // other copies than the whole arm just read
+    }
+    for (b, t in raw_b, raw_t) {
+        free_transient_cmd(b)
+        free_transient_cmd(t)
     }
     whole |> clear()
     split |> clear()
@@ -14146,9 +14166,9 @@ def private knee_times(st : KneeSite; d, n, nsk : int64) : tuple<b : double; t :
     return times
 }
 
-//! The box's short-window knee on the cm2 s column (`vk_split_k_tgs`): the q8 rung table (`KNEE_Q8_WIDTHS` at `KNEE_Q8_K`) at 31
-//! rows, two co-running roles a rung - the grid the rule sizes the split on counts the role's co-runners - priced by `knee_pick`
-//! as the Metal home prices its own; the knob stands where the device serves no cm2 tile. Leaves the knob set.
+//! The box's short-window knee on the cm2 s column (`vk_split_k_tgs`): `knee_short_race`, one role a step and two
+//! co-running - the grid the rule sizes the split on counts the role's co-runners; the knob stands where the device serves no cm2
+//! tile. Leaves the knob set.
 [arch(at="../ARCHITECTURE_GPU_VULKAN_GEMM.md#vk-short-split")]
 def vk_split_knee_race : int64 {
     if (g_gpu == null || g_gpu.coopmat_mode != COOPMAT_CM2 || !cm2_cls_ensure(int(KqFmt.q8), 32l) || !ensure_splitk_reduce_cls()) {
@@ -14156,13 +14176,13 @@ def vk_split_knee_race : int64 {
         return vk_split_k_tgs()
     }
     var site : array<KneeSite>   // the width the rungs time now
-    let tgs = knee_q8_race("vk knee", $(d : int64) => 2l * ((d + 127l) / 128l), $(d : int64) {
-        site |> emplace(knee_site(d, KNEE_Q8_K))
+    let tgs = knee_short_race("vk knee", 2l * int64(g_gpu.sm_count), [1l, 2l], $(d, k : int64) {
+        site |> emplace(knee_site(d, k))
     }, $ {
         knee_site_release(site[0])
         site |> clear()
-    }) $(d, nsk : int64) : tuple<b : double; t : double> {
-        return knee_times(site[0], d, KNEE_Q8_K, nsk)
+    }) $(d, k, nsk, together : int64) : tuple<b : double; t : double> {
+        return knee_times(site[0], d, k, nsk, int(together))
     }
     set_vk_split_k_tgs(tgs)
     return tgs
@@ -14279,6 +14299,8 @@ def private alt_q8_gemv_wins : bool {
         to_log(LOG_INFO, "vk alt q8_gemv n {n} d {d}: own {us.b} us, ahead {us.t} us  timing-only\n")
         own += us.b
         ahead += us.t
+        free_transient_cmd(raw_own)
+        free_transient_cmd(raw_ahead)
         alt_gemv_site_release(st)
     }
     return ahead < own * 0.97lf
@@ -14391,6 +14413,8 @@ def private alt_khr_rot_wins : bool {
         to_log(LOG_INFO, "vk alt khr_rot n {n} d {d}: own {us.b} us, rotated {us.t} us  timing-only\n")
         own += us.b
         rot += us.t
+        free_transient_cmd(raw_own)
+        free_transient_cmd(raw_rot)
         alt_gemm_site_release(st)
     }
     return rot < own * 0.97lf
@@ -14462,6 +14486,7 @@ def private mmq_device_probe : bool {
         enc_mmq_probe_cls(r, h, set, pc, 1l)
     }
     submit_wait(raw)
+    free_transient_cmd(raw)
     var words : array<float>
     words |> resize(MMQ_PROBE_BYTES / 4l)
     var host = make_host_buf(MMQ_PROBE_BYTES, true, [cached = true])
@@ -14587,6 +14612,8 @@ def private alt_dn_token_wins : bool {
         submit_wait(raw_token)
     }
     to_log(LOG_INFO, "vk alt dn_scan {ALT_DN_ROWS} rows, {ALT_DN_VALUE_HEADS} heads of {ALT_DN_HEAD}: chunked {us.b} us, a token at a time {us.t} us  timing-only\n")
+    free_transient_cmd(raw_chunk)
+    free_transient_cmd(raw_token)
     for (b in fixed_array(st.conv, st.state, st.smalls, st.o, st.caps, st.snap)) {
         destroy_device_buf(b)
     }

@@ -245,11 +245,11 @@ tier, not the backend serving it. The roles:
   (`ARCHITECTURE_GPU_PREFILL_GEMM.md#prefill-split-k`): whether a site splits and how many ways (`split_k_on`,
   `split_k_ways`, `split_k_count`, and `short_split_pick` - the tile and split a short window's GEMM takes, both discrete
   homes' pick - over `dasllama_gpu_math`'s `SplitKnee` and `split_k_share`, the share arithmetic the cm2 chunk is), the rung
-  tables both homes race (`KNEE_Q8_*`, `KNEE_KQ_*`), the race scaffold the homes' races share (`KNEE_S_ROWS`, `KNEE_STEPS`,
+  tables both homes race (`KNEE_Q8_*`, `KNEE_KQ_*`, `KNEE_MODEL_WIDTHS`), the race scaffold the homes' races share (`KNEE_S_ROWS`, `KNEE_STEPS`,
   `KNEE_ROUNDS`, `KNEE_DISCRETE_RING_BYTES`, the two arms' timing loop `knee_arms_us` - a round of each arm in turn, the
   warmups dropped, the best round kept - and the synthetic weight words `knee_q8_word`, `KNEE_Q8_SCALE_WORD`,
   `knee_xf_word`), the rung loop and the pricing that turns its timings into a knob (`knee_rungs`, `knee_candidates`,
-  `knee_pick`, `knee_cut_pick`), the raced knobs' setter (`set_raced_knob`), and the two discrete short splits' knobs
+  `knee_pick`, `knee_price`, `knee_cut_pick`), the discrete homes' short window race over them (`knee_short_race`), the raced knobs' setter (`set_raced_knob`), and the two discrete short splits' knobs
   (`vk_split_k_tgs`, `cud_split_k_tgs` with `set_cud_split_k_tgs`), the CUDA home's other raced knobs with their setters -
   the decode attention's waves (`cud_attn_wave`, `cud_attn_wave_blk`, `attn_wave_nsplit`;
   `ARCHITECTURE_GPU_CUDA_ATTN_WAVE.md#cuda-attn-wave`), the masked wide tile's form (`cud_fa_masked_fp4`), the MMQ split's
