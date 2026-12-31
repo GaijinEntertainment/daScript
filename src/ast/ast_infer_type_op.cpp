@@ -1020,9 +1020,12 @@ namespace das {
     static bool assignOperandsResolved(const ExprOp2 *expr) {
         return assignOperandResolved(expr->left) && assignOperandResolved(expr->right);
     }
-    ExpressionPtr InferTypes::inferAssignOperator(const string &opName, ExprOp2 *expr) {
+    ExpressionPtr InferTypes::inferAssignOperator(const string &opName, ExprOp2 *expr, bool isRaw) {
         if (!assignOperandsResolved(expr)) return nullptr;
         if (!namedInLibrary(opName)) return nullptr;
+        if (!isRaw) {
+            if (auto chained = chainAssignToAncestor(opName, expr)) return chained;
+        }
         auto qualifiedName = "_::" + opName;
         auto tempCall = new ExprLooksLikeCall(expr->at, qualifiedName);
         tempCall->arguments.push_back(expr->left);
@@ -1221,7 +1224,7 @@ namespace das {
         }
         if (!rawCloneOfCopyable) {
             const auto pendingMark = pendingCandidateCount;
-            if (auto opClone = inferAssignOperator("clone", expr)) {
+            if (auto opClone = inferAssignOperator("clone", expr, expr->no_promotion)) {
                 return opClone;
             }
             if (pendingSince(pendingMark)) return Visitor::visit(expr);

@@ -679,22 +679,36 @@ namespace das {
         MatchingFunctions findStructFunc(const string &funcName, const vector<TypeDeclPtr> &types) const;
         MatchingFunctions getCloneFunc(const TypeDeclPtr &left, const TypeDeclPtr &right) const;
         static bool isUserFunction(const Function *fn);
+        static bool isOwnGeneric(const Function *fn, const TypeDecl *type, bool anyType);
         bool hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const;
 
         MatchingFunctions getAssignFunc(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, MatchingFunctions &generics) const;
         bool copiesConstantField(const TypeDeclPtr &type) const;
 
-        ExpressionPtr inferAssignOperator(const string &opName, ExprOp2 *expr);
+        ExpressionPtr inferAssignOperator(const string &opName, ExprOp2 *expr, bool isRaw = false);
+
+        struct AncestorAssign {
+            Structure *shared = nullptr;
+            const Structure *ancestor = nullptr;
+            FunctionPtr function = nullptr;
+        };
+        FunctionPtr mostSpecialized(MatchingFunctions generics, const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, const LineInfo &at) const;
+        FunctionPtr findOwnAssign(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right) const;
+        AncestorAssign findAncestorAssign(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right) const;
+        bool verifyUnsafeAssign(const string &opName, const Function *fn, const LineInfo &at, bool isSafe);
+        enum class AssignCheck { refused, allowed, needsUnsafe };
+        AssignCheck verifyDerivedField(const string &opName, const AncestorAssign &found, const Structure::FieldDeclaration &field, const TypeDeclPtr &right, const LineInfo &at, bool isSafe);
+        AssignCheck verifyDerivedFields(const string &opName, const AncestorAssign &found, const TypeDeclPtr &right, const LineInfo &at, bool isSafe);
+        ExpressionPtr chainAssignToAncestor(const string &opName, ExprOp2 *expr);
         bool userCloneReplacesBuiltin(ExprClone *expr) const;
 
-        bool verifyUnsafeAssign(const string &opName, const Function *fn, const LineInfo &at, bool isSafe);
         bool initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at);
         ExpressionPtr promoteInitToAssign(const string &opName, const TypeDeclPtr &varType, const ExpressionPtr &init, const LineInfo &at);
 
         bool verifyCloneFunc(const MatchingFunctions &fnList, const LineInfo &at) const;
 
         MatchingFunctions getFinalizeFunc(const TypeDeclPtr &subexpr) const;
-        static void preferOwnGeneric(MatchingFunctions &functions, MatchingFunctions &generics, const TypeDeclPtr &type);
+        static void preferOwnGeneric(MatchingFunctions &functions, MatchingFunctions &generics, const TypeDeclPtr &type, bool takeAnyType);
         bool hasGenericFinalize(const TypeDeclPtr &type) const;
         const Structure *nearestFinalizedAncestor(const Structure *st) const;
         static bool isSafeToFinalize(const TypeDeclPtr &type, const Structure *finalizedAncestor);
@@ -1123,11 +1137,11 @@ namespace das {
         static int computeSubstituteDistance(const vector<TypeDeclPtr> &arguments, const FunctionPtr &fn);
 
         // -1 - less specialized, +1 - more specialized, 0 - we don't know
-        int moreSpecialized(const TypeDeclPtr &t1, const TypeDeclPtr &t2, TypeDeclPtr &passType);
+        int moreSpecialized(const TypeDeclPtr &t1, const TypeDeclPtr &t2, TypeDeclPtr &passType) const;
 
         // compares two generics
         //  one generic is more specialized than the other, if ALL arguments are more specialized or the
-        bool copmareFunctionSpecialization(const FunctionPtr &f1, const FunctionPtr &f2, ExprLooksLikeCall *expr);
+        bool copmareFunctionSpecialization(const FunctionPtr &f1, const FunctionPtr &f2, ExprLooksLikeCall *expr) const;
 
         static void applyLSP(const vector<TypeDeclPtr> &arguments, MatchingFunctions &functions);
 

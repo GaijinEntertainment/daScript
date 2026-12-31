@@ -1224,6 +1224,9 @@ namespace das {
         if (param->isAutoOrAlias() && !param->isPointer()) return anyType;
         return param->baseType == type->baseType;
     }
+    bool InferTypes::isOwnGeneric(const Function *fn, const TypeDecl *type, bool anyType) {
+        return isUserFunction(fn) && takesTypeItself(fn->arguments[0]->type, type, anyType);
+    }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#struct-home-lookup
     void InferTypes::addHomeFunctions(MatchingFunctions &functions, MatchingFunctions *generics, const string &funcName, const vector<TypeDeclPtr> &types, bool inferBlock) const {
         if (types.empty()) return;
@@ -1262,7 +1265,9 @@ namespace das {
         findMatchingFunctionsAndGenerics(resultFunctions, resultGenerics, moduleName, inWhichModule, funcName, types, inferBlock, visCheck);
         if (isUnderscoreScoped && hasBuiltinForm(funcName)) {
             addHomeFunctions(resultFunctions, &resultGenerics, funcName, types, inferBlock);
-            if (funcName == "finalize" && types.size() == 1 && types[0]->isStructure()) preferOwnGeneric(resultFunctions, resultGenerics, types[0]);
+            const bool isFinalize = funcName == "finalize";
+            const size_t arity = isFinalize ? 1 : 2;
+            if (types.size() == arity && types[0]->isStructure()) preferOwnGeneric(resultFunctions, resultGenerics, types[0], !isFinalize || !types[0]->isClass());
         }
     }
     MatchingFunctions InferTypes::findStructFunc(const string &funcName, const vector<TypeDeclPtr> &types) const {
@@ -1329,8 +1334,84 @@ namespace das {
             return true;
         }
     }
+    static void keepOwnFunctions(MatchingFunctions &functions, const Structure *st) {
+        functions.erase(remove_if(functions.begin(), functions.end(), [&](const Function *fn) {
+            return devirt::classOf(fn->arguments[0]->type) != st;
+        }), functions.end());
+    }
     MatchingFunctions InferTypes::getCloneFunc(const TypeDeclPtr &left, const TypeDeclPtr &right) const {
-        return findStructFunc("clone", {left, right});
+        auto functions = findStructFunc("clone", {left, right});
+        if (left->isStructure()) keepOwnFunctions(functions, left->structType);
+        return functions;
+    }
+    MatchingFunctions InferTypes::getAssignFunc(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, MatchingFunctions &generics) const {
+        auto leftRef = new TypeDecl(*left);
+        leftRef->ref = true;
+        leftRef->constant = false;
+        vector<TypeDeclPtr> argDummy = {leftRef, right};
+        MatchingFunctions fns;
+        findMatchingFunctionsAndGenerics(fns, generics, "_::" + opName, argDummy, false, true);
+        applyLSP(argDummy, fns);
+        return fns;
+    }
+    FunctionPtr InferTypes::mostSpecialized(MatchingFunctions generics, const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, const LineInfo &at) const {
+        if (generics.size() == 1) return generics.front();
+        auto leftRef = new TypeDecl(*left);
+        leftRef->ref = true;
+        leftRef->constant = false;
+        auto probe = new ExprLooksLikeCall(at, "_::" + opName);
+        auto leftProbe = new ExprConstInt(at, 0);
+        leftProbe->type = leftRef;
+        auto rightProbe = new ExprConstInt(at, 0);
+        rightProbe->type = right;
+        probe->arguments.push_back(leftProbe);
+        probe->arguments.push_back(rightProbe);
+        das_stable_sort(generics.data(), generics.data() + generics.size(), [&](const FunctionPtr &f1, const FunctionPtr &f2) { return copmareFunctionSpecialization(f1, f2, probe); });
+        const bool oneWins = copmareFunctionSpecialization(generics.front(), generics[1], probe);
+        probe->arguments.clear();
+        gc_free_now(leftProbe);
+        gc_free_now(rightProbe);
+        gc_free_now(probe);
+        return oneWins ? generics.front() : nullptr;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#assign-chain
+    FunctionPtr InferTypes::findOwnAssign(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right) const {
+        MatchingFunctions generics;
+        const auto functions = getAssignFunc(opName, left, right, generics);
+        for (auto fn : functions) {
+            if (isUserFunction(fn) && devirt::classOf(fn->arguments[0]->type) == left->structType) return fn;
+        }
+        if (!functions.empty()) return nullptr;
+        for (auto fn : generics) {
+            if (!isOwnGeneric(fn, left, true)) continue;
+            const auto winner = mostSpecialized(generics, opName, left, right, fn->at);
+            return winner ? winner : fn;
+        }
+        return nullptr;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#assign-chain
+    InferTypes::AncestorAssign InferTypes::findAncestorAssign(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right) const {
+        if (!left->isStructure() || !right->isStructure()) return {};
+        auto to = left->structType, from = right->structType;
+        AncestorAssign found;
+        found.shared = to;
+        while (found.shared && !devirt::derivesFrom(from, found.shared)) found.shared = found.shared->parent;
+        if (!found.shared || !found.shared->parent) return {};
+        bool aboveShared = false;
+        for (auto st = to; st; st = st->parent) {
+            auto level = new TypeDecl(st);
+            level->temporary = left->temporary;
+            found.function = findOwnAssign(opName, level, right);
+            if (found.function) {
+                found.ancestor = st;
+                if (!aboveShared) return {};
+                const auto &fields = found.shared->fields;
+                if (any_of(fields.begin() + st->fields.size(), fields.end(), [](const auto &field) { return field.type->isUnresolvedAnywhere(); })) ++pendingCandidateCount;
+                return found;
+            }
+            aboveShared |= st == found.shared;
+        }
+        return {};
     }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generated-field-access
     bool InferTypes::copiesConstantField(const TypeDeclPtr &type) const {
@@ -1340,12 +1421,13 @@ namespace das {
         MatchingFunctions generics;
         const auto functions = getAssignFunc("clone", plain, plain, generics);
         if (any_of(functions.begin(), functions.end(), isUserFunction)) return false;
+        if (findAncestorAssign("clone", plain, plain).function) return false;
         return none_of(generics.begin(), generics.end(), isUserFunction);
     }
     bool InferTypes::hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const {
         MatchingFunctions generics;
         const auto functions = getAssignFunc("clone", varType, initType, generics);
-        if (functions.empty()) return any_of(generics.begin(), generics.end(), isUserFunction);
+        if (functions.empty()) return any_of(generics.begin(), generics.end(), isUserFunction) || findAncestorAssign("clone", varType, initType).function;
         return verifyCloneFunc(functions, at);
     }
     bool InferTypes::verifyCloneFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
@@ -1357,15 +1439,94 @@ namespace das {
               at, CompilationError::unsafe_function_call);
         return false;
     }
-    MatchingFunctions InferTypes::getAssignFunc(const string &opName, const TypeDeclPtr &left, const TypeDeclPtr &right, MatchingFunctions &generics) const {
-        auto leftRef = new TypeDecl(*left);
-        leftRef->ref = true;
-        leftRef->constant = false;
-        vector<TypeDeclPtr> argDummy = {leftRef, right};
-        MatchingFunctions fns;
-        findMatchingFunctionsAndGenerics(fns, generics, "_::" + opName, argDummy, false, true);
-        applyLSP(argDummy, fns);
-        return fns;
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#assign-chain
+    InferTypes::AssignCheck InferTypes::verifyDerivedField(const string &opName, const AncestorAssign &found, const Structure::FieldDeclaration &field, const TypeDeclPtr &right, const LineInfo &at, bool isSafe) {
+        const bool isCopy = opName == "=", isMove = opName == "<-", isClone = !isCopy && !isMove;
+        const string verb = isCopy ? "copied" : isMove ? "moved" : "cloned";
+        const string ownOperator = "operator " + (isClone ? ":=" : opName);
+        const string name = "field '" + field.name + "' of " + found.shared->name;
+        const auto requireUnsafe = [&](const string &message, CompilationError code) {
+            if (isSafe) return AssignCheck::needsUnsafe;
+            error(name + message, "", "", at, code);
+            return AssignCheck::refused;
+        };
+        const auto &type = field.type;
+        auto from = new TypeDecl(*type);
+        from->constant = right->constant || (isClone && type->constant);
+        from->temporary |= right->temporary;
+        const bool typeAllows = isCopy ? type->canCopy() : isMove ? type->canMove() : type->canClone();
+        bool constantAllows = !right->constant || (!isMove && (relaxedPointerConst || type->canCloneFromConst()));
+        const bool temporaryAllows = isClone || !from->isTemp(true, false);
+        bool canAssign = typeAllows && constantAllows && temporaryAllows;
+        bool cloneIsUnsafe = false;
+        if (isClone) {
+            const auto pendingMark = pendingCandidateCount;
+            MatchingFunctions generics;
+            auto clones = getAssignFunc("clone", type, from, generics);
+            const auto inherited = findAncestorAssign("clone", type, from);
+            if (reportedPending(pendingMark, "clone", at)) return AssignCheck::refused;
+            if (inherited.function) return verifyDerivedFields("clone", inherited, from, at, isSafe);
+            if (clones.empty() && !generics.empty()) {
+                const auto winner = mostSpecialized(generics, "clone", type, from, at);
+                clones = winner ? MatchingFunctions{winner} : generics;
+            }
+            const bool hasClone = any_of(clones.begin(), clones.end(), isUserFunction);
+            constantAllows &= hasClone || !type->constant || type->canCloneFromConst() || copiesConstantField(type);
+            canAssign = hasClone || (typeAllows && constantAllows);
+            cloneIsUnsafe = any_of(clones.begin(), clones.end(), [](const Function *fn) { return fn->unsafeOperation; });
+        }
+        if (!canAssign) {
+            error(name + " can't be " + verb + (!typeAllows ? "" : constantAllows ? " from a temporary value" : " from a constant value"),
+                  "'" + ownOperator + "' of " + found.ancestor->name + " covers only the fields of " + found.ancestor->name,
+                  "write an '" + ownOperator + "' for " + found.shared->name, at,
+                  !typeAllows ? (isClone ? CompilationError::cant_clone_type : CompilationError::cant_type)
+                              : isCopy ? CompilationError::cant_copy : isMove ? CompilationError::cant_move : CompilationError::cant_clone);
+            return AssignCheck::refused;
+        }
+        if (cloneIsUnsafe) return requireUnsafe(" can't be cloned without unsafe, its '" + ownOperator + "' is unsafe", CompilationError::unsafe_function_call);
+        if (!isClone && type->hasClasses()) return requireUnsafe(" is or contains a class, and it can't be " + verb + " without unsafe", CompilationError::unsafe_class);
+        if (isMove && strictSmartPointers && type->needInScope()) return requireUnsafe(" has smart pointers, and it can't be moved without unsafe", CompilationError::unsafe_smart_pointer);
+        return AssignCheck::allowed;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#assign-chain
+    InferTypes::AssignCheck InferTypes::verifyDerivedFields(const string &opName, const AncestorAssign &found, const TypeDeclPtr &right, const LineInfo &at, bool isSafe) {
+        if (!verifyUnsafeAssign(opName, found.function, at, isSafe)) return AssignCheck::refused;
+        auto result = found.function->unsafeOperation ? AssignCheck::needsUnsafe : AssignCheck::allowed;
+        const auto &fields = found.shared->fields;
+        for (size_t fi = found.ancestor->fields.size(), fis = fields.size(); fi != fis; ++fi) {
+            if (fields[fi].classMethod) continue;
+            const auto check = verifyDerivedField(opName, found, fields[fi], right, at, isSafe);
+            if (check == AssignCheck::refused) return check;
+            if (check == AssignCheck::needsUnsafe) result = check;
+        }
+        return result;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#assign-chain
+    ExpressionPtr InferTypes::chainAssignToAncestor(const string &opName, ExprOp2 *expr) {
+        const auto &left = expr->left->type;
+        const auto &right = expr->right->type;
+        if (!left->isStructure() || left->constant) return nullptr;
+        const auto pendingMark = pendingCandidateCount;
+        const auto found = findAncestorAssign(opName, left, right);
+        if (reportedPending(pendingMark, opName, expr->at)) return expr;
+        if (!found.function) return nullptr;
+        const auto check = verifyDerivedFields(opName, found, right, expr->at, safeExpression(expr));
+        if (check == AssignCheck::refused) return expr;
+        const string name = (opName == "=" ? "copy" : opName == "<-" ? "move" : "clone") + string("`derived");
+        auto to = expr->left;
+        auto toType = new TypeDecl(found.shared);
+        toType->at = expr->at;
+        toType->temporary = left->temporary;
+        if (left->structType != found.shared) to = new ExprCast(expr->at, to, toType);
+        auto fn = generateDerivedAssign(name, opName, toType, right);
+        fn->unsafeOperation = check == AssignCheck::needsUnsafe;
+        if (!program->findFunction(fn->getMangledName())) program->addFunction(fn);
+        reportAstChanged();
+        auto call = new ExprCall(expr->at, "_::" + name);
+        call->genFlags = expr->genFlags;
+        call->arguments.push_back(to);
+        call->arguments.push_back(expr->right);
+        return call;
     }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool InferTypes::initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at) {
@@ -1390,31 +1551,19 @@ namespace das {
         MatchingFunctions generics;
         const auto pendingMark = pendingCandidateCount;
         auto fns = getAssignFunc(opName, varType, init->type, generics);
+        const auto inherited = findAncestorAssign(opName, varType, init->type);
         if ( pendingSince(pendingMark) ) return nullptr;
+        if ( inherited.function ) fns = {inherited.function};
         if ( fns.empty() && generics.empty() ) return nullptr;
         if ( fns.size() > 1 ) return nullptr;
         if ( fns.empty() && generics.size() > 1 ) {
-            auto leftRef = new TypeDecl(*varType);
-            leftRef->ref = true;
-            leftRef->constant = false;
-            auto probe = new ExprLooksLikeCall(at, "_::" + opName);
-            auto leftProbe = new ExprConstInt(at, 0);
-            leftProbe->type = leftRef;
-            auto rightProbe = new ExprConstInt(at, 0);
-            rightProbe->type = init->type;
-            probe->arguments.push_back(leftProbe);
-            probe->arguments.push_back(rightProbe);
-            das_stable_sort(generics.data(), generics.data() + generics.size(), [&](const FunctionPtr &f1, const FunctionPtr &f2) { return copmareFunctionSpecialization(f1, f2, probe); });
-            const bool oneWins = copmareFunctionSpecialization(generics.front(), generics[1], probe);
-            probe->arguments.clear();
-            gc_free_now(leftProbe);
-            gc_free_now(rightProbe);
-            gc_free_now(probe);
-            if ( !oneWins ) return nullptr;
-            generics.resize(1);
+            const auto winner = mostSpecialized(generics, opName, varType, init->type, at);
+            if ( !winner ) return nullptr;
+            generics = {winner};
         }
         const FunctionPtr &chosen = fns.empty() ? generics.front() : fns.front();
         if ( !verifyUnsafeAssign(opName, chosen, at, unsafeDepth!=0) ) return init;
+        if ( inherited.function && verifyDerivedFields(opName, inherited, init->type, at, unsafeDepth!=0)==AssignCheck::refused ) return init;
         reportAstChanged();
         const char * helper = opName == "<-"
             ? (init->type->ref ? "_::move_to_move_ref" : "_::move_to_move")
@@ -1432,24 +1581,18 @@ namespace das {
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
     MatchingFunctions InferTypes::getFinalizeFunc(const TypeDeclPtr &subexpr) const {
         auto functions = findStructFunc("finalize", {subexpr});
-        if (subexpr->isStructure()) {
-            functions.erase(remove_if(functions.begin(), functions.end(), [&](const Function *fn) {
-                return devirt::classOf(fn->arguments[0]->type) != subexpr->structType;
-            }), functions.end());
-        }
+        if (subexpr->isStructure()) keepOwnFunctions(functions, subexpr->structType);
         return functions;
     }
-    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generic-finalize
-    void InferTypes::preferOwnGeneric(MatchingFunctions &functions, MatchingFunctions &generics, const TypeDeclPtr &type) {
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#own-generic
+    void InferTypes::preferOwnGeneric(MatchingFunctions &functions, MatchingFunctions &generics, const TypeDeclPtr &type, bool takeAnyType) {
         const auto isOwn = [&](bool anyType) {
-            return [&type, anyType](const Function *fn) { return takesTypeItself(fn->arguments[0]->type, type, anyType); };
+            return [&type, anyType](const Function *fn) { return isOwnGeneric(fn, type, anyType); };
         };
         if (any_of(generics.begin(), generics.end(), isOwn(false))) {
-            functions.erase(remove_if(functions.begin(), functions.end(), [&](const Function *fn) {
-                return devirt::classOf(fn->arguments[0]->type) != type->structType;
-            }), functions.end());
+            keepOwnFunctions(functions, type->structType);
         }
-        const auto own = isOwn(!type->isClass());
+        const auto own = isOwn(takeAnyType);
         if (functions.empty() && any_of(generics.begin(), generics.end(), own)) {
             generics.erase(remove_if(generics.begin(), generics.end(), [&](const Function *fn) { return !own(fn); }), generics.end());
         }
@@ -1462,7 +1605,7 @@ namespace das {
         findMatchingFunctionsAndGenerics(functions, generics, "_::finalize", {type}, false, true);
         const bool anyType = !type->isPointer() && !type->isClass();
         return functions.empty() && any_of(generics.begin(), generics.end(), [&](const Function *fn) {
-            return isUserFunction(fn) && takesTypeItself(fn->arguments[0]->type, type, anyType);
+            return isOwnGeneric(fn, type, anyType);
         });
     }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
@@ -1650,7 +1793,7 @@ namespace das {
         }
         return distance;
     }
-    int InferTypes::moreSpecialized(const TypeDeclPtr &t1, const TypeDeclPtr &t2, TypeDeclPtr &passType) {
+    int InferTypes::moreSpecialized(const TypeDeclPtr &t1, const TypeDeclPtr &t2, TypeDeclPtr &passType) const {
         // 0. deal with options
         bool opt1 = t1->baseType == Type::option;
         bool opt2 = t2->baseType == Type::option;
@@ -1844,7 +1987,7 @@ namespace das {
         }
         return 0;
     }
-    bool InferTypes::copmareFunctionSpecialization(const FunctionPtr &f1, const FunctionPtr &f2, ExprLooksLikeCall *expr) {
+    bool InferTypes::copmareFunctionSpecialization(const FunctionPtr &f1, const FunctionPtr &f2, ExprLooksLikeCall *expr) const {
         size_t nArgs = expr->arguments.size();
         bool less = false;
         bool more = false;

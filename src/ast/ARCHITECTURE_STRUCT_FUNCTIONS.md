@@ -26,6 +26,35 @@ and classes, and for a `finalize` that is a free function or a class method.
   (`findChainFinalizerAncestor`): a class method, or a free `finalize` that names the ancestor and is
   visible to the class, or sits in the ancestor's module and needs no default argument.
 
+## How `=`, `<-` and `:=` go through the levels of a derived struct (`ast_infer_type_function.cpp`, `ast_generate.cpp`) {#assign-chain}
+
+An operator written for a struct leaves out the fields a derived struct adds, as a `finalize` does, and
+overload resolution accepts it for two values of the derived struct. So before the usual lookup
+`chainAssignToAncestor` compares two levels. The first is the deepest struct that both sides are or
+derive from. The second is the nearest struct, from the left one up, that has an operator for this
+source (`findAncestorAssign`). When the second is above the first, the ancestor's operator would drop
+fields that both sides have. Then the assignment becomes a call of a generated function
+(`generateDerivedAssign`): it does the same assignment with `cast<Parent>` on the left, which makes the
+same choice for the parent, and then assigns the fields the struct adds. In every other case, a source
+that is the ancestor itself or no struct at all included, the usual lookup decides.
+
+- The generated function is named `` copy`derived ``, `` move`derived `` or `` clone`derived ``, not
+  `clone` or `=`. An overload of those names would answer explicit calls too, and only in a module that
+  happens to contain such an assignment.
+- `=` and `<-` assign the added fields raw, as the built-in copy or move of a whole struct does; `:=`
+  clones each with `:=`, as the generated clone does. Methods of a class are skipped, so the destination
+  stays an object of its own class.
+- What the user has to know is reported where the assignment stands, not in the generated function
+  (`verifyDerivedFields`): a field that can't be copied, moved or cloned, from a constant or a temporary
+  value too, and an operator or a field that needs `unsafe`. The generated assignments are marked safe,
+  and the function an unsafe operation when one of them is, which is what the lint reads.
+- An added field whose type is not inferred yet makes the lookup pending
+  (`ARCHITECTURE_INFER.md#pending-signature`).
+- A raw `!:=` skips the ancestor's operator as it skips the struct's own.
+- `promoteInitToAssign` makes the same choice for an initializer. It returns the initializer itself when
+  it has reported an error, so the caller does not go on to the built-in initialization, which can turn
+  into a move and drop the error.
+
 ## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
 
 A function generated for the fields of a struct handles the storage of each, so it reads the field raw
@@ -33,6 +62,13 @@ A function generated for the fields of a struct handles the storage of each, so 
 through a `reinterpret` to its plain type (`makeMutable`). `:=` reads it as a constant, so an overload
 that writes its source is not picked. A field that can be copied and has no `:=` of its own is copied when
 its type can't be cloned from a constant (`copiesConstantField`): a constant pointer goes to one.
+
+## A generic that names the struct (`ast_infer_type_function.cpp`) {#own-generic}
+
+A plain function wins over a generic, so an ancestor's plain function would win over a generic that
+names the derived struct. For a struct value a search for one of the four names with `_::` drops the
+ancestor's function then (`preferOwnGeneric`). A generic that takes any type wins over an ancestor's
+generic, not over an ancestor's plain function. Generics of the builtin module do not count.
 
 ## Private fields in generated functions (`ast_infer_type_helper.cpp`) {#private-field-access}
 
@@ -51,9 +87,8 @@ user's generic. Then the `delete` becomes that call, and the struct counts as on
 - For a struct value, a generic whose parameter names another struct is not taken: it is an ancestor's,
   and leaves out the fields the derived struct adds. In a union `A | B` the first name that fits is the
   one that counts, because the parameter gets that type.
-- One that names the struct wins over an ancestor's plain function, and one that takes any type wins
-  over an ancestor's generic, not over an ancestor's plain function. The overload rules pick the
-  ancestor's in the first two cases, so a search for `_::finalize` drops it (`preferOwnGeneric`).
+- One that names the struct, or takes any type, is ranked against an ancestor's function as
+  `#own-generic` says.
 - A structure the compiler makes, the capture frame of a lambda for one, takes no generic.
 - One that takes any type is not taken for a class, whose finalizer is a method that chains to the
   parent class, nor for a pointer, where it would replace the release of the memory.
@@ -69,10 +104,10 @@ So after the usual search over the visible modules, `addHomeFunctions` takes the
 argument, looking through one pointer. It stops when the first parameter of a function already found is
 exactly that struct. Otherwise it searches the module that declares the struct, private functions
 included. It does not go on to the struct's ancestors, whose functions leave out the fields the derived
-struct adds. The one exception is a `finalize` that takes a pointer, which has the whole object and its
-memory in hand: there each ancestor follows in the same way, and the nearest one that has a function
-wins, whichever search found it. The functions of a farther ancestor, which `applyLSP` would rank as
-equal, are dropped.
+struct adds: `#finalizer-chain` and `#assign-chain` ask for each ancestor on its own. The one exception
+is a `finalize` that takes a pointer, which has the whole object and its memory in hand: there each
+ancestor follows in the same way, and the nearest one that has a function wins, whichever search found
+it. The functions of a farther ancestor, which `applyLSP` would rank as equal, are dropped.
 
 - Only functions the struct's module itself declares are taken, not what that module can see, and not a
   finalizer or clone the compiler generated there.

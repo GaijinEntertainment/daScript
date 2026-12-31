@@ -232,3 +232,27 @@ def private clear_through_void_ref(var p : void?&) : void {
 def good_wrap_binds_typed_pointer_to_void_ref(var p : int?&) : void {
     unsafe(clear_through_void_ref(p))
 }
+
+// --- Regression: `=` through an ancestor's [unsafe_operation] ---
+// infer refuses the assignment outside `unsafe`: STYLE024 may not
+// fire.
+
+struct UnsafeAssigned {
+    id : int
+}
+
+[unsafe_operation]
+def operator =(var dst : UnsafeAssigned&; src : UnsafeAssigned) {
+    dst.id = src.id
+}
+
+struct UnsafeAssignedLeaf : UnsafeAssigned {
+    extra : int
+}
+
+def good_block_assigns_through_ancestor(var a, b : UnsafeAssignedLeaf&) : void {
+    unsafe {
+        a = b
+        b = a
+    }
+}

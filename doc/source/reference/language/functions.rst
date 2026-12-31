@@ -685,6 +685,39 @@ for you - an inlined function's return, a generator's yield, a lambda capture - 
 runs once, where you wrote it. In a class, ``def operator = (src : U)`` takes ``self`` as the
 destination.
 
+.. _functions_derived_assign:
+
+An operator written for a struct also serves the structs derived from it. When both sides are
+values of a derived struct that has no operator of its own, the ancestor's operator assigns the
+ancestor's fields, and then the fields that the derived struct adds are copied, moved or cloned:
+
+.. code-block:: das
+
+    struct Base {
+        id : int
+    }
+
+    struct Named : Base {
+        name : string
+    }
+
+    def operator := (var dst : Base&; src : Base) {
+        dst.id = src.id + 100
+    }
+
+    [export]
+    def main {
+        let a = Named(id = 1, name = "a")
+        let b := a
+        print("{b.id} {b.name}\n")       // 101 a
+    }
+
+A field that can't be copied, moved or cloned is a compile error there; write an operator for the
+derived struct then. That operator handles the whole struct, and ``cast<Base>(dst) := src`` in it
+runs the one of ``Base``. When the source is a ``Base``, or another type that the operator of
+``Base`` takes and that is not derived from ``Named``, the fields that ``Named`` adds stay as they
+are. A call by name, ``clone(b, a)``, runs the ancestor's function alone.
+
 Inside an operator body, spell the built-in operation with the raw form - ``dst !== src``,
 ``dst !<- src``, ``dst !:= src`` - so an overload on the same pair of types does not call
 itself. The raw forms are listed under :ref:`Original Operator Access <expressions>`. One

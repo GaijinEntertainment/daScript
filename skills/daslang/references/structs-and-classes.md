@@ -140,7 +140,8 @@ class rules.
 `def operator delete(var self : Bar) { ...; delete super.self }`, where `delete super.self` runs
 the parent struct's finalizer on `self`; omitting it silently skips the ancestors' finalizers. A
 derived struct with no finalizer of its own chains like a class: `delete` finalizes the fields it
-adds, then the parent part.
+adds, then the parent part. `=`, `<-` and `:=` chain too: the ancestor's operator for the parent part,
+then the fields the struct adds.
 
 ## Classes
 
