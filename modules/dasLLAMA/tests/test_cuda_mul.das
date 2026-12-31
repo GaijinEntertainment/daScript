@@ -46,6 +46,19 @@ def test_window_plans(t : T?) {
     }
 }
 
+[test(description = "A tower's window takes the tile of the towers' own rule, not a prompt's, and splits, as wide as a tile gets, only where four of its whole grids fit the card's workgroup slots")]
+def test_tower_windows(t : T?) {
+    let card = CudPicks(cores = 36l, tower = true)
+    var prompt = card
+    prompt.tower = false
+    for ((rows, d, tile, ways) in [(1000l, 1152l, 128l, 1l), (512l, 1152l, 128l, 1l), (100l, 1152l, 256l, 6l), (129l, 384l, 32l, 4l), (64l, 4224l, 32l, 1l)]) {
+        let p = pick_cud_mul(CudAsk(fmt = KqFmt.q8, d = d, n = 1152l * 4l, rows = rows), card)
+        t |> equal([p.tile, p.ways, p.groups], [tile, ways, cm2_tiles_at(d, p.rows, tile) * ways], "{rows} rows of {d}")
+    }
+    let ask = CudAsk(fmt = KqFmt.q8, d = 1152l, n = 1152l, rows = 1000l)
+    t |> success(pick_cud_mul(ask, card).tile != pick_cud_mul(ask, prompt).tile, "the control: a prompt's window of that shape takes another")
+}
+
 [test(description = "A window of fewer than 32 rows is padded to 32 and split as a window of 32 is, on every card")]
 def test_few_rows(t : T?) {
     var split = 0

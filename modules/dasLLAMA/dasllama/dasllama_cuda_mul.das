@@ -70,12 +70,13 @@ let private TILES_AT = 8l               //!< a tile record for every 32 rows a w
 
 def private tile_record(rows : int64) : int64 => TILES_AT + (rows / 32l - 1l) * 4l
 
-def card_picks : CudPicks =>
-    CudPicks(cores = int64(g_cud.sm_count), fp4 = g_cud.sm >= FP4_RUNG_SM, split_bytes = cud_mmq_split_tgs(),
+def card_picks(tower : bool = false) : CudPicks =>
+    CudPicks(cores = int64(g_cud.sm_count), tower = tower, fp4 = g_cud.sm >= FP4_RUNG_SM, split_bytes = cud_mmq_split_tgs(),
         use_bytes = g_env_vulkan.cuda_mmq, cores_narrow = cud_alt(CUD_ALT_ROWS_MMA_NARROW), cores32 = cud_alt(CUD_ALT_ROWS_MMA32))
 
 //! every kernel compiled and loaded: a captured graph loads none. Where a pick is not on record, or none holds, the card's are raced first and set for the process
-def make_cud_kit(window : int64) : CudKit {
+//! `tower` = its windows are a picture's rows
+def make_cud_kit(window : int64; tower : bool = false) : CudKit {
     var k = CudKit(window = padded_rows(window))
     if (!cud_init()) {
         k.err = empty(g_cud.why) ? "the card's context does not bind to this thread" : g_cud.why
@@ -86,7 +87,7 @@ def make_cud_kit(window : int64) : CudKit {
     if (cud_picks_unraced()) {
         cud_race_picks()
     }
-    k.box = card_picks()
+    k.box = card_picks(tower)
     if (!empty(failed)) {
         k.err = "{length(failed)} kernels did not compile, {failed[0]} the first"
     } elif (cud_kq_grid() == 0ul) {

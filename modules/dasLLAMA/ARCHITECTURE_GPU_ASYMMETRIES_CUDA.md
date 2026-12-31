@@ -161,7 +161,8 @@ prefill, the MXFP4 expert pieces on the FP4 tensor rung, the nv4 nibble decode, 
 
 ### The CUDA home picks its cm2 column by its own wave model {#cuda-cm2-column}
 
-Every tower Q8_0 cm2 GEMM on this home (`cut_pick`, `cut_pick_whole`) takes its column from `cut_cm2_tc`, not from the
+Every tower cm2 GEMM on this home (`cut_pick`, `cut_pick_whole`, and a `dasLLAMA_LLM` tower's multiply, by `CudPicks.tower`) takes its
+column from one rule (`tower_col`, behind `cut_cm2_tc`), not from the
 Vulkan home's `cm2_wave_col` (`ARCHITECTURE_GPU_VULKAN_GEMM.md#cm2-tile-pick-and-default`); the LLM window's site
 (`cud_cm2_pick`) takes its own column from `cm2_wave_col` at two blocks an SM (`cud_cm2_tc`) and a tower's only where a
 tower hands it one. The two rules stay separate: at 512 rows they pick the same columns at a Qwen3-4B window's widths,

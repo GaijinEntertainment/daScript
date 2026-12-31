@@ -345,7 +345,7 @@ def private float_row(at : uint64; row, n : int64) : uint64 => at + uint64(row *
 def tower_on_card(var f : TowerFile; cap : int64; slice : int64 = SLICE) : Qwen35TowerCuda? {
     var tower = new Qwen35TowerCuda(shape = f.shape, cap = cap)
     tower.file <- f
-    tower.kit <- make_cud_kit(min(slice, tower.most_patches()))
+    tower.kit <- make_cud_kit(min(slice, tower.most_patches()), tower = true)
     return tower
 }
 

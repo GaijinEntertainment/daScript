@@ -472,7 +472,7 @@ let MODULE_AREAS <- {
     "dasllama_arch_qwen3moe" => "llm,vision,audio", "dasllama_attn_prefill" => "llm", "dasllama_batch" => "llm",
     "dasllama_bpe" => "llm", "dasllama_safetensors" => "llm", "dasllama_gpu_resident" => "llm,audio,vision", "dasllama_gpu_tier" => "llm",
     "dasllama_weight_file" => "llm", "dasllama_metal_memory" => "llm", "dasllama_metal_weight_image" => "llm",
-    "dasllama_weight_image" => "llm", "dasllama_cuda_weight_image" => "llm", "dasllama_cuda_mul" => "llm", "dasllama_cuda_pick" => "llm", "dasllama_gpu_planes" => "llm", "dasllama_vulkan_mul" => "llm", "dasllama_vulkan_weight_image" => "llm",
+    "dasllama_weight_image" => "llm", "dasllama_cuda_weight_image" => "llm", "dasllama_cuda_mul" => "llm", "dasllama_cuda_pick" => "llm,audio,vision,tts", "dasllama_gpu_planes" => "llm", "dasllama_vulkan_mul" => "llm", "dasllama_vulkan_weight_image" => "llm",
     "dasllama_cpu_deltanet" => "llm",
     "dasllama_cpu_mul" => "llm",
     "dasllama_cpu_ffn" => "llm",

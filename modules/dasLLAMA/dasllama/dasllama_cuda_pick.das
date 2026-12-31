@@ -39,6 +39,7 @@ enum CudForm {
 //! what the card is, and what its races measured
 struct CudPicks {
     cores : int64                   //!< its SMs; 0 = not known, and nothing splits
+    tower : bool                    //!< the windows are a picture's rows: `tower_col` names their tile, and few of them split
     fp4 : bool                      //!< its tensor cores multiply FP4
     split_bytes : int64              //!< cud_mmq_split_tgs
     use_bytes : int64 = 1l          //!< DASLLAMA_CUDA_MMQ: 0 no int8 or FP4 window, 1 the formats it won for on every card measured, 2 all
@@ -126,14 +127,33 @@ def private pick_bytes(a : CudAsk; box : CudPicks; var p : CudPlan) {
 //! how many ways fill the card's workgroup slots, two an SM, with a grid this small
 def private ways_wanted(tiles, slots : int64) : int64 => tiles * 2l <= slots ? slots / tiles : 1l
 
+//! the tile of a tower's window of `rows` by `d`, `slots` workgroups at once: the fewest whole waves of them, a wave of each tile at
+//! its own weight
+[arch(at="../ARCHITECTURE_GPU_ASYMMETRIES_CUDA.md#cuda-cm2-column")]
+def tower_col(d, rows, slots : int64) : int64 {
+    return 32l if (rows <= 64l)
+    return 128l if (rows <= 128l)
+    return 256l if (slots == 0l)
+    let at_32 = (cm2_tiles_at(d, rows, 32l) + slots - 1l) / slots * 6l
+    let at_128 = (cm2_tiles_at(d, rows, 128l) + slots - 1l) / slots * 10l
+    let at_256 = (cm2_tiles_at(d, rows, 256l) + slots - 1l) / slots * (rows % 256l == 0l ? 16l : 20l)
+    return 256l if (at_256 < at_32 && at_256 < at_128)
+    return at_32 < at_128 ? 32l : 128l
+}
+
+let TOWER_SPLIT_FILL = 4l           //!< a tower's window splits where its whole grid times this fits the card's slots
+
 def private pick_tiles(a : CudAsk; box : CudPicks; var p : CudPlan) {
     let slots = 2l * box.cores
     p.form = CudForm.tiles
     p.x.half = true
     p.rows = padded(a.rows, 32l)
-    p.tile = cm2_wave_col(a.d, p.rows, box.cores, slots)
+    p.tile = box.tower ? tower_col(a.d, a.rows, slots) : cm2_wave_col(a.d, p.rows, box.cores, slots)
     var ways, share = 1l
-    if (box.cores > 0l) {
+    let whole = box.tower && cm2_tiles_at(a.d, a.rows, p.tile) * TOWER_SPLIT_FILL > slots
+    if (whole) {
+        ways = 1l
+    } elif (box.cores > 0l) {
         var want = ways_wanted(cm2_tiles_at(a.d, p.rows, p.tile), slots)
         if (p.tile != 32l) {
             for (tile in [256l, 128l]) {
