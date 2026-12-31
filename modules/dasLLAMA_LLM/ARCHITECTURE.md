@@ -99,6 +99,8 @@ below know no family; they stand beside the families, not in the platform, while
   prompt's attention kernel. A window leaves up to four of a stream's checkpoints on its way: a deltanet scans up to each,
   and its state is copied before it goes on. The last layer of a window runs on the rows that end a prompt alone, or on all
   of them where the drafting head or the block drafter reads it.
+  A decode step takes up to sixteen streams, or thirty-two where the model serves more than sixteen, and a window ends as
+  many prompts as a step has rows: its last layer runs on those rows as a step does.
   Up to sixteen rows that a call feeds, of all its streams together, go as the rows of one decode step: a window of so few
   takes as long as one of thirty-two. They are scanned as a round's are, and like a round's those of one stream read its keys
   once between them where the keys are many. Where tokens are drafted, over a picture's rows and around a checkpoint inside

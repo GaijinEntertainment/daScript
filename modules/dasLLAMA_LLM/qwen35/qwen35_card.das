@@ -26,8 +26,7 @@ require math
 //! deltanet's numbers lie, the plan, and what a file must be. No card is asked and nothing is launched.
 
 let WINDOW = 1024l              //!< the rows of one prefill pass
-let SEGMENTS = 8l               //!< the streams of one
-let KEEP_INSIDE = 4l            //!< the checkpoints each of them leaves inside it
+let KEEP_INSIDE = 4l            //!< the checkpoints each stream leaves inside it
 let STEP_ROWS = 16l             //!< the rows of one decode step; a round on CUDA has up to `PASS_ROWS` there
 let HEAD = 256l                 //!< the one width of an attention head this family has
 let STATE = 128l                //!< ... and of a deltanet's

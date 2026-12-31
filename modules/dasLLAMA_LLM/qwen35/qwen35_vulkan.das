@@ -44,6 +44,7 @@ require vulkan
 //! state as it was, and the rows that stood are scanned into the states after it.
 
 let private IMAGE = ImageKind(family = "qwen35", home = "vulkan", version = 1ul, slab = VUL_SLAB)   //!< the version goes up with the order the planes are taken in
+let private SEGMENTS = 8l               //! the streams of a window
 let private LAYERS_MOST = 8l            //! the layers of one command of a window
 let private FEW_ROWS = 32l              //! a window of no more rows multiplies as a step does: on KHR matrix cores a prompt's kernels cost as much for one row as for sixty-four
 let private FEW_ROWS_NV = 8l            //! ... on the vendor's own they start cheaper

@@ -31,7 +31,7 @@ require math
 
 //! Qwen3.5 on an NVIDIA card. Every weight, every stream's K/V rows, deltanet states and checkpoints, and every scratch byte is on
 //! the card and allocated at load. Launches go to one queue and run in the order they are made, but for a round's deltanets, which have
-//! one for each stream (`on_own_queues`). A prompt goes in windows, several streams side by side; a decode call steps up to `STEP_ROWS`
+//! one for each stream (`on_own_queues`). A prompt goes in windows, several streams side by side; a decode call steps up to `PASS_ROWS`
 //! streams through the layers together, as one captured graph. A state is stepped where it lies, so a stream has one, and starts only
 //! where a state was left: after its last row, or at a checkpoint. A few streams take rounds where the file has a drafting head, or a
 //! DFlash file drafts in its place: tokens are drafted, then scored in one step that leaves the states as they were, and the rows up to
@@ -41,7 +41,7 @@ let private IMAGE = ImageKind(family = "qwen35", home = "cuda", version = 1ul)  
 let private WHOLE_KEYS = 512l           //! a step over fewer keys than these walks them in one piece a head
 let private ROUND_PIECES_MOST = 64l     //! the pieces the prompt's kernel walks a round's keys in, a head
 let private ROUND_ROWS = 8l             //! the rows a round scores for each of its streams, and for them all where it cannot be wide
-let private PASS_ROWS = 4l * ROUND_ROWS //! the most rows of a decode pass: a wide round's
+let private PASS_ROWS = 4l * ROUND_ROWS //! the most rows of a decode pass: a wide round's, or a step's of more than `STEP_ROWS` streams
 let private BLOCK_ROWS = 64l            //! the most rows of the blocks drafted side by side: a step's kernels take no more
 let private WIDE_TEAM = 2l * TEAM       //! the most streams that draft together where rounds are wide
 let private WORTH = 0.25                //! a draft that stands less often than this costs a round more than it gives
@@ -151,8 +151,9 @@ class Qwen35Cuda : LlmModel {
     sides : int                         //! the card's queues beside `s` that a round's streams go on; 0 on Windows, where they cost more than they save
     far_ok : bool                       //! there is a kernel for one row over many keys
     wide_steps : bool                   //! ... and for a step of `PASS_ROWS` rows of every format, where several streams may draft
-    pass_rows : int64 = STEP_ROWS       //! the rows of a decode pass the scratch and the desk have room for
+    pass_rows : int64 = STEP_ROWS       //! the rows of a decode pass the scratch and the desk have room for, and the streams of a window
     pass_pieces : int64 = FA_DEC_SPLIT_MAX  //! ... and the pieces their keys are walked in, a head, all together
+    round_room : int64 = STEP_ROWS      //! the rows of the window's scratch a round has for each deltanet
 
     def override const info : LlmInfo =>
         LlmInfo(family = "qwen35", home = "cuda", ctx = plan.ctx, max_streams = plan.streams, prefill_cap = WINDOW, prefill_joint = true, cuts_media = true, picks_top = true, keeps_unclosed = true, shares_filed = true,
@@ -489,7 +490,7 @@ class Qwen35Cuda : LlmModel {
                 segs |> push(Segment(slot = slot, row0 = used, rows = n, start = start, ends = start + n == long_length(st.ask.prompt), save = save, marks = range(mark0, length(marks))))
                 left -= n
                 used += n
-                if (used == WINDOW || long_length(segs) == SEGMENTS) {
+                if (used == WINDOW || long_length(segs) == pass_rows) {
                     window(used)
                     segs |> clear()
                     marks |> clear()
@@ -978,7 +979,7 @@ class Qwen35Cuda : LlmModel {
         delete out
         out <- [for (a in asks); DecodeAnswer(id = a.id)]
         var inscope fed : array<int64>      // the asks of the step being gathered
-        fed |> reserve(STEP_ROWS)
+        fed |> reserve(pass_rows)
         for (a, i in asks, count()) {
             var st & = unsafe(book.slots[held(book, a.id)])
             if (a.feed < 0l) {
@@ -988,7 +989,7 @@ class Qwen35Cuda : LlmModel {
             } else {
                 st.s.recent |> push(a.feed)
                 fed |> push(int64(i))
-                if (long_length(fed) == STEP_ROWS) {
+                if (long_length(fed) == pass_rows) {
                     step_or_round(asks, fed, out)
                     fed |> clear()
                 }
@@ -1081,7 +1082,7 @@ class Qwen35Cuda : LlmModel {
     def const team_most : int64 => wide_steps ? WIDE_TEAM : block_drafter == null ? TEAM : 2l
 
     //! the row of the window's scratch a round's rows through deltanet `nth` start at
-    def const round_base(nth : int64) : int64 => nth * pass_rows
+    def const round_base(nth : int64) : int64 => nth * round_room
 
     //! the streams of these asks and what each is to draft; empty = they take a plain step
     def drafting(asks : array<DecodeAsk>; fed : array<int64>) : array<Drafting> {
@@ -1757,14 +1758,14 @@ def private lay_pass(var b : CudBump; m : Qwen35Cuda; most : MulRun) : PassSpans
     p.y = take_floats(b, n, s.dim)
     p.normed = take_x(b, n, s.dim, norms)
     p.att = take_x(b, n, max(q_dim(s), value_dim(s)), outs)
-    let round_rows = m.drafts > 0l && !most.step ? layers_of(m.file, true) * m.pass_rows : 0l     // of every deltanet at once: `round_base`
+    let round_rows = m.drafts > 0l && !most.step ? layers_of(m.file, true) * m.round_room : 0l     // of every deltanet at once: `round_base`
     p.rows_in = take_floats(b, 1l, max(n * max(2l * q_dim(s) + (most.step ? 2l * kv_dim(s) : 0l), conv_dim(s) + value_dim(s)), round_rows * conv_dim(s)))
     if (!most.step || kv_block_codec(m.kept_as)) {
         p.keys = take_floats(b, n, 2l * kv_dim(s))
     }
     if (!most.step) {
         p.conv = take_floats(b, max(n, round_rows), conv_dim(s))
-        p.chunks = take(b, uint64(((n + int64(DN_CHUNK_C) - 1l) / int64(DN_CHUNK_C) + SEGMENTS) * s.value_heads * int64(DNC_REC_Q)) * 16ul)
+        p.chunks = take(b, uint64(((n + int64(DN_CHUNK_C) - 1l) / int64(DN_CHUNK_C) + m.pass_rows) * s.value_heads * int64(DNC_REC_Q)) * 16ul)
     }
     p.gate = take_floats(b, n, max(s.ffn, s.dim))
     p.up = take_floats(b, n, max(s.ffn, s.dim))
@@ -1959,10 +1960,11 @@ def private land_weights(var m : Qwen35Cuda) : bool =>
     (land_cud_image(m.file.weights, m.weights, m.s) && put_numbers(m) && put_signs(m) && (m.block_drafter == null || m.block_drafter.land(m.s))
         && (m.tower == null || land_cud_image(m.tower.file.weights, m.tower.weights, m.s)))
 
-//! how many rows a decode pass may have, by who may draft
+//! how many rows a decode pass may have, by how many streams there are and who may draft
 def private size_passes(var m : Qwen35Cuda; how : LlmSettings) {
     m.wide_steps &&= m.drafts > 0l && how.streams != 1l
-    m.pass_rows = m.wide_steps ? PASS_ROWS : STEP_ROWS
+    m.round_room = m.wide_steps ? PASS_ROWS : STEP_ROWS
+    m.pass_rows = m.wide_steps || streams_of(mem_ask(how)) > STEP_ROWS ? PASS_ROWS : STEP_ROWS
     m.pass_pieces = m.kept_as != KVDtype.f16 ? 0l : ROUND_PIECES_MOST * (m.wide_steps ? PASS_ROWS : m.drafts == 0l ? STEP_ROWS : ROUND_ROWS)     // the tile reads halves
 }
 
@@ -2022,8 +2024,8 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     if (!empty(m.plan.why)) return m.plan.why
     let places = m->own_places()
     m.image |> resize(state_places(m.plan))
-    m.segs |> reserve(SEGMENTS)
-    m.marks |> reserve(SEGMENTS * KEEP_INSIDE)
+    m.segs |> reserve(m.pass_rows)
+    m.marks |> reserve(m.pass_rows * KEEP_INSIDE)
     m.ends_team |> reserve(STEP_ROWS)
     m.ends_saves |> reserve(STEP_ROWS)
     m.scratch = cuda_mem_alloc(counted.bytes)
