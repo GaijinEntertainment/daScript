@@ -406,15 +406,18 @@ def private head_beside(path : string; how : LlmSettings) : string {
 }
 
 let private DRAFT_IDS = 98304l
-var private g_draft_ids = DRAFT_IDS
+var private g_draft_ids = -1l       //! a test's own number, under 0 = none
 
 //! The token ids a draft is picked from, the lowest: a vocabulary lists its tokens by how common they are, and reading the whole output
-//! table for each draft costs more than the rare ones past these bring
-def draft_ids(s : Qwen35Shape) : int64 => g_draft_ids > 0l ? min(g_draft_ids, s.vocab) : s.vocab
+//! table for each draft costs more than the rare ones past these bring. `asked` is the device's own setting: 0 = every id, under 0 = none
+def draft_ids(s : Qwen35Shape; asked : int64) : int64 {
+    let ids = g_draft_ids >= 0l ? g_draft_ids : asked >= 0l ? asked : DRAFT_IDS
+    return ids > 0l ? min(ids, s.vocab) : s.vocab
+}
 
-//! a test's own number for the loads to come: 0 = every id, under 0 = the family's
+//! a test's own number for the loads to come, whatever a setting says: 0 = every id, under 0 = the setting's again
 def set_draft_ids_(ids : int64) {
-    g_draft_ids = ids < 0l ? DRAFT_IDS : ids
+    g_draft_ids = ids
 }
 
 //! "" = the file has a drafting head, or none is demanded

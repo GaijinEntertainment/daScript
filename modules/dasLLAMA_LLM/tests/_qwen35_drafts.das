@@ -7,6 +7,7 @@ require _qwen35_rig public
 require _made_dflash public
 require _made_tower
 require dasllama/dasllama_gguf
+require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_prefix   // context_weights_mark
 require dasllama/dasllama_weight_file
@@ -602,17 +603,25 @@ def private low_ids_alone(t : T?; var m : LlmModel?; words : ModelText; ids : in
     t |> success(!any(said) $(own) => own.drafted == 0l, "of {ids}, all draft: {[for (own in said); own.drafted]}")
 }
 
+//! `body` with drafts picked from the `ids` lowest ids, 0 = every one, whatever the box's setting says
+def private with_draft_ids(ids : int64; body : block<void>) {
+    set_draft_ids_(ids)
+    with_put_back(${ set_draft_ids_(-1l); }) {
+        invoke(body)
+    }
+}
+
 def four_draft(t : T?) {
     let how = LlmSettings(ctx = 512l, streams = 4l)
     ask_model(t, DRAFTING, how, [
         ("streams whose prompts were read in one window, one of a single token among them, begin as each does alone, go on in rounds one after another and say what they do in steps, near ties on CUDA and Vulkan aside, and as many of their drafts stand", @@after_one_window),
         ("two to four streams asked together for more than a token each all draft, one that is asked for a token beside them does not, and they say what they say in steps, near ties on CUDA and Vulkan aside, drawn from alike or each in its own way; their drafts stand as they do alone", @@drafting_together)])
     for (ids in [256l, 0l]) {           // drafts are picked from the lowest ids alone, or from every one: the load settles which
-        set_draft_ids_(ids)
-        with_model(t, DRAFTING, how) $(var m; words) {
-            low_ids_alone(t, m, words, ids)
+        with_draft_ids(ids) {
+            with_model(t, DRAFTING, how) $(var m; words) {
+                low_ids_alone(t, m, words, ids)
+            }
         }
-        set_draft_ids_(-1l)
     }
 }
 
@@ -1532,6 +1541,8 @@ def odds_of(t : T?; toks : array<uint>; rows, n : int64) : float[int(STEP_ROWS)]
     return sure
 }
 
+let private BOOK_IDS = 98304l   //! the lowest ids the book and the driver pick their drafts from
+
 //! the tokens a home's driver drafts behind `feed` where it read `wide`, the last `fed` rows of it in a step and those before in a window, the first at
 //! position `start`; `want` is what the book has of them, or nothing
 typedef DraftsBehind = function<(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64; want : DflashSays) : array<int64>>
@@ -1543,14 +1554,16 @@ def blocks_by_the_book(t : T?; drafts_behind : DraftsBehind) {
     var shape = made_shape(1024l, 0l, 1024l)
     shape.layers = 2l
     shape.kv_heads = 4l
-    with_made_drafter(t, MODEL, shape, MadeWrong(), 0l, true, LlmSettings(ctx = 2048l, streams = 2l)) $(var m; _words; drafter) {
-        var inscope model <- open_qwen35(MODEL, false)
-        var inscope f <- open_dflash(drafter, model.shape)
-        t |> equal(f.why, "")
-        for (start, rows, fed in [0l, 1000l], [1100l, 60l], [3l, 1l]) {
-            var inscope wide <- [for (i in range64((rows + fed) * 2048l)); float(int(uint(i + start) * 2654435761u >> 25u) - 64) / 64.0]
-            var inscope want <- dflash_says(f, model, wide, start, draft_ids(model.shape), 1000l, 7l)
-            t |> equal(long_length(invoke(drafts_behind, t, f, m, wide, start, fed, 1000l, 7l, want)), 7l, "{rows} rows from {start} on, then {fed}")
+    with_draft_ids(BOOK_IDS) {
+        with_made_drafter(t, MODEL, shape, MadeWrong(), 0l, true, LlmSettings(ctx = 2048l, streams = 2l)) $(var m; _words; drafter) {
+            var inscope model <- open_qwen35(MODEL, false)
+            var inscope f <- open_dflash(drafter, model.shape)
+            t |> equal(f.why, "")
+            for (start, rows, fed in [0l, 1000l], [1100l, 60l], [3l, 1l]) {
+                var inscope wide <- [for (i in range64((rows + fed) * 2048l)); float(int(uint(i + start) * 2654435761u >> 25u) - 64) / 64.0]
+                var inscope want <- dflash_says(f, model, wide, start, BOOK_IDS, 1000l, 7l)
+                t |> equal(long_length(invoke(drafts_behind, t, f, m, wide, start, fed, 1000l, 7l, want)), 7l, "{rows} rows from {start} on, then {fed}")
+            }
         }
     }
     // tables in superblocks, whose scores swing so far that a rounding at the end of a shortlist shows: only the walk is held to the book
