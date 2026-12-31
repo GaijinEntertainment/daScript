@@ -159,7 +159,7 @@ namespace das {
                 return call->name == mangled || call->name == ("_::" + mangled);
             }
             if ( !call->func || call->func->name != "finalize" ) return false;
-            if ( call->arguments.size() != 1 ) return false;
+            if ( call->arguments.empty() ) return false;
             auto arg = call->arguments[0];
             if ( !arg || !arg->rtti_isCast() ) return false;
             auto cast = static_cast<ExprCast*>(arg);
@@ -1120,7 +1120,7 @@ namespace das {
             if ( fn->isClassMethod && fn->classParent && fn->classParent->parent
                 && !fn->generated
                 && fn->name == "finalize"
-                && findChainFinalizerAncestor(fn->classParent) ) {
+                && findChainFinalizerAncestor(fn->classParent, program->library) ) {
                 SuperChainMatch match;
                 match.finalizeParent = fn->classParent->parent;
                 auto count = reduceSuperCount(countSuperCalls(fn->body, match));

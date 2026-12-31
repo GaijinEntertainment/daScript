@@ -211,7 +211,7 @@ constructors. Inside a derived class's finalizer (``operator delete``),
         }
     }
 
-For classes, the compiler rewrites ``delete super.self`` into ``delete cast<T>(self)``
+The compiler rewrites ``delete super.self`` into ``delete cast<T>(self)``
 where ``T`` is the *immediate* parent. If the parent has no finalizer of its own, the
 compiler generates one that finalizes the parent's own fields and chains up in turn —
 so every level of the hierarchy finalizes its own slice of the object exactly once.
@@ -234,13 +234,12 @@ its generated finalizer cleans the derived slice and chains to the parent, so de
 a ``Derived`` always runs the ancestor's finalizer — no boilerplate forwarding needed.
 
 ``delete super.self`` is only valid inside an ``operator delete`` (or equivalently
-``def finalize``) of a class that has a base with a finalizer somewhere in its
-ancestry; other uses are rejected at compile time. The same form also works for struct
-finalizers declared as free functions — see :ref:`Structs <structs>`. For struct
-hierarchies, ``finalize`` resolution honors inheritance substitution (a derived struct
-can be passed where its base is expected), so ``delete super.self`` resolves to the
-closest ancestor with a user-defined finalizer; structs do not chain field slices the
-way classes do.
+``def finalize``) of a class or struct that has a base with a finalizer somewhere in its
+ancestry; other uses are rejected at compile time.
+
+A finalizer declared as a free function, ``def finalize(var self : Base)``, takes part in the
+chain in the same way, for classes and for structs (see :ref:`Structs <structs>`). The lint above
+checks finalizers that are class methods, whichever form the finalizer of the ancestor has.
 
 Alternatively, the parent's method can be called directly using the backtick syntax:
 

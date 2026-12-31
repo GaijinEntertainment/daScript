@@ -2,6 +2,30 @@
 
 Companion to `ARCHITECTURE.md` in this folder.
 
+## How `delete` goes through the levels of a derived struct (`ast_infer_type_function.cpp`, `ast_generate.cpp`) {#finalizer-chain}
+
+A `finalize` written for a struct knows the fields of that struct and of its ancestors, and nothing of
+the fields a derived struct adds. Overload resolution accepts it for a derived struct all the same, so
+`delete` does not take its answer as it is: for a struct value `getFinalizeFunc` keeps only the
+functions that take exactly that struct.
+
+A struct with no function of its own gets a generated finalizer. When no ancestor has a written one,
+the generated one deletes every field. When one has (`nearestFinalizedAncestor`), it deletes the
+fields the struct adds and ends with `delete cast<Parent>(__this)`, which makes the same choice for the
+parent (`generateStructureFinalizer`). `delete super.self` becomes the same delete of the immediate
+parent. So the fields of each level are finalized once, a derived level before its parent, for structs
+and classes, and for a `finalize` that is a free function or a class method.
+
+- The fields up to the nearest ancestor with a written `finalize` are that function's to delete, so a
+  pointer among them does not make the `delete` require `unsafe` (`isSafeToFinalize`).
+- Collection at scope exit runs no user code, so a struct with such an ancestor is not collected
+  (`isPodDelete`).
+- A `finalize` that takes a pointer replaces the whole delete of the pointer, the release of the memory
+  included. It serves a pointer to a derived struct too, and the generated finalizer does not run.
+- The lint that asks a class's finalizer method for `delete super.self` counts the same ancestors
+  (`findChainFinalizerAncestor`): a class method, or a free `finalize` that names the ancestor and is
+  visible to the class, or sits in the ancestor's module and needs no default argument.
+
 ## Where `finalize`, `clone`, `=` and `<-` of a struct are found (`ast_infer_type_function.cpp`) {#struct-home-lookup}
 
 These four names have a built-in form, so a lookup that misses the user's function is usually silent:

@@ -35,6 +35,16 @@ def private clone(var dst : Sealed; src : Sealed) {
     dst.id = src.id + 100
 }
 
+struct public Base {
+    id : int
+    data : array<int>
+}
+
+def public finalize(var self : Base) {
+    g_finalize_log |> push("base {self.id}")
+    delete self.data
+}
+
 struct public Stamp {
     id : int
 }
@@ -50,6 +60,14 @@ struct public Parcel {
 
 def private operator <-(var dst : Parcel&; src : Parcel&) {
     dst.id = src.id + 100
+}
+
+struct public Middle : Root {
+    more : int
+}
+
+def public finalize(var self : Middle) {
+    g_finalize_log |> push("middle {self.id}")
 }
 
 struct public Tagged {

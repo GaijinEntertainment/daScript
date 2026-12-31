@@ -691,6 +691,8 @@ namespace das {
         bool verifyCloneFunc(const MatchingFunctions &fnList, const LineInfo &at) const;
 
         MatchingFunctions getFinalizeFunc(const TypeDeclPtr &subexpr) const;
+        const Structure *nearestFinalizedAncestor(const Structure *st) const;
+        static bool isSafeToFinalize(const TypeDeclPtr &type, const Structure *finalizedAncestor);
 
         bool verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const;
 

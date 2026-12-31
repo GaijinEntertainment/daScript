@@ -62,7 +62,7 @@ Finalizers obey the following rules:
 
 If a custom ``finalize`` is available, it is called instead of default one.
 
-For derived classes, finalizers chain through the inheritance hierarchy — each level
+For derived structs and classes, finalizers chain through the inheritance hierarchy — each level
 finalizes its own fields and runs the parent's finalizer via ``delete super.self``
 (written explicitly in user finalizers, generated automatically otherwise). See
 :ref:`Classes <classes>`.
@@ -224,6 +224,9 @@ A struct's own ``finalize`` is found from any module. When the deleting module s
 for the struct, ``delete`` calls the one in the module that declares the struct. This works even when
 the deleting module does not require that module, or when the function is private. A ``finalize`` that
 needs a default argument to be filled in is not found this way.
+
+The ``finalize`` of every ancestor is found the same way, so ``delete`` of a derived struct and
+``delete super.self`` reach it from any module.
 
 ``clone``, ``operator =`` and ``operator <-`` are found the same way, from the type of the left side,
 but never in the module of an ancestor, because its function knows nothing of the fields that the

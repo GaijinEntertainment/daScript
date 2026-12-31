@@ -1,8 +1,9 @@
-//! delete super.self does not compile without a base class, outside
-//! operator delete, or in any other misplaced form
-// delete super.self error cases — covers every validation branch.
+//! delete super.self does not compile without a base class or a
+//! finalizer above, outside operator delete, or in any other
+//! misplaced form; delete of a struct needs unsafe for a pointer it
+//! finalizes itself, not for one an ancestor's finalize deletes
 options gen2
-expect 30144:2, 30808:6, 30827, 30838:6, 30920:3
+expect 30144:2, 30808:7, 30827, 30829, 30838:7, 30920:3, 31009:3
 
 class Base {
 }
@@ -53,6 +54,63 @@ def finalize(var self : int) {                      // int, not struct
     delete super.self                               // 31002: must be a structure type
 }
 
+struct Owner {
+    held : StructX?
+}
+
+def finalize(var self : Owner) {
+    unsafe {
+        delete self.held
+    }
+}
+
+struct QuietOwner : Owner {
+    n : int
+}
+
+struct LoudOwner : Owner {
+    own : StructX?
+    @do_not_delete borrowed : StructX?
+}
+
+struct BorrowingOwner : Owner {
+    @do_not_delete borrowed : StructX?
+}
+
+struct Plain {
+    held : StructX?
+}
+
+struct DerivedPlain : Plain {
+    n : int
+}
+
+struct Lone {
+    held : StructX?
+}
+
+struct Unfinalized : Plain {
+    n : int
+}
+
+def finalize(var self : Unfinalized) {
+    delete super.self                               // 30829: no finalizer above
+}
+
 [export]
 def main {
+    var quiet : QuietOwner
+    delete quiet
+    var borrowing : BorrowingOwner
+    delete borrowing
+    var loud : LoudOwner
+    delete loud                                     // 31009: its own pointer
+    var plain : Plain
+    unsafe {
+        delete plain
+    }
+    var derived : DerivedPlain
+    delete derived                                  // 31009: the finalizer above is generated
+    var lone : Lone
+    delete lone                                     // 31009: a pointer, no ancestor
 }

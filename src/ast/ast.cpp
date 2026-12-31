@@ -616,8 +616,9 @@ namespace das {
         return false;
     }
 
-    bool Structure::isSafeToDelete(das_set<Structure *> & dep) const {   // &&
-        for ( const auto & fd : fields ) {
+    bool Structure::isSafeToDelete(das_set<Structure *> & dep, size_t firstField) const {   // &&
+        for ( size_t i=firstField, is=fields.size(); i<is; ++i ) {
+            const auto & fd = fields[i];
             if ( fd.type && !fd.type->isSafeToDelete(dep) && fd.annotation.find("do_not_delete",Type::tBool)==nullptr ) {
                 return false;
             }

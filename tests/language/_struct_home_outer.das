@@ -21,6 +21,14 @@ struct public PointerBox {
     one : Handle?
 }
 
+struct public Child : Base {
+    own : Handle
+}
+
+struct public Tail : Middle {
+    last : int
+}
+
 struct public LongPinned : Pinned {
     extra : int
 }
@@ -85,6 +93,8 @@ def public make_sealed() : SealedBox => <- SealedBox(one = Sealed(id = 1))
 
 def public make_pointer() : PointerBox => <- PointerBox(one = new Handle(id = 1))
 
+def public make_child() : Child => <- Child(id = 1, own = Handle(id = 2))
+
 def public make_stamp(id : int) : StampBox {
     var box : StampBox
     box.one.id = id
@@ -92,6 +102,8 @@ def public make_stamp(id : int) : StampBox {
 }
 
 def public make_parcel() : ParcelBox => <- ParcelBox(one = Parcel(id = 1))
+
+def public make_tail() : Tail => Tail(id = 1)
 
 def public make_long_handle() : LongHandle => <- LongHandle(id = 1, extra = 2)
 

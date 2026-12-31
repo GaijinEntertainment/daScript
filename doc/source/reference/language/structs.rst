@@ -254,17 +254,24 @@ whose first argument is ``self``. Inside such a finalizer for a derived struct,
         // additional cleanup
     }
 
-The compiler rewrites ``delete super.self`` into ``delete cast<T>(self)``, where ``T`` is
-the closest ancestor struct whose ``finalize`` lookup resolves to a user-defined finalizer.
-Because struct ``finalize`` resolution honors inheritance substitution (a derived struct
-can be passed where its base is expected), ``T`` is typically the immediate parent — even
-when only a more distant ancestor defines ``operator delete``. See :ref:`Classes <classes>`
-for the full description of the ``super`` sugar. Classes go further: they chain through
-the immediate parent level by level, finalize each level's own field slice, inherit
-finalizers automatically when a derived class declares none, and lint-enforce the
-``delete super.self`` call in user-defined derived finalizers. None of that applies to
-structs — a struct finalizer that omits ``delete super.self`` silently skips its
-ancestors' finalizers.
+Structs chain level by level, as classes do. ``delete super.self`` becomes
+``delete cast<T>(self)``, where ``T`` is the immediate parent. A struct with no finalizer of its
+own gets a generated one: it finalizes the fields that the struct itself adds, then deletes the
+parent part, so the finalizer of an ancestor always runs and every field is finalized once:
+
+.. code-block:: das
+
+    struct Baz: Foo {
+        names: array<string>
+    }
+
+    var baz = Baz()
+    delete baz                 // frees names, then calls Foo's finalizer
+
+A finalizer you write replaces the generated one: it finalizes the fields of its own struct and
+calls ``delete super.self``. The lint that checks this call for classes does not check structs — a
+struct finalizer that omits it silently skips its ancestors' finalizers. See
+:ref:`Classes <classes>` for the full description of the ``super`` sugar.
 
 .. _structs_alignment:
 

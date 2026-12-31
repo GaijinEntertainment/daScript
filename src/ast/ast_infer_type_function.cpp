@@ -1405,9 +1405,30 @@ namespace das {
         call->arguments.push_back(new ExprTypeDecl(at, tdecl));
         return call;
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
     MatchingFunctions InferTypes::getFinalizeFunc(const TypeDeclPtr &subexpr) const {
         auto functions = findStructFunc("finalize", {subexpr});
+        if (subexpr->isStructure()) {
+            functions.erase(remove_if(functions.begin(), functions.end(), [&](const Function *fn) {
+                return devirt::classOf(fn->arguments[0]->type) != subexpr->structType;
+            }), functions.end());
+        }
         return functions;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
+    const Structure *InferTypes::nearestFinalizedAncestor(const Structure *st) const {
+        for (auto ancestor = st->parent; ancestor; ancestor = ancestor->parent) {
+            const auto ancestorType = new TypeDecl(ancestor);
+            const auto functions = getFinalizeFunc(ancestorType);
+            if (any_of(functions.begin(), functions.end(), [](const Function *fn) { return !fn->generated; })) return ancestor;
+        }
+        return nullptr;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#finalizer-chain
+    bool InferTypes::isSafeToFinalize(const TypeDeclPtr &type, const Structure *finalizedAncestor) {
+        if (!finalizedAncestor) return type->isSafeToDelete();
+        das_set<Structure *> dep = {type->structType};
+        return type->structType->isSafeToDelete(dep, finalizedAncestor->fields.size());
     }
     bool InferTypes::verifyFinalizeFunc(const MatchingFunctions &fnList, const LineInfo &at) const {
         return verifyAnyFunc(fnList, at);

@@ -4,6 +4,14 @@ require dastest/testing_boost public
 require _struct_home_outer
 require _struct_home_root
 
+struct GrandChild : Child {
+    more : int
+}
+
+def finalize(var self : GrandChild) {
+    delete super.self
+}
+
 var g_walker := make_mixed().walker
 let g_strider := make_mixed().strider
 
@@ -51,6 +59,20 @@ def test_struct_of_an_unrequired_module(t : T?) {
     }
 }
 
+[test(description = "delete of a struct derived from one of an unrequired module finalizes its own fields and calls the ancestor's finalize, with and without delete super.self")]
+def test_finalize_of_an_unrequired_ancestor(t : T?) {
+    var child <- make_child()
+    delete child
+    let of_child <- take_finalize_log()
+    t |> equal(of_child, ["handle 2", "base 1"])
+    var grand : GrandChild
+    grand.id = 3
+    grand.own.id = 4
+    delete grand
+    let of_grand <- take_finalize_log()
+    t |> equal(of_grand, ["handle 4", "base 3"])
+}
+
 [test(description = "= and <- of a struct from a module this one does not require call the private operators that module has for it")]
 def test_assign_operators_of_an_unrequired_module(t : T?) {
     let from = make_stamp(1)
@@ -62,6 +84,14 @@ def test_assign_operators_of_an_unrequired_module(t : T?) {
     var target : ParcelBox
     target.one <- parcel.one
     t |> equal(target.one.id, before + 100)
+}
+
+[test(description = "the finalize of the nearest ancestor runs when only a farther ancestor's is in sight here")]
+def test_nearest_ancestor_wins(t : T?) {
+    var tail = make_tail()
+    delete tail
+    let log <- take_finalize_log()
+    t |> equal(log, ["middle 1"])
 }
 
 [test(description = "a clone of an unrequired module that takes any source runs, one that module only requires does not, and an ancestor's does not run for the derived struct")]
@@ -83,10 +113,16 @@ def test_clone_of_the_struct_module_only(t : T?) {
     var long_sealed := box.long_sealed
     t |> equal(long_sealed.id, 1)
     t |> equal(long_sealed.extra, 2)
+    delete long_sealed
+    let of_sealed <- take_finalize_log()
+    t |> equal(of_sealed, ["sealed 1"])
     let long_handle <- make_long_handle()
     var copy := long_handle
     t |> equal(copy.id, 1)
     t |> equal(copy.extra, 2)
+    delete copy
+    let log <- take_finalize_log()
+    t |> equal(log, ["handle 1"])
 }
 
 [test(description = "a finalize of an unrequired module that needs a default argument is left alone, and a private one of a required module runs")]
