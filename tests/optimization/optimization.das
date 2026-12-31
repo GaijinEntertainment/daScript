@@ -883,3 +883,39 @@ def test_own_assignment_operator_keeps_the_next_store(t : T?) {
     g_kept_int = null
     g_kept_cell = null
 }
+
+struct Nothing {}
+
+struct ThreeNumbers {
+    a : int
+    b : int
+    c : int
+}
+
+var g_touched = 0
+
+[sideeffects]
+def private touch_nothing(var _nothing : Nothing&) {
+    g_touched ++
+}
+
+[sideeffects]
+def private fill_three(var numbers : ThreeNumbers&; from : int) {
+    numbers.a = from
+    numbers.b = from + 1
+    numbers.c = from + 2
+}
+
+[test(description = "lifetime stack: a local of a struct with no fields that is last used before a live local does not give that local's place to a later one")]
+def test_empty_local_frees_no_slot(t : T?) {
+    var nothing : Nothing
+    var first : ThreeNumbers
+    fill_three(first, 10)
+    touch_nothing(nothing)
+    var second : ThreeNumbers
+    fill_three(second, 100)
+    t |> equal(first.a, 10)
+    t |> equal(first.b, 11)
+    t |> equal(first.c, 12)
+    t |> equal(second.a, 100)
+}
