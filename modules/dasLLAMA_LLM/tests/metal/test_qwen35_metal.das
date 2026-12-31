@@ -147,69 +147,120 @@ def private block_rows(m : LlmModel?; nth : int64) : array<float> {
     return <- [for (i in range64(d.shape.rows * d.shape.dim)); unsafe(at[i])]
 }
 
-//! a Metal card's drafter keeps `wide` for a slot, the last `fed` rows of it out of a step and those before out of a window, the first at position `start`
-def private read_metal(var m : LlmModel?; slot : int64; wide : array<float>; start, fed : int64) {
+//! a Metal card's drafter keeps `sides`, slot 0's wide rows and slot 1's: the last `fed` of each out of a step, those before out of one window, slot
+//! 0's behind the other's and `between` rows that go into no ring. The first are at positions `start` and `start + PAST`
+def private read_metal(var m : LlmModel?; sides : array<array<float>>; start, fed, between : int64) {
     var own = unsafe(reinterpret<Qwen35Metal?>(m))
     var d = own.block_drafter
     let row = wide_dim(d.file)
-    let rows = long_length(wide) / row - fed
-    d.seen[slot] = DflashSeen(lo = start, to = start)
-    unsafe {
-        var halves = reinterpret<float16?>(host_at(d.window.wide.half))
+    let rows = long_length(sides[0]) / row - fed
+    var inscope read <- [for (slot in [1l, 0l]);
+        DflashRun(slot = slot, ring = own.ring_of(slot), row0 = (1l - slot) * (rows + between), rows = rows, pos = start + slot * PAST)]
+    for (r in read) {
+        let wide & = unsafe(sides[r.slot])
+        d.seen[r.slot] = DflashSeen(lo = r.pos, to = r.pos)
+        d.rope_into(r.row0, r.pos, rows, false)
+        var halves = unsafe(reinterpret<float16?>(host_at(d.window.wide.half + uint64(r.row0 * row) * 2ul)))
         for (i in range64(rows * row)) {
-            halves[i] = float16(wide[i])
+            unsafe(halves[i]) = float16(wide[i])
         }
-        memcpy(host_at(d.step.wide.f32), addr(wide[rows * row]), fed * row * 4l)
     }
-    d.rope_into(0l, start, rows, false)
     own.enc = open_pass(own.gpu, own.k)
-    var inscope read <- [DflashRun(ring = own.ring_of(slot), rows = rows, pos = start)]
     d.keep_window(own.enc, read)
-    d.next_turn()
-    for (r in range64(fed)) {
-        d.rope_into(r, start + rows + r, 1l, true)
-    }
-    var inscope stepped <- [DflashRun(ring = own.ring_of(slot), rows = fed, pos = start + rows)]
-    d.keep_step(own.enc, stepped, fed)
-    d.next_turn()
     await_pass(own.gpu)
+    for (r in read) {
+        let wide & = unsafe(sides[r.slot])
+        d.next_turn()
+        for (i in range64(fed)) {
+            d.rope_into(i, r.pos + rows + i, 1l, true)
+        }
+        unsafe {
+            memcpy(host_at(d.step.wide.f32), addr(wide[rows * row]), fed * row * 4l)
+        }
+        var inscope stepped <- [DflashRun(slot = r.slot, ring = own.ring_of(r.slot), rows = fed, pos = r.pos + rows)]
+        own.enc = open_pass(own.gpu, own.k)
+        d.keep_step(own.enc, stepped, fed)
+        await_pass(own.gpu)
+    }
+    d.next_turn()
 }
 
-//! ... and slot 1 the same rows back to front, `PAST` positions further on: two to four blocks of the two slots draft in one round what each does alone
+//! what the last walk over one block of `n` drafts had: their shortlists with the logits, and the rows in the selector's width
+def private walk_says(d : Qwen35DflashMetal?; n : int64) : DflashSays {
+    unsafe {
+        let ids = reinterpret<uint const?>(host_at(d.b.ids))
+        let vals = reinterpret<float const?>(host_at(d.b.vals))
+        let narrowed = reinterpret<float const?>(host_at(d.b.narrowed))
+        return <- DflashSays(ids <- [for (i in range64(n * d.shape.top)); int64(ids[i])], vals <- [for (i in range64(n * d.shape.top)); vals[i]],
+            narrowed <- [for (i in range64(n * d.shape.rank)); narrowed[i]])
+    }
+}
+
+//! the picks of the block whose drafts stand from row `row0` of the last walk's on follow from its own shortlists, and those are `want`'s
+def private by_its_walk(t : T?; f : DflashFile; d : Qwen35DflashMetal?; picks : array<int64>; want : DflashSays; row0, feed : int64) {
+    unsafe {
+        by_its_own(t, f, picks, want, FLOATS_OUT, reinterpret<uint const?>(host_at(d.b.ids)) + row0 * d.shape.top,
+            reinterpret<float const?>(host_at(d.b.vals)) + row0 * d.shape.top, reinterpret<float const?>(host_at(d.b.narrowed)) + row0 * d.shape.rank, feed)
+    }
+}
+
+//! a block's rows are within `bar` of the largest of `want`
+def private near_rows(t : T?; rows, want : array<float>; bar : float; what : string) {
+    var apart, most = 0.0
+    for (x, y in rows, want) {
+        apart = max(apart, abs(x - y))
+        most = max(most, abs(y))
+    }
+    t |> success(most > 0.0 && apart <= bar * most, "{what}: {apart} apart of {most}")
+}
+
+//! slot 0 has `wide`, slot 1 the same rows back to front, `PAST` positions further on: two to four blocks of the two slots draft in one round,
+//! each what it drafts alone, or by shortlists and rows near its own alone where several go through the layers at once
 def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : array<float>; start, fed, feed, n : int64; want : DflashSays) : array<int64> {
     let own = unsafe(reinterpret<Qwen35Metal?>(m))
     let d = own.block_drafter
     let row = wide_dim(d.file)
     let all = long_length(wide) / row
     t |> equal(d.blocks, g_tiles_won || (own.k.rows8 && f.shape.rank == 256l) ? 4l : 1l, "the blocks that go through the layers at once: one where a reading of the weights takes no more than eight rows")
-    read_metal(m, 0l, wide, start, fed)
-    var inscope back <- [for (i in range64(all * row)); wide[(all - 1l - i / row) * row + i % row]]
-    read_metal(m, 1l, back, start + PAST, fed)
+    var inscope sides <- [clone_to_move(wide), [for (i in range64(all * row)); wide[(all - 1l - i / row) * row + i % row]]]
     let asks = [for (i in range(2)); int4(i, int(feed) + i, int(start + all + int64(i) * PAST), 3 - i)]
+    read_metal(m, sides, start, fed, 0l)
+    var inscope rows_adjoining : array<array<float>>
+    rows_adjoining |> reserve(length(asks))
+    for (one in asks) {
+        var inscope _ <- drafts_of(m, one)
+        rows_adjoining |> emplace(block_rows(m, 0l))
+    }
+    read_metal(m, sides, start, fed, 5l)
     var inscope rows_alone : array<array<float>>
     rows_alone |> reserve(length(asks))
+    var inscope alone : array<DflashSays>
+    alone |> reserve(length(asks))
     var inscope lone_drafts : array<array<int64>>
     lone_drafts |> reserve(length(asks))
     for (one in asks) {
         lone_drafts |> emplace(drafts_of(m, one))
         rows_alone |> emplace(block_rows(m, 0l))
+        alone |> emplace(walk_says(d, int64(one.w)))
+    }
+    for (i in range(2)) {
+        near_rows(t, rows_adjoining[i], rows_alone[i], 5.0e-3, "slot {i}, the two streams' rows in a window adjoining, against rows between them")
     }
     var inscope picks <- drafts_of(m, int4(0, int(feed), int(start + all), int(n)))
-    unsafe {
-        by_its_own(t, f, picks, want, FLOATS_OUT, reinterpret<uint const?>(host_at(d.b.ids)), reinterpret<float const?>(host_at(d.b.vals)), reinterpret<float const?>(host_at(d.b.narrowed)), feed)
-    }
+    by_its_walk(t, f, d, picks, want, 0l, feed)
+    var bar = g_tiles_won ? 5.0e-3 : 0.0
     for (blocks in range(2, int(own.round_rows / 4l) + 1)) {
         var inscope said <- team_drafts(m, [for (i in range(blocks)); asks[i % 2]])
+        var row0 = 0l
         for (block_said, i in said, count()) {
-            t |> equal(block_said, lone_drafts[i % 2], "block {i} of {blocks} in a round, against itself alone")
-            continue if (d.blocks == 1l)
-            var inscope rows <- block_rows(m, int64(i))
-            var apart, most = 0.0
-            for (own_row, alone_row in rows, rows_alone[i % 2]) {
-                apart = max(apart, abs(own_row - alone_row))
-                most = max(most, abs(alone_row))
+            if (d.blocks == 1l) {
+                t |> equal(block_said, lone_drafts[i % 2], "block {i} of {blocks} in a round, against itself alone")
+                continue
             }
-            t |> success(apart <= (g_tiles_won ? 5.0e-3 * most : 0.0), "block {i} of {blocks} in a round, its rows against its own alone: {apart} apart of {most}")
+            by_its_walk(t, f, d, block_said, alone[i % 2], row0, int64(asks[i % 2].y))      // the scores come of another kernel there, and a pick swings on their last digits
+            row0 += long_length(block_said)
+            var inscope rows <- block_rows(m, int64(i))
+            near_rows(t, rows, rows_alone[i % 2], bar, "block {i} of {blocks} in a round, its rows against its own alone")
         }
     }
     return <- picks
