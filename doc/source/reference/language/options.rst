@@ -196,20 +196,24 @@ Optimization
        any width give the same bits on every box, in the interpreter and both JITs. They round every product and
        sum apart instead of fusing them where the runtime was built to. So do ``*`` of a
        matrix by a matrix and by a vector, ``rotate``, ``orthonormal_inverse``, ``inverse`` of
-       ``float4x4`` and ``float3x4``, and ``determinant`` of ``float4x4``. A sum over the lanes of a
-       vector adds in one order on every box: (x + y) + z in ``dot``, ``length``, ``length_sq``,
+       ``float4x4`` and ``float3x4``, ``determinant`` of ``float4x4``, ``quat_mul``,
+       ``quat_mul_vec``, ``quat_from_unit_vec_ang``, ``quat_from_euler``, ``euler_from_quat``,
+       ``quat_slerp``, ``compose`` and ``decompose``. A sum over the lanes of a
+       vector adds in one order on every box. It is (x + y) + z in ``dot``, ``length``, ``length_sq``,
        ``inv_length``, ``inv_length_sq``, ``distance``, ``distance_sq``, ``inv_distance``,
        ``inv_distance_sq``, ``normalize``, ``fast_normalize``, ``reflect`` and ``refract`` of
        ``float3``, in ``determinant`` of ``float3x3`` and ``float3x4``, ``inverse`` of
-       ``float3x4`` and ``look_at``, and (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4`` and in
-       ``hadd`` of a wide vector (``vfloat8``, ``vfloat16``). None of the rewrites of
-       ``fast_math`` applies. These keep the bits of the box: the quaternion functions,
-       ``compose`` and ``decompose``; the
-       functions the C library
-       computes; ``rcp_est`` and ``rsqrt_est``; ``sin``, ``cos`` and ``sincos`` of an angle of
-       2^31 and above; ``cross``, and ``determinant`` of ``float3x3`` and ``float3x4``,
-       ``inverse`` of ``float3x4`` and ``look_at``, which are built on it, where a zero is
-       multiplied by an infinity. Cannot
+       ``float3x4``, ``look_at``, ``quat_from_unit_arc``, ``quat`` of a matrix and ``decompose``.
+       It is (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4``, in ``quat_slerp``,
+       ``quat_from_unit_arc``, ``quat`` of a matrix and ``decompose``, and in ``hadd`` of a wide
+       vector (``vfloat8``, ``vfloat16``). None of the rewrites of ``fast_math`` applies. These
+       keep the bits of the box: the functions the C library computes, ``rcp_est`` and
+       ``rsqrt_est``. So do ``sin``, ``cos`` and ``sincos`` of an angle of 2^31 and above, and
+       ``quat_from_unit_vec_ang``, ``quat_from_euler`` and ``quat_slerp``, which are built on
+       them. So does ``cross`` where a zero is multiplied by an infinity, and what is built on
+       it: ``determinant`` of ``float3x3`` and ``float3x4``, ``inverse`` of ``float3x4``,
+       ``look_at``, ``quat_mul_vec``, ``quat_from_unit_arc``, ``quat`` of a matrix and
+       ``decompose``. Cannot
        be combined with ``fast_math``. The inline pass splices a function of a module with this
        option only into a module that has it too; elsewhere its call stays a call. AOT code is
        not covered. Also available as ``CodeOfPolicies::strict_math``, which makes every module

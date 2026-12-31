@@ -78,10 +78,7 @@ static void check_matrices(float scale, uint32_t &seed)
   float in[20];
   for (float &lane : in) lane = next_unit(seed) * scale;
   mat44f m;
-  m.col0 = v_ldu(in);
-  m.col1 = v_ldu(in + 4);
-  m.col2 = v_ldu(in + 8);
-  m.col3 = v_ldu(in + 12);
+  v_mat44_make_from_44cu(m, in);
   mat33f m3;
   v_mat33_from_mat44(m3, m);
   vec4f v = v_ldu(in + 16);
@@ -109,6 +106,39 @@ static void check_matrices(float scale, uint32_t &seed)
   check_same_columns("mat44_inverse", scale, got, want);
 }
 
+// include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#unfused-bodies
+static void check_quaternions(float scale, uint32_t &seed)
+{
+  float in[28];
+  for (float &lane : in) lane = next_unit(seed) * scale;
+  quat4f a = v_ldu(in), b = v_ldu(in + 4);
+  vec4f v = v_ldu(in + 8), t = v_splats(in[11]);
+  check_same_lanes("quat_mul_quat", "", scale, v_quat_mul_quat_unfused(a, b), v_quat_mul_quat(a, b));
+  check_same_lanes("quat_mul_vec3", "", scale, v_quat_mul_vec3_unfused(a, v), v_quat_mul_vec3(a, v));
+  check_same_lanes("quat_from_unit_vec_ang", "", scale, v_quat_from_unit_vec_ang_unfused(v, t), v_quat_from_unit_vec_ang(v, t));
+  check_same_lanes("quat_from_euler", "", scale, v_quat_from_euler_unfused(v), v_quat_from_euler(v));
+  check_same_lanes("euler_from_quat", "", scale, v_euler_from_quat_unfused(a), v_euler_from_quat(a));
+  check_same_lanes("quat_slerp", "", scale, v_quat_slerp_strict(t, a, b), v_quat_slerp(t, a, b));
+  mat44f m, got, want;
+  v_mat44_make_from_44cu(m, in + 12);
+  check_same_lanes("mat44_scale43_sq", "", scale, v_mat44_scale43_sq_unfused(m), v_mat44_scale43_sq(m));
+  v_mat44_compose_unfused(got, v, a, b);
+  v_mat44_compose(want, v, a, b);
+  check_same_columns("mat44_compose", scale, got, want);
+  mat33f m3;
+  v_mat33_from_mat44(m3, m);
+  check_same_lanes("quat_from_mat33", "", scale, v_quat_from_mat33_strict(m3), v_quat_from_mat33(m3));
+  check_same_lanes("quat_from_mat43", "", scale, v_quat_from_mat43_strict(m), v_quat_from_mat43(m));
+  vec3f pos, pos_want;
+  quat4f rot, rot_want;
+  vec4f scl, scl_want;
+  v_mat4_decompose_strict(m, pos, rot, scl);
+  v_mat4_decompose(m, pos_want, rot_want, scl_want);
+  check_same_lanes("mat4_decompose", " position", scale, pos, pos_want);
+  check_same_lanes("mat4_decompose", " rotation", scale, rot, rot_want);
+  check_same_lanes("mat4_decompose", " scale", scale, scl, scl_want);
+}
+
 static void check_inverse_trig(const float *in, const float *other)
 {
   vec4f x = v_ldu(in), y = v_ldu(other);
@@ -131,6 +161,7 @@ int main()
       float in[4];
       for (int k = 0; k < 4; k++) in[k] = next_unit(seed) * scale;
       check_matrices(scale, seed);
+      check_quaternions(scale, seed);
       vec4f x = v_ldu(in), s, c, su, cu;
       v_sincos(x, s, c);
       v_sincos_unfused(x, su, cu);

@@ -70,13 +70,16 @@ unfused body: `float4x4_mul_with<v_mat44_mul_unfused>` beside `float4x4_mul`, wh
 `float4x4_mul_with<v_mat44_mul>` (`aot_builtin_matrix.h`, `src/builtin/module_builtin_math.cpp`,
 repo root). `determinant` of `float3x3` and `float3x4`, `inverse` of `float3x4` and `look_at` take
 a body over the strict lane sum the same way
-(`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`, repo root). The wrapper is inlined into
+(`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`, repo root). The quaternion functions
+with a strict node, `compose` and `decompose` have wrappers of the same kind in
+`module_builtin_math.cpp`:
+`quat_mul_with<v_quat_mul_quat_unfused>` beside `quat_mul`. The wrapper is inlined into
 both, so the plain node runs the code it ran without it.
 
 Both JITs write the same steps in place, as a product and a sum. `sincos` of a float, `sin`,
 `cos`, `tan` and `tanh` of a wide vector, the inverse trigonometric functions of a vector of any
-width, `atan_est` and `atan2_est` of a float and the matrix functions are calls of the runtime in
-both JITs, and in a strict module the call goes to the function the strict node inlines
+width, `atan_est` and `atan2_est` of a float, the matrix functions and the quaternion functions
+are calls of the runtime in both JITs, and in a strict module the call goes to the function the strict node inlines
 (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root). The Newton step of `rsqrt_est` on
 x86-64 is outside: it has no strict node, and both JITs fuse it in a strict module as the runtime
 does.
@@ -99,9 +102,14 @@ step, so the copies call vecmath's own `v_atan_reduce_internal` and `v_atan2_oct
 `v_msub_unfused`: `v_mat44_mul_vec4_unfused`, `v_mat44_mul_vec3v_unfused`,
 `v_mat44_mul_vec3p_unfused`, `v_mat44_mul_unfused`, `v_mat44_mul43_unfused`,
 `v_mat44_orthonormal_inverse43_unfused`, `v_mat44_inverse_unfused` and `v_mat44_det_unfused`.
-`v_mat33_mul_vec3_unfused` is `v_mat44_mul_vec3v_unfused` over the three columns. The header is
+`v_mat33_mul_vec3_unfused` is `v_mat44_mul_vec3v_unfused` over the three columns. The quaternion
+bodies are copies of the same file: `v_quat_mul_quat_unfused`, `v_quat_mul_vec3_unfused`,
+`v_mat44_compose_unfused` and `v_mat44_scale43_sq_unfused`, and over the unfused sine, cosine and
+arc tangent `v_quat_from_unit_vec_ang_unfused`, `v_quat_from_euler_unfused` and
+`v_euler_from_quat_unfused`, which adds its two products where vecmath has `v_dot2`. The header is
 this tree's own and edits no file of vecmath. It also holds the lane sums of strict math and the
-matrix bodies over them (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`, repo root).
+matrix and quaternion bodies over them (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`,
+repo root).
 
 - The sine and the cosine take `q * pi/2` off the angle in three steps (`_SINCOS_DP1`,
   `_SINCOS_DP2`, `_SINCOS_KC2`), where the fused `v_sincos` takes two.
@@ -116,14 +124,17 @@ matrix bodies over them (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums`,
 - `v_dot3_x_strict` multiplies with `v_mul`, not with the `mul` of `vecmath_ieee`:
   `#no-contraction` alone keeps its products and sums apart. The matrix bodies keep the `v_mul`
   and `v_add` vecmath has in them for the same reason. `v_mat44_inverse_unfused` and
-  `v_mat44_det_unfused` end in `v_hadd4_x_strict` of the products where vecmath has `v_dot4`: the
+  `v_mat44_det_unfused` end in `v_dot4_strict`, which is `v_hadd4_x_strict` of the products, where
+  vecmath has `v_dot4`: the
   sum has the order of `v_dot4` in every backend.
 
 `test_vecmath_unfused` (`tests-cpp/big/vecmath_backend`, repo root) compiles vecmath with
 `VECMATH_NO_FMA` beside the header, both with contraction off, since gcc in a fast-math build would
 fuse the reference, and compares the two bit for bit on the native backend: a change to `v_sincos`,
-`v_tan`, `v_tanh`, `v_asin`, `v_acos`, an arc tangent or one of the unfused matrix bodies that the
-header does not follow fails there. The scalar backend is no reference
+`v_tan`, `v_tanh`, `v_asin`, `v_acos`, an arc tangent or one of the unfused matrix and quaternion
+bodies that the header does not follow fails there. So does one to `v_quat_slerp`,
+`v_quat_from_mat33` or `v_mat4_decompose`: their strict bodies sum the lanes as the native
+backends do wherever the sign of the determinant is the same. The scalar backend is no reference
 for it: a `DAS_VECMATH_SCALAR` build does not build the test. `test_vecmath_fast_math` runs the four trigonometric bodies and `v_asin_unfused`, `v_acos_unfused`,
 `v_atan_unfused` and `v_atan2_unfused` under fast math.
 `tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give.

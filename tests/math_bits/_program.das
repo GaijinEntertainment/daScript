@@ -307,6 +307,26 @@ def affine_determinant(x, y, z : float3) : float => determinant(affine_of(x, y, 
 def looked_at(eye, at, up : float3) : float4 => look_at(eye, at, up)[0]
 def slerped(x, y, z : float4) : float4 => quat_slerp(z.x, x, y)
 def quat_rotated(q, v : float4) : float3 => quat_mul_vec(q, v.xyz)
+def quat_of_axis_angle(axis, angle : float3) : float4 => quat_from_unit_vec_ang(axis, angle.x)
+def quat_of_matrix(x, y, z : auto(TT)) : float4 => quat(matrix_of(x, y, z))
+def quat_of_affine(x, y, z : float3) : float4 => quat(affine_of(x, y, z))
+def composed(pos, rot, scale : float4) : float4 => compose(pos.xyz, rot, scale.xyz)[0]
+def composed_second(pos, rot, scale : float4) : float4 => compose(pos.xyz, rot, scale.xyz)[1]
+def composed_third(pos, rot, scale : float4) : float4 => compose(pos.xyz, rot, scale.xyz)[2]
+
+def decomposed_rotation(x, y, z : float4) : float4 {
+    var pos, scale : float3
+    var rot : float4
+    decompose(matrix_of(x, y, z), pos, rot, scale)
+    return rot
+}
+
+def decomposed_scale(x, y, z : float4) : float3 {
+    var pos, scale : float3
+    var rot : float4
+    decompose(matrix_of(x, y, z), pos, rot, scale)
+    return scale
+}
 
 def matrix_rows() {  // nolint:STYLE037 - a loop a row, one after another
     bits_rows("matrix_vector", "v3 v4", X, Y, Z)
@@ -326,7 +346,17 @@ def matrix_rows() {  // nolint:STYLE037 - a loop a row, one after another
     bits_rows("quat_mul", "v4", X, Y)
     bits_rows("quat_rotated", "v4", X, Y)
     bits_rows("quat_from_euler", "v3", X)
+    bits_rows("quat_from_euler", "v1", X, Y, Z)
     bits_rows("quat_from_unit_arc", "v3", X, Y)
+    bits_rows("quat_of_axis_angle", "v3", X, Y)
+    bits_rows("euler_from_quat", "v4", X)
+    bits_rows("quat_of_matrix", "v3 v4", X, Y, Z)
+    bits_rows("quat_of_affine", "v3", X, Y, Z)
+    bits_rows("composed", "v4", X, Y, Z)
+    bits_rows("composed_second", "v4", X, Y, Z)
+    bits_rows("composed_third", "v4", X, Y, Z)
+    bits_rows("decomposed_rotation", "v4", X, Y, Z)
+    bits_rows("decomposed_scale", "v4", X, Y, Z)
 }
 
 //! sums whose steps a tier must neither reorder nor round apart
