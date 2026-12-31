@@ -216,6 +216,11 @@ namespace das
         // include/daScript/simulate/ARCHITECTURE_WIDE_VECTORS.md#wide-calls
         const Function * func = nullptr;
         bool strictMath;
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node
+        SimNode_CallBase * makeCallNode ( const FunctionPtr & fn, const vector<ExpressionPtr> & arguments ) {
+            return static_cast<SimNode_CallBase *>(strictMath ? fn->makeStrictSimNode(context, arguments)
+                : fn->makeSimNode(context, arguments));
+        }
         int argumentSlot ( const ExprVar * expr ) const {
             return func ? func->getArgumentSlot(expr->argumentIndex) : expr->argumentIndex;
         }
@@ -2771,7 +2776,7 @@ namespace das
             pSimOp1->x = getE(expr->subexpr);
             setE(expr, pSimOp1);
         } else {
-            auto pCall = static_cast<SimNode_CallBase *>(expr->func->makeSimNode(context, sarguments));
+            auto pCall = makeCallNode(expr->func, sarguments);
             pCall->debugInfo = at;
             pCall->fnPtr = programFunction(context, expr->func);
             sv_setOperatorArguments(pCall, expr->func, at, getE(expr->subexpr), nullptr);
@@ -2838,7 +2843,7 @@ namespace das
             pSimOp2->r = getE(expr->right);
             setE(expr, pSimOp2);
         } else {
-            auto pCall = static_cast<SimNode_CallBase *>(expr->func->makeSimNode(context, sarguments));
+            auto pCall = makeCallNode(expr->func, sarguments);
             pCall->debugInfo = at;
             pCall->fnPtr = programFunction(context, expr->func);
             sv_setOperatorArguments(pCall, expr->func, at, getE(expr->left), getE(expr->right));
@@ -3681,8 +3686,7 @@ namespace das
 
     void SimulateVisitor::visit(const ExprCall * expr) {
         const auto &at = expr->at;
-        auto pCall = static_cast<SimNode_CallBase *>(strictMath ? expr->func->makeStrictSimNode(context, expr->arguments)
-            : expr->func->makeSimNode(context, expr->arguments));
+        auto pCall = makeCallNode(expr->func, expr->arguments);
         sv_simulateCall(expr->func, expr, pCall);
         if ( needsLateTempStringArm(expr) ) lateArmTempStringSite(context, pCall);
         if ( !expr->doesNotNeedSp && expr->stackTop ) {

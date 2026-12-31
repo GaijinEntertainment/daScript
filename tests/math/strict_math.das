@@ -185,6 +185,116 @@ def test_strict_calls_take_the_strict_body(t : T?) {
     t |> equal(hadd(vfloat16(vfloat8(g_cancels, g_cancels), vfloat8(g_cancels, g_cancels))), 4.0)
 }
 
+def private columns4(c0, c1, c2, c3 : float4) : float4x4 {
+    var m : float4x4
+    m[0] = c0
+    m[1] = c1
+    m[2] = c2
+    m[3] = c3
+    return m
+}
+
+def private columns3(c0, c1, c2 : float3) : float3x3 {
+    var m : float3x3
+    m[0] = c0
+    m[1] = c1
+    m[2] = c2
+    return m
+}
+
+def private affine(c0, c1, c2, c3 : float3) : float3x4 {
+    var m : float3x4
+    m[0] = c0
+    m[1] = c1
+    m[2] = c2
+    m[3] = c3
+    return m
+}
+
+var g_edge_x = float3(1.0, 0.0, -1.0)
+var g_edge_y = float3(0.0, 4096.0, -1.0)
+
+[test(description = "under strict_math float4x4 * float4, float3x4 * float3, rotate, float3x3 * float3 and the last column of orthonormal_inverse round each multiply-add apart: g_c + g_a * g_b is 0 in every one of them; each column of a matrix by a matrix is the matrix by that column; determinant of float3x3 and float3x4, inverse of float3x4 and look_at add three lanes in strict math's order; determinant of float4x4, and inverse of float4x4, differ from a module without the option in a build that fuses and equal it in one that does not")]
+def test_strict_matrices_round_every_step(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    let zero4 = float4(0.0)
+    let m4 = columns4(float4(g_c), zero4, float4(g_a), zero4)
+    t |> equal(m4 * float4(1.0, 0.0, g_b, 0.0), zero4)
+    let w4 = columns4(zero4, float4(g_c), zero4, float4(g_a))
+    t |> equal(w4 * float4(0.0, 1.0, 0.0, g_b), zero4)
+    let along4 = float4(1.0, 0.0, g_b, 0.0)
+    let n4 = columns4(along4, g_lanes4, float4(0.5), g_cancels)
+    let product4 = m4 * n4
+    let scaled4 = m4 * columns4(along4, along4 * 2.0, along4 * 4.0, along4 * 8.0)
+    for (k in range(4)) {
+        t |> equal(product4[k], m4 * n4[k], "column {k} of float4x4 * float4x4")
+        t |> equal(scaled4[k], zero4, "column {k} of float4x4 * float4x4 rounds apart")
+    }
+
+    let zero3 = float3(0.0)
+    let along_y = float3(1.0, g_b, 0.0)
+    let along_z = float3(1.0, 0.0, g_b)
+    let m34 = affine(float3(g_c), zero3, float3(g_a), zero3)
+    t |> equal(m34 * along_z, zero3)
+    t |> equal(affine(zero3, float3(g_a), zero3, float3(g_c)) * float3(0.0, g_b, 0.0), zero3)
+    let r34 = affine(float3(g_c), float3(g_a), zero3, g_lanes3)
+    t |> equal(rotate(r34, along_y), zero3)
+    t |> equal(rotate(m34, along_z), zero3)
+    let n34 = affine(along_y, g_lanes3, g_ray, g_normal)
+    let product34 = r34 * n34
+    t |> equal(product34[0], zero3)
+    let scaled34 = r34 * affine(along_y, along_y * 2.0, along_y * 4.0, zero3)
+    for (k in range(3)) {
+        t |> equal(product34[k], rotate(r34, n34[k]), "column {k} of float3x4 * float3x4")
+        t |> equal(scaled34[k], zero3, "column {k} of float3x4 * float3x4 rounds apart")
+    }
+    t |> equal(product34[3], r34 * n34[3])
+
+    let m33 = columns3(float3(g_c), float3(g_a), zero3)
+    t |> equal(m33 * along_y, zero3)
+    t |> equal(columns3(float3(g_c), zero3, float3(g_a)) * along_z, zero3)
+    let n33 = columns3(along_y, g_lanes3, g_ray)
+    let product33 = m33 * n33
+    t |> equal(product33[0], zero3)
+    for (k in range(3)) {
+        t |> equal(product33[k], m33 * n33[k], "column {k} of float3x3 * float3x3")
+    }
+
+    let column_y = float3(g_c, g_a, 0.0)
+    t |> equal(orthonormal_inverse(affine(column_y, column_y, column_y, along_y))[3], zero3)
+    let column_z = float3(g_c, 0.0, g_a)
+    t |> equal(orthonormal_inverse(affine(column_z, column_z, column_z, along_z))[3], zero3)
+
+    t |> equal(cross(g_edge_x, g_edge_y), g_ray)
+    t |> equal(determinant(columns3(g_edge_x, g_edge_y, g_normal)), 0.0)
+    let flat = affine(g_edge_x, g_edge_y, g_normal, g_lanes3)
+    t |> equal(determinant(flat), 0.0)
+    t |> equal(inverse(flat)[0], zero3)
+    let up = float3(2.75, 1.0, 0.5)
+    let view = look_at(zero3, g_lanes3, up)
+    t |> equal(view[2].xyz, normalize(g_lanes3))
+    t |> equal(view[0].xyz, normalize(cross(up, view[2].xyz)))
+    t |> equal(view[1].xyz, cross(view[2].xyz, view[0].xyz))
+
+    var determinants_apart = 0
+    var inverses_apart = 0
+    for (i in range(64)) {
+        let x = float(i) * 0.37 - 4.0
+        let m = columns4(float4(x, 1.1, 3.3, -3.63), float4(0.7, x * x, 1.3, 2.9),
+            float4(-1.9, 0.3, x + 5.1, 7.7), float4(2.3, -0.9, 1.7, x - 3.1))
+        determinants_apart += determinant(m) == called_determinant(m) ? 0 : 1
+        inverses_apart += inverse(m) == called_inverse(m) ? 0 : 1
+    }
+    let fused = math_is_fused()
+    t |> success(fused ? determinants_apart > 0 : determinants_apart == 0,
+        "{determinants_apart} of 64 determinants differ from a module without the option")
+    t |> success(fused ? inverses_apart > 0 : inverses_apart == 0,
+        "{inverses_apart} of 64 inverses differ from a module without the option")
+}
+
 [test(description = "get_strict_builtin_function_address answers the strict body of sincos of a float, apart from the address of its plain one in a build that fuses, and null for sincos of a double, which has no strict body and no strict link name")]
 def test_strict_body_getters(t : T?) {
     var seen = 0

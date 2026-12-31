@@ -214,10 +214,13 @@ namespace das {
         return res;
     }
 
-    float float3x3_det ( const float3x3 & a ) {
+    template <vec4f (VECTORCALL *det)(mat33f_cref m)>
+    __forceinline float float3x3_det_with ( const float3x3 & a ) {
         mat33f va;  va.col0 = a.m[0]; va.col1 = a.m[1]; va.col2 = a.m[2];
-        return v_extract_x(v_mat33_det(va));
+        return v_extract_x(det(va));
     }
+
+    float float3x3_det ( const float3x3 & a ) { return float3x3_det_with<v_mat33_det>(a); }
 
     float3x4 float3x4_neg ( const float3x4 & mat ) {
         float3x4 res;
@@ -228,11 +231,14 @@ namespace das {
         return res;
     }
 
-    float float4x4_det(const float4x4 &a) {
+    template <vec4f (VECTORCALL *det)(mat44f_cref m)>
+    __forceinline float float4x4_det_with(const float4x4 &a) {
         mat44f va;
         memcpy(&va,&a,sizeof(float4x4));
-        return v_extract_x(v_mat44_det(va));
+        return v_extract_x(det(va));
     }
+
+    float float4x4_det(const float4x4 &a) { return float4x4_det_with<v_mat44_det>(a); }
 
     float4x4 float4x4_identity_m ( void ) {
         float4x4 mat;
@@ -261,22 +267,31 @@ namespace das {
         return mat;
     }
 
-    float4x4 float4x4_mul(const float4x4 &a, const float4x4 &b) {
+    template <void (VECTORCALL *mul)(mat44f & dest, mat44f_cref m1, mat44f_cref m2)>
+    __forceinline float4x4 float4x4_mul_with(const float4x4 &a, const float4x4 &b) {
         mat44f va,vb,res;
         memcpy(&va,&a,sizeof(float4x4));
         memcpy(&vb,&b,sizeof(float4x4));
-        v_mat44_mul(res,va,vb);
+        mul(res,va,vb);
         return reinterpret_cast<float4x4&>(res);
     }
 
-    float3x3 float3x3_mul(const float3x3 &a, const float3x3 &b) {
+    float4x4 float4x4_mul(const float4x4 &a, const float4x4 &b) { return float4x4_mul_with<v_mat44_mul>(a, b); }
+
+    template <vec3f (VECTORCALL *mul_vec3)(mat33f_cref m, vec3f v)>
+    __forceinline float3x3 float3x3_mul_with(const float3x3 &a, const float3x3 &b) {
         float3x3 res;
         mat33f va;  va.col0 = a.m[0]; va.col1 = a.m[1]; va.col2 = a.m[2];
-        res.m[0] = v_mat33_mul_vec3(va, b.m[0]);
-        res.m[1] = v_mat33_mul_vec3(va, b.m[1]);
-        res.m[2] = v_mat33_mul_vec3(va, b.m[2]);
+        vec4f c0 = mul_vec3(va, b.m[0]);
+        vec4f c1 = mul_vec3(va, b.m[1]);
+        vec4f c2 = mul_vec3(va, b.m[2]);
+        res.m[0] = c0;
+        res.m[1] = c1;
+        res.m[2] = c2;
         return res;
     }
+
+    float3x3 float3x3_mul(const float3x3 &a, const float3x3 &b) { return float3x3_mul_with<v_mat33_mul_vec3>(a, b); }
 
     float4x4 float4x4_transpose ( const float4x4 & src ) {
         mat44f res;
@@ -294,12 +309,15 @@ namespace das {
         return reinterpret_cast<float4x4&>(res);
     }
 
-    float4x4 float4x4_inverse( const float4x4 & src) {
+    template <void (VECTORCALL *inverse)(mat44f & dest, mat44f_cref m)>
+    __forceinline float4x4 float4x4_inverse_with( const float4x4 & src) {
         mat44f mat, invMat;
         memcpy(&mat, &src, sizeof(float4x4));
-        v_mat44_inverse(invMat, mat);
+        inverse(invMat, mat);
         return reinterpret_cast<float4x4&>(invMat);
     }
+
+    float4x4 float4x4_inverse( const float4x4 & src) { return float4x4_inverse_with<v_mat44_inverse>(src); }
 
     static float3x3 float3x3_inverse_with ( void (VECTORCALL *inverse)(mat33f & dest, mat33f_cref m), const float3x3 & src ) {
         mat33f mat, invMat;
@@ -332,11 +350,16 @@ namespace das {
         return reinterpret_cast<float4x4&>(mat);
     }
 
-    float4x4 float4x4_look_at(float3 eye, float3 at, float3 up) {
+    template <void (VECTORCALL *look_at)(mat44f & dest, vec4f eye, vec4f at, vec4f up)>
+    __forceinline float4x4 float4x4_look_at_with(float3 eye, float3 at, float3 up) {
         mat44f mat;
-        v_mat44_make_look_at(mat, eye, at, up);
+        look_at(mat, eye, at, up);
         v_mat44_make_affine(mat);
         return reinterpret_cast<float4x4&>(mat);
+    }
+
+    float4x4 float4x4_look_at(float3 eye, float3 at, float3 up) {
+        return float4x4_look_at_with<v_mat44_make_look_at>(eye, at, up);
     }
 
     float4x4 float4x4_compose(float3 pos, float4 rot, float3 scale) {
@@ -901,12 +924,14 @@ namespace das {
                 SideEffects::none, "float4x4_persp_forward")->args({"wk", "hk", "zn", "zf"});
             addExtern<DAS_BIND_FUN(float4x4_persp_reverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "persp_reverse",
                 SideEffects::none, "float4x4_persp_reverse")->args({"wk", "hk", "zn", "zf"});
-            addExtern<DAS_BIND_FUN(float4x4_look_at), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "look_at",
-                SideEffects::none, "float4x4_look_at")->args({"eye", "at", "up"});
+            withStrictNode<DAS_BIND_FUN(float4x4_look_at_with<v_mat44_make_look_at_strict>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float4x4_look_at), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "look_at",
+                    SideEffects::none, "float4x4_look_at"))->args({"eye", "at", "up"});
             addExtern<DAS_BIND_FUN(float4x4_compose), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "compose",
                 SideEffects::none, "float4x4_compose")->args({"pos", "rot", "scale"});
-            addExtern<DAS_BIND_FUN(float4x4_mul), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "*",
-                SideEffects::none,"float4x4_mul")->args({"x", "y"});
+            withStrictNode<DAS_BIND_FUN(float4x4_mul_with<v_mat44_mul_unfused>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float4x4_mul), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "*",
+                    SideEffects::none,"float4x4_mul"))->args({"x", "y"});
             addExternInline<DAS_BIND_FUN(float4x4_decompose)>(*this, lib, "decompose",
                 SideEffects::modifyArgument, "float4x4_decompose")->args({"mat","pos","rot","scale"});
             addExternInline<DAS_BIND_FUN(float4x4_equ)>(*this, lib, "==",
@@ -922,32 +947,41 @@ namespace das {
                 SideEffects::modifyArgument,"float3x4_identity")->arg("x");
             addExtern<DAS_BIND_FUN(float3x4_identity_m), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "identity3x4",
                 SideEffects::none,"float3x4_identity_m");
-            addExtern<DAS_BIND_FUN(float3x4_mul), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "*",
-                SideEffects::none,"float3x4_mul")->args({"x","y"});
-            addExternInline<DAS_BIND_FUN(float3x4_mul_vec3p)>(*this, lib, "*",
-                SideEffects::none,"float3x4_mul_vec3p")->args({"x","y"});
-            addExternInline<DAS_BIND_FUN(float4x4_mul_vec4)>(*this, lib, "*",
-                SideEffects::none,"float4x4_mul_vec4")->args({"x","y"});
-            addExternInline<DAS_BIND_FUN(float4x4_det)>(*this, lib, "determinant",
-                SideEffects::none,"float4x4_det")->arg("x");
-            addExtern<DAS_BIND_FUN(float3x4_inverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib,
-                "inverse", SideEffects::none, "float3x4_inverse")->arg("x");
-            addExtern<DAS_BIND_FUN(float4x4_inverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib,
-                "inverse", SideEffects::none, "float4x4_inverse")->arg("m");
+            withStrictNode<DAS_BIND_FUN(float3x4_mul_with<v_mat44_mul43_unfused>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float3x4_mul), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "*",
+                    SideEffects::none,"float3x4_mul"))->args({"x","y"});
+            withStrictNode<DAS_BIND_FUN(float3x4_mul_vec3_with<v_mat44_mul_vec3p_unfused>)>(
+                addExternInline<DAS_BIND_FUN(float3x4_mul_vec3p)>(*this, lib, "*",
+                    SideEffects::none,"float3x4_mul_vec3p"))->args({"x","y"});
+            withStrictNode<DAS_BIND_FUN(float4x4_mul_vec4_with<v_mat44_mul_vec4_unfused>)>(
+                addExternInline<DAS_BIND_FUN(float4x4_mul_vec4)>(*this, lib, "*",
+                    SideEffects::none,"float4x4_mul_vec4"))->args({"x","y"});
+            withStrictNode<DAS_BIND_FUN(float4x4_det_with<v_mat44_det_unfused>)>(
+                addExternInline<DAS_BIND_FUN(float4x4_det)>(*this, lib, "determinant",
+                    SideEffects::none,"float4x4_det"))->arg("x");
+            withStrictNode<DAS_BIND_FUN(float3x4_inverse_with<v_mat44_inverse43_strict>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float3x4_inverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib,
+                    "inverse", SideEffects::none, "float3x4_inverse"))->arg("x");
+            withStrictNode<DAS_BIND_FUN(float4x4_inverse_with<v_mat44_inverse_unfused>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float4x4_inverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib,
+                    "inverse", SideEffects::none, "float4x4_inverse"))->arg("m");
             addExtern<DAS_BIND_FUN(float3x3_orthonormal_inverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib,
                 "orthonormal_inverse", SideEffects::none, "float3x3_orthonormal_inverse")->arg("m");
-            addExtern<DAS_BIND_FUN(float3x4_orthonormal_inverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib,
-                "orthonormal_inverse", SideEffects::none, "float3x4_orthonormal_inverse")->arg("m");
-            addExternInline<DAS_BIND_FUN(rotate)>(*this, lib, "rotate",
-                SideEffects::none, "rotate")->args({"x","y"});
+            withStrictNode<DAS_BIND_FUN(float3x4_inverse_with<v_mat44_orthonormal_inverse43_unfused>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float3x4_orthonormal_inverse), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib,
+                    "orthonormal_inverse", SideEffects::none, "float3x4_orthonormal_inverse"))->arg("m");
+            withStrictNode<DAS_BIND_FUN(float3x4_mul_vec3_with<v_mat44_mul_vec3v_unfused>)>(
+                addExternInline<DAS_BIND_FUN(rotate)>(*this, lib, "rotate",
+                    SideEffects::none, "rotate"))->args({"x","y"});
             addExternInline<DAS_BIND_FUN(float3x4_equ)>(*this, lib, "==",
                 SideEffects::none, "float3x4_equ")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(float3x4_nequ)>(*this, lib, "!=",
                 SideEffects::none, "float3x4_nequ")->args({"x","y"});
             addExtern<DAS_BIND_FUN(float3x4_neg), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "-",
                 SideEffects::none,"float3x4_neg")->arg("x");
-            addExternInline<DAS_BIND_FUN(float3x4_det)>(*this, lib, "determinant",
-                SideEffects::none,"float3x4_det")->arg("x");
+            withStrictNode<DAS_BIND_FUN(float3x4_det_with<v_mat44_det43_strict>)>(
+                addExternInline<DAS_BIND_FUN(float3x4_det)>(*this, lib, "determinant",
+                    SideEffects::none,"float3x4_det"))->arg("x");
             // quat
             addExternInline<DAS_BIND_FUN(quat_from_unit_arc)>(*this, lib, "quat_from_unit_arc",
                 SideEffects::none, "quat_from_unit_arc")->args({"v0","v1"});
@@ -982,18 +1016,21 @@ namespace das {
                 SideEffects::modifyArgument,"float3x3_identity")->arg("x");
             addExtern<DAS_BIND_FUN(float3x3_identity_m), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "identity3x3",
                 SideEffects::none,"float3x3_identity_m");
-            addExtern<DAS_BIND_FUN(float3x3_mul), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "*",
-                SideEffects::none,"float3x3_mul")->args({"x", "y"});
-            addExternInline<DAS_BIND_FUN(float3x3_mul_vec3)>(*this, lib, "*",
-                SideEffects::none,"float3x3_mul_vec3")->args({"x","y"});
+            withStrictNode<DAS_BIND_FUN(float3x3_mul_with<v_mat33_mul_vec3_unfused>), SimNode_ExtFuncCallAndCopyOrMove>(
+                addExtern<DAS_BIND_FUN(float3x3_mul), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "*",
+                    SideEffects::none,"float3x3_mul"))->args({"x", "y"});
+            withStrictNode<DAS_BIND_FUN(float3x3_mul_vec3_with<v_mat33_mul_vec3_unfused>)>(
+                addExternInline<DAS_BIND_FUN(float3x3_mul_vec3)>(*this, lib, "*",
+                    SideEffects::none,"float3x3_mul_vec3"))->args({"x","y"});
             addExternInline<DAS_BIND_FUN(float3x3_equ)>(*this, lib, "==",
                 SideEffects::none, "float3x3_equ")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(float3x3_nequ)>(*this, lib, "!=",
                 SideEffects::none, "float3x3_nequ")->args({"x","y"});
             addExtern<DAS_BIND_FUN(float3x3_neg), SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "-",
                 SideEffects::none,"float3x3_neg")->arg("x");
-            addExternInline<DAS_BIND_FUN(float3x3_det)>(*this, lib, "determinant",
-                SideEffects::none,"float3x3_det")->arg("x");
+            withStrictNode<DAS_BIND_FUN(float3x3_det_with<v_mat33_det_strict>)>(
+                addExternInline<DAS_BIND_FUN(float3x3_det)>(*this, lib, "determinant",
+                    SideEffects::none,"float3x3_det"))->arg("x");
             // packing
             addExternInline<DAS_BIND_FUN(pack_float_to_byte)>(*this, lib, "pack_float_to_byte",
                 SideEffects::none,"pack_float_to_byte")->arg("x");

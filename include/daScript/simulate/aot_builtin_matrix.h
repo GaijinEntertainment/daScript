@@ -11,14 +11,18 @@ namespace das {
     DAS_API float3x3 float3x3_identity_m ( void );
     DAS_API float4x4 float4x4_translation(float3 xyz);
     DAS_API float3x3 float3x3_mul(const float3x3 &a, const float3x3 &b);
-    inline float3x4 float3x4_mul(const float3x4 &a, const float3x4 &b) {
+    template <void (VECTORCALL *mul)(mat44f & dest, mat44f_cref m1, mat44f_cref m2)>
+    __forceinline float3x4 float3x4_mul_with(const float3x4 &a, const float3x4 &b) {
         mat44f va,vb,vc;
         v_mat44_make_from_43cu_unsafe(va, &a.m[0].x);
         v_mat44_make_from_43cu_unsafe(vb, &b.m[0].x);
-        v_mat44_mul43(vc, va, vb);
+        mul(vc, va, vb);
         float3x4 ret;
         v_mat_43cu_from_mat44(&ret.m[0].x, vc);
         return ret;
+    }
+    inline float3x4 float3x4_mul(const float3x4 &a, const float3x4 &b) {
+        return float3x4_mul_with<v_mat44_mul43>(a, b);
     }
     DAS_API float4x4 float4x4_mul(const float4x4 &a, const float4x4 &b);
     DAS_API float4x4 float4x4_transpose ( const float4x4 & src );
@@ -26,7 +30,7 @@ namespace das {
     DAS_API float4x4 float4x4_neg( const float4x4 & src);
     DAS_API float float4x4_det(const float4x4 &a);
     template <void (VECTORCALL *inverse)(mat44f & dest, mat44f_cref m)>
-    inline float3x4 float3x4_inverse_with ( const float3x4 & src ) {
+    __forceinline float3x4 float3x4_inverse_with ( const float3x4 & src ) {
         mat44f mat, invMat;
         v_mat44_make_from_43cu_unsafe(mat, &src.m[0].x);
         inverse(invMat, mat);
@@ -41,11 +45,13 @@ namespace das {
         return float3x4_inverse_with<v_mat44_orthonormal_inverse43>(src);
     }
     DAS_API float3x4 float3x4_neg ( const float3x4 & mat );
-    inline float float3x4_det ( const float3x4 & mat ) {
+    template <vec4f (VECTORCALL *det)(mat44f_cref m)>
+    __forceinline float float3x4_det_with ( const float3x4 & mat ) {
         mat44f res;
         v_mat44_make_from_43cu_unsafe(res, (const float*)&mat);
-        return v_extract_x(v_mat44_det43(res));
+        return v_extract_x(det(res));
     }
+    inline float float3x4_det ( const float3x4 & mat ) { return float3x4_det_with<v_mat44_det43>(mat); }
     DAS_API float3x3 float3x3_inverse( const float3x3 & src);
     DAS_API float3x3 float3x3_orthonormal_inverse( const float3x3 & src);
     DAS_API float3x3 float3x3_neg ( const float3x3 & mat );
@@ -75,27 +81,36 @@ namespace das {
     DAS_API float4 quat_conjugate(float4 q);
     DAS_API float4 quat_slerp(float t, float4 a, float4 b);
 
-    inline float3 float3x4_mul_vec3p(const float3x4 &a, float3 b) {
+    template <vec4f (VECTORCALL *mul)(mat44f_cref m, vec3f v)>
+    __forceinline float3 float3x4_mul_vec3_with(const float3x4 &a, float3 b) {
         mat44f va;
         v_mat44_make_from_43cu_unsafe(va, &a.m[0].x);
-        return v_mat44_mul_vec3p(va, vec_loadu3(&b.x));
+        return mul(va, vec_loadu3(&b.x));
+    }
+    inline float3 float3x4_mul_vec3p(const float3x4 &a, float3 b) {
+        return float3x4_mul_vec3_with<v_mat44_mul_vec3p>(a, b);
+    }
+    inline float3 rotate(const float3x4 &a, float3 b) {
+        return float3x4_mul_vec3_with<v_mat44_mul_vec3v>(a, b);
     }
 
-    inline float4 float4x4_mul_vec4(const float4x4 &a, float4 b) {
+    template <vec4f (VECTORCALL *mul)(mat44f_cref m, vec4f v)>
+    __forceinline float4 float4x4_mul_vec4_with(const float4x4 &a, float4 b) {
         mat44f va;
         memcpy(&va,&a,sizeof(float4x4));
-        return v_mat44_mul_vec4(va, b);
+        return mul(va, b);
+    }
+    inline float4 float4x4_mul_vec4(const float4x4 &a, float4 b) {
+        return float4x4_mul_vec4_with<v_mat44_mul_vec4>(a, b);
     }
 
-    inline float3 float3x3_mul_vec3(const float3x3 &a, float3 b) {
+    template <vec3f (VECTORCALL *mul)(mat33f_cref m, vec3f v)>
+    __forceinline float3 float3x3_mul_vec3_with(const float3x3 &a, float3 b) {
         mat33f va;  va.col0 = a.m[0]; va.col1 = a.m[1]; va.col2 = a.m[2];
-        return v_mat33_mul_vec3(va, b);
+        return mul(va, b);
     }
-
-    inline float3 rotate(const float3x4 &a, float3 b) {
-        mat44f va;
-        v_mat44_make_from_43cu_unsafe(va, &a.m[0].x);
-        return v_mat44_mul_vec3v(va, vec_loadu3(&b.x));
+    inline float3 float3x3_mul_vec3(const float3x3 &a, float3 b) {
+        return float3x3_mul_vec3_with<v_mat33_mul_vec3>(a, b);
     }
 
     __forceinline bool float4x4_equ ( const float4x4 & a, const float4x4 & b ) {

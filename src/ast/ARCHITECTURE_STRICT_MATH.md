@@ -62,9 +62,11 @@ with the same name and the same mangled name. What differs is the code each tier
 and every tier decides by the one flag of the module.
 
 - **The interpreter.** A builtin that strict math changes carries a second simulate node
-  (`ExternalFn::strictNodeMaker`, set by `withStrictNode` where the builtin is registered).
-  `SimulateVisitor::visit(ExprCall)` asks for it through `Function::makeStrictSimNode` when
-  `SimulateVisitor::strictMath` is set, and the default answers the plain node. The three places
+  (`ExternalFn::strictNodeMaker`, set where the builtin is registered by `withStrictNode`, which
+  takes the node class as an argument for a builtin that returns a matrix by value).
+  `SimulateVisitor::makeCallNode`, which makes the node of a call and of an operator that is a
+  call, asks for it through `Function::makeStrictSimNode` when `SimulateVisitor::strictMath` is
+  set, and the default answers the plain node. The three places
   that start a simulate set the flag: `Function::simulate` from the function's module,
   `simulateLetInit` from the module of the global, and the free `simulateExpression` from the
   program's module. The last one serves the constant folder, so a call folded at compile time has
@@ -103,14 +105,18 @@ both JITs, on every box
 - `mad` of a `float`, a `double`, `float2`, `float3`, `float4` and the wide float vectors;
 - `sin`, `cos` and `tan` of a `float`, `float2`, `float3`, `float4` and the wide float vectors;
 - `sincos` of a `float`;
-- `tanh` of `float2`, `float3`, `float4` and the wide float vectors.
+- `tanh` of `float2`, `float3`, `float4` and the wide float vectors;
+- `*` of `float4x4`, `float3x4` and `float3x3` by a matrix and by a vector, `rotate`,
+  `inverse` and `determinant` of `float4x4`, and `orthonormal_inverse` of `float3x4`.
 
 These add the lanes of a vector in one order on every box (`#strict-lane-sums`):
 
 - `dot`, `length`, `length_sq`, `inv_length`, `inv_length_sq`, `distance`, `distance_sq`,
   `inv_distance`, `inv_distance_sq`, `fast_normalize`, `normalize`, `reflect` and `refract` of
   `float3`;
-- `hadd` and `normalize` of `float4`, and `hadd` of the wide float vectors.
+- `hadd` and `normalize` of `float4`, and `hadd` of the wide float vectors;
+- `determinant` of `float3x3` and `float3x4`, `inverse` of `float3x4`, whose last column also
+  rounds every product and sum apart, and `look_at`.
 
 Every other call compiles as it does without the option. Many of those give the same bits on
 every box anyway: the arithmetic, `sqrt`, the roundings, `min`, `max`, `abs`, `lerp`, and the
@@ -118,8 +124,9 @@ vector `exp`, `exp2`, `log` and `log2`, whose bodies have no fused step.
 `tests/math_bits/_strict_bits.txt` names the rows that do (`tests/ARCHITECTURE.md#math-bits-strict`,
 repo root). These do not:
 
-- `asin`, `acos`, `atan` and `atan2` of a vector, their `_est` forms, and the matrix and
-  quaternion functions: they fuse as the runtime was compiled;
+- `asin`, `acos`, `atan` and `atan2` of a vector, their `_est` forms, the quaternion
+  functions, and `compose` and `decompose`, which take and give a quaternion: they fuse as the
+  runtime was compiled;
 - the functions the C library computes: `exp`, `exp2`, `log2`, `pow`, `tanh`, `asin`, `acos`,
   `atan`, `atan2` of a `float`, the hyperbolic and the other elementary functions, and every one
   of them of a `double`;
@@ -128,7 +135,8 @@ repo root). These do not:
 - a float converted to an integer it does not fit;
 - `sin`, `cos` and `sincos` of an angle of 2^31 and above: x86 cuts the quadrant as an int,
   aarch64 as a float;
-- `cross` on aarch64 where a lane multiplies a zero by an infinity.
+- `cross` on aarch64 where a lane multiplies a zero by an infinity, and what is built on it:
+  `determinant` of `float3x3` and `float3x4`, `inverse` of `float3x4` and `look_at`.
 
 ## One order for the lanes of a sum {#strict-lane-sums}
 
@@ -143,14 +151,21 @@ Strict math takes the order of aarch64 in every build: (x + y) + z for three lan
 (`include/daScript/simulate/vecmath_unfused.h`, repo root) are those two sums. Each is a function
 of vecmath where one has the order - `v_dot3_x` on aarch64 and `v_hadd3_x` of the products
 elsewhere, `v_hadd4_x` on aarch64 and on x86-64 - and is written out where none has. The
-`strict_*` functions of `fused_math.h` and `aot_builtin_math.h` are the strict nodes of the builtins
-`#strict-covers` lists, and both JITs emit the same order (`lane_order` of dasLLVM, `sum_lanes` of
-dasAsm). `inv_length_sq`, `reflect` and `refract` of `float3` and `hadd` of a wide vector are
-calls in both JITs, and in a strict module the call reaches the same `strict_*` body
-(`#strict-node`). A sum of two lanes, `v_dot4_x` and `hadd` of three lanes have that order in
+`strict_*` functions of `fused_math.h` and `aot_builtin_math.h` are the strict nodes of the vector
+builtins `#strict-covers` lists, and both JITs emit the same order (`lane_order` of dasLLVM,
+`sum_lanes` of dasAsm). `inv_length_sq`, `reflect` and `refract` of `float3`, `hadd` of a wide
+vector and the matrix functions are calls in both JITs, and in a strict module the call reaches
+the body the strict node runs (`#strict-node`). A sum of two lanes, `v_dot4_x` and `hadd` of three lanes have that order in
 every build, so `dot`, `length` and their kin of `float4` have no strict node. `normalize` of
 `float4` has one, on `v_dot4_x`; the plain one sums through `v_dot4`, which adds in the same order.
 `v_dot3_x_strict` multiplies with `v_mul`, and a build keeps the product and the sum apart
 (`include/daScript/simulate/ARCHITECTURE_FUSED_MATH.md#no-contraction`, repo root).
 On x86-64 the strict sum of three products is the instructions of the plain one in another order,
 and the strict `hadd` of four is the plain one.
+
+`v_norm3_strict` divides a vector by the root of that sum of three. `v_mat33_det_strict`,
+`v_mat44_det43_strict`, `v_mat33_inverse_strict`, `v_mat44_inverse43_strict` and
+`v_mat44_make_look_at_strict` are the vecmath bodies of those names over `v_dot3_x_strict` and
+`v_norm3_strict`, and they are the strict nodes of `determinant` of `float3x3` and `float3x4`,
+`inverse` of `float3x4` and `look_at`. Their cross products need no copy: `v_cross3` rounds both
+products of a lane in every build.
