@@ -57,6 +57,7 @@ struct CudKit {
     err : string                    //!< why the card does not serve; "" = it does
     @do_not_delete stream : void?
     box : CudPicks = CudPicks()
+    settled : uint64                //!< a bit a format whose split `box` has
     window : int64                  //!< the most rows of a prefill window
     words : array<uint>             //!< the table, until `land_cud_kit`
     tables : uint64
@@ -70,6 +71,7 @@ let private TILES_AT = 8l               //!< a tile record for every 32 rows a w
 
 def private tile_record(rows : int64) : int64 => TILES_AT + (rows / 32l - 1l) * 4l
 
+//! ... but how a format's short windows split, which `settle_split` fills in
 def card_picks(tower : bool = false) : CudPicks =>
     CudPicks(cores = int64(g_cud.sm_count), tower = tower, fp4 = g_cud.sm >= FP4_RUNG_SM, split_bytes = cud_mmq_split_tgs(),
         use_bytes = g_env_vulkan.cuda_mmq, cores_narrow = cud_alt(CUD_ALT_ROWS_MMA_NARROW), cores32 = cud_alt(CUD_ALT_ROWS_MMA32))
@@ -125,6 +127,7 @@ struct CudMul {
     piece : int64
     first : int
     pairs : int64
+    steps_only : bool               //!< no prompt's window is multiplied: what only a window needs is not raced, laid out or asked for
 }
 
 def private join_planes(var k : CudKit; var m : CudMul) {
@@ -150,10 +153,23 @@ def cud_ask(f : KqFmt; d, n : int64; run : MulRun) : CudAsk {
 
 def plan_of(k : CudKit; p : DevPlane; run : MulRun) : CudPlan => pick_cud_mul(cud_ask(p.fmt, p.d, p.n, run), k.box)
 
-//! made at load, before `land_cud_kit`
-def cud_mul(var k : CudKit; planes : array<DevPlane>) : CudMul {
-    var m = CudMul(n = planes[0].n, planes := planes)
+//! the short windows of `f` go by the race of its own tile, run now where this process has none
+def private settle_split(var k : CudKit; f : KqFmt) {
+    let bit = 1ul << uint64(int(f))
+    return if ((k.settled & bit) != 0ul)
+    k.settled |= bit
+    cud_race_split_of(f)
+    k.box.split_tiles[int(f)] = cud_split_k_tgs(f)
+}
+
+//! made at load, before `land_cud_kit`. `steps_only` = by a model that gives these planes no prompt's window, only steps
+def cud_mul(var k : CudKit; planes : array<DevPlane>; steps_only : bool = false) : CudMul {
+    var m = CudMul(n = planes[0].n, planes := planes, steps_only = steps_only)
     join_planes(k, m)
+    return <- m if (steps_only)
+    for (p in planes) {
+        settle_split(k, p.fmt)
+    }
     each_run(window_rows(k.window)) $(run) {
         for (p in planes) {
             k.map_words = max(k.map_words, plan_of(k, p, run).groups)
@@ -182,6 +198,7 @@ def mul_forms_most(k : CudKit; m : CudMul; most : MulRun) : CudForms {
 
 //! the bytes of partial sums any window of these planes takes
 def mul_scratch(k : CudKit; m : CudMul) : uint64 {
+    return 0ul if (m.steps_only)
     var bytes = 0ul
     each_run(window_rows(k.window)) $(run) {
         for (p in m.planes) {
@@ -196,7 +213,7 @@ def refuse_mul(k : CudKit; m : CudMul; step : int64) : string {
     for (p in m.planes) {
         if (!dev_serves(p.fmt)) return "no CUDA kernels multiply {p.fmt} weights"
         if (plan_of(k, p, step_rows(step)).form == CudForm.none) return "no CUDA kernel multiplies {step} rows of {p.n} values"
-        if (plan_of(k, p, window_rows(k.window)).form == CudForm.none) return "no CUDA kernel multiplies a prompt's rows of {p.n} values"
+        if (!m.steps_only && plan_of(k, p, window_rows(k.window)).form == CudForm.none) return "no CUDA kernel multiplies a prompt's rows of {p.n} values"
     }
     return ""
 }
@@ -207,7 +224,7 @@ def refuse_norm(n : int64) : string => n > RDEC_AR_MAX_DIM ? "no CUDA kernel nor
 //! the kernels these planes go without, by format
 def note_missing(var gaps : table<KqFmt; CudHas>; k : CudKit; m : CudMul; step : int64) {
     for (p in m.planes) {
-        let missing = plan_of(k, p, step_rows(step)).missing | plan_of(k, p, window_rows(k.window)).missing
+        let missing = plan_of(k, p, step_rows(step)).missing | (m.steps_only ? CudHas() : plan_of(k, p, window_rows(k.window)).missing)
         if (uint(missing) != 0u) {
             gaps[p.fmt] = (gaps?[p.fmt] ?? CudHas()) | missing
         }
@@ -472,6 +489,7 @@ def private side_by_side(m : CudMul; ys : array<CudY>) : bool {
 //! Every plane of `m` times the rows of `x`, `ys[i]` the output of plane i. A window writes whole tiles: `y` has room for
 //! `padded_rows`. `scratch` holds `mul_scratch(k, m)` bytes, and is free after the call for the next
 def run_mul(var s : void?; k : CudKit; m : CudMul; run : MulRun; x : CudX; ys : array<CudY>; scratch : uint64) {
+    verify(run.step || !m.steps_only, "a prompt's window over planes made for steps alone")
     if (run.step && m.pieces != 0l && side_by_side(m, ys)) {
         let w & = unsafe(m.planes[m.first])
         step_launch(s, plan_of(k, w, run).form, w, m.pairs, m.pieces, m.piece, k, run, x, ys[0])

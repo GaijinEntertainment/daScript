@@ -309,13 +309,13 @@ class Qwen35DflashCuda {
 
     // ===== at load =====
 
-    //! the multiplies of the file's planes, once its weights have their memory
+    //! the multiplies of the file's planes, once its weights have their memory. A prompt's window reads the join and the keys' and values' alone
     def lay_weights(var k : CudKit) {
         let f & = unsafe(file.weights)
         join <- cud_mul(k, [cud_plane_at(f, weights, file.join)])
         join_norm = cud_norm_at(f, weights, file.join_norm)
         out_norm = cud_norm_at(f, weights, file.out_norm)
-        select <- cud_mul(k, [cud_plane_at(f, weights, file.select)])
+        select <- cud_mul(k, [cud_plane_at(f, weights, file.select)], true)
         before = cud_plane_at(f, weights, file.before)
         after = cud_plane_at(f, weights, file.after)
         layers |> reserve(shape.layers)
@@ -324,13 +324,13 @@ class Qwen35DflashCuda {
                 k_norm = cud_norm_at(f, weights, l.k_norm), attn_base = cud_norm_at(f, weights, l.attn_base), ffn_base = cud_norm_at(f, weights, l.ffn_base))
             let keys = cud_plane_at(f, weights, l.k)
             let values = cud_plane_at(f, weights, l.v)
-            y.attn_mix <- cud_mul(k, [cud_plane_at(f, weights, l.attn_mix)])
-            y.qkv <- cud_mul(k, [cud_plane_at(f, weights, l.q), keys, values])
+            y.attn_mix <- cud_mul(k, [cud_plane_at(f, weights, l.attn_mix)], true)
+            y.qkv <- cud_mul(k, [cud_plane_at(f, weights, l.q), keys, values], true)
             y.kv <- cud_mul(k, [keys, values])
-            y.out <- cud_mul(k, [cud_plane_at(f, weights, l.o)])
-            y.ffn_mix <- cud_mul(k, [cud_plane_at(f, weights, l.ffn_mix)])
-            y.gated <- cud_mul(k, [cud_plane_at(f, weights, l.gate), cud_plane_at(f, weights, l.up)])
-            y.down <- cud_mul(k, [cud_plane_at(f, weights, l.down)])
+            y.out <- cud_mul(k, [cud_plane_at(f, weights, l.o)], true)
+            y.ffn_mix <- cud_mul(k, [cud_plane_at(f, weights, l.ffn_mix)], true)
+            y.gated <- cud_mul(k, [cud_plane_at(f, weights, l.gate), cud_plane_at(f, weights, l.up)], true)
+            y.down <- cud_mul(k, [cud_plane_at(f, weights, l.down)], true)
             layers |> emplace(y)
         }
     }

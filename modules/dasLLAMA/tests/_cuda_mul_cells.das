@@ -42,14 +42,17 @@ def private put(at : uint64; a : array<auto(TT)>) {
 //! the picks this process had before a kit raced its own, set again at the end of a cell
 struct private PicksBefore {
     box : CudBoxPicks = CudBoxPicks()
+    splits : table<int; int64>
 }
 
 def private picks_now() : PicksBefore {
     var picks = PicksBefore(box = cud_box_picks())
+    picks.splits <- take_cud_splits()
     return <- picks
 }
 
 def finalize(var p : PicksBefore) {
+    put_cud_splits(p.splits)
     put_cud_box_picks(p.box)
 }
 
@@ -137,6 +140,7 @@ def private format_cells(t : T?; f : KqFmt; split : bool; var seen : table<CudFo
     return if (!empty(k.err))
     k.box.split_bytes = split ? 64l : 0l
     k.box.cores = split ? k.box.cores : 0l
+    set_cud_split_k_tgs(f, split ? max(cud_split_k_tgs(), k.box.cores) : 0l)
     var inscope near <- weights_of(t, k, f, [(d = 256l, n = 512l), (d = 128l, n = 512l), (d = 128l, n = 512l)])
     var inscope wide <- weights_of(t, k, f, [(d = 256l, n = 2048l), (d = 128l, n = 2048l)])
     let m0 <- cud_mul(k, near.planes)
@@ -183,6 +187,7 @@ def run_cud_loose_rows(t : T?) {
         for (split in [true, false]) {
             var inscope k <- make_cud_kit(WINDOW)
             k.box.cores = split ? k.box.cores : 0l
+            set_cud_split_k_tgs(f, split ? max(cud_split_k_tgs(), k.box.cores) : 0l)
             var inscope w <- weights_of(t, k, f, [(d = 256l, n = 1152l), (d = 128l, n = 1152l)])
             var inscope thin <- weights_of(t, k, f, [(d = 256l, n = 320l)])
             let m <- cud_mul(k, w.planes)
@@ -331,4 +336,29 @@ def run_cud_raced_picks(t : T?) {
     set_cud_fa_masked_fp4(CUD_FA_MASKED_F16)
     var inscope k <- make_cud_kit(WINDOW)
     t |> success(k.err == "" && cud_split_k_tgs() != 777l && cud_attn_wave() != 777l, "four of the five on record: all are raced")
+}
+
+//! the first multiply of a format in a process races how its short windows split, and later kits go by it
+def run_cud_split_races(t : T?) {
+    var inscope before <- picks_now()
+    var inscope k <- make_cud_kit(WINDOW)
+    set_cud_split_k_tgs(777l)
+    t |> success(!cud_race_split_of(KqFmt.k4, 1l << 46l) && !cud_split_raced(KqFmt.k4), "a card with no room for the race")
+    t |> equal(cud_split_k_tgs(KqFmt.k4), 777l, "... goes by Q8_0's")
+    for (f in [KqFmt.q8, KqFmt.k4, KqFmt.iq2xxs, KqFmt.nv4]) {
+        var inscope w <- weights_of(t, k, f, [(d = 256l, n = 1024l)])
+        let m <- cud_mul(k, w.planes)
+        t |> success(cud_split_raced(f) && (cud_split_k_tgs(f) == 777l) == (f == KqFmt.q8), "{f}: {cud_split_k_tgs(f)}")
+        t |> equal(k.box.split_tiles[int(f)], cud_split_k_tgs(f), "{f}: the kit goes by it")
+        set_cud_split_k_tgs(f, 555l)
+        var inscope later <- make_cud_kit(WINDOW)
+        let again <- cud_mul(later, w.planes)
+        t |> equal(later.box.split_tiles[int(f)], 555l, "{f}: raced once")
+    }
+    var inscope head <- weights_of(t, k, KqFmt.k6, [(d = 256l, n = 1024l)])
+    let steps <- cud_mul(k, head.planes, true)
+    t |> success(!cud_split_raced(KqFmt.k6) && mul_scratch(k, steps) == 0ul, "k6 multiplies steps alone: its windows are not raced, and have no scratch")
+    t |> equal(refuse_mul(k, steps, STEP), "")
+    let windows <- cud_mul(k, head.planes)
+    t |> success(cud_split_raced(KqFmt.k6) && mul_scratch(k, windows) != 0ul, "... and are once it multiplies a prompt's rows")
 }

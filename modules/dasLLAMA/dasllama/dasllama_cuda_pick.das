@@ -38,9 +38,10 @@ enum CudForm {
 
 //! what the card is, and what its races measured
 struct CudPicks {
-    cores : int64                   //!< its SMs; 0 = not known, and nothing splits
+    cores : int64                   //!< its SMs; 0 = not known, and only a window of fewer rows than a tile has splits
     tower : bool                    //!< the windows are a picture's rows: `tower_col` names their tile, and few of them split
     fp4 : bool                      //!< its tensor cores multiply FP4
+    split_tiles : int64[KQ_FMT_COUNT]   //!< a format's cud_split_k_tgs, for a window of fewer rows than a tile has; 0 = it is never split
     split_bytes : int64              //!< cud_mmq_split_tgs
     use_bytes : int64 = 1l          //!< DASLLAMA_CUDA_MMQ: 0 no int8 or FP4 window, 1 the formats it won for on every card measured, 2 all
     cores_rows : int64 = 5l         //!< the fewest rows of a step the tensor cores take
@@ -153,6 +154,10 @@ def private pick_tiles(a : CudAsk; box : CudPicks; var p : CudPlan) {
     let whole = box.tower && cm2_tiles_at(a.d, a.rows, p.tile) * TOWER_SPLIT_FILL > slots
     if (whole) {
         ways = 1l
+    } elif (a.rows < 32l) {
+        let short = short_split_pick(a.d, a.rows, a.n, 0l, LONG_MAX, box.split_tiles[int(a.fmt)])
+        ways = short.nsplit
+        share = short.ksplit
     } elif (box.cores > 0l) {
         var want = ways_wanted(cm2_tiles_at(a.d, p.rows, p.tile), slots)
         if (p.tile != 32l) {

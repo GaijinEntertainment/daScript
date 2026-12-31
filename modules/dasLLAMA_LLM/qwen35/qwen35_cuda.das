@@ -1775,12 +1775,12 @@ def private lay_scratch(var m : Qwen35Cuda; var b : CudBump) {
     }
 }
 
-//! a layer's multiplies and norms
-def private lay_layer(var m : Qwen35Cuda; y : Qwen35Layer) : LayerMuls {
+//! a layer's multiplies and norms. `steps_only` = no prompt's window goes through it
+def private lay_layer(var m : Qwen35Cuda; y : Qwen35Layer; steps_only : bool = false) : LayerMuls {
     var l = LayerMuls(deltanet = y.deltanet, nth = y.nth, attn_norm = m->norm(y.attn_norm), ffn_norm = m->norm(y.ffn_norm), decay_first = y.decay_first)
-    l.out <- cud_mul(m.k, [m->plane(y.o)])
-    l.gated <- cud_mul(m.k, [m->plane(y.gate), m->plane(y.up)])
-    l.down <- cud_mul(m.k, [m->plane(y.down)])
+    l.out <- cud_mul(m.k, [m->plane(y.o)], steps_only)
+    l.gated <- cud_mul(m.k, [m->plane(y.gate), m->plane(y.up)], steps_only)
+    l.down <- cud_mul(m.k, [m->plane(y.down)], steps_only)
     if (y.deltanet) {
         l.ins <- cud_mul(m.k, [m->plane(y.q), m->plane(y.k)])
         if (m.file.weights.planes[y.v].norm) {
@@ -1790,7 +1790,7 @@ def private lay_layer(var m : Qwen35Cuda; y : Qwen35Layer) : LayerMuls {
         }
         l.own = delta_numbers(m.shape, y.nth)
     } else {
-        l.ins <- cud_mul(m.k, [m->plane(y.q), m->plane(y.k), m->plane(y.v)])
+        l.ins <- cud_mul(m.k, [m->plane(y.q), m->plane(y.k), m->plane(y.v)], steps_only)
         let q = m->norm(y.q_norm)
         let k = m->norm(y.k_norm)
         l.head_norms = min(q, k)
@@ -1804,7 +1804,7 @@ def private lay_layer(var m : Qwen35Cuda; y : Qwen35Layer) : LayerMuls {
 def private lay_layers(var m : Qwen35Cuda) {
     let f & = unsafe(m.file)
     m.table_in = m->plane(f.embed)
-    m.table_out <- cud_mul(m.k, [m->plane(f.head)])
+    m.table_out <- cud_mul(m.k, [m->plane(f.head)], true)
     m.out_norm = m->norm(f.out_norm)
     m.layers |> reserve(long_length(f.layers) + 1l)
     for (y in f.layers) {
@@ -1813,7 +1813,7 @@ def private lay_layers(var m : Qwen35Cuda) {
     if (m.drafts > 0l) {
         var ids = m->plane(f.head)
         ids.d = draft_ids(m.shape)
-        m.likely <- cud_mul(m.k, [ids])
+        m.likely <- cud_mul(m.k, [ids], true)
     }
     if (m.block_drafter != null) {
         m.block_drafter.lay_weights(m.k)
@@ -1823,7 +1823,7 @@ def private lay_layers(var m : Qwen35Cuda) {
     }
     if (m.head) {
         let own & = unsafe(f.drafter)
-        m.layers |> emplace(lay_layer(m, own.layer))
+        m.layers |> emplace(lay_layer(m, own.layer, true))
         m.join <- cud_mul(m.k, [m->plane(own.join)])
         m.head_kv <- cud_mul(m.k, [m->plane(own.layer.k), m->plane(own.layer.v)])
         m.token_norm = m->norm(own.token_norm)

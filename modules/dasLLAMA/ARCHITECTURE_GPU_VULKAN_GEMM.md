@@ -103,12 +103,22 @@ slots, under which a short window splits as a full one of 32 rows does - the wei
 same ring of copies past the cache, the s column whole against its split at two, four and eight ways, one role a step on the
 one stream, host wall over a synced run of launches (`knee_arms_us`) - and the
 fat start, the mint (`dasllama_cuda_knee_race`) and a `dasLLAMA_LLM` load run it through `cud_race_picks`, the knob landing in the runtime section as
-`cud_split_k_tgs`. The cells are `test_cud_q8_cm2s_split`, `test_cud_cm2s_short_split_family` (every per-format tile row's s
+`cud_split_k_tgs`, which `pick_cud_mul` reads for the `dasLLAMA_LLM` drivers. The cells are `test_cud_q8_cm2s_split`, `test_cud_cm2s_short_split_family` (every per-format tile row's s
 column split at 31 rows) and `test_cud_short_window_pick` in `tests/test_cuda_kernels.das`.
 
 **A card at rest is worked before a race times it.** The races of both homes read the host's wall, and a card that stood idle keeps a low
 clock for the first of its work: an RTX 5060 Ti at a model's load runs four times slower for 60 to 90 ms. Where no race has timed
 an arm in the last half second, the arms take turns untimed for 300 ms (`knee_burn`), and for two rounds otherwise.
+
+**On the CUDA home each format has a knee of its own.** What a share of the depth costs is the format's unpacking, so one format's knee
+misplaces another's: an RTX PRO 4500 races Q8_0 to 80 and K4, K5, K6 and IQ4_XS to 512, an RTX 5060 Ti Q8_0 to 72 and those four to 224
+and 256. On the first a 9B reads a window of 16 rows in 21.0 ms in IQ4_XS and in 22.8 in UD-Q5_K_XL, where Q8_0's knee takes 27.6 and
+29.5 and whole multiplies 36.9 and 38.0. Q8_0's is raced with the card's other picks; `cud_mul` races another's over that format's
+planes at the first load that multiplies a prompt's window by it (`cud_race_split_of`), in one to three seconds and at 32 rows alone,
+since that driver pads its windows, and the process keeps it. Planes a model multiplies by steps alone, its output table's, say so
+(`steps_only`) and are not raced for. A card with no room for the race goes by Q8_0's and says so. `cud_cm2_pick`, the shared engine's,
+goes by Q8_0's for every format. Depth moves a knee too, and one serves every depth: Q8_0's 80 is the best of a 0.8B's windows on the
+RTX PRO 4500, 3.8 ms, and a 9B's take 24.4 where a knee of 448 gives 22.2.
 
 **The f16 feed admits q8, every kq superblock format (`kq_sb`) and the per-32 ones (`kq_block32`)** - the set the cm2 decode
 callbacks cover (`ARCHITECTURE_GPU_SHARED_GEMM.md#cm2-decode-16bit-lanes`) - and each (format, tile) pair has ONE stamped class, reached through
