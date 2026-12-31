@@ -144,6 +144,8 @@ class Qwen35Cuda : LlmModel {
     cossin : array<float>               //! the rope's rows, a position each: its cosines, then its sines
     segs : array<Segment>
     marks : array<Mark>                 //! the checkpoints left on the way through their rows
+    ends_team : array<Drafting>         //! the streams whose short ends go as one step's rows, and the states each leaves
+    ends_saves : array<tuple<slot : int64; save : int64>>
     steps : table<int64; void?>         //! the graphs captured of them
     rounds : table<int64; void?>
     sides : int                         //! the card's queues beside `s` that a round's streams go on; 0 on Windows, where they cost more than they save
@@ -468,6 +470,10 @@ class Qwen35Cuda : LlmModel {
 
     def override prefill(asks : array<PrefillAsk>) : void {
         cud_bind()
+        if (fits_a_step(asks)) {
+            feed_rows(asks)
+            return
+        }
         segs |> clear()
         marks |> clear()
         var used = 0l
@@ -495,6 +501,75 @@ class Qwen35Cuda : LlmModel {
             window(used)
         }
     }
+
+    //! The short end of a prompt goes as the rows of one decode step, which reads the weights once and no padding. Not where tokens are
+    //! drafted, which reads a window's rows, nor over a picture, nor with a checkpoint inside
+    def const fits_a_step(asks : array<PrefillAsk>) : bool {
+        return false if (drafts > 0l || layers_of(file, true) * STEP_ROWS > WINDOW)
+        var rows = 0l
+        for (a in asks) {
+            rows += a.rows
+            return false if (rows > STEP_ROWS)
+            let st & = unsafe(book.slots[held(book, a.id)])
+            let start = long_length(st.rows)
+            for (keep in a.keep_at) {
+                return false if (keep.at > start && keep.at < start + a.rows)
+            }
+            for (i in range64(start, start + a.rows)) {
+                return false if (st.ask.prompt[i] < 0l)
+            }
+        }
+        return rows > 0l
+    }
+
+    def feed_rows(asks : array<PrefillAsk>) {
+        ends_team |> clear()
+        ends_saves |> clear()
+        var rows, keys = 0l
+        var ends = false
+        for (a in asks) {
+            continue if (a.rows == 0l)
+            let slot = held(book, a.id)
+            var st & = unsafe(book.slots[slot])
+            let at = long_length(st.rows)
+            let save = feed_prompt(st, a.rows, a.keep_at)
+            if (save >= 0l) {
+                ends_saves |> push((slot = slot, save = save))
+            }
+            for (r in range64(a.rows)) {
+                row_in(rows + r, slot, at + r, st.rows[at + r])
+            }
+            ends_team |> push(Drafting(slot = slot, at = at, n = a.rows - 1l, row0 = rows, kept = a.rows))
+            rows += a.rows
+            keys = max(keys, at + a.rows)
+            ends ||= at + a.rows == long_length(st.ask.prompt)
+        }
+        seen_at |> clear()
+        let run = step_rows(rows)
+        rows_from_desk(rows)
+        trunk(desk_ids(), run, round_pieces(ends_team, keys), ends_team)
+        if (ends) {
+            step_head(run, Draws())
+        }
+        keep_round(ends_team)
+        for (it in ends_saves) {
+            copy_state(it.slot, state_place(plan, it.slot, it.save))
+        }
+        for (g in ends_team) {
+            if (at_end(g)) {
+                row_to_desk(g.row0 + g.n)
+            }
+        }
+        await_card()
+        for (g in ends_team) {
+            if (at_end(g)) {
+                keep_logits(book.slots[g.slot], g.row0 + g.n)
+            }
+        }
+    }
+
+    //! the rows of `g` were its stream's last of the prompt
+    def const at_end(g : Drafting) : bool => long_length(book.slots[g.slot].rows) == long_length(book.slots[g.slot].ask.prompt)
 
     def window(rows : int64) {
         let run = window_rows(rows)
@@ -1271,8 +1346,12 @@ class Qwen35Cuda : LlmModel {
 
     //! row `r` of the last step's logits to the host after all
     def late_row(r : int64) {
-        cud_words(s, e.logits + uint64(r * shape.vocab) * 4ul, desk_out.dev + uint64(pass_rows + r * shape.vocab) * 4ul, shape.vocab)
+        row_to_desk(r)
         await_card()
+    }
+
+    def row_to_desk(r : int64) {
+        cud_words(s, e.logits + uint64(r * shape.vocab) * 4ul, desk_out.dev + uint64(pass_rows + r * shape.vocab) * 4ul, shape.vocab)
     }
 
     //! how a step of `rows` rows walks its keys, the longest row's `keys` of them
@@ -1390,12 +1469,13 @@ class Qwen35Cuda : LlmModel {
         }
     }
 
-    //! ... and a round's, each stream's scanned together: the states stay as they were, and the rows stay in the window's scratch for `keep_round`
+    //! ... and a round's or a prompt's end, each stream's scanned together: the states stay as they were, and the rows stay in the window's
+    //! scratch for `keep_round`
     def round_deltanet(l : int64; run : MulRun; team : array<Drafting>) {
         let y & = unsafe(layers[l])
         let cd = conv_dim(shape)
         let base = round_base(y.nth)
-        let lone = long_length(team) == 1l
+        let lone = drafts > 0l && long_length(team) == 1l
         run_mul(s, k, y.ins, run, d.normed, [CudY(at = w.rows_in + uint64(base * cd) * 4ul, stride = cd), CudY(at = d.rows_in, stride = value_dim(shape))], muls)
         gates(l, d, run, base * shape.value_heads)
         on_own_queues(team) $(var q; g) {
@@ -1621,6 +1701,8 @@ class Qwen35Cuda : LlmModel {
         delete depths
         delete cossin
         delete segs
+        delete ends_team
+        delete ends_saves
         delete seen_at
         unsafe {
             delete block_drafter
@@ -1881,7 +1963,7 @@ def private land_weights(var m : Qwen35Cuda) : bool =>
 def private size_passes(var m : Qwen35Cuda; how : LlmSettings) {
     m.wide_steps &&= m.drafts > 0l && how.streams != 1l
     m.pass_rows = m.wide_steps ? PASS_ROWS : STEP_ROWS
-    m.pass_pieces = m.drafts == 0l ? FA_DEC_SPLIT_MAX : ROUND_PIECES_MOST * (m.wide_steps ? PASS_ROWS : ROUND_ROWS)
+    m.pass_pieces = m.kept_as != KVDtype.f16 ? 0l : ROUND_PIECES_MOST * (m.wide_steps ? PASS_ROWS : m.drafts == 0l ? STEP_ROWS : ROUND_ROWS)     // the tile reads halves
 }
 
 //! the zeros behind the last stream's rows, which a prompt's attention may load whole rows of and unpacking blocks a word
@@ -1942,6 +2024,8 @@ def private settle(var m : Qwen35Cuda; how : LlmSettings) : string {
     m.image |> resize(state_places(m.plan))
     m.segs |> reserve(SEGMENTS)
     m.marks |> reserve(SEGMENTS * KEEP_INSIDE)
+    m.ends_team |> reserve(STEP_ROWS)
+    m.ends_saves |> reserve(STEP_ROWS)
     m.scratch = cuda_mem_alloc(counted.bytes)
     let kept = take_streams(m, places, lent)
     m.sides = m.drafts == 0l || get_platform_name() == "windows" ? 0 : int(min(m.plan.streams, m->team_most())) - 1
@@ -1995,8 +2079,10 @@ def private takes_wide_steps(m : Qwen35Cuda) : bool {
 
 def private slow_paths(m : Qwen35Cuda) : array<string> {
     var inscope gaps : table<KqFmt; CudHas>
+    let team = min(m.plan.streams, m->team_most())
+    let least = m.drafts > 0l ? min(m->round_rows(team), team * (m.drafts + 1l)) : STEP_ROWS    // a prompt's short end is a step's rows
     each_mul(m) $(what) {
-        note_missing(gaps, m.k, what, clamp(m.plan.streams, m.drafts == 0l ? 1l : min(m->round_rows(min(m.plan.streams, m->team_most())), min(m.plan.streams, m->team_most()) * (m.drafts + 1l)), PASS_ROWS))
+        note_missing(gaps, m.k, what, clamp(m.plan.streams, least, m.pass_rows))
     }
     if (m.block_drafter != null) {
         m.block_drafter.each_mul() $(what) {

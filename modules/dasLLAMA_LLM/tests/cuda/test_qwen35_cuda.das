@@ -79,7 +79,9 @@ class private OnCuda : Qwen35Home {
             let rows = history_float(own.shape, own.file, place, nth, own.image[place])
             all |> emplace(cuda_values(own.floats + uint64(rows) * 4ul, ahead, type<float>))
         }
-        all |> emplace(cuda_values(own->last_at(place), own.shape.dim, type<float>))
+        if (own.head) {
+            all |> emplace(cuda_values(own->last_at(place), own.shape.dim, type<float>))
+        }
         return <- all
     }
     def override const ring_rows(m : LlmModel?; id, rows : int64) : array<uint> {
@@ -206,6 +208,99 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
     }
     d.blocks_a_pass = most
     return <- picks
+}
+
+//! opens stream `id` afresh on `had + rows` tokens of `tale` and feeds it the first `had`
+def private opened_behind(var m : LlmModel?; tale : array<int64>; id, had, rows : int64) {
+    var inscope prompt <- told(tale, 0l, had + rows)
+    opens(m, id, prompt, true)
+    if (had > 0l) {
+        var inscope first <- [PrefillAsk(id = id, rows = had)]
+        m->prefill(first)
+    }
+}
+
+//! ends a stream that read its whole prompt: the states it would go on from, and the logits of its last row
+def private stands_on(var m : LlmModel?; id : int64) : array<array<float>> {
+    let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+    var all <- g_home->goes_on_from(m, id, -1l)
+    all |> push_clone(own.book.slots[held(own.book, id)].s.logits)
+    m->end(id, StreamEnd())
+    return <- all
+}
+
+def private stand_alike(t : T?; a, b : array<array<float>>; most : float; what : string) {
+    for (x, y, nth in a, b, count()) {
+        let off = apart(x, y)
+        t |> success(off < most, "{what}, {nth < 4 ? GOES_ON[nth] : "the logits"}: {off} apart")
+    }
+}
+
+//! the end of a prompt as a decode step's rows, and as a window, which a checkpoint inside it makes it
+def private short_ends(t : T?; var m : LlmModel?; words : ModelText) {
+    let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+    var inscope tale <- encode_(words, TALE)
+    for (had in [0l, 40l, 3000l]) {
+        for (rows in [2l, 9l, 16l]) {
+            opened_behind(m, tale, 1l, had, rows)
+            var inscope asks <- [PrefillAsk(id = 1l, rows = rows)]
+            t |> success(own->fits_a_step(asks), "{rows} rows behind {had} go as a step's")
+            m->prefill(asks)
+            var inscope step <- stands_on(m, 1l)
+            opened_behind(m, tale, 1l, had, rows)
+            asks[0].keep_at |> push(KeepAt(at = had + 1l))
+            t |> success(!own->fits_a_step(asks), "... and not with a checkpoint inside")
+            m->prefill(asks)
+            var inscope window <- stands_on(m, 1l)
+            stand_alike(t, step, window, 0.05, "{rows} rows behind {had}")
+        }
+    }
+    var inscope last <- [PrefillAsk(id = 1l, rows = 1l)]        // one row goes by a kernel of its own there
+    opened_behind(m, tale, 1l, 3000l, 1l)
+    t |> success(own->fits_a_step(last), "one row behind 3000 is a step's")
+    m->prefill(last)
+    var inscope one_row <- stands_on(m, 1l)
+    last[0].rows = 3001l
+    opened_behind(m, tale, 1l, 0l, 3001l)
+    m->prefill(last)
+    var inscope whole <- stands_on(m, 1l)
+    stand_alike(t, one_row, whole, 0.05, "one row behind 3000")
+    opened_behind(m, tale, 1l, 40l, 5l)         // two streams' ends in one step, each as alone
+    opened_behind(m, tale, 2l, 700l, 9l)
+    var inscope both <- [PrefillAsk(id = 1l, rows = 5l), PrefillAsk(id = 2l, rows = 9l)]
+    t |> success(own->fits_a_step(both), "two streams' ends go as one step's rows")
+    m->prefill(both)
+    for (id, had, rows in [1l, 2l], [40l, 700l], [5l, 9l]) {
+        var inscope together <- stands_on(m, id)
+        opened_behind(m, tale, 3l, had, rows)
+        var inscope one <- [PrefillAsk(id = 3l, rows = rows)]
+        m->prefill(one)
+        var inscope alone <- stands_on(m, 3l)
+        stand_alike(t, together, alone, 0.01, "stream {id} beside another")
+    }
+    opened_behind(m, tale, 1l, 0l, 17l)
+    var inscope more <- [PrefillAsk(id = 1l, rows = 17l)]
+    t |> success(!own->fits_a_step(more), "seventeen rows are a window's")
+    m->end(1l, StreamEnd())
+}
+
+//! a picture's rows are no tokens a step could look up
+def private not_a_picture(t : T?; var m : LlmModel?; words : ModelText) {
+    let own = unsafe(reinterpret<Qwen35Cuda?>(m))
+    var ask <- ask_of_picture(m, 1l, words, uint3(230u, 20u, 20u), uint3(230u, 20u, 20u), array<int64>())
+    t |> success(ask.prompt[9] < 0l, "the picture has begun by the tenth row")
+    m->begin(ask)
+    var inscope asks <- [PrefillAsk(id = 1l, rows = 10l)]
+    t |> success(!own->fits_a_step(asks), "ten rows, some a picture's, are a window's")
+    m->end(1l, StreamEnd())
+}
+
+[test(description = "the last sixteen rows of a prompt or fewer go as one decode step's, and leave a stream where a window does, alone and beside another's, of four streams or of seventeen; a picture's do not", timeout = 120)]
+def test_short_ends(t : T?) {
+    for (streams in [4l, 17l]) {
+        ask_model(t, MODEL, LlmSettings(ctx = 4096l, streams = streams, drafts = 0l), [("a step's rows and a window's, {streams} streams", @@short_ends)])
+    }
+    ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 1l, drafts = 0l, tower = TOWER, picture_cap = 256l), [("a picture's rows", @@not_a_picture)])
 }
 
 [test(description = "eight streams of 4096 tokens say what each says alone, in any windows, far into a context, after a step nobody takes and from whatever is kept of others", timeout = 240)]
@@ -350,10 +445,15 @@ def test_blocks_by_the_book(t : T?) {
 
 [test(description = "a decode pass has room for 32 rows where several streams may draft, and for 16 where one does or nothing is drafted", timeout = 60)]
 def test_pass_room(t : T?) {
-    for (streams, drafts, rows, pieces in [4l, 1l, 4l], [-1l, -1l, 0l], [32l, 16l, 16l], [2048l, 512l, 128l]) {
+    for (streams, drafts, rows, pieces in [4l, 1l, 4l], [-1l, -1l, 0l], [32l, 16l, 16l], [2048l, 512l, 1024l]) {
         with_model(t, DRAFTING, LlmSettings(ctx = 256l, streams = streams, drafts = drafts)) $(var m; _words) {
             let own = unsafe(reinterpret<Qwen35Cuda?>(m))
             t |> equal([own.pass_rows, own.pass_pieces], [rows, pieces], "{streams} streams, {drafts == 0l ? "no drafts" : "drafts"}")
+        }
+    }
+    for (drafts in [-1l, 0l]) {
+        with_model(t, DRAFTING, LlmSettings(ctx = 256l, streams = 4l, drafts = drafts, kv = KVDtype.q8_0)) $(var m; _words) {
+            t |> equal(unsafe(reinterpret<Qwen35Cuda?>(m)).pass_pieces, 0l, "a cache of blocks is never walked by the tile")
         }
     }
 }
