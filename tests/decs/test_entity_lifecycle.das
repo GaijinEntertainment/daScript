@@ -123,6 +123,83 @@ def test_delete_already_deleted(t : T?) {
     t |> success(true)
 }
 
+def private create_hp_entity(hp : int) : EntityId {
+    return create_entity() @(eid, cmp) {
+        cmp.hp := hp
+    }
+}
+
+//! returns the id of an entity created after the calls with `wrong`
+def private expect_no_entity(t : T?; wrong : EntityId) : EntityId {
+    t |> success(!is_alive(wrong), "{wrong} is alive")
+    t |> equal(-1, get_component(wrong, "hp", -1))
+    query(wrong) $(hp : int) {
+        t |> failure("{wrong} is the entity with hp {hp}")
+    }
+    wrong |> update_entity() @(eid, cmp) {
+        cmp.hp := 0
+    }
+    delete_entity(wrong)
+    commit()
+    let next = create_hp_entity(3)
+    commit()
+    t |> equal(3, get_component(next, "hp", 0))
+    delete_entity(next)
+    commit()
+    return next
+}
+
+[test(description = "INVALID_ENTITY_ID reaches no entity after the first entity is deleted")]
+def test_invalid_entity_id_after_delete(t : T?) {
+    restart()
+    let first = create_hp_entity(1)
+    let second = create_hp_entity(2)
+    commit()
+    delete_entity(first)
+    commit()
+    let next = expect_no_entity(t, INVALID_ENTITY_ID)
+    t |> success(next != first, "the next entity is the deleted one again, {first}")
+    t |> equal(2, get_component(second, "hp", 0))
+}
+
+[test(description = "an id with the generation 0 reaches no entity at a free slot")]
+def test_generation_zero(t : T?) {
+    restart()
+    let first = create_hp_entity(1)
+    let second = create_hp_entity(2)
+    commit()
+    delete_entity(second)
+    commit()
+    let next = expect_no_entity(t, EntityId(id = second.id))
+    t |> success(next != second, "the next entity is the deleted one again, {second}")
+    t |> equal(1, get_component(first, "hp", 0))
+}
+
+[test(description = "a slot whose generation is INT_MAX is used again with the generation 1, not 0 or a negative one")]
+def test_generation_wraps_to_one(t : T?) {
+    restart()
+    let first = create_hp_entity(1)
+    commit()
+    delete_entity(first)
+    commit()
+    decsState.entityFreeList[0].generation = INT_MAX
+    let next = create_hp_entity(2)
+    commit()
+    t |> equal(next.id, first.id)
+    t |> equal(next.generation, 1)
+    t |> success(is_alive(next), "{next} is not alive")
+    t |> equal(2, get_component(next, "hp", 0))
+}
+
+[test(description = "the first id past the end reaches no entity")]
+def test_id_past_the_end(t : T?) {
+    restart()
+    let first = create_hp_entity(1)
+    commit()
+    expect_no_entity(t, EntityId(id = first.id + 1u, generation = first.generation))
+    t |> equal(1, get_component(first, "hp", 0))
+}
+
 [test(description = "an entity with a single component is created and readable")]
 def test_entity_minimal(t : T?) {
     // entity with a single component — the simplest useful entity

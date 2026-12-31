@@ -59,7 +59,7 @@ struct public Component {
 struct public EntityId {
     //! Unique identifier of the entity. Consists of id (index in the data array) and generation.
     id : uint               //! index of the entity
-    generation : int
+    generation : int        //! grows when the index is used again; 0 is no entity
 }
 
 struct public Archetype {
@@ -465,7 +465,7 @@ def private new_entity_id() {
         eid.id = uint(next_id)
         decsState.entityLookup |> push((generation = 0, archetype = 0ul, index = 0_l))
     }
-    eid.generation ++
+    eid.generation = eid.generation == INT_MAX ? 1 : eid.generation + 1
     return eid
 }
 
@@ -741,8 +741,8 @@ def public for_each_archetype(var erq : EcsRequest; blk : block<(arch : Archetyp
 def public for_eid_archetype(eid : EntityId implicit; hash : ComponentHash; var erq : function<() : EcsRequest>; blk : block<(arch : Archetype; index : int) : void>) {
     //! Invokes block for the specific entity id, given request.
     //! Request is returned by a specified function.
+    if (!is_alive(eid)) return false
     let lookup = decsState.entityLookup[eid.id]
-    if (lookup.generation != eid.generation) return false
     var qi = -1
     decsState.queryLookup |> get(hash) $(ql) {
         qi = ql - 1
@@ -905,11 +905,11 @@ def public get_optional(arch : Archetype; name : string; value : auto(TT)?) : it
 }
 
 def private update_entity_imm(eid : EntityId; blk : lambda<(eid : EntityId; var cmp : ComponentMap) : void>) {
+    if (!is_alive(eid)) return
     let lookup = decsState.entityLookup[eid.id]
-    if (lookup.generation != eid.generation) return
     var cmp : ComponentMap
     let arch_index = unsafe(decsState.archetypeLookup[lookup.archetype]) - 1
-    let eidx = decsState.entityLookup[eid.id].index
+    let eidx = lookup.index
     var old_ahash = 0ul    // nolint:LINT010 — written inside the inner scope below, but must outlive that scope
     {
         var arch & = unsafe(decsState.allArchetypes[arch_index])
@@ -963,9 +963,9 @@ def private create_entity_imm(eid : EntityId; blk : lambda<(eid : EntityId; var 
 }
 
 def private delete_entity_imm(eid : EntityId) {
-    let lookup = decsState.entityLookup[eid.id]
-    if (lookup.generation == eid.generation) {
-        let di = decsState.entityLookup[eid.id].index
+    if (is_alive(eid)) {
+        let lookup = decsState.entityLookup[eid.id]
+        let di = lookup.index
         decsState.entityLookup[eid.id].generation = 0
         decsState.entityFreeList |> push(eid)
         let arch_index = unsafe(decsState.archetypeLookup[lookup.archetype]) - 1
@@ -1107,8 +1107,9 @@ def public commit {
 
 def public is_alive(eid : EntityId) : bool {
     //! Returns true if the entity is alive (exists and has not been deleted).
-    //! An entity is alive when its id is within bounds and its generation matches the lookup table.
-    if (eid == INVALID_ENTITY_ID || int64(eid.id) >= long_length(decsState.entityLookup)) return false
+    //! Never alive: an id of generation 0 (``INVALID_ENTITY_ID``),
+    //! an id past the end, the id of a deleted entity.
+    if (eid.generation == 0 || int64(eid.id) >= long_length(decsState.entityLookup)) return false
     return decsState.entityLookup[eid.id].generation == eid.generation
 }
 
