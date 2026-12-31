@@ -618,7 +618,7 @@ class Qwen35DflashMetal {
 
     def lay_scratch(var m : MetalBump; window_rows, most : int64) {
         step_rows = most
-        let n = step_room(blocks * shape.rows)
+        let n = step_room(blocks * shape.rows, box)
         let s = shape
         step = lay_keep(m, most, most, TURNS, true)
         window = lay_keep(m, KEEP, window_rows, 1l, false)

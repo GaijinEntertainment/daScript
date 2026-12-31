@@ -67,6 +67,7 @@ struct BoxPicks {
     tall_kq_bytes : uint64 = 100663296ul    //!< a k plane whose f16 form takes this many goes in 128-row tiles as it lies
     raced : FormatRace[KQ_FMT_COUNT]
     one_tile_rows : uint[KQ_FMT_COUNT]      //!< a bit a row count, one row's the lowest: a step of so many goes in one tile, not by walks and eights (`step_rung`)
+    few_in_window_tile : uint[KQ_FMT_COUNT] //!< ... of three to eight rows, where that tile is a window's, of thirty-two rows
 }
 
 //! the special forms some formats have a kernel for
@@ -118,8 +119,19 @@ let METAL_STEP_ROWS = 32l             //!< the most decode rows of one multiply
 let MOST_SLICES = 32l            //!< the most pieces a plane is unpacked in
 let FEW_ROWS_BITS = (1u << uint(ROWS_A_PASS)) - 1u     //!< of `BoxPicks.one_tile_rows`: eight rows and fewer
 
-//! the rows a step's scratch has room for where up to `rows` go together: past eight of them a multiply writes a window's whole tile
-def step_room(rows : int64) : int64 => rows <= ROWS_A_PASS ? ROWS_A_PASS : METAL_STEP_ROWS
+//! the bit of so many rows of a step in the box's lists of them
+def row_bit(rows : int64) : uint => 1u << uint(rows - 1l)
+
+//! the rows a step's scratch has room for where up to `rows` go together: past eight of them, or where a race of this box had as many or fewer go so in
+//! some format, a multiply writes a window's whole tile
+def step_room(rows : int64; box : BoxPicks) : int64 {
+    return METAL_STEP_ROWS if (rows > ROWS_A_PASS)
+    let up_to = row_bit(rows + 1l) - 1u
+    for (bits in box.few_in_window_tile) {
+        return METAL_STEP_ROWS if ((bits & up_to) != 0u)
+    }
+    return ROWS_A_PASS
+}
 
 //! the box's race of the format's tiles crowned the matrix unit's
 def unit_tiles(f : KqFmt; box : BoxPicks) : bool => !box.raced[int(f)].plain_tiles
@@ -262,31 +274,37 @@ def private put_few(a : MulAsk; row0, rows : int64; half : bool; box : BoxPicks;
 }
 
 //! The row count whose race says how `rows` of a step go. The rows past whole eights go by a kernel for one row, for two, for up to four or for up to eight,
-//! so each of these has a race; where the rows8 kernels take them (`by_rows8`), they go as eight
-def step_rung(rows : int64; by_rows8 : bool) : int64 {
+//! so each of these has a race; where they take `passes` of a row or two each, every count has; where the rows8 kernels take them (`by_rows8`), they go as eight
+def step_rung(rows : int64; by_rows8, passes : bool) : int64 {
     let eights = (rows - 1l) / ROWS_A_PASS * ROWS_A_PASS
     let rest = rows - eights
-    return eights + (by_rows8 || rest > 4l ? ROWS_A_PASS : rest > 2l ? 4l : rest)
+    return eights + (by_rows8 || (rest > 4l && !passes) ? ROWS_A_PASS : rest > 2l && !passes ? 4l : rest)
 }
 
-//! ... and the bits of `BoxPicks.one_tile_rows` such a race speaks for
-def step_rung_bits(rung : int64; by_rows8 : bool) : uint {
+//! ... and the bits (`row_bit`) such a race speaks for
+def step_rung_bits(rung : int64; by_rows8, passes : bool) : uint {
     var bits = 0u
     for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
-        if (step_rung(rows, by_rows8) == rung) {
-            bits |= 1u << uint(rows - 1l)
+        if (step_rung(rows, by_rows8, passes) == rung) {
+            bits |= row_bit(rows)
         }
     }
     return bits
 }
 
+//! the box's races have few rows of `f` go in passes of a row or two, each reading the weights
+def in_passes(f : KqFmt; box : BoxPicks) : bool => box.raced[int(f)].few_alone || box.raced[int(f)].two_tile
+
 //! the box's race of so many rows crowned one tile over them all
-def private goes_in_one_tile(f : KqFmt; rows : int64; box : BoxPicks) : bool => (box.one_tile_rows[int(f)] >> uint(rows - 1l) & 1u) != 0u
+def private goes_in_one_tile(f : KqFmt; rows : int64; box : BoxPicks) : bool => (box.one_tile_rows[int(f)] & row_bit(rows)) != 0u
+
+//! ... three to eight rows, a window's tile
+def private goes_in_window_tile(f : KqFmt; rows : int64; box : BoxPicks) : bool => (box.few_in_window_tile[int(f)] & row_bit(rows)) != 0u
 
 //! three to eight rows that no rows8 kernel takes go in one tile of eight on the matrix unit
 def private few_take_a_tile(a : MulAsk; box : BoxPicks) : bool {
     return false if (!box.few_tiles || !a.has.tiles8)
-    return a.d >= Q8_TILE8_MIN_D && unit_tiles(a.fmt, box) if (a.fmt == KqFmt.q8)     // its few rows have no race: `step_rungs`
+    return a.d >= Q8_TILE8_MIN_D && unit_tiles(a.fmt, box) if (a.fmt == KqFmt.q8)     // in q8 that tile has no race: `step_races`
     return goes_in_one_tile(a.fmt, a.rows, box)
 }
 
@@ -376,12 +394,18 @@ def private pick_tiled(a : MulAsk; box : BoxPicks; var p : MulPlan) {
     }
 }
 
-//! a step's rows: past eight of them in one tile where the box's race has it so, else by the rows8 kernels, one reading of the weights for them all, else
+//! a step's rows: in one tile where the box's race has it so, else by the rows8 kernels, one reading of the weights for them all, else
 //! by eights, a reading each
 [arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#kq-rows-crown")]
 def private pick_step(a : MulAsk; box : BoxPicks; var p : MulPlan) {
     if (a.rows > ROWS_A_PASS && goes_in_one_tile(a.fmt, a.rows, box)) {
         pick_tiled(a, box, p)
+    } elif (a.rows <= ROWS_A_PASS && goes_in_window_tile(a.fmt, a.rows, box)) {
+        p.missing.matrix8 = box.rows8 && !a.has.matrix8
+        p.missing.plain8 = !box.rows8 && !a.has.plain8
+        var tile = a
+        tile.rows = METAL_STEP_ROWS
+        pick_tiled(tile, box, p)
     } elif (a.rows <= ROWS_A_PASS || takes_rows8(a.has, box)) {
         pick_few(a, 0l, box, p)
     } else {
@@ -405,12 +429,12 @@ def read_once(plans : array<MulPlan>) : bool {
     return true
 }
 
-//! `ROWS_A_PASS` rows of a decode cost well under as many steps: where the matrix unit's tiles lost, a k row costs near a step unless the tile of eight or
+//! `ROWS_A_PASS` rows of a decode cost well under as many steps: where the matrix unit's tiles lost, a k row costs near a step unless a tile or
 //! a walk over halves won its race
 def rows_share(f : KqFmt; has : MulHas; box : BoxPicks) : bool {
     let raced = box.raced[int(f)]
     return (unit_tiles(f, box) || takes_rows8(has, box) || has.plain8 || (has.walk_half && raced.few_half)
-        || (box.few_tiles && has.tiles8 && goes_in_one_tile(f, ROWS_A_PASS, box)))
+        || (box.few_tiles && has.tiles8 && goes_in_one_tile(f, ROWS_A_PASS, box)) || goes_in_window_tile(f, ROWS_A_PASS, box))
 }
 
 //! the plan of one multiply; no part = nothing serves it

@@ -106,7 +106,7 @@ def private with_pins(crowns : string; blk : block<void>) {
 }
 
 //! `blk` on a box whose races of a step's rows one tile won in every format, and on one where it lost them all. Up to eight rows that tile is the matrix
-//! unit's, which a GPU without one does not compile: there it loses them
+//! unit's, which a GPU without one does not compile: there it loses them, and a window's tile wins
 def private either_step_race(blk : block<void>) {
     apply_box_profile_runtime()
     let unit = box_has_matrix_unit()
@@ -115,6 +115,7 @@ def private either_step_race(blk : block<void>) {
             for (f in metal_formats()) {
                 for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
                     hold_metal_tensor_race(step_tile_crown(f, rows), won && (unit || rows > ROWS_A_PASS))
+                    hold_metal_tensor_race(step_tile_crown(f, StepRace(rows = rows, window = true)), won && !unit)
                 }
             }
             g_tiles_won = won
@@ -249,6 +250,9 @@ def private drafts_behind(t : T?; f : DflashFile; var m : LlmModel?; wide : arra
     var inscope picks <- drafts_of(m, int4(0, int(feed), int(start + all), int(n)))
     by_its_walk(t, f, d, picks, want, 0l, feed)
     var bar = g_tiles_won ? 5.0e-3 : 0.0
+    if (step_room(ROWS_A_PASS, own.box) > ROWS_A_PASS) {
+        bar = 5.0e-3        // one block's rows go in a window's tile, and four blocks' by eights
+    }
     for (blocks in range(2, int(own.round_rows / 4l) + 1)) {
         var inscope said <- team_drafts(m, [for (i in range(blocks)); asks[i % 2]])
         var row0 = 0l
@@ -281,13 +285,44 @@ def test_another_format(t : T?) {
 let private OTHER_MACS = fixed_array("mulmm_bf16,kq_mvb2_k4_r2,kq_rows_k6,kq_rows_iq4xs,kq_rows_iq4nl,kq_rows_q40,-attn_flash_f16_256",
     "hmm_tall,attn_dev,kq_mvb2_k4_r2,kq_rows_iq4xs,kq_rows_half_k4,kq_rows_half_k6,-attn_flash_f16_256")
 
-[test(description = "with the kernels an M4 Pro's and an M1 Max's races chose, a file in Q4_K_M says what each of eight streams says alone", timeout = 240)]
+//! `blk` on a box whose races of three to eight rows a window's tile won in every format; the other races of a step's rows ended as they did, or `alone` =
+//! one tile lost them all
+def private few_in_window_tiles(alone : bool; blk : block<void>) {
+    apply_box_profile_runtime()
+    with_pins(get_metal_tensor_crowns()) {
+        for (f in metal_formats()) {
+            for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
+                if (alone) {
+                    hold_metal_tensor_race(step_tile_crown(f, rows), false)
+                }
+                if (rows <= ROWS_A_PASS) {
+                    hold_metal_tensor_race(step_tile_crown(f, StepRace(rows = rows, window = true)), true)
+                }
+            }
+        }
+        invoke(blk)
+    }
+}
+
+//! eight rows go in a window's tile, and a step has room for the thirty-two it writes
+def private eight_in_a_window_tile(t : T?; var m : LlmModel?; words : ModelText) {
+    var own = unsafe(reinterpret<Qwen35Metal?>(m))
+    t |> equal(own.step_rows, 32l, "room for the rows of a window's tile")
+    var inscope plans <- own.pass_plans(8l, true, true)
+    t |> equal(plans[0].gate_up[0].parts[0].rows, 32l, forms(plans[0].gate_up[0]))
+    in_any_windows(t, m, words)
+}
+
+[test(description = "with the kernels an M4 Pro's and an M1 Max's races chose, and where a window's tile won a step's few rows, a file in Q4_K_M says what each of eight streams says alone", timeout = 240)]
 def test_other_macs(t : T?) {
     for (own in OTHER_MACS) {
         with_pins(own) {
             t |> success(!box_has_matrix_unit())
             eight_of_q4_k(t)
         }
+    }
+    few_in_window_tiles(false) {
+        ask_model(t, MODEL_K, EIGHT, [("few rows in a window's tile", @@eight_in_a_window_tile)])
     }
 }
 
@@ -454,9 +489,12 @@ def test_two_draft(t : T?) {
     two_draft(t)
 }
 
-[test(description = "up to four streams draft together, each saying what it says alone, with drafts of the lowest ids and of every id", timeout = 240)]
+[test(description = "up to four streams draft together, each saying what it says alone, with drafts of the lowest ids and of every id, by the box's own kernels and with a window's tile for a step's few rows", timeout = 240)]
 def test_four_draft(t : T?) {
     four_draft(t)
+    few_in_window_tiles(false) {
+        four_draft(t)
+    }
 }
 
 [test(description = "four streams draft together, short ones beside long ones, five and eight take steps, and each says what it says in steps", timeout = 240)]
@@ -526,11 +564,8 @@ def test_blocks_and_formats(t : T?) {
     }
 }
 
-[test(description = "where each row of a round costs the GPU near a step, one stream alone has drafts and three at most, unless the settings say how many; on a system that multiplies no half floats a block drafter is refused, and told why", timeout = 120)]
-def test_lone_drafts(t : T?) {
-    apply_box_profile_runtime()         // the races' winners
-    var inscope kit <- make_kit()
-    let share = kit.rows8 || metal_tensor_crowned("kq_mulmm_k4") || metal_tensor_crowned("kq_rows_half_k4")
+//! `share` = eight rows of a round cost well under eight steps on this box: two streams draft then, else one alone
+def private lone_drafts(t : T?; share : bool) {
     for ((drafts, most, two_draft) in [(-1l, share ? 8l : 4l, share), (7l, 8l, true)]) {
         with_made_drafter(t, MODEL_K, made_shape(1024l, 0l), MadeWrong(), 0l, false, LlmSettings(ctx = 512l, streams = 2l, drafts = drafts)) $(var m; words; drafter) {
             var inscope f <- open_dflash_metal(LlmSettings(drafter = drafter), unsafe(reinterpret<Qwen35Metal?>(m)).shape)
@@ -543,6 +578,23 @@ def test_lone_drafts(t : T?) {
             var inscope said <- together_as_steps(t, m, prompts, [40l, 40l], [16l, 16l], "two streams, {drafts} in the settings")
             t |> equal(said[0].drafted > 0l, two_draft, "two streams: {said[0].drafted} drafts, {drafts} in the settings")
         }
+    }
+}
+
+[test(description = "where each row of a round costs the GPU near a step, one stream alone has drafts and three at most, unless the settings say how many; on a system that multiplies no half floats a block drafter is refused, and told why", timeout = 120)]
+def test_lone_drafts(t : T?) {
+    apply_box_profile_runtime()         // the races' winners
+    var inscope kit <- make_kit()
+    with_pins(get_metal_tensor_crowns()) {
+        for (f in metal_formats()) {
+            for (rows in range64(3l, ROWS_A_PASS + 1l)) {
+                hold_metal_tensor_race(step_tile_crown(f, StepRace(rows = rows, window = true)), false)
+            }
+        }
+        lone_drafts(t, kit.rows8 || metal_tensor_crowned("kq_mulmm_k4") || metal_tensor_crowned("kq_rows_half_k4"))
+    }
+    few_in_window_tiles(false) {
+        lone_drafts(t, true)
     }
 }
 
@@ -559,6 +611,10 @@ def test_blocks_images(t : T?) {
 [test(description = "a block drafter of hashed weights drafts by the numbers the same math in plain floats has, alone and beside other streams' blocks", timeout = 120)]
 def test_blocks_by_the_book(t : T?) {
     either_step_race() {
+        blocks_by_the_book(t, @@drafts_behind)
+    }
+    g_tiles_won = false
+    few_in_window_tiles(true) {
         blocks_by_the_book(t, @@drafts_behind)
     }
 }

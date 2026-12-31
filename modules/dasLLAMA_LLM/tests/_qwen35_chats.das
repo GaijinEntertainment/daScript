@@ -176,7 +176,7 @@ def private taken_up(var m : LlmModel?; prompt : array<int64>) : array<int64> {
 
 let EIGHT = LlmSettings(ctx = 4096l, streams = 8l)
 
-def private in_any_windows(t : T?; var m : LlmModel?; words : ModelText) {
+def in_any_windows(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope prompts <- [for (p in PROMPTS); encode_(words, p)]
     var inscope together <- greedy(m, prompts, 24l, 2048l)
     t |> success(find(decode_(words, together[6]), "7, 11") >= 0, "'{decode_(words, together[6])}'")
