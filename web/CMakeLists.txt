@@ -446,6 +446,22 @@ foreach(_t daslang_static test_vecmath_native test_vecmath_scalar test_vecmath_u
     endif()
 endforeach()
 
+# tests/ARCHITECTURE.md#math-bits-strict
+set(_web_math_rows ${CMAKE_CURRENT_BINARY_DIR}/math_bits_rows)
+set(_web_daslang ${DAS_WEB_NODE} --experimental-wasm-exnref test/daslang_wasm.js ../ ${DAS_WEB_OUTPUT_DIR} ${_web_math_rows})
+add_custom_target(run_web_math_tests
+    COMMAND ${CMAKE_COMMAND} -E rm -rf ${_web_math_rows}
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${_web_math_rows}
+    COMMAND ${_web_daslang} /repo/dastest/dastest.das -- --color --timeout=0 --test /repo/tests/math/strict_math.das
+    COMMAND ${_web_daslang} -no-module-cache /repo/tests/math_bits/_program_strict.das -- interpreted /scratch
+    COMMAND ${CMAKE_COMMAND} -E md5sum ${_web_math_rows}/in_x.v1.f32
+    COMMAND ${_web_daslang} /repo/tests/math_bits/_compare.das -- --dumped /scratch
+    WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
+    COMMENT "Running the strict math tests and comparing the strict rows with _strict_bits.txt under node")
+if(TARGET daslang_static)
+    add_dependencies(run_web_math_tests daslang_static)
+endif()
+
 add_custom_target(stage_site_playground_wasm
     COMMAND ${CMAKE_COMMAND} -E make_directory ${_web_ex_out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${_repo}/site/playground/samples/examples

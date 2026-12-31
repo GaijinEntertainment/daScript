@@ -70,7 +70,7 @@ working-tree copy.
 | `nightly_imgui.yml` | `workflow_call` from `nightly.yml` + `workflow_dispatch` | dasImgui playwright suite on ubuntu + macos - section below |
 | `extended_checks.yml` (per-PR) | every PR, a push to `master`, `workflow_dispatch` | linux x86_64, ALL release modules ON: one job, `pr`, on the self-hosted label `dasci`, or two, `core` and `modules`, on hosted runners (`ci/ci_matrix.py extended` - section `Self-hosted runners`); plus small ubuntu jobs with no build (`commit_messages` and the others) - sections below |
 | `extended_checks.yml` (nightly) | `workflow_call` from `nightly.yml` | one job on linux (role `all`) and two on windows (`all_core`, `all_modules`), the windows jobs leaving out the platform-independent checks; between them every step runs, including the ones too slow for a PR: tutorial dry-runs, the run form of examples, coverage, the nano cross-compile, the AST verify tree sweep, doc-verify. Lane `extended_seed` is one linux job that only compiles (section `Self-hosted runners`) |
-| `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery and `tests/language` under node, + `wasm_cross`: the four games and storyteller built for wasm64 the deploy's way |
+| `wasm_build.yml` | every PR | emscripten build of `web/` on 3 OSes, the vecmath backend battery, `tests/language` and the strict math checks under node, + `wasm_cross`: the four games and storyteller built for wasm64 the deploy's way |
 | `build_eastl.yml` | every PR | EASTL shadow-config build + no-fileio build (linux clang) |
 | `doc.yml` | `pull_request` and a `master` push, each touching `doc/**`, `daslib/**`, `skills/daslang/references/everything.md`, `src/builtin/**`, `modules/dasLLAMA/dasllama/**`, `modules/dasCrypto/**`, `modules/dasHV/**`, `modules/dasImgui/**`, `modules/dasVulkan/**`, `modules/dasAudio/audio/**`, `modules/dasAudio/strudel/**`, `modules/dasGLTF/gltf/**`, `modules/dasOPENAI/openai/**`, `modules/dasPEG/peg/**`, `modules/dasPUGIXML/pugixml/**`, `modules/dasSpirv/spirv/**`, or `modules/dasStbImage/stbimage/**`; `release: prereleased` of a daslang tag (a `dasllama-*` tag runs nothing) | the doc gates |
 | `playground-e2e.yml` | `pull_request` and a non-`master` branch push, each touching `site/**`, `web/examples/ui/**`, `utils/internal/bench-stand/site/**`, or the workflow file itself; `workflow_dispatch` | `playwright`: the `site/tests/playground` suite except the specs tagged `@wasm` (`nightly_playground.yml` runs those), against a staged `_site` - section below |
@@ -520,8 +520,10 @@ Windows the same flag runs one process and changes nothing.
 ## wasm_build.yml
 
 `wasm_build`: emsdk build of `web/` (at the emsdk version the workflow pins), then under the emsdk node
-(`"$EMSDK_NODE"`, the system node may be older) two things - the `tests/language` suite
-through `web/test/dastest_wasm.js`, and the vecmath backend battery, which runs the same C++
+(`"$EMSDK_NODE"`, the system node may be older) three things - the `tests/language` suite
+through `web/test/dastest_wasm.js`, the strict math checks (the target `run_web_math_tests`:
+`tests/math/strict_math.das`, then the strict rows of `tests/math_bits` against
+`_strict_bits.txt`), and the vecmath backend battery, which runs the same C++
 rows twice: `test_vecmath_native` on the wasm SIMD128 backend and `test_vecmath_scalar` on the
 per-lane fallback it is checked against; `test_vecmath_unfused` compares the unfused bodies with
 vecmath built without FMA. Build the three in `web/cmake_temp`

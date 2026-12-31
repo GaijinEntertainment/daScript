@@ -260,6 +260,11 @@ class ExtendedMatrix(unittest.TestCase):
         isolated = text.split("das_lane_group(run_build_isolated ", 1)[1].split(")", 1)[0]
         self.assertIn("${DAS_BUILD_LANE_MATH_BITS}", isolated)
 
+    def test_the_wasm_lane_runs_the_strict_math_checks(self):
+        workflow = os.path.join(os.path.dirname(HERE), ".github", "workflows", "wasm_build.yml")
+        text = open(workflow, encoding="utf-8").read()
+        self.assertIn("cmake --build web/cmake_temp --target run_web_math_tests\n", text)
+
     def test_every_cell_names_a_runner(self):
         for cells in EXTENDED_LANES:
             for cell in cells:

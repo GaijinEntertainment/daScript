@@ -125,7 +125,7 @@ jobs:
 
             # emsdk 6.0.12 is pinned: `latest` moved to 6.0.13 on 2026-10-19 and web's run_web_tests dies under it on
             # every branch (`WASM error: TypeError: Cannot read properties of undefined (reading 'NODEFS')`). Bump the
-            # pin once dastest_wasm.js reads NODEFS the way Emscripten 6.0.13 exposes it.
+            # pin once daslang_wasm.js reads NODEFS the way Emscripten 6.0.13 exposes it.
             ./emsdk/emsdk install 6.0.12
             ./emsdk/emsdk activate 6.0.12
             source "/home/runner/work/daScript/daScript/emsdk/emsdk_env.sh"
@@ -134,7 +134,7 @@ jobs:
             choco install ccache -y --no-progress
             # emsdk 6.0.12 is pinned: `latest` moved to 6.0.13 on 2026-10-19 and web's run_web_tests dies under it on
             # every branch (`WASM error: TypeError: Cannot read properties of undefined (reading 'NODEFS')`). Bump the
-            # pin once dastest_wasm.js reads NODEFS the way Emscripten 6.0.13 exposes it.
+            # pin once daslang_wasm.js reads NODEFS the way Emscripten 6.0.13 exposes it.
             ./emsdk/emsdk install 6.0.12
             ./emsdk/emsdk activate 6.0.12
             ./emsdk/emsdk_env.bat
@@ -154,7 +154,7 @@ jobs:
             brew install ccache
             # emsdk 6.0.12 is pinned: `latest` moved to 6.0.13 on 2026-10-19 and web's run_web_tests dies under it on
             # every branch (`WASM error: TypeError: Cannot read properties of undefined (reading 'NODEFS')`). Bump the
-            # pin once dastest_wasm.js reads NODEFS the way Emscripten 6.0.13 exposes it.
+            # pin once daslang_wasm.js reads NODEFS the way Emscripten 6.0.13 exposes it.
             ./emsdk/emsdk install 6.0.12
             ./emsdk/emsdk activate 6.0.12
             source "/Users/runner/work/daScript/daScript/emsdk/emsdk_env.sh"
@@ -180,7 +180,7 @@ jobs:
         # web/ adds the repo tree EXCLUDE_FROM_ALL - plain ninja builds none of these targets
         ninja test_vecmath_native test_vecmath_scalar test_vecmath_unfused
 
-    - name: "Test: language suite and vecmath battery via Node.js"
+    - name: "Test: language suite, vecmath battery and strict math via Node.js"
       run: |
         set -eux
         # Use emsdk-bundled Node (deterministic version that supports the
@@ -188,6 +188,7 @@ jobs:
         # a different spelling for the EH proposal flag.
         source ./emsdk/emsdk_env.sh
         cmake --build web/cmake_temp --target run_web_tests --parallel
+        cmake --build web/cmake_temp --target run_web_math_tests
 
     - uses: ./.github/actions/sccache-slot
       with:
