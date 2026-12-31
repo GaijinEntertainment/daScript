@@ -97,8 +97,10 @@ class private OnVulkan : Qwen35Home {
             let rows = RailBuf(dev = own.floats, bytes = ahead, off = int64(history_float(own.shape, own.file, place, nth, own.image[place])) * 4l)
             all |> emplace([for (w in card_words(rows)); uint_bits_to_float(w)])
         }
-        let r = save < 0l ? find_index(own.owed, slot) : -1     // a step leaves its rows in the scratch until they are read
-        all |> emplace([for (w in card_words(r >= 0 ? own->row_last(int64(r)) : own->last_at(place))); uint_bits_to_float(w)])
+        if (own.head) {
+            let r = save < 0l ? find_index(own.owed, slot) : -1     // a step leaves its rows in the scratch until they are read
+            all |> emplace([for (w in card_words(r >= 0 ? own->row_last(int64(r)) : own->last_at(place))); uint_bits_to_float(w)])
+        }
         return <- all
     }
     def override const ring_rows(m : LlmModel?; id, rows : int64) : array<uint> {
@@ -274,9 +276,24 @@ def test_another_format(t : T?) {
     eight_of_q4_k(t)
 }
 
-[test(description = "twenty streams, more than a step's kernels or a window's take, say what each says among eight", timeout = 120)]
+//! ends a stream that read its whole prompt: the states it would go on from, and the logits of its last row
+def private stands_on(var m : LlmModel?; id : int64) : array<array<float>> {
+    let own = unsafe(reinterpret<Qwen35Vulkan?>(m))
+    var all <- g_home->goes_on_from(m, id, -1l)
+    all |> push_clone(own.book.slots[held(own.book, id)].s.logits)
+    m->end(id, StreamEnd())
+    return <- all
+}
+
+//! one short of the prompts a full window has: the driver forgets a full one's as it goes
+def private a_window_of_many(t : T?; var m : LlmModel?; words : ModelText) {
+    prompts_of_one_window(t, m, words, 15l, $ => length(unsafe(reinterpret<Qwen35Vulkan?>(m)).segs)) $(id : int64) => <- stands_on(m, id)
+}
+
+[test(description = "twenty streams, more than a step's kernels or a window's take, say what each says among eight, and fifteen prompts that end in one window leave each stream where a window of its own does", timeout = 120)]
 def test_twenty_streams(t : T?) {
-    twenty_streams(t)
+    ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 20l, checkpoints = 1l), [("each says what it says among eight", @@twenty_as_eight),
+        ("fifteen prompts in one window", @@a_window_of_many)])
 }
 
 [test(description = "with its cache as q8_0, tq4 or nvfp4 the model says what it should, near and far into a context, the bytes are as planned, and a conversation kept in one format is refused by another", timeout = 240)]
