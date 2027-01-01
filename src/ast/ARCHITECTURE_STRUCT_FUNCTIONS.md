@@ -58,6 +58,21 @@ that is the ancestor itself or no struct at all included, the usual lookup decid
   it has reported an error, so the caller does not go on to the built-in initialization, which can turn
   into a move and drop the error.
 
+## The generated `clone` of a struct, tuple or variant (`ast_infer_type_function.cpp`) {#fieldwise-clone}
+
+`:=` picks its operator by overload resolution, as a call picks a function. For a part of a cloned value
+that holds only when the clone of the whole passes its source on as it is: in a function that takes a
+constant source every part is constant. So a type gets two generated clones, one for a constant source
+and one for a writable one, each `==const` (`makeFieldwiseClone`). The `clone` of an array and `clone_dim`
+in `daslib/builtin.das` are pairs for the same reason.
+
+A type that can be copied gets no clone: it is copied whole, and no operator of its parts runs. A
+temporary value that holds a string can't be copied, so it is cloned.
+
+When no operator takes the source and the type has one for a regular value (`hasUserClone`), its own or
+an ancestor's, `:=` becomes an ordinary call of `clone`, which reports what does not match. The built-in
+copy would pass the operator by.
+
 ## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
 
 A function generated for the fields of a struct handles the storage of each, so it reads the field raw

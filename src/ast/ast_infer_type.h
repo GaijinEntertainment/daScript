@@ -686,6 +686,9 @@ namespace das {
         bool copiesConstantField(const TypeDeclPtr &type) const;
 
         ExpressionPtr inferAssignOperator(const string &opName, ExprOp2 *expr, bool isRaw = false);
+        bool hasUserClone(const TypeDeclPtr &type, const TypeDeclPtr &source) const;
+        bool userCloneTakes(const TypeDeclPtr &to, const TypeDeclPtr &from) const;
+        FunctionPtr makeFieldwiseClone(const TypeDeclPtr &type, const TypeDeclPtr &source, const LineInfo &at) const;
 
         struct AncestorAssign {
             Structure *shared = nullptr;
@@ -954,7 +957,7 @@ namespace das {
         virtual ExpressionPtr visit(ExprVar *expr) override;
         // ExprOp1
         bool isBitfieldOp(const Function *fnc) const;
-        bool hasExtraCloneFor(const TypeDeclPtr & cloneType, bool srcConst) const;
+        bool hasExtraCloneFor(const TypeDeclPtr & cloneType, const TypeDeclPtr & source) const;
         static bool isIncDecOperator(const string &op);
         static string writtenOperator(const string &op);
         bool hasIncDecProperty(const string &name) const;

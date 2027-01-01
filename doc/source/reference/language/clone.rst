@@ -61,6 +61,11 @@ require that module (see :ref:`Finalizers <finalizers_home_module>`). A derived 
 of its own is cloned by the ``clone`` of its ancestor and then field by field for the fields it adds
 (see :ref:`Copy, move and clone operators <functions_derived_assign>`).
 
+An ``operator :=`` is chosen as a function is chosen for a call, for the whole value and for each field, element or table value
+in it, at an assignment and at an initialization alike. One that takes ``var src`` does not take a constant. When a type has an
+``operator :=`` and none of its overloads takes the source, the clone does not compile. A value that can be copied is copied
+whole, without the operators of its parts, except a temporary one that holds a string.
+
 Cloning is permitted across the regular/temporary boundary: a temporary value can be cloned into a regular one and vice versa (see :ref:`Temporary types <temporary>`).
 
 POD types are copied instead of cloned:
@@ -159,6 +164,9 @@ This expands to:
         a.a := b.a
         a.b = b.b   // note copy instead of clone
     }
+
+A second one with ``var b`` is generated for a source that is not constant, so that an ``operator :=`` of a field
+gets the source as it is. The same goes for tuples and variants.
 
 For tuples, each individual element is cloned:
 

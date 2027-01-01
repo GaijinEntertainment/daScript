@@ -1386,7 +1386,23 @@ def move_to_move_ref(var move_src : auto(SS)& ==const; _t : type<auto(TT)>) : TT
     }
 }
 
-def clone_dim(var a; b : auto | #) {
+def clone_dim(var a; b : auto ==const | #) {
+    static_if (typeinfo is_dim(a) && typeinfo is_dim(b) && typeinfo dim(a) == typeinfo dim(b)) {
+        static_if (typeinfo is_pod(a)) {
+            unsafe {
+                memcpy(addr(a[0]), addr(b[0]), typeinfo sizeof(a[0]) * length(a))
+            }
+        } else {
+            for (aV, bV in a, b) {
+                aV := bV
+            }
+        }
+    } else {
+        concept_assert(false, "can't clone this array")
+    }
+}
+
+def clone_dim(var a; var b : auto ==const | #) {
     static_if (typeinfo is_dim(a) && typeinfo is_dim(b) && typeinfo dim(a) == typeinfo dim(b)) {
         static_if (typeinfo is_pod(a)) {
             unsafe {

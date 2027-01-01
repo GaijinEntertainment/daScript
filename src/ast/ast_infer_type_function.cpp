@@ -1418,11 +1418,7 @@ namespace das {
         if (!type->canCopy()) return false;
         auto plain = new TypeDecl(*type);
         plain->constant = false;
-        MatchingFunctions generics;
-        const auto functions = getAssignFunc("clone", plain, plain, generics);
-        if (any_of(functions.begin(), functions.end(), isUserFunction)) return false;
-        if (findAncestorAssign("clone", plain, plain).function) return false;
-        return none_of(generics.begin(), generics.end(), isUserFunction);
+        return !userCloneTakes(plain, plain) && !findAncestorAssign("clone", plain, plain).function;
     }
     bool InferTypes::hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const {
         MatchingFunctions generics;
@@ -1527,6 +1523,33 @@ namespace das {
         call->arguments.push_back(to);
         call->arguments.push_back(expr->right);
         return call;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#fieldwise-clone
+    bool InferTypes::hasUserClone(const TypeDeclPtr &type, const TypeDeclPtr &source) const {
+        const auto takes = [&](bool constant, bool temporary) {
+            const auto from = new TypeDecl(*type);
+            from->constant = constant;
+            from->temporary = temporary;
+            from->ref = true;
+            return userCloneTakes(type, from);
+        };
+        if (takes(false, false) || takes(true, false)) return true;
+        return source->temporary && (takes(false, true) || takes(true, true));
+    }
+    bool InferTypes::userCloneTakes(const TypeDeclPtr &to, const TypeDeclPtr &from) const {
+        MatchingFunctions generics;
+        const auto functions = getAssignFunc("clone", to, from, generics);
+        return any_of(functions.begin(), functions.end(), isUserFunction) || any_of(generics.begin(), generics.end(), isUserFunction);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#fieldwise-clone
+    FunctionPtr InferTypes::makeFieldwiseClone(const TypeDeclPtr &type, const TypeDeclPtr &source, const LineInfo &at) const {
+        const auto fn = type->isTuple() ? makeCloneTuple(at, type, source->constant)
+            : type->isVariant() ? makeCloneVariant(at, type, source->constant)
+            : makeClone(type->structType);
+        const auto &from = fn->arguments[1]->type;
+        from->constant = source->constant;
+        from->explicitConst = true;
+        return fn;
     }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool InferTypes::initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at) {
