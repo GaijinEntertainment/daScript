@@ -102,13 +102,14 @@ def build_cells(nightly):
                 cells.append(dict(target="linux", architecture=64, cmake_preset="Release", sanitizers=san,
                                   runner="ubuntu-latest", build_name="linux_" + san, nightly_only="ON",
                                   fast_math="OFF", phase=phase, cmake_extra=CLANG + JIT_X86_CLASS + SLOW_SWEEP_BUDGETS, **cmake))
-        # the tree built -ffast-math, the way an embedder that passes it does (dagor is one). It
+        # the tree built -ffast-math, the way an embedder that passes it does (dagor is one), with
+        # dagor's compiler: a new clang folds more under that flag than gcc or clang 21 does. It
         # runs the per-PR lane only (build_matrix.yml skips its Nightly Tests step): the cell is a
         # second full build of the tree, and the full AOT suite on top would double the job
         cells.append(dict(target="linux", architecture=64, cmake_preset="Release", sanitizers="none",
                           fast_math="ON", runner="ubuntu-latest", build_name="linux_fastmath",
                           nightly_only="ON", phase="all",
-                          cmake_extra="-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++" + JIT_X86_CLASS, **cmake))
+                          cmake_extra="-DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23" + JIT_X86_CLASS, **cmake))
         cells = [c for c in cells if c["cmake_preset"] == "Release" or c.get("nightly_only")]
     return cells
 

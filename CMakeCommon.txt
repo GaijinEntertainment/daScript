@@ -343,6 +343,14 @@ MACRO(DAS_APPLY_STRICT_WARNINGS _target)
         IF("${CMAKE_CXX_COMPILER_ID}" STREQUAL "Clang" OR "${CMAKE_CXX_COMPILER_ID}" STREQUAL "AppleClang")
             target_compile_options(${_target} PRIVATE
                 $<$<COMPILE_LANGUAGE:CXX>:-Woverloaded-virtual;-Wno-unqualified-std-cast-call>)
+            IF(DAS_FAST_MATH)
+                include(CheckCXXCompilerFlag)
+                check_cxx_compiler_flag(-Wnan-infinity-disabled DAS_WARNS_NAN_INFINITY)
+                IF(DAS_WARNS_NAN_INFINITY)
+                    target_compile_options(${_target} PRIVATE
+                        $<$<COMPILE_LANGUAGE:CXX>:-Wno-nan-infinity-disabled>)
+                ENDIF()
+            ENDIF()
         ELSEIF("${CMAKE_CXX_COMPILER_ID}" STREQUAL "GNU")
             # -Wno-strict-aliasing has to come after -Wall, which re-enables the warning.
             # The known punning sites are a separate cleanup; this lane guards uninitialized.

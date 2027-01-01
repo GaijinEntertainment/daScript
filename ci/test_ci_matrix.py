@@ -631,6 +631,11 @@ class WorkflowShapes(unittest.TestCase):
     def test_the_fast_math_cell_runs_the_per_pr_lane_narrowed_and_no_nightly_step(self):
         cells = [c for c in ci_matrix.build_cells(True) if c["fast_math"] == "ON"]
         self.assertEqual([(c["phase"], c.get("nightly_only")) for c in cells], [("all", "ON")])
+        # a clang older than 22 keeps test_uint_lanes_with_nan_bits blind to what the cell is for
+        self.assertIn("-DCMAKE_C_COMPILER=clang-23 -DCMAKE_CXX_COMPILER=clang++-23", cells[0]["cmake_extra"])
+        install = self.read("build_matrix.yml").split('- name: "Install: Required Dev Packages"', 1)[1].split("- name:", 1)[0]
+        self.assertIn('if [ "${{ matrix.fast_math }}" = "ON" ]; then', install)
+        self.assertIn("ci/apt_install.sh --no-install-recommends clang-23\n", install)
         step = self.read("build_matrix.yml").split('- name: "Nightly Tests"', 1)[1].split("- name:", 1)[0]
         self.assertIn("      if: matrix.cmake_preset == 'Release' && matrix.sanitizers == 'none'"
                       " && matrix.fast_math != 'ON' && inputs.lane == 'build_nightly'\n", step)

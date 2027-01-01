@@ -174,6 +174,15 @@ jobs:
               libxcursor-dev \
               libxinerama-dev \
               libxi-dev
+            if [ "${{ matrix.fast_math }}" = "ON" ]; then
+              # the image's own clang is older than 22, which folds less under -ffast-math
+              curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors --max-time 30 https://apt.llvm.org/llvm-snapshot.gpg.key \
+                | sudo gpg --dearmor -o /etc/apt/trusted.gpg.d/llvm.gpg
+              codename=$(lsb_release -cs)
+              echo "deb http://apt.llvm.org/$codename/ llvm-toolchain-$codename-23 main" \
+                | sudo tee /etc/apt/sources.list.d/llvm.list
+              sudo bash ci/apt_install.sh --no-install-recommends clang-23
+            fi
             ;;
         esac
 
