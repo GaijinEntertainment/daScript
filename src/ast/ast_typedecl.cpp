@@ -290,7 +290,10 @@ namespace das
             return;
         } else if ( decl->baseType==Type::option ) {
             auto it = options.find(decl);
-            DAS_VERIFYF(it!=options.end(),"internal error, option not found for the optional type");
+            if ( it==options.end() ) {
+                if ( !inferGenericType(decl, pass, true, true, &options) ) return;
+                it = options.find(decl);
+            }
             return updateAliasMap(it->second, pass, aliases, options);
         } else if ( decl->baseType==Type::autoinfer ) {
             if ( !decl->alias.empty() && aliases.find(decl->alias)==aliases.end() ) {
