@@ -308,6 +308,7 @@ def public serialize(var arch : Archive; var value : string&) {
             let len = arch |> read_length(1)
             if (len > 0) {
                 var tbuf : array<uint8>
+                tbuf |> reserve(len + 1)
                 tbuf |> resize_no_init(len + 1)
                 arch.stream->read(addr(tbuf[0]), len)
                 tbuf[len] = 0u8
