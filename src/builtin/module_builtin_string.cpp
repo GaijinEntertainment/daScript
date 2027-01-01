@@ -1196,17 +1196,17 @@ namespace das
                 SideEffects::modifyExternal, "fmt_and_write_d")->args({"writer","format","value","context","lineinfo"});
             // format (deprecated)
             addExtern<DAS_BIND_FUN(format_and_write<int32_t>),SimNode_ExtFuncCallRef> (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<int32_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<int32_t>")->args({"writer","format","value","context","at"})->setMayRaise()->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<uint32_t>),SimNode_ExtFuncCallRef>(*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<uint32_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<uint32_t>")->args({"writer","format","value","context","at"})->setMayRaise()->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<int64_t>),SimNode_ExtFuncCallRef> (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<int64_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<int64_t>")->args({"writer","format","value","context","at"})->setMayRaise()->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<uint64_t>),SimNode_ExtFuncCallRef>(*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<uint64_t>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<uint64_t>")->args({"writer","format","value","context","at"})->setMayRaise()->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<float>),SimNode_ExtFuncCallRef>   (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<float>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<float>")->args({"writer","format","value","context","at"})->setMayRaise()->setDeprecated("use fmt() instead");
             addExtern<DAS_BIND_FUN(format_and_write<double>),SimNode_ExtFuncCallRef>  (*this, lib, "format",
-                SideEffects::modifyExternal, "format_and_write<double>")->args({"writer","format","value","context","at"})->setDeprecated("use fmt() instead");
+                SideEffects::modifyExternal, "format_and_write<double>")->args({"writer","format","value","context","at"})->setMayRaise()->setDeprecated("use fmt() instead");
             addExternInline<DAS_BIND_FUN(builtin_string_from_array)>(*this, lib, "string",
                 SideEffects::none, "builtin_string_from_array")->args({"bytes","context","at"})->setTempStringResult();
             addExtern<DAS_BIND_FUN(builtin_string_to_bytes),SimNode_ExtFuncCallAndCopyOrMove>(*this, lib, "to_bytes",
@@ -1315,7 +1315,7 @@ namespace das
             addExternInline<DAS_BIND_FUN(builtin_append_char_to_string)>(*this, lib, "append",
                 SideEffects::modifyArgumentAndExternal, "builtin_append_char_to_string")->args({"str","ch"});
             addExternInline<DAS_BIND_FUN(builtin_resize_string)>(*this, lib, "resize",
-                SideEffects::modifyArgumentAndExternal, "builtin_resize_string")->args({"str","new_length","context","at"});
+                SideEffects::modifyArgumentAndExternal, "builtin_resize_string")->args({"str","new_length","context","at"})->setMayRaise();
             addExternInline<DAS_BIND_FUN(builtin_string_toupper)>(*this, lib, "to_upper",
                 SideEffects::none, "builtin_string_toupper")->args({"str","context","at"})->setTempStringResult();
             addExternInline<DAS_BIND_FUN(builtin_string_tolower)>(*this, lib, "to_lower",
