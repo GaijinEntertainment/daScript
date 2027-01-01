@@ -52,6 +52,19 @@ def describe(vvar : VariablePtr) {
     return vvar._type != null ? "{vvar.name}:{describe(vvar._type)}" : "{vvar.name}:null"
 }
 
+def describe(err : Error) : string {
+    //! The line a compile error prints as: its place, code and text,
+    //! then its extra and fixme.
+    var row = "{describe(err.at)}: error[{int(err.cerr)}]: {err.what}"
+    if (!empty(err.extra)) {
+        row += " -- {err.extra}"
+    }
+    if (!empty(err.fixme)) {
+        row += " -- {err.fixme}"
+    }
+    return row
+}
+
 def describe_bitfield(bf; merger : string = "") {
     //! Returns a string listing the set bits of a bitfield value.
     static_if (typeinfo is_bitfield(bf)) {

@@ -398,3 +398,49 @@ def test_lint_option_reads(t : T?) {
 def test_a_call_named_like_match_is_no_match_head(t : T?) {
     t |> equal(call_named_match(3), "three")
 }
+
+//! A host project that gives the lint a style rule module whose only
+//! rule panics on every `return`; the path of the project file
+def private plant_panicking_style_rules(dir : string) : string {
+    let rules = to_generic_path(path_join(dir, "style_lint_that_panics.das"))
+    plant(dir, "style_lint_that_panics.das",
+        "options gen2\n\nmodule style_lint shared private\n\n" +
+        "require daslib/ast_boost public\nrequire daslib/lint_config public\n\n" +
+        "class PanicsOnReturn : AstVisitor \{\n" +
+        "    def override preVisitExprReturn(expr : ExprReturn?) : void \{\n" +
+        "        panic(\"planted rule panic\")\n    \}\n\}\n\n" +
+        "def public style_lint_collect_issues(prog : ProgramPtr; var issues : array<LintIssue>;\n" +
+        "                                     disabled_codes, enabled_codes : table<string>;\n" +
+        "                                     comment_hygiene : bool = false) : int \{\n" +
+        "    var rule = new PanicsOnReturn()\n" +
+        "    make_visitor(*rule) $(adapter) \{\n        visit(prog, adapter)\n    \}\n" +
+        "    unsafe \{\n        delete rule\n    \}\n    return 0\n\}\n")
+    plant(dir, "host.das_project",
+        "options gen2\n\ntypedef module_info = tuple<string; string; string> const\n\n" +
+        "[export]\ndef module_get(req, from : string) : module_info \{\n" +
+        "    if (req == \"daslib/style_lint\") return (\"style_lint\", \"{rules}\", \"\")\n" +
+        "    return (\"\", \"\", \"\")\n\}\n")
+    return path_join(dir, "host.das_project")
+}
+
+[test(description = "a file on which a rule panics prints FAIL with the panic and the findings of the other rules, the run exits 1, and the file is never recorded in the cache", timeout = 1200)]
+def test_lint_fails_a_file_on_a_rule_panic(t : T?) {
+    let base = path_join(test_temp_dir(), "rule_panic")
+    let root = path_join(base, "src")
+    mkdir_rec(root)
+    let host <- ["-project", plant_panicking_style_rules(base)]
+    plant(root, "one.das", "options gen2\n\ndef one() : int \{\n    return 1\n\}\n\n" +
+        "[export]\ndef main \{\n    var x = 13\n    print(\"\{x + one()\}\\n\")\n\}\n")
+    plant(root, "clean.das", "options gen2\n\ndef two() : int \{\n    return 2\n\}\n\n" +
+        "[export]\ndef main \{\n    print(\"\{two()\}\\n\")\n\}\n")
+    let first = run_lint(root, [], host)
+    t |> equal(status_of(first, root, "one.das"), "FAIL", "the rule panicked\n{first}")
+    t |> success(find(first, "planted rule panic") >= 0, "the panic is printed\n{first}")
+    t |> success(find(first, "LINT003") >= 0, "so is what the other rules found\n{first}")
+    let second = run_lint(root, [], host)
+    t |> equal(status_of(second, root, "clean.das"), "FAIL",
+        "a panic alone keeps a file out of the cache\n{second}")
+    var output : string
+    let rc = run_and_capture(lint_cli_argv(host, [root, "--no-cache"], false), output)
+    t |> equal(rc, 1, "a panic fails the run\n{output}")
+}

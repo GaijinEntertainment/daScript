@@ -1282,6 +1282,8 @@ def lint_file(file : string; run_paranoid, run_perf, run_style,
                     result.count += stale_nolint_collect(program, file, fread(file), disabled_codes, enabled_codes, stale)
                     result.issues |> push_from(stale)
                 }
+                result.compile_errors = lint_rule_panics(program)
+                result.failed = !empty(result.compile_errors)
             }
         }
     }
@@ -1427,6 +1429,11 @@ def print_result(result : LintResult; quiet, silent : bool) {
         print("FAIL {result.file}\n")
         if (!empty(result.compile_errors)) {
             print("  {result.compile_errors}\n")
+        }
+        if (result.count > 0) {
+            print(build_string() $(var w) {
+                write_deduped(w, result.issues, "  ", !silent)
+            })
         }
     } elif (result.count > 0) {
         print("WARN {result.file} ({result.count}){promoted_suffix(result)}\n")
