@@ -222,11 +222,17 @@ def private report_same_bits(t : T?; what : string; wantLanes : int; fuses : boo
         "{what}: JIT vs interpreter max abs diff {r.maxAbs} at x = {r.at}")
 }
 
-def private report_divergence(t : T?; what : string; xs, ys : array<float4>; which : int) {
-    report_same_bits(t, what, length(xs) * 4, which == OP_TAN || which == OP_TANH) $ {
-        let got <- apply_op(xs, ys, which)
+def private apply_op_of_width(xs, ys : array<float4>; which, dim : int) : array<float4> {
+    if (dim == 4) return <- apply_op(xs, ys, which)
+    return <- apply_unary_narrow(xs, which, dim)
+}
+
+def private report_divergence(t : T?; what : string; xs, ys : array<float4>; which : int;
+                              dim : int = 4) {
+    report_same_bits(t, what, length(xs) * dim, which == OP_TAN || which == OP_TANH) $ {
+        let got <- apply_op_of_width(xs, ys, which, dim)
         let ref <- apply_op_interp(xs, ys, which)
-        return divergence(got, ref, xs)
+        return divergence(got, ref, xs, dim)
     }
 }
 
@@ -399,7 +405,7 @@ def private tan_away_from_poles : array<float4> {
     return <- xs
 }
 
-[test(description = "the JIT's float4 tan holds its relative-error bands against libm away from poles and agrees bit for bit with the interpreter")]
+[test(description = "the JIT's float4 tan holds its relative-error bands against libm away from poles, and its float4, float3 and float2 tan agree bit for bit with the interpreter's float4 tan")]
 def test_vector_tan(t : T?) {
     g_offset = 0.0
     let ys <- ramp(-4.0, 4.0, 50000)
@@ -410,6 +416,11 @@ def test_vector_tan(t : T?) {
     report_rel(t, "tan(float4) unfiltered |x|<1000", op_error(xs, ys, OP_TAN), bound(3.0e-6), length(xs) * 4)
     report_divergence(t, "tan(float4) >0.17 from a pole", clean, cys, OP_TAN)
     report_divergence(t, "tan(float4) unfiltered |x|<1000", xs, ys, OP_TAN)
+    t |> success(!jit_enabled() || is_jit_function(@@apply_unary_narrow),
+        "the narrow worker is jitted")
+    for (dim in [2, 3]) {
+        report_divergence(t, "tan(float{dim}) >0.17 from a pole", clean, cys, OP_TAN, dim)
+    }
 }
 
 [test(description = "within 1e-3 of a pole the JIT's float4 tan still holds its bound and agrees bit for bit with the interpreter")]
@@ -640,19 +651,20 @@ def private nan_samples : array<float4> {
         float4(0.5, q, 100.0, -q)]
 }
 
-def private report_nan_lanes(t : T?; what : string; got, ref, xs : array<float4>) {
+def private report_nan_lanes(t : T?; what : string; got, ref, xs : array<float4>; dim : int = 4) {
     for (g, e, x in got, ref, xs) {
-        for (l in range(4)) {
+        for (l in range(dim)) {
             t |> equal(is_nan(g[l]), is_nan(x[l]), "{what}: the JIT carries NaN at x = {x[l]}, got {g[l]}")
             t |> equal(is_nan(e[l]), is_nan(x[l]), "{what}: the interpreter carries NaN at x = {x[l]}, got {e[l]}")
         }
     }
 }
 
-def private nan_lane_cell(t : T?; what : string; xs, ys : array<float4>; which : int) {
-    let got <- apply_op(xs, ys, which)
+def private nan_lane_cell(t : T?; what : string; xs, ys : array<float4>; which : int;
+                          dim : int = 4) {
+    let got <- apply_op_of_width(xs, ys, which, dim)
     let ref <- apply_op_interp(xs, ys, which)
-    report_nan_lanes(t, what, got, ref, xs)
+    report_nan_lanes(t, what, got, ref, xs, dim)
 }
 
 def private nan_lane_cell_sincos(t : T?; what : string; xs : array<float4>; wantCos : bool) {
@@ -664,7 +676,7 @@ def private nan_lane_cell_sincos(t : T?; what : string; xs : array<float4>; want
 // a clamp or a float-to-int conversion written with ordered compares
 // replaces a NaN lane with a number, which no accuracy bound sees.
 // exp is not here: vecmath's answers inf
-[test(description = "a NaN lane stays NaN through tanh, sinh, cosh, tan, sin and cos on both the JIT and the interpreter")]
+[test(description = "a NaN lane stays NaN through tanh, sinh, cosh, tan, sin and cos on both the JIT and the interpreter, and through the JIT's float2 and float3 tan")]
 def test_vector_nan_lanes(t : T?) {
     g_offset = 0.0
     let xs <- nan_samples()
@@ -673,6 +685,9 @@ def test_vector_nan_lanes(t : T?) {
     nan_lane_cell(t, "sinh(float4)", xs, ys, OP_SINH)
     nan_lane_cell(t, "cosh(float4)", xs, ys, OP_COSH)
     nan_lane_cell(t, "tan(float4)", xs, ys, OP_TAN)
+    for (dim in [2, 3]) {
+        nan_lane_cell(t, "tan(float{dim})", xs, ys, OP_TAN, dim)
+    }
     nan_lane_cell_sincos(t, "sin(float4)", xs, false)
     nan_lane_cell_sincos(t, "cos(float4)", xs, true)
 }
