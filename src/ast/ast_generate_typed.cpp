@@ -50,11 +50,15 @@ namespace das {
         return res;
     }
 
+    bool isStringOrDistinctString ( const TypeDecl * type ) {
+        return (type->isDistinct() ? type->firstType : type)->isString();
+    }
+
     TypeDecl * inferLetInitType ( TypeDecl * autoT, TypeDecl * initT, bool viaClone, bool relaxedPointerConst ) {
         auto varT = TypeDecl::inferGenericInitType(autoT, initT);
         if ( !varT || varT->isAlias() ) return nullptr;
         varT->ref = false;
-        if ( viaClone && varT->isString() ) varT->temporary = false;
+        if ( viaClone && isStringOrDistinctString(varT) ) varT->temporary = false;
         TypeDecl::applyAutoContracts(varT, autoT);
         if ( !relaxedPointerConst && varT->isPointer() && varT->firstType && !varT->constant && initT->constant ) {
             varT->firstType->constant = true;

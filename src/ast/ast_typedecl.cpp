@@ -2997,6 +2997,11 @@ namespace das
         return true;
     }
 
+    bool TypeDecl::isTempType(bool refMatters) const {
+        return (ref && refMatters) || isRefType() || isPointer() || isString() || baseType==Type::tIterator || baseType==Type::autoinfer || baseType==Type::alias
+            || (isDistinct() && firstType && firstType->isTempType(false));
+    }
+
     bool TypeDecl::isShareable() const {
         das_set<Structure *> dep;
         return isShareable(dep);

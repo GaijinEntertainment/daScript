@@ -99,7 +99,7 @@ namespace das {
         bool canWrite() const;
         bool isTemp( bool topLevel = true, bool refMatters = true) const;
         bool isTemp(bool topLevel, bool refMatters, das_set<Structure*> & dep) const;
-        __forceinline bool isTempType(bool refMatters = true) const;
+        bool isTempType(bool refMatters = true) const;
         bool isFullyInferred(das_set<Structure*> & dep) const;
         bool isFullyInferred() const;
         // WARNING: this is really really slow, use faster tests when u can isAutoOrAlias for one
@@ -805,10 +805,6 @@ namespace das {
 
     __forceinline bool TypeDecl::isRef() const {
         return ref || isRefType();
-    }
-
-    __forceinline bool TypeDecl::isTempType(bool refMatters) const {
-        return (ref && refMatters) || isRefType() || isPointer() || isString() || baseType==Type::tIterator || baseType==Type::autoinfer || baseType==Type::alias;
     }
 
     __forceinline bool TypeDecl::isHandle() const {

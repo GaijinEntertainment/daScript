@@ -2,6 +2,7 @@ options gen2
 require dastest/testing_boost public
 require UnitTest
 require _distinct_fixture
+require _string_clone_init_helper
 
 typedef distinct Id = int
 typedef distinct OtherId = int
@@ -422,4 +423,106 @@ def test_distinct_table_keys(t : T?) {
         t |> equal(length(seen), 2)
         t |> success(key_exists(seen, TkFeet(8)), "set membership through the distinct key")
     }
+}
+
+var g_title_number = 7      // a variable, so no title below folds into a constant
+
+struct TitleStore {
+    title : TkLabel
+    titles : array<TkLabel>
+    by_title : table<TkLabel; int>
+    title_set : table<TkLabel>
+}
+
+def shares_text(a, b : TkLabel implicit) : bool => same_string_storage(*a, *b)
+
+def store_title(title : TkLabel#) : TitleStore {
+    var store : TitleStore
+    store.title := title
+    store.titles |> push_clone(title)
+    store.title_set |> insert(title)
+    store.by_title |> insert(title, 1)
+    return <- store
+}
+
+def insert_title(title : TkLabel#) : array<table<TkLabel; int>> {
+    var tabs : array<table<TkLabel; int>>
+    tabs |> resize(8)
+    var one = 1
+    tabs[0] |> insert(title, one)
+    tabs[1] |> insert_clone(title, one)
+    tabs[2] |> emplace(title, one)
+    tabs[3] |> get_with_default(title) $(var v : int&) {
+        v = 1
+    }
+    tabs[4] |> modify(title) $(v : int&) => v + 1
+    tabs[5] |> insert_default(title, 1)
+    let zero = tabs[6] |> get_value(title)
+    tabs[6] |> insert(title, zero + 1)
+    tabs[7] |> insert_clone(title, 1)
+    return <- tabs
+}
+
+[test(description = "a temporary distinct string is copied by :=, push_clone and every insertion into a table or a set, as a temporary string is")]
+def test_temporary_distinct_string(t : T?) {
+    let title = TkLabel("a title {g_title_number}")
+    unsafe {
+        let store <- store_title(reinterpret<TkLabel#>(title))
+        t |> success(store.title == title)
+        t |> success(!shares_text(store.title, title), ":=")
+        t |> success(store.titles[0] == title)
+        t |> success(!shares_text(store.titles[0], title), "push_clone")
+        t |> equal(store.by_title?[title] ?? 0, 1)
+        for (key in keys(store.by_title)) {
+            t |> success(!shares_text(key, title), "insert")
+        }
+        t |> success(store.title_set |> key_exists(title))
+        for (key in keys(store.title_set)) {
+            t |> success(!shares_text(key, title), "insert into a set")
+        }
+        let insertions = ["insert", "insert_clone of a var", "emplace", "get_with_default",
+            "modify", "insert_default", "get_value", "insert_clone"]
+        let tabs <- insert_title(reinterpret<TkLabel#>(title))
+        for (tab, insertion in tabs, insertions) {
+            t |> equal(length(tab), 1, insertion)
+            t |> equal(tab?[title] ?? 0, 1, insertion)
+            for (key in keys(tab)) {
+                t |> success(!shares_text(key, title), insertion)
+            }
+        }
+    }
+}
+
+def title_of_a_local(title : TkLabel#) : TkLabel {
+    let copy := title
+    return copy
+}
+
+[test(description = "a local made by := from a temporary distinct string is a regular value with a text of its own")]
+def test_local_clone_of_a_temporary_distinct_string(t : T?) {
+    let title = TkLabel("a title {g_title_number}")
+    let copy = title_of_a_local(unsafe(reinterpret<TkLabel#>(title)))
+    t |> success(copy == title)
+    t |> success(!shares_text(copy, title))
+}
+
+typedef distinct TkNumber = int
+
+struct NumberStore {
+    by_number : table<TkNumber; int>
+    numbers : table<TkNumber>
+}
+
+def store_number(number : TkNumber#) : NumberStore {
+    var store : NumberStore
+    store.by_number |> insert(number, 1)
+    store.numbers |> insert(number)
+    return <- store
+}
+
+[test(description = "a temporary distinct number is a key of a table and of a set without a copy, as a number is")]
+def test_temporary_distinct_number(t : T?) {
+    let store <- store_number(unsafe(reinterpret<TkNumber#>(TkNumber(4))))
+    t |> equal(store.by_number?[TkNumber(4)] ?? 0, 1)
+    t |> success(store.numbers |> key_exists(TkNumber(4)))
 }
