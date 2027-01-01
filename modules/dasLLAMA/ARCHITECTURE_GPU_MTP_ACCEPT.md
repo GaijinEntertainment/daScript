@@ -210,7 +210,7 @@ alone (`vk_draft_rows`); the verify's rows read the whole vocabulary, so a token
 verify's own pick stands at its position - a round's output is the uncut round's wherever both accept, and a draft the
 cut withheld costs the round the rows after it. A tokenizer sorts its merges by rank, so the ids past the cut are the
 rare tail and the special tokens. A draft that lands its logits row on the host reads the rows past the cut as never
-proposed (`RD_UNDRAFTED`), and the block drafter's pass that lands whole rows for the host's walk keeps the vocabulary.
+proposed (`mark_undrafted`), and the block drafter's pass that lands whole rows for the host's walk keeps the vocabulary.
 
 The cut is the device's own where the knob does not name one (`DASLLAMA_VK_DRAFT_ROWS`, `vk_draft_rows_by_vendor`):
 98,304 rows on an AMD device, the whole vocabulary elsewhere - an integrated AMD device reads the classifier at its

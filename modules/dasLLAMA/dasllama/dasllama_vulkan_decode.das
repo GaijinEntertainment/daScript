@@ -6,6 +6,7 @@ module dasllama_vulkan_decode shared public
 options _cyclomatic_complexity = 0   // whole-token record/setup walks — split queued for the dedup phase
 options _function_length = 0   // same
 
+require dasllama/dasllama_gpu_knee   // the draft cut
 require dasllama/dasllama_lint public
 require dasllama/dasllama_vulkan_common   // g_gpu/g_rd state, plumbing, hazard rail, fill metas
 require dasllama/dasllama_vulkan_classes   // the class-kernel rail (generated set_/enc_ + gemv_cls_*)
@@ -4176,6 +4177,7 @@ def private rd_xlog(kind : RdXlog; nrows : int64) : VkCommandBuffer {
 
 var private g_rd_sel_ask = false     //! the next command's landing is the selection ([[vk_rdec_sel_ask]]), consumed at the submit
 var private g_rd_sel_landed = 0l     //! the rows the last command landed through the selection (0 = its rows or picks landed)
+var private g_rd_sel_scored_rows = 0l     //! ... and the classifier rows each of them has: the vocabulary, or a draft's cut
 
 //! a guard step lands its rows whatever was asked: the over-commit check reads a row
 def private rd_sel_guard(guard : bool) {
@@ -4237,9 +4239,10 @@ def vk_rdec_sel_land_rows(row0, nrows : int64; var dst : array<float>) {
     verify(g_rd != null && g_rd_sel_landed > 0l && row0 + nrows <= g_rd_sel_landed, "vk_rdec_sel_land_rows: no selection landed these rows")
     if (g_rd.log_xfer) {   //! the rows stayed on the device: the late landing brings the asked ones alone
         vk_rdec_logits_rows(row0, nrows, dst)
-        return
+    } else {
+        host_buf_read(g_rd.logits_host, unsafe(addr<void?>(dst[0])), g_rd.vocab * 4l * nrows, g_rd.vocab * 4l * row0)
     }
-    host_buf_read(g_rd.logits_host, unsafe(addr<void?>(dst[0])), g_rd.vocab * 4l * nrows, g_rd.vocab * 4l * row0)
+    mark_undrafted(dst, g_rd_sel_scored_rows, g_rd.vocab)
 }
 
 //! RdecLogitsRowsFn: rows `row0 .. row0 + nrows` of the last command's logits off the device plane, where a command that landed
@@ -4279,6 +4282,7 @@ def private rd_submit_land(var cmd : VkCommandBuffer; nrows : int64; picks_only 
     if (g_rd_sel_ask) {
         g_rd_sel_ask = false
         g_rd_sel_landed = nrows
+        g_rd_sel_scored_rows = g_rd_sel_draft ? g_rd.draft_rows : g_rd.vocab
         var sel = rd_sel_cmd(g_rd_sel_draft ? 0l : nrows)
         if (g_rd.log_xfer) {
             submit_signal(cmd)
@@ -5074,16 +5078,11 @@ def vk_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : ar
     return pick
 }
 
-let private RD_UNDRAFTED = -1.0e30   //! a landed draft row's logit past the draft cut: the device scored no such row
-
 [arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
 def private rd_land_draft(pick_only : bool; var logits : array<float>) : int64 {
     let picked = rd_land_one(pick_only, logits)
-    let cut = g_rd.draft_rows
-    if (!pick_only && g_rd_sel_landed == 0l && cut < g_rd.vocab) {   // the row landed whole: its rows past the cut hold an earlier step's logits
-        for (i in range64(cut, g_rd.vocab)) {
-            logits[i] = RD_UNDRAFTED
-        }
+    if (!pick_only && g_rd_sel_landed == 0l) {   // the row landed whole
+        mark_undrafted(logits, g_rd.draft_rows, g_rd.vocab)
     }
     return picked >= 0l ? picked : rd_landed_pick(0l)
 }

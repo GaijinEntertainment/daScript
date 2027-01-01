@@ -125,7 +125,7 @@ row path's token for token since the survivors hold the row's whole post-cut sup
 denominator is the row's within a float sum's rounding. A sampler the landing cannot serve - no
 cut at all, a flat row whose nucleus reaches past the survivors, a top-k past the cap, an
 overflowing row - lands the rows late (`sel_land_rows` -> `vk_rdec_sel_land_rows`: the transfer
-queue copies the intact logits plane down) and takes the row path. Every step opens with the
+queue copies the intact logits plane down, a draft's row marked past its cut) and takes the row path. Every step opens with the
 landing cleared (`sel_reset`), so no session reads another step's. On the RTX 5060 Ti the
 selection over three 248320-wide rows runs in about 170 us behind the submit's fixed cost against
 1.8 ms a row for the host's passes; `set_select_landing` is the knob, on by default, and
