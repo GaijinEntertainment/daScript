@@ -175,7 +175,7 @@ Task-specific instructions are split into skill files under `skills/`. You MUST 
 | `skills/internal/abi_break_sweep.md` | Changing public C++ API, AST node layout, or daslib generic signatures external module repos compile against |
 | `skills/internal/wsl_ci_repro.md` | Reproducing a Linux-only CI failure in the WSL CI-mirror distro |
 | `skills/internal/babysit.md` | Babysitting an open PR through CI failures and review feedback (the post-open loop) |
-| `skills/internal/review_triage.md` | Triaging ANY review comment on a PR (Copilot, bot, or human) |
+| `skills/internal/review_triage.md` | Triaging ANY review comment on a PR (bot or human) |
 | `skills/strudel_port.md` | Porting strudel.cc patterns into daslang |
 | `skills/daslang/references/cli-and-config.md` | Writing or editing any tool that parses command-line flags - argv parsing via `daslib/clargs` |
 | `skills/daslang/references/json.md` | Reading/writing JSON in `.das` code (`sprint_json`/`sscan_json`, `JV`, manual `JsonValue?`) |

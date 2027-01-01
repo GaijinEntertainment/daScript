@@ -2,14 +2,12 @@ options gen2
 require dastest/testing_boost public
 require watch_verdict
 
-[test(description = "the watch verdict ranks conflict over red CI over open review threads, maps each verdict to its exit code, and classifies check lines with ignored lanes reported apart")]
+[test(description = "the watch verdict ranks conflict over red CI over open review threads over a running matrix, is ready only on a settled green tip with no open thread, reads only a computed false as a conflict, maps each verdict to its exit code, classifies check lines with ignored lanes reported apart, and clamps the poll budget")]
 def test_watch_verdict(t : T?) {
     t |> run("a conflict with the base outranks everything, red CI included") @(t : T?) {
-        t |> equal(watch_verdict(0, 0, true, 0, true), WatchVerdict.conflict)
-        t |> equal(watch_verdict(2, 3, true, 2, true), WatchVerdict.conflict)
-        t |> equal(watch_verdict(0, 5, false, 0, true), WatchVerdict.conflict)
-        t |> equal(watch_verdict(0, 0, true, 0, false), WatchVerdict.ready_to_merge,
-            "the default reads as no conflict")
+        t |> equal(watch_verdict(0, 0, 0, true, true), WatchVerdict.conflict)
+        t |> equal(watch_verdict(2, 3, 2, true, false), WatchVerdict.conflict)
+        t |> equal(watch_verdict(0, 5, 0, true, false), WatchVerdict.conflict)
     }
     t |> run("GitHub's mergeable field: only a computed false is a conflict") @(t : T?) {
         t |> success(conflicted_from("false"))
@@ -17,25 +15,22 @@ def test_watch_verdict(t : T?) {
         t |> success(!conflicted_from("null"), "null is still computing after a push")
         t |> success(!conflicted_from(""), "an unread field keeps polling")
     }
-    t |> run("red CI outranks the review") @(t : T?) {
-        t |> equal(watch_verdict(1, 0, false, 0), WatchVerdict.ci_red)
-        t |> equal(watch_verdict(1, 3, true, 2), WatchVerdict.ci_red)
-        t |> equal(watch_verdict(2, 0, true, 0), WatchVerdict.ci_red)
+    t |> run("red CI outranks an open thread") @(t : T?) {
+        t |> equal(watch_verdict(1, 0, 0, false, false), WatchVerdict.ci_red)
+        t |> equal(watch_verdict(1, 3, 2, false, false), WatchVerdict.ci_red)
+        t |> equal(watch_verdict(2, 0, 0, false, true), WatchVerdict.ci_red)
     }
-    t |> run("an open thread means triage on any tip, even mid-matrix") @(t : T?) {
-        t |> equal(watch_verdict(0, 5, true, 1), WatchVerdict.review_to_triage)
-        t |> equal(watch_verdict(0, 0, true, 3), WatchVerdict.review_to_triage)
-        t |> equal(watch_verdict(0, 0, false, 4), WatchVerdict.review_to_triage,
-            "the tip has no review of its own")
-        t |> equal(watch_verdict(0, 7, false, 1), WatchVerdict.review_to_triage)
+    t |> run("an open thread means triage, even mid-matrix") @(t : T?) {
+        t |> equal(watch_verdict(0, 5, 1, false, false), WatchVerdict.review_to_triage)
+        t |> equal(watch_verdict(0, 0, 3, false, true), WatchVerdict.review_to_triage)
+        t |> equal(watch_verdict(0, 7, 1, false, false), WatchVerdict.review_to_triage)
     }
-    t |> run("ready only when green, dry, and zero unresolved") @(t : T?) {
-        t |> equal(watch_verdict(0, 0, true, 0), WatchVerdict.ready_to_merge)
-        t |> equal(watch_verdict(0, 1, true, 0), WatchVerdict.keep_polling)
-        t |> equal(watch_verdict(0, 0, false, 0), WatchVerdict.keep_polling)
-    }
-    t |> run("an unreviewed tip with no open thread polls while the matrix runs") @(t : T?) {
-        t |> equal(watch_verdict(0, 9, false, 0), WatchVerdict.keep_polling)
+    t |> run("ready only on a settled green tip with no open thread") @(t : T?) {
+        t |> equal(watch_verdict(0, 0, 0, false, true), WatchVerdict.ready_to_merge)
+        t |> equal(watch_verdict(0, 1, 0, false, true), WatchVerdict.keep_polling)
+        t |> equal(watch_verdict(0, 9, 0, false, false), WatchVerdict.keep_polling)
+        t |> equal(watch_verdict(0, 0, 0, false, false), WatchVerdict.keep_polling,
+            "a green read that has not settled")
     }
     t |> run("check lines classify by bucket; pass and skip are neither") @(t : T?) {
         let r <- classify_checks(["fail build_linux", "pending docs", "pass lint", "skipping macos", "fail extended checks", "cancel build_eastl (pc)"])
@@ -57,14 +52,13 @@ def test_watch_verdict(t : T?) {
         t |> equal(r.pending, 1)
         let only <- classify_checks(["fail build_windows_clangcl"], ["build_windows_clangcl"])
         t |> equal(length(only.fails), 0, "a PR whose only red is the ignored lane reads as not red")
-        t |> equal(exit_for(watch_verdict(length(only.fails), only.pending, true, 0)), 0)
+        t |> equal(exit_for(watch_verdict(length(only.fails), only.pending, 0, false, true)), 0)
     }
     t |> run("verdicts map to the documented exits; keep_polling has none") @(t : T?) {
         t |> equal(exit_for(WatchVerdict.ci_red), 2)
         t |> equal(exit_for(WatchVerdict.review_to_triage), 3)
         t |> equal(exit_for(WatchVerdict.conflict), 4)
         t |> equal(exit_for(WatchVerdict.ready_to_merge), 0)
-        t |> equal(exit_for(WatchVerdict.green_unreviewed), 6)
         t |> equal(exit_for(WatchVerdict.keep_polling), -1)
     }
     t |> run("poll budget clamps both zeroes") @(t : T?) {
@@ -75,73 +69,43 @@ def test_watch_verdict(t : T?) {
     }
 }
 
-[test(description = "a green tip whose review never came is reported once the wait for the review is spent, and never ahead of red CI, a conflict, a running matrix or an open thread")]
-def test_watch_green_unreviewed(t : T?) {
-    t |> run("the wait decides, and every other verdict outranks it") @(t : T?) {
-        let green = WatchVerdict.green_unreviewed
-        let polling = WatchVerdict.keep_polling
-        t |> equal(watch_verdict(0, 0, false, 0, false, true), green)
-        t |> equal(watch_verdict(0, 0, false, 0, false, false), polling, "the wait is not spent")
-        t |> equal(watch_verdict(0, 2, false, 0, false, true), polling, "the matrix still runs")
-        t |> equal(watch_verdict(0, 0, false, 3, false, true), WatchVerdict.review_to_triage,
-            "an open thread outranks the spent wait")
-        t |> equal(watch_verdict(1, 0, false, 0, false, true), WatchVerdict.ci_red)
-        t |> equal(watch_verdict(0, 0, false, 0, true, true), WatchVerdict.conflict)
-        t |> equal(watch_verdict(0, 0, true, 0, false, true), WatchVerdict.ready_to_merge)
-        t |> equal(exit_for(green), 6)
+[test(description = "a poll counts as green only with a check listed, none failed or pending, and mergeable computed true; the count of green polls restarts on a new tip and drops on a read that is not green; and the polls that settle a tip cover 90 seconds, three at least")]
+def test_green_settles(t : T?) {
+    t |> run("a green poll: a listed check, none red or pending, mergeable true") @(t : T?) {
+        t |> success(tip_is_green(40, 0, 0, "true"))
+        t |> success(tip_is_green(1, 0, 0, "true"))
+        t |> success(!tip_is_green(0, 0, 0, "true"), "no check is listed yet")
+        t |> success(!tip_is_green(40, 1, 0, "true"))
+        t |> success(!tip_is_green(40, 0, 2, "true"))
+        t |> success(!tip_is_green(40, 0, 0, "null"), "GitHub is still computing the conflict")
+        t |> success(!tip_is_green(40, 0, 0, "false"))
+        t |> success(!tip_is_green(40, 0, 0, ""), "an unread field")
     }
-    t |> run("the review wait in polls: zero minutes waits for nothing") @(t : T?) {
-        t |> equal(review_wait_polls(5, 30), 10)
-        t |> equal(review_wait_polls(0, 30), 0)
-        t |> equal(review_wait_polls(1, 0), 60)
-        t |> equal(review_wait_polls(-3, 30), 0)
+    t |> run("the green count restarts on a new tip and drops on a non-green read") @(t : T?) {
+        t |> equal(next_green_polls(0, true, false), 1, "the first green read of a tip")
+        t |> equal(next_green_polls(1, true, true), 2)
+        t |> equal(next_green_polls(2, true, true), 3)
+        t |> equal(next_green_polls(2, true, false), 1, "a push moved the tip")
+        t |> equal(next_green_polls(2, false, true), 0, "a lane was listed or went red")
+        t |> equal(next_green_polls(0, false, false), 0)
     }
-}
-
-[test(description = "the review budget blocks every request but the second one of a PR whose first brought a review; a refusal review reads no tip and still answers it")]
-def test_review_budget(t : T?) {
-    let read = "7bdd5517f <!-- ccr-overview-v2 --> ### Changes recommended"
-    let refused = ("1b09089af Copilot was unable to review this pull request because the " +
-        "user who requested the review has insufficient remaining quota.")
-    t |> run("the one re-request: exactly one request so far, and a review came of it") @(t : T?) {
-        t |> equal(request_block_reason(1, [read]), "")
-        t |> equal(request_block_reason(1, [refused, read]), "")
+    t |> run("two polls with mergeable still computing do not count toward the three") @(t : T?) {
+        var streak = 0
+        for (mergeable in ["null", "null", "true"]) {
+            streak = next_green_polls(streak, tip_is_green(40, 0, 0, mergeable), true)
+        }
+        t |> equal(streak, 1)
+        t |> success(streak < green_polls_to_settle(30))
+        streak = next_green_polls(streak, tip_is_green(40, 0, 0, "true"), true)
+        streak = next_green_polls(streak, tip_is_green(40, 0, 0, "true"), true)
+        t |> equal(streak, green_polls_to_settle(30), "three green polls in a row settle it")
     }
-    t |> run("every other state blocks and says why") @(t : T?) {
-        let none : array<string>
-        let no_request = "this PR has no earlier request, and a re-request follows a review"
-        let no_review = "the first request brought no review of the code and is not repeated"
-        t |> equal(request_block_reason(0, none), no_request)
-        t |> equal(request_block_reason(0, [read]), no_request)
-        t |> equal(request_block_reason(1, none), no_review)
-        t |> equal(request_block_reason(1, [refused]), no_review,
-            "a refusal is no review of the code")
-        t |> equal(request_block_reason(2, [read]), "Copilot already got 2 requests on this PR")
-        t |> equal(request_block_reason(7, [read]), "Copilot already got 7 requests on this PR")
-        t |> equal(request_block_reason(2, none), "Copilot already got 2 requests on this PR",
-            "a spent budget is named before a missing review")
-    }
-    t |> run("a review that says it could not review read no tip") @(t : T?) {
-        let shas <- reviewed_shas([read, refused, "e8e471b4f"])
-        t |> equal(length(shas), 2)
-        t |> equal(shas[0], "7bdd5517f")
-        t |> equal(shas[1], "e8e471b4f", "a review with an empty body still read its tip")
-        t |> equal(length(reviewed_shas([refused])), 0)
-        let quotes = ("5f3c2a91d <!-- ccr-overview-v2 --> ### Changes recommended The watch " +
-            "takes a Copilot was unable to review answer for a review")
-        t |> equal(length(reviewed_shas([quotes])), 1, "a review that quotes the refusal")
-        t |> success(!is_refusal(quotes))
-        t |> success(is_refusal(refused))
-        t |> success(!is_refusal("e8e471b4f"), "no body at all")
-        let none : array<string>
-        t |> equal(length(reviewed_shas(none)), 0)
-    }
-    t |> run("a refusal still answers its tip, and ends the wait for a review") @(t : T?) {
-        let answered <- reviewed_shas([read, refused], true)
-        t |> equal(length(answered), 2)
-        t |> equal(answered[1], "1b09089af")
-        t |> success(review_wait_spent(0, 10, true), "a refusal ends the wait at once")
-        t |> success(!review_wait_spent(9, 10, false))
-        t |> success(review_wait_spent(10, 10, false))
+    t |> run("the settle is 90 seconds of polls, and three polls at least") @(t : T?) {
+        t |> equal(green_polls_to_settle(30), 3)
+        t |> equal(green_polls_to_settle(60), 3)
+        t |> equal(green_polls_to_settle(10), 9)
+        t |> equal(green_polls_to_settle(1), 90)
+        t |> equal(green_polls_to_settle(0), 90, "a zero interval is clamped to one second")
+        t |> equal(green_polls_to_settle(7), 13, "rounded up")
     }
 }

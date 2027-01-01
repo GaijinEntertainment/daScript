@@ -327,8 +327,7 @@
 - **`aot_builtin_string.h` includes `<system_error>`** (#4620) - `ConversionResult` uses `std::errc`, and libc++ 23 no longer brings the header in through `<vector>`, `<map>` or `<functional>`
 - **A missing system dependency disables its module with a warning** (#4626) - the configure no longer fails: dasGlfw (X11 headers or Git missing; OpenGL is linked only when found), dasHV (no OpenSSL), dasCrypto (Emscripten, no OpenSSL, or OpenSSL older than 3.0) and dasImgui (no OpenGL on a desktop build) are disabled with a `MESSAGE(WARNING ...)` naming what is missing
 - **The bundle smoke's header row uses the compiler that built the tree** (#4627) - the row that compiles `simulate.h` against the shipped `include/` ran the system `c++`; on linux arm that is GCC, which rejects the implicit NEON vector conversions in vecmath's header, and the release workflow's arm cell failed its smoke
-- **`pr-babysit`: `--request-review` holds to two Copilot requests a PR** - it sends only the second request, after the first brought a review, and exits 7 otherwise; the watch's own resend is removed; a quota refusal is no review of the tip, and an open thread ends the watch at exit 3 on any tip.
-- **`pr-babysit`: a green tip whose review never came exits 6** (#4588)
+- **`pr-babysit` watches CI, a conflict with the base and open review threads** - it requests no review and waits for none: `--request-review`, `--review-wait-min` and the exits 6 and 7 are removed; a tip exits 0 once it reads green and mergeable, with no open thread, for 90 seconds of polls in a row
 - **Smaller lane fixes** (#4440, #4474, #4479, #4483, #4487, #4575) - `caddy.snippet` checks out LF everywhere, typed inlining across hidden dependencies is covered, the loop-lookup count starts at the loop header, the AOT subset links `daslib/command_line`, and the tree-sitter sync runs every six hours
 
 ## 0.6.5 (October 2026)
