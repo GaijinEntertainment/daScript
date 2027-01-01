@@ -31,6 +31,7 @@ require _child_run
 require _scheduler_rig   // sched_replies: the joint cell's streams
 require ?cuda dasllama/dasllama_cuda_decode   // set_cuda_hot_fault_: the pool cell's no-room seat
 require daslib/rtti   // this_context().last_exception: the pool cell's refusal
+require daslib/linq   // any
 
 // The hyper-connection chain's k-deep speculative round on a carrier this box holds whole: Lynxpda's micro-qwen4exp (random
 // weights in the real 4-layer cycle, hc 4, the PLE 3-gram side input, 8 experts top-2, a NextN head; 416 MB trunk + 149 MB
@@ -48,8 +49,8 @@ require daslib/rtti   // this_context().last_exception: the pool cell's refusal
 // or head file under the models dir, the GPU tier not armed (DASLLAMA_GPU=1 on a device that serves the whole-model
 // driver), not `-jit`; the indexer codecs cell also skips under DASLLAMA_VK_KV32=1, which arms the f32 mirror over the codecs
 // it asks, and the indexer's selection-in-parts cell skips under it and on a device without 1,024-thread workgroups in subgroups
-// of 32; the codecs cell reads no window tile count where flash attention is off (DASLLAMA_VK_FA=0) or the device has no
-// cooperative-matrix tile path.
+// of 32, the sampled-selection cell on one without 1,024-thread workgroups; the codecs cell reads no window tile count where flash
+// attention is off (DASLLAMA_VK_FA=0) or the device has no cooperative-matrix tile path.
 // The n-gram gather cell skips on a Vulkan device with no 64-bit shader integers. The token-table cell is the CUDA home's:
 // it skips where the run does not ask that home (`cuda_home_asked`).
 
@@ -233,31 +234,26 @@ let private MICRO_DRAFT_CUT = 4096l      //! the draft cut the cell pins: far un
 let private MICRO_DRAFT_ROUNDS = 4l
 let private MICRO_UNDRAFTED = -1.0e29    //! a landed draft row's logit past the cut reads under this: the device scored no such row
 
-//! what one leg of the draft-cut cell reads off a fresh session of `tr` over `prompt`: every id `MICRO_DRAFT_ROUNDS` greedy
-//! rounds drafted (the chain cut off, so each round drafts the depth), then one draft's landed logits row
+//! what a draft-cut cell reads off a fresh session: every id `MICRO_DRAFT_ROUNDS` rounds drafted (the chain cut off, so each
+//! round drafts the depth), the id the stream took after each, and one draft's landed logits row
 struct private DraftLeg {
     ids : array<int64>
+    took : array<int64>
     row : array<float>
 }
 
-def private draft_leg(tr : Model; prompt : array<int64>) : DraftLeg {
+//! every id `MICRO_DRAFT_ROUNDS` rounds of a fresh session of `tr` over `prompt` drafted under `sp`, and the one the stream took after each round
+def private drafted_rounds(tr : Model; prompt : array<int64>; var sp : SamplingParams) : DraftLeg {
     var leg : DraftLeg
     let n = long_length(prompt)
-    let spec0 = get_mtp_spec()
-    set_mtp_spec(true)
-    var sr <- create_session(tr, mirror_kv_dtype())   // a session of its own: a draft outside a round leaves the carry another position's
-    forward_prefill(tr, sr, prompt, n, 0l)
-    sr.n_past = n
-    forward_mtp(tr, sr, MICRO_PROMPT_TOKEN, n - 1l)   // lands its logits row: the draft a sampled or doubted chain reads
-    leg.row <- [for (x in sr.logits); x]
-    delete sr
     var s <- create_session(tr, mirror_kv_dtype())
     forward_prefill(tr, s, prompt, n, 0l)
     s.n_past = n
-    var sp = SamplingParams()
+    set_seed_(s, 4242)
     s.spec_params = unsafe(addr(sp))
     var tok = sample_(s, sp)
     leg.ids |> reserve(MICRO_DRAFT_ROUNDS * DEPTH)
+    leg.took |> reserve(MICRO_DRAFT_ROUNDS)
     for (_r in range64(MICRO_DRAFT_ROUNDS)) {
         let drafted0 = s.mtp_drafted
         mtp_spec_round(tr, s, tok)
@@ -265,10 +261,26 @@ def private draft_leg(tr : Model; prompt : array<int64>) : DraftLeg {
             leg.ids |> push(s.mtp_vbatch[1l + d])
         }
         tok = sample_(s, sp)
+        leg.took |> push(tok)
     }
     s.spec_params = null
-    set_mtp_spec(spec0)
     delete s
+    return <- leg
+}
+
+def private draft_leg(tr : Model; prompt : array<int64>) : DraftLeg {
+    let n = long_length(prompt)
+    let spec0 = get_mtp_spec()
+    set_mtp_spec(true)
+    var sp = SamplingParams()
+    var leg <- drafted_rounds(tr, prompt, sp)
+    var sr <- create_session(tr, mirror_kv_dtype())   // a session of its own: a draft outside a round leaves the carry another position's
+    forward_prefill(tr, sr, prompt, n, 0l)
+    sr.n_past = n
+    forward_mtp(tr, sr, MICRO_PROMPT_TOKEN, n - 1l)   // lands its logits row: the draft a sampled or doubted chain reads
+    leg.row <- [for (x in sr.logits); x]
+    delete sr
+    set_mtp_spec(spec0)
     return <- leg
 }
 
@@ -329,6 +341,7 @@ def private micro_draft_rows_leg(t : T?; cut : int64) {
                 t |> equal(tail_scored, 0l, "the landed draft row reads every row past the cut as never proposed")
                 t |> equal(head_scored, 4096l, "the landed draft row scored the cut's 4096 rows, every one of them")
                 t |> success(row_best < cut, "the landed row's best logit sits under the cut (row {row_best})")
+                sampled_drafts_under(t, tr, prompt, cut)
             } else {
                 t |> success(past > 0l, "control: with the cut off the random head drafts past row {MICRO_DRAFT_CUT} ({past} of {long_length(leg.ids)} drafts)")
                 t |> success(tail_scored > (vocab - MICRO_DRAFT_CUT) / 2l, "control: with the cut off the landed row's logits past row {MICRO_DRAFT_CUT} are scored ({tail_scored} of {vocab - MICRO_DRAFT_CUT})")
@@ -337,6 +350,53 @@ def private micro_draft_rows_leg(t : T?; cut : int64) {
             delete prompt
         }
         delete tr
+    }
+}
+
+//! whether the asked home's device lands a sampled stream's selection: a Vulkan one whose workgroups stop under the selection's
+//! threads lands the rows
+def private selection_served : bool {
+    static_if (typeinfo builtin_module_exists(vulkan)) {
+        return gpu_want_cuda() || g_gpu.max_wg_invocations >= int64(CLS_SELECT_WG)
+    } else {
+        return true
+    }
+}
+
+//! a sampled stream draws its drafts from what the device's selection landed of a draft's row, or, where a flat row's nucleus reaches past that, from the
+//! row landed late: neither has an id past `cut`
+[cold_path]
+def private sampled_drafts_under(t : T?; tr : Model; prompt : array<int64>; cut : int64) {
+    let accept0 = get_mtp_accept()
+    let sel0 = get_select_landing()
+    let spec0 = get_mtp_spec()
+    let temp0 = get_mtp_draft_temp()
+    with_put_back($ {
+        set_mtp_draft_temp(temp0)
+        set_mtp_accept(accept0)
+        set_select_landing(sel0)
+        set_mtp_spec(spec0)
+    }) {
+        set_mtp_accept(MtpAccept.rejection)
+        set_mtp_draft_temp(-1.0)   // the stream's own
+        set_select_landing(true)
+        set_mtp_spec(true)
+        for (temp, flat in [0.7, 0.01], [true, false]) {
+            var sp = SamplingParams(temp = temp, top_p = 0.9)
+            let sel_n = sel_selections()
+            let late_n = sel_fallbacks()
+            var leg <- drafted_rounds(tr, prompt, sp)
+            let sels = sel_selections() - sel_n
+            let late = sel_fallbacks() - late_n
+            let trunk = MICRO_DRAFT_ROUNDS + 1l      // the trunk's own landings at most: one a round and the prompt's
+            if (selection_served()) {
+                t |> success(sels > trunk && (flat ? late > trunk : late == 0l), "temperature {temp}: {sels} selections, {late} of them landed their rows late")
+            }
+            t |> equal(long_length(leg.ids), MICRO_DRAFT_ROUNDS * DEPTH, "temperature {temp}: every round drafted the depth's three rows")
+            t |> success(!any(leg.ids) $(id) => id >= cut, "temperature {temp}: no id drawn sits at or past row {cut}: {leg.ids}")
+            t |> success(any(leg.took) $(id) => id >= cut, "temperature {temp}: the stream itself takes ids past the cut: {leg.took}")
+            delete leg
+        }
     }
 }
 
@@ -351,6 +411,10 @@ def test_gpu_resident_hc_micro_sampled_selection(t : T?) {
         var tr <- load_micro()
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head")
         with_dasllama_jobque_() {
+            if (!selection_served()) {
+                t |> skip("the selection needs workgroups of 1,024 threads, more than this device runs")
+                return
+            }
             var prompt <- resident_prompt(MICRO_PROMPT)
             var sp = SamplingParams(temp = 0.7, top_p = 0.9)
             let sel0 = get_select_landing()

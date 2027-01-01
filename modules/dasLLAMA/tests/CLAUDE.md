@@ -3076,6 +3076,7 @@ carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the
 the draft cut to `test_gpu_resident_hc_micro_indexer_codecs`, all below, are the Vulkan tier's, each skipping off the Vulkan
 home (`vulkan_home_asked`) and in a build without dasVulkan. These compare the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
 through `set_vk_draft_rows_` no drafted id and no scored logit sits past the cut and every row under it is scored;
+a sampled stream under it drafts no id past the cut, from the device's selection and from a row landed late, and takes such ids itself;
 pinned off, the same rounds draft past it), the whole form against the host form over a 40-token prompt and eight fed
 steps (`_whole_form`, which also holds the lane's minted router and indexer halves on the loaded model), the whole
 form's landed picks replayed by the host form (`_pick_log`, the picks one select off the control), two sessions on two

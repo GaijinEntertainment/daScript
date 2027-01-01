@@ -631,6 +631,16 @@ def vk_draft_rows_of(ask, device, vocab : int64) : int64 {
     return rows > 0l && rows < vocab ? rows : vocab
 }
 
+let private UNDRAFTED = -1.0e30   //! a landed draft row's logit past the draft cut: the device scored no such row
+
+//! a draft's landed row with its logits past the lowest `cut` marked as never proposed: an earlier step's stand there
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
+def mark_undrafted(var logits : array<float>; cut, vocab : int64) {
+    for (i in range64(cut, vocab)) {
+        logits[i] = UNDRAFTED
+    }
+}
+
 //! the int8 columns a device of `vendor` serves with no race: `VK_ALT_MMQ_AMD` on AMD, none elsewhere
 def vk_alt_mmq_by_vendor(vendor : uint) : int64 => vendor == VK_VENDOR_AMD ? VK_ALT_MMQ_AMD : 0l
 
