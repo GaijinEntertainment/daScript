@@ -92,6 +92,7 @@ substituted by each iteration's constant and each copy is lowered under the same
 predicate. Per-iteration locals are renamed so the copies don't collide. Parallel
 multi-source loops (``for (a, b in xs, ys)``) unroll in lockstep — every source
 must have the same constant length — substituting each loop variable per copy.
+The elements of an array literal are read once, before the first copy.
 
 **Generated locals are reserved-namespaced.** Every flatten-introduced local takes a
 ``__``-prefixed name — ``__flat_*`` for the lowering scaffold (live masks, value temps,

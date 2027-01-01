@@ -2574,6 +2574,45 @@ def test_flatten_skipped_reference(t : T?) {
 }
 
 [flatten]
+def loops_over_a_literal_it_changes(x : int) : int {
+    var i = x
+    var sum = 0
+    for (v in [i, i * 2]) {
+        sum += v
+        i ++
+    }
+    return sum * 10 + i
+}
+
+var g_pace = 1
+
+def pace_up() {
+    g_pace ++
+}
+
+[flatten]
+def loops_over_a_literal_of_a_global(x : int) : int {
+    var sum = x
+    for (v in [g_pace, g_pace + 1]) {
+        sum += v
+        pace_up()
+    }
+    return sum
+}
+
+[test(description = "the elements of an array literal a for loop walks are read once, before the first iteration: what the body writes to a local or a called function to a global does not change them")]
+def test_flatten_literal_the_loop_changes(t : T?) {
+    for (x in range(3)) {
+        t |> equal(loops_over_a_literal_it_changes_flat(x), loops_over_a_literal_it_changes(x),
+            "x={x}")
+    }
+    g_pace = 1
+    let twin = loops_over_a_literal_of_a_global_flat(5)
+    g_pace = 1
+    t |> equal(twin, loops_over_a_literal_of_a_global(5))
+}
+
+[flatten]
 def divides_when_it_can(x : int) : int {
     var r = 1
     if (x != 0) {
