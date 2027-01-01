@@ -700,6 +700,25 @@ def private lower_expression_statement(var ctx : FlatCtx?; stmt : ExpressionPtr;
     }
 }
 
+def private is_local_reference(stmt : ExpressionPtr) : bool {
+    if (!(stmt is ExprLet)) return false
+    let locals = stmt as ExprLet
+    return length(locals.variables) == 1 && locals.variables[0]._type.flags.ref
+}
+
+def private referred_place(var ctx : FlatCtx?; stmt, structPred : ExpressionPtr;
+                           var out : array<ExpressionPtr>) : ExpressionPtr {
+    let local = (stmt as ExprLet).variables[0]
+    var place = clone_expression(local.init)
+    if (store_base(place) == null) {
+        refuse_statement(ctx, "'{local.name}', a reference to something other than a variable,")
+    }
+    if (ctx.ok && may_panic(place)) {
+        bind_indices(ctx, place, structPred, out)
+    }
+    return place
+}
+
 def private free_name(var ctx : FlatCtx?; wanted : string) : string {
     var name = wanted
     while (ctx.takenNames |> key_exists(name)) {
@@ -733,8 +752,15 @@ def private lower_list(var ctx : FlatCtx?; blk : ExprBlock?; structPred : Expres
         refuse_statement(ctx, "a finally section")
         return
     }
+    var places : table<string; ExpressionPtr>
     for (s in with_unique_locals(ctx, blk).list) {
-        lower_stmt(ctx, s, structPred, out)
+        let statement = empty(places) ? s : subst_consts(clone_expression(s), places)
+        if (is_local_reference(statement)) {
+            let name = "{(statement as ExprLet).variables[0].name}"
+            places |> insert(name, referred_place(ctx, statement, structPred, out))
+        } else {
+            lower_stmt(ctx, statement, structPred, out)
+        }
     }
 }
 

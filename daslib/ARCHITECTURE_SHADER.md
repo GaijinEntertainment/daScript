@@ -21,6 +21,8 @@ Companion to `ARCHITECTURE.md` in this folder.
 - **`__flat_ret` carries `safeWhenUninitialized` only while every write is a
   self-referential select** - a lowering change that makes the bare-decl read observable
   turns the flag into a real uninitialized read.
+- **A local reference is a place, not a variable** - `referred_place` binds the indices of
+  `var e & = a[i]` once, and `lower_list` puts that place where the name stands.
 - **A global that shares its name with a local is spelled with its module in the whole twin**
   (`qualify_globals`) - the lowering renames and moves locals by name, and two spellings of one
   global are two variables to the optimizer. A global that keeps its name takes it from the

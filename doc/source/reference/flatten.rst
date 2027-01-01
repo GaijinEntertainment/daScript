@@ -395,6 +395,8 @@ Supported subset
      - rewritten to a predicated select on the base operation
    * - bare block ``{ … }`` / ``with (x) { … }`` / ``unsafe { … }``
      - flattened in place / unwrapped to its body
+   * - local reference ``var e & = unsafe(a[i])``
+     - the index is read once, and ``e`` stands for that element
    * - an index or an integer division the original may skip
      - computed under its predicate, so the twin panics only where the original does
    * - copyable value assignment
@@ -434,6 +436,8 @@ Everything outside the supported subset is rejected with a specific
      - ``if (c) { a[i] = v }`` — a skipped store still touches an element, and the container may have none; use a fixed array
    * - a store into something other than a part of a variable
      - ``(c ? a : b) = x``, ``pick(a, 1) = x`` — the twin has no one place to write
+   * - a local reference to something other than a part of a variable
+     - ``var e & = unsafe(c ? a : b)`` — same
    * - recursion
      - cannot inline a self-referential call
    * - a non-whitelisted leaf builtin
