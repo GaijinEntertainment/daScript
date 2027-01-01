@@ -3904,7 +3904,9 @@ class public CppAot : AstVisitor {
                 assume argType = call.arguments[0]._type;
                 if (cross_platform) {
                     let cfg = DescribeConfig(skip_ref = true, skip_const = true, cross_platform = cross_platform)
-                    write(*ss, ",offsetof({describeCppType(argType.argTypes[0], cfg)},{aotFieldName(methodName)})");
+                    assume selfType = argType.argTypes[0]
+                    let member = aotFieldName(selfType.structType, methodName)
+                    write(*ss, ",offsetof({describeCppType(selfType, cfg)},{member})");
                 } else {
                     write(*ss, ",{methodOffset}/*{methodName}*/");
                 }
