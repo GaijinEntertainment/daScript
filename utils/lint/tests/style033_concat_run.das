@@ -182,3 +182,19 @@ def good_mutable_only_existing(var dst : array<Expression?>; var a, b : array<Ex
     dst |> push_from(a)
     dst |> push_from(b)
 }
+
+struct Counter {
+    id : int
+}
+
+def operator :=(var dst : Counter&; src : Counter) {
+    dst.id = src.id + 100
+}
+
+def good_copied_past_the_operator(a, b : array<Counter>) : array<Counter> {
+    // `concat(a, b)` runs the operator, `push_from` copies past it.
+    var c : array<Counter>
+    c |> push_from(a)
+    c |> push_from(b)
+    return <- c
+}

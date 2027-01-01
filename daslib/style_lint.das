@@ -846,6 +846,64 @@ def private st048_pays(chain : St048Chain; rows : array<St048Row>) : bool {
     return guarded * 2 <= arms && (arms >= 3 || (arms >= 2 && (chain.flattened || has_variant)))
 }
 
+def private has_clone_operator(t : TypeDecl?) : bool {
+    //! The answer of ``typeinfo has_user_clone`` for a type of the
+    //! compiling program.
+    var inscope seen : table<uint64>
+    return has_clone_operator(t, seen)
+}
+
+def private takes_two_arguments(fn : FunctionPtr) : bool {
+    //! A call with two arguments reaches `fn`: the rest have defaults.
+    return false if (length(fn.arguments) < 2)
+    for (i in range(2, length(fn.arguments))) {
+        return false if (fn.arguments[i].init == null)
+    }
+    return true
+}
+
+def private is_cloned_by_operator(t : TypeDecl?) : bool {
+    //! An `operator :=` of the compiling program takes `t` itself.
+    var found = false
+    program_for_each_module(compiling_program()) $(m) {
+        return if (found || m.name == "$" || m.name == "builtin")
+        let takes_type <- $(var fn : FunctionPtr) {
+            return if (fn.flags.generated || !takes_two_arguments(fn))
+            var into = fn.arguments[0]._type
+            if (into.isAuto) {
+                into = infer_generic_type(into, t, true, true)
+            }
+            return if (into == null)
+            found ||= (is_same_type(into, t, RefMatters.no, ConstMatters.no, TemporaryMatters.no)
+                || (into.structType != null && t.structType != null
+                    && is_same_or_inherited(into.structType, t.structType)))
+        }
+        for_each_function(m, "clone", takes_type)
+        for_each_generic(m, "clone", takes_type)
+    }
+    return found
+}
+
+def private has_clone_operator(t : TypeDecl?; var seen : table<uint64>) : bool {
+    return false if (t == null)
+    return true if (is_cloned_by_operator(t))
+    if (t.baseType == Type.tStructure) {
+        let key = intptr(t.structType)
+        return false if (key_exists(seen, key))
+        seen |> insert(key)
+        for (field in t.structType.fields) {
+            return true if (!field.flags.classMethod && has_clone_operator(field._type, seen))
+        }
+        return false
+    }
+    for (arg in t.argTypes) {
+        return true if (has_clone_operator(arg, seen))
+    }
+    return (has_clone_operator(t.secondType, seen)
+        || (t.baseType != Type.tPointer && t.baseType != Type.tTable
+            && has_clone_operator(t.firstType, seen)))
+}
+
 def private st048_requires_match(prog : ProgramPtr; mod : Module?) : bool {
     //! STYLE048 suggests ``match`` only to a module that already requires
     //! ``daslib/match`` itself.
@@ -3955,14 +4013,17 @@ class StyleLintVisitor : AstVisitor {
             let leaf = for_loop_comprehension_leaf(forE, v, isArray, 1)
             if (leaf == null) continue
             let kindLabel = isArray ? "array<T>" : "table<K;V>"
-            let clonesUncopyable = (isArray && !v._type.firstType.canCopy
-                && is_named_target_call(leaf as ExprCall, v, 2, "push_clone"))
-            let item = clonesUncopyable ? "clone_to_move(EXPR)" : "EXPR"
+            let pushesClones = isArray && is_named_target_call(leaf as ExprCall, v, 2, "push_clone")
+            let clonesUncopyable = pushesClones && !v._type.firstType.canCopy
+            let clonesByOperator = pushesClones && has_clone_operator(v._type.firstType)
+            let clones = clonesUncopyable || clonesByOperator
+            let item = clones ? "clone_to_move(EXPR)" : "EXPR"
             let rewriteForm = (isArray
                 ? "var {v.name} <- [for (x in SRC); {item}; where COND]"
                 : "var {v.name} <- \{for (x in SRC); KEY => VAL; where COND\}")
             let moveNote = (clonesUncopyable
-                ? "; the elements cannot be copied, so a bare EXPR moves them out of SRC" : "")
+                ? "; the elements cannot be copied, so a bare EXPR moves them out of SRC"
+                : clonesByOperator ? "; a bare EXPR runs no `operator :=` of the elements" : "")
             style_warning("STYLE027: var {kindLabel} '{v.name}' followed by a for-loop that only " +
                 "push/insert into it; use a comprehension `{rewriteForm}` (drop `; where COND` " +
                 "when there is no filter){moveNote}", v.at,
@@ -4106,10 +4167,15 @@ class StyleLintVisitor : AstVisitor {
 
     def is_array_clone_init_call(call : ExprCall?; target : Variable?) : bool {
         //! `target |> push_from(SRC)` / `push_clone_from(SRC)` (exactly 2 args, arg[0] == target) where SRC is an `array<E>` with E == target's element type. Into a fresh-empty target this bulk copy/clone is exactly `var target := SRC`.
+        //! Not a `push_from` of elements with an `operator :=`, which it
+        //! copies, nor an array with one of its own, which no call runs.
         if ((!is_named_target_call(call, target, 2, "push_from")
              && !is_named_target_call(call, target, 2, "push_clone_from"))
             || length(call.arguments) != 2) return false
-        return bulk_src_matches_dest(call.arguments[1], target)
+        return (bulk_src_matches_dest(call.arguments[1], target)
+            && !is_cloned_by_operator(target._type)
+            && (call.func.fromGeneric.name != "push_from"
+                || !has_clone_operator(target._type.firstType)))
     }
 
     def bulk_from_call_target(stmt : Expression?; var fname : string&) : Variable? {

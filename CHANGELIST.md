@@ -225,6 +225,7 @@
 - **`@pool` marks a container that owns what it holds; LINT035** (#4607) - `@scratch` carried two promises, a buffer whose contents die with the call and a free list or cache that lives across calls on purpose; the second has its own mark
 - **STYLE030 counts every name a file writes as a type** (#4558) - a typedef, a structure, an enumeration or a handled type, also when it is written only inside `typeinfo` or in a `static_if` branch that is not taken; it no longer tells the author to drop a `require` the file does not compile without. Macro code asks the same question through `is_type_name_used`
 - **`utils/lint --project FILE`** (#4433) - every compile resolves through a `.das_project` module map, workers and fixes included; in `[CommandLineArgs]` parsers a flag's value no longer also sets another flag
+- **STYLE027, STYLE032 and STYLE033 tell a raw copy from a clone by `operator :=`** - STYLE032 and STYLE033 suggested `:=` or `concat` for a `push_from` of elements that have an operator, and STYLE027 a plain item for a `push_clone` loop over them; each changed the result.
 
 ### Bug Fixes
 
