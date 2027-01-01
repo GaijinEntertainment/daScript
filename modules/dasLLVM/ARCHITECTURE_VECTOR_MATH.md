@@ -121,7 +121,8 @@ inherit the error, pow amplified by |y|. The estimate reads the exponent through
 produces -inf or NaN: log2(0) is -127 and log2(-x) == log2(|x|); `pow_est(-2, 3)` is +8 for the same
 reason, and `pow` puts the sign back for an odd integer exponent (`v_pow_signed`) to answer libm's
 -8. A caller that needs IEEE's -inf and NaN has the scalar `log2`. `tests/llvm_vector_math.das` pins
-the bounds and the special values.
+the bounds and the special values. An exponent past the range of int is even, so `pow` takes no
+sign from it on any target.
 
 ### A function of the C library is the runtime's, called {#c-library-functions}
 

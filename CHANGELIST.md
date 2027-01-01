@@ -75,6 +75,7 @@
 - **`tanh` of a float vector is vecmath's `v_tanh`** - within 4 ulp of the exact value, 1 and -1 past 9; it was four calls of the C library in the interpreter and another polynomial in each JIT.
 - **`floor`, `ceil`, `fract` and `trunc` of a float past the range of int are right in an SSE2 build** - `floor(1e10)` answered -2147483648.0; a zero keeps its sign.
 - **The LLVM JIT calls the runtime's C library functions** - `exp`, `exp2`, `log2`, `pow`, `tanh` of a float, `sinh`, `cosh`, and the `double` functions gave the bits of the library the DLL links. `options fast_math` keeps LLVM's own forms.
+- **`pow` of a float vector takes no sign from an exponent past the range of int** - on aarch64 and WebAssembly a negative base with an exponent of 2^31 or more answered a negative number: `pow(float4(-1.0), float4(3e9))` was -1 there and 1 on x86-64.
 - **C++: `math_is_fused()` of module `jit` replaces the constant `DAS_VECMATH_FMA`**, and gcc and clang builds of the tree set `-ffp-contract=off`.
 - **C++: the scalar vecmath backend fuses no product and sum under clang** - on a target with FMA, as every aarch64 one, a `DAS_VECMATH_SCALAR` build fused `v_madd`, the dot and the cross products while `math_is_fused()` answered false, and `options strict_math` gave other bits there than on every other build.
 

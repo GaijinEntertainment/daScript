@@ -246,7 +246,12 @@ namespace  das {
     };
 
     __forceinline vec4f v_pow_signed ( vec4f x, vec4f y ) {
-        vec4i odd = v_slli(v_andi(v_cvt_vec4i(y), v_splatsi(1)), 31);
+#if defined(_TARGET_SIMD_SSE)
+        vec4i int_y = v_cvt_vec4i(y);
+#else
+        vec4i int_y = v_cvt_vec4i(v_and(y, v_cmp_lt(v_abs(y), v_splats(2147483648.0f))));
+#endif
+        vec4i odd = v_slli(v_andi(int_y, v_splatsi(1)), 31);
         return v_xor(v_pow(x, y), v_and(v_cast_vec4f(odd), x));
     }
 

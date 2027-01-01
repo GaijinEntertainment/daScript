@@ -52,8 +52,13 @@ correctness required it, and the alternative that was rejected.
   and `tan` stay on the lane, which is cheaper for them.
 
 - **`v_pow_signed`** (`sim_policy.h`) - vector `Pow` xors back the sign `v_log2_est_p5` drops:
-  the odd bit of `trunc(y)` shifted to bit 31, anded with x. `pow_est` is the same without the
-  xor, which is `GLSLstd450.Pow` - undefined for a negative base, as GLSL leaves it.
+  the odd bit of `trunc(y)` shifted to bit 31, anded with x. A y past the range of int is an even
+  integer and gives no bit. The SSE conversion answers INT_MIN for it, which is even already.
+  The others answer INT_MAX, which is odd, so a build for aarch64, for WebAssembly or with the
+  scalar backend zeroes such a y ahead of the conversion: an `abs`, a compare and an `and`.
+  Rejected alternative: those three in every build, which an SSE build pays for nothing.
+  `pow_est` is the same without the xor, which is `GLSLstd450.Pow` - undefined for a negative
+  base, as GLSL leaves it.
 
 - **`lerp` rounds its product** (`Lerp` in `sim_policy.h`, `lerp_vec_float` in `aot_builtin_math.h`) -
   a product and a sum where a build whose vecmath fuses (aarch64, a default x86-64 build) had one

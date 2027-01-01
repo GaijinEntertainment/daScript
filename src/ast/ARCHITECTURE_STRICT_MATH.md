@@ -130,7 +130,7 @@ These add the lanes of a vector in one order on every box (`#strict-lane-sums`):
 
 Every other call compiles as it does without the option. Many of those give the same bits on
 every box anyway: the arithmetic, `sqrt`, the roundings, `min`, `max`, `abs`, `lerp`, and the
-vector `exp`, `exp2`, `log` and `log2`, whose bodies have no fused step.
+vector `exp`, `exp2`, `log`, `log2` and `pow`, whose bodies have no fused step.
 `tests/math_bits/_strict_bits.txt` names the rows that do on x86-64 and aarch64
 (`tests/ARCHITECTURE.md#math-bits-strict`, repo root). These do not:
 

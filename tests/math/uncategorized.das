@@ -162,3 +162,14 @@ def test_orthonormal_inverse(t : T?) {
     let returned = orthonormal_inverse(placed) * (placed * point)
     t |> success(length(returned - point) < 1e-5, "the point comes back as {returned}")
 }
+
+//! even integers at and past the ends of int
+var g_past_int = float4(2147483648.0, 3000000000.0, -2147483648.0, -3000000000.0)
+var g_negative_bases = float4(-1.0)
+
+[test(description = "pow of a float4 takes no sign from an exponent past the range of int, which is an even integer: pow of -1 is 1 there, and an odd exponent that fits keeps the sign of the base")]
+def test_pow_past_the_range_of_int_is_even(t : T?) {
+    t |> equal(pow(g_negative_bases, g_past_int), float4(1.0))
+    t |> equal(pow(g_negative_bases, float4(3.0, 2.0, -3.0, 16777215.0)),
+        float4(-1.0, 1.0, -1.0, -1.0))
+}
