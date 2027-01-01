@@ -2229,3 +2229,64 @@ def test_clone_of_a_fixed_array_keeps_the_constness_of_its_source(t : T?) {
     copy := constant
     t |> equal(copy[1].text, "constant")
 }
+
+struct OnlyTemporary {
+    text : string
+}
+
+def operator :=(var into : OnlyTemporary&; _from : auto(TT)#) {
+    into.text = "by operator"
+}
+
+struct OnlyTemporaryList {
+    text : string
+    numbers : array<int>
+}
+
+def operator :=(var into : OnlyTemporaryList&; _from : auto(TT)#) {
+    into.text = "by operator"
+}
+
+struct WithOnlyTemporary {
+    one : OnlyTemporary
+    list : OnlyTemporaryList
+    numbers : array<int>
+}
+
+def takes_a_temporary(_from : auto(TT)#) : bool => true
+
+def passes_implicit(from : OnlyTemporary implicit) : bool => takes_a_temporary(from)
+
+let g_borrowed : auto# = "global"
+
+[test(description = "a local or a global variable declared auto# takes a regular value")]
+def test_auto_temporary_variable_takes_a_regular_value(t : T?) {
+    let source = OnlyTemporary(text = "source")
+    let borrowed : auto# = source
+    let borrowed_text : auto(TT)# = source.text
+    t |> equal(borrowed.text, "source")
+    t |> equal(borrowed_text, "source")
+    t |> equal(g_borrowed, "global")
+}
+
+[test(description = "a generic operator := whose source is auto(TT)# clones a part of a temporary struct and leaves a regular one to the built-in clone, and a generic that takes auto(TT)# takes an int variable")]
+def test_clone_through_a_generic_that_takes_only_a_temporary(t : T?) {
+    var source : WithOnlyTemporary
+    source.one.text = "source"
+    source.list.text = "source"
+    var regular : WithOnlyTemporary
+    regular := source
+    t |> equal(regular.one.text, "source")
+    t |> equal(regular.list.text, "source", "a part that can't be copied")
+    invoke($(from : WithOnlyTemporary#) {
+        var copy : WithOnlyTemporary
+        copy := from
+        t |> equal(copy.one.text, "by operator")
+        t |> equal(copy.list.text, "by operator", "a part that can't be copied")
+        t |> success(takes_a_temporary(from.one))
+    }, unsafe(reinterpret<WithOnlyTemporary#>(source)))
+    var number = 1
+    number++
+    t |> success(takes_a_temporary(number), "an int variable")
+    t |> success(passes_implicit(source.one), "an implicit value")
+}
