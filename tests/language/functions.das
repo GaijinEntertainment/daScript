@@ -379,6 +379,48 @@ def test_overload_by_named(t : T?) {
     t |> equal(over(1, count = 9), "1:I:9")
 }
 
+struct Parcel : Envelope {
+    weight : int
+}
+
+def over_slot(_x : int; _item : Envelope) : string => "constant"
+def over_slot(_x : int; var _item : Envelope) : string => "writable"
+def over_slot(_x : int; _item : Envelope?) : string => "base"
+def over_slot(_x : int; _item : Parcel?) : string => "derived"
+
+[test(description = "between overloads that all take a named argument the call picks the one a call without names picks, by constness and by the exact type; := gives a writable value")]
+def test_named_argument_ranks_the_overloads(t : T?) {
+    let constant = Envelope(text = "one")
+    var writable = Envelope(text = "two")
+    t |> equal(over_slot(1, [_item = constant]), "constant")
+    t |> equal(over_slot(1, [_item = writable]), "writable")
+    t |> equal(over_slot([_x = 1, _item = writable]), "writable", "every argument named")
+    t |> equal(over_slot(1, [_item := constant]), "writable")
+    var parcel = new Parcel(weight = 3)
+    t |> equal(over_slot(1, [_item = parcel]), "derived")
+    unsafe { delete parcel }
+}
+
+def over_piped(_x : int; _item : Envelope; _extra : int = 1; _blk : block<() : int>) : string =>
+    "constant"
+
+def over_piped(_x : int; var _item : Envelope; _extra : int = 1; _blk : block<() : int>) : string =>
+    "writable"
+
+[test(description = "a named argument picks between overloads of a call whose piped block lands across a default")]
+def test_named_argument_ranks_the_overloads_of_a_piped_call(t : T?) {
+    let constant = Envelope(text = "one")
+    var writable = Envelope(text = "two")
+    let from_constant = over_piped(1, [_item = constant]) $ {
+        return 1
+    }
+    t |> equal(from_constant, "constant")
+    let from_writable = over_piped(1, [_item = writable]) $ {
+        return 1
+    }
+    t |> equal(from_writable, "writable")
+}
+
 def over_generic(_x : int) : string => "function"
 def over_generic(_x : int[2]) : string => "function of an array"
 def over_generic(_x : auto(TT)) : string => "generic"
@@ -710,6 +752,26 @@ def test_typed_pointer_overload_beats_void_pointer(t : T?) {
     var v : void? = q
     t |> equal(typed_or_void_pointer(v), "void")
     t |> equal(typed_or_void_pointer(null), "void")
+    unsafe {
+        delete q
+    }
+}
+
+def typed_or_void_piped(_p : TypedOverVoidTarget?; _tag : int = 1; _blk : block) : string => "typed"
+
+def typed_or_void_piped(_p : void?; _tag : int = 1; _blk : block) : string => "void"
+
+[test(description = "a typed pointer picks the overload on it, not the one on void?, in a call whose piped block lands across a default, with and without the name of the argument")]
+def test_typed_pointer_overload_of_a_piped_call(t : T?) {
+    var q = new TypedOverVoidTarget(x = 1)
+    let by_position = typed_or_void_piped(q) $ {
+        pass
+    }
+    t |> equal(by_position, "typed")
+    let by_name = typed_or_void_piped([_p = q]) $ {
+        pass
+    }
+    t |> equal(by_name, "typed")
     unsafe {
         delete q
     }

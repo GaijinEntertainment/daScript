@@ -583,7 +583,7 @@ namespace das {
 
         // shared winner selection for piped padding (least pad -> functions over generics -> substitute distance).
         // returns the single winner, or nullptr on ambiguity (ambiguousFunctions gets the non-generic tie set).
-        Function * selectPipedWinner(MatchingFunctions &pipedFns, MatchingFunctions &pipedGens, const vector<TypeDeclPtr> &types, das_hash_map<Function *, pair<int, int>> &landing, bool &useGenerics, MatchingFunctions &ambiguousFunctions) const;
+        Function * selectPipedWinner(MatchingFunctions &pipedFns, MatchingFunctions &pipedGens, const vector<TypeDeclPtr> &types, das_hash_map<Function *, pair<int, int>> &landing, bool &useGenerics, MatchingFunctions &ambiguousFunctions, const vector<MakeFieldDeclPtr> &named = {}) const;
 
         // named analogue of the piped landing search: positionals fill 0..p-1, the block lands on a block-typed
         // slot, named args map by name, defaults fill the rest.
@@ -1146,7 +1146,9 @@ namespace das {
         string callCloneName(const string &name);
 
         // however many casts is where its at
+        static int argumentDistance(const TypeDecl &argType, const TypeDecl &funType);
         static int computeSubstituteDistance(const vector<TypeDeclPtr> &arguments, const FunctionPtr &fn);
+        static int computeNamedSubstituteDistance(const vector<MakeFieldDeclPtr> &arguments, const FunctionPtr &fn);
 
         // -1 - less specialized, +1 - more specialized, 0 - we don't know
         int moreSpecialized(const TypeDeclPtr &t1, const TypeDeclPtr &t2, TypeDeclPtr &passType) const;
@@ -1155,7 +1157,7 @@ namespace das {
         //  one generic is more specialized than the other, if ALL arguments are more specialized or the
         bool copmareFunctionSpecialization(const FunctionPtr &f1, const FunctionPtr &f2, ExprLooksLikeCall *expr) const;
 
-        static void applyLSP(const vector<TypeDeclPtr> &arguments, MatchingFunctions &functions);
+        static void applyLSP(const vector<TypeDeclPtr> &arguments, MatchingFunctions &functions, const vector<MakeFieldDeclPtr> &named = {});
 
         bool reportOp2Errors(ExprLooksLikeCall *expr);
         enum class InferCallError {
