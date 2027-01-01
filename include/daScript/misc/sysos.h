@@ -35,6 +35,8 @@ namespace das {
     DAS_API void setDasRoot ( const string & dr );
 
     DAS_API string normalizeFileName ( const char * fileName );
+    DAS_API bool isSamePath ( const string & a, const string & b );
+    DAS_API string fullPathIfExists ( const string & fileName );
     DAS_API FILE * das_fopen_utf8 ( const char * fileName, const char * mode );
     //! Returns an owned FILE for regular-file reading without waiting on a FIFO; size comes from the opened object.
     DAS_API FILE * das_fopen_regular_read_utf8 ( const char * fileName, uint64_t & size );

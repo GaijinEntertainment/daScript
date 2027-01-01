@@ -1225,7 +1225,7 @@ namespace das
         friend struct daScriptEnvironment;
         friend DAS_CC_API bool compileBuiltinModule ( Module * module, const string & name, const unsigned char * const str, unsigned int str_len );
         static Module * require ( const string & name );
-        static Module * requireEx ( const string & name, bool allowPromoted, const string & requireName = string(), const string & expectedFileName = string() );
+        static Module * requireEx ( const string & name, bool allowPromoted, const string & requireName = string(), const string & expectedFileName = string(), const FileAccess * access = nullptr );
         static void Initialize();
         static bool InitializeDependencies ( string & notInitialized );
         static void CollectFileInfo(das::vector<FileInfoPtr> &accesses);
@@ -1352,8 +1352,11 @@ namespace das
         Module * next = nullptr;
         unique_ptr<FileInfo>    ownFileInfo;
         FileAccessPtr           promotedAccess;
+        string                  promotedFile;   // src/ast/ARCHITECTURE_SHARED.md#promoted-identity
         static void shutdownInternal ( bool dumpHandleLeaks );
     };
+
+    DAS_API bool isSameFileAnySpelling ( const FileAccess * access, const string & a, const string & b );
 
     #define REGISTER_MODULE(ClassName) \
         extern "C" DAS_EXPORT_DLL das::Module * register_##ClassName () { \
@@ -2014,7 +2017,7 @@ namespace das
     };
 
     // src/ast/ARCHITECTURE_MODULE_SCAN.md#shared-module-vintage
-    #define DAS_ABI_VERSION 27
+    #define DAS_ABI_VERSION 28
     constexpr DAS_ABI_LOCAL uint64_t das_abi_vintage () {
         constexpr uint64_t sizes[] = {
             uint64_t(DAS_BUILD_ID), uint64_t(DAS_ABI_VERSION),

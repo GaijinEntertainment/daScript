@@ -33,3 +33,16 @@ programs under one policy set and never serializes them - the lint's shared-modu
 the unoptimized body serves every later file and the AOT-stub mismatch has nothing to reach. A
 program the process compiles AFTER such a promotion reuses that unoptimized body, so the override
 belongs to a process that runs nothing.
+
+## Which promoted module a `require` finds (`Module::requireEx`, `ast_module.cpp`) {#promoted-identity}
+
+A promoted module is found by its name and the require string it was promoted with, from any
+directory and for any project of the process: the same string is the same module. A `require`
+spelled another way finds it when it resolves to the file the module was built from, and
+`isSameFileAnySpelling` decides that, as it does for two spellings inside one compile: the
+`FileAccess` of the compile is asked first, so a project that maps two names to one file gets one
+module, then the paths are compared.
+
+The file is kept as `promotedFile`, a full path taken at promotion. `Module::fileName` can be
+relative, and a host that changes its working directory would resolve it to another file later. A
+file that is not on the disk keeps its name as it was given.

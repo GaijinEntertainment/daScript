@@ -270,6 +270,8 @@
 - **A stranded `lpipe()` reports instead of crashing the compiler** (#4521)
 - **A global `fixed_array` of struct literals that name a property initializes** (#4535) - it crashed before `main`
 - **One module file reached under two path spellings is one module** (#4543) - it failed with error 20605
+- **A promoted module is found by any spelling of its path** - a later compile that reached the file by another path compiled and promoted it a second time, and a macro could then call a function of the instance that was not in its program.
+- **ABI: `Module` gains `promotedFile`, `Module::requireEx` a parameter** - `DAS_ABI_VERSION` is 28; a shared module built against earlier headers is rebuilt.
 - **`keys` / `values` over a temporary, and a const pointer into a generic `var`** (#4612) - the stack allocator keeps the slots under a `keys` / `values` loop source for the whole loop, and a const pointer no longer matches a generic `var` parameter
 - **Eight bugs from the policy x tier test grid** (#4557) - among them a local declared in an `unsafe { }` block of a generator lived on the stack across a `yield`; `decs` `set`, `set_direct` and `set_direct_at` move a value that can't be copied, and a constant array or table passed to them is a compile error
 - **`decs` releases the values it drops** (#4570, #4572) - `set_direct` and `set_direct_at` release the value a slot held before writing over it, `delete_entity` releases the deleted entity's component values, and `update_entity` releases a value its block replaced or removed

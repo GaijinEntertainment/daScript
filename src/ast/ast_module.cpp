@@ -11,6 +11,7 @@
 #include "daScript/ast/ast_serializer.h"
 #include "daScript/misc/das_asan.h"
 #include "daScript/simulate/debug_agent.h"
+#include "daScript/misc/sysos.h"
 
 #include <atomic>
 #include <mutex>
@@ -403,7 +404,11 @@ namespace das {
         return constructBuiltinModule(name);
     }
 
-    Module * Module::requireEx ( const string & name, bool allowPromoted, const string & requireName, const string & expectedFileName ) {
+    bool isSameFileAnySpelling ( const FileAccess * access, const string & a, const string & b ) {
+        return (access && access->isSameFileName(a, b)) || isSamePath(a, b);
+    }
+
+    Module * Module::requireEx ( const string & name, bool allowPromoted, const string & requireName, const string & expectedFileName, const FileAccess * access ) {
         if ( !daScriptEnvironment::getBound() ) return nullptr;
         for ( auto m = daScriptEnvironment::getBound()->modules; m != nullptr; m = m->next ) {
             if ( allowPromoted || !m->promoted ) {
@@ -425,7 +430,7 @@ namespace das {
                     // from Y").
                     if ( m->promoted && !requireName.empty() && !m->promotedRequire.empty()
                             && m->promotedRequire != requireName
-                            && !(!expectedFileName.empty() && m->fileName==expectedFileName) ) {
+                            && !(!expectedFileName.empty() && isSameFileAnySpelling(access, m->promotedFile, expectedFileName)) ) {
                         continue;
                     }
                     return m;
@@ -508,6 +513,7 @@ namespace das {
         promoted = true;
         promotedAccess = access;
         promotedRequire = requireName;
+        promotedFile = fullPathIfExists(fileName);
     }
 
     Module::~Module() {

@@ -440,11 +440,6 @@ namespace das {
         return daslibFile(access, "builtin");
     }
 
-    static bool isSameFileAnySpelling ( const FileAccessPtr & access, const string & a, const string & b ) {
-        if ( access->isSameFileName(a, b) ) return true;
-        return normalizeFileName(a.c_str()) == normalizeFileName(b.c_str());
-    }
-
     bool getPrerequisits ( const string & fileName,
                           const FileAccessPtr & access,
                           string &modName,
@@ -485,7 +480,7 @@ namespace das {
                     return false;
                 }
                 auto info = access->getModuleInfo(mod, fileName);
-                auto module = Module::requireEx(mod, allowPromoted, modRec.name, info.fileName);
+                auto module = Module::requireEx(mod, allowPromoted, modRec.name, info.fileName, access.get());
                 if ( !module ) {
                     if ( !info.moduleName.empty() ) {
                         mod = info.moduleName;
@@ -493,11 +488,11 @@ namespace das {
                             *log << string(tab,'\t') << " resolved as " << mod << "\n";
                         }
                     }
-                    module = Module::requireEx(mod, allowPromoted, modRec.name, info.fileName); // try native with that name AGAIN (promoted?)
+                    module = Module::requireEx(mod, allowPromoted, modRec.name, info.fileName, access.get()); // try native with that name AGAIN (promoted?)
                     if ( !module ) {
                         // src/ast/ARCHITECTURE_MODULE_SCAN.md#module-scan-manifest
                         if ( auto loader = getDeferredModuleLoader(); loader && loader(mod) ) {
-                            module = Module::requireEx(mod, allowPromoted, modRec.name, info.fileName);
+                            module = Module::requireEx(mod, allowPromoted, modRec.name, info.fileName, access.get());
                             if ( log && module ) {
                                 *log << string(tab,'\t') << " loaded deferred shared module " << mod << "\n";
                             }
@@ -571,7 +566,7 @@ namespace das {
                             info.requireName = modRec.name;
                             req.push_back(info);
                         } else {
-                            if ( !isSameFileAnySpelling(access, it_r->fileName, info.fileName) ) {
+                            if ( !isSameFileAnySpelling(access.get(), it_r->fileName, info.fileName) ) {
                                 if ( access->getFileInfo(info.fileName) ) {
                                     // same module name, different file name, both files exist
                                     if ( builtin_string_stricmp(it_r->fileName.c_str(), info.fileName.c_str()) == 0 ) {
