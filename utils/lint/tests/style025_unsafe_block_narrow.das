@@ -162,6 +162,17 @@ def good_clone_in_a_branch(var a, b : AssignedUnsafely&; flag : bool) : void {
     }
 }
 
+struct ClonedText {
+    text : string
+}
+
+def good_clone_of_a_temporary(var into : ClonedText&; from : ClonedText#) : void {
+    unsafe {
+        into := from
+        my_unsafe_void(5)
+    }
+}
+
 def good_compound_assignment(var a, b : AssignedUnsafely&) : void {
     unsafe {
         a += b

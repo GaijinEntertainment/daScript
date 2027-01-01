@@ -7,6 +7,7 @@ require _cmres_block_common
 require _constant_expression_first
 require _constant_expression_second
 require _invoke_cmres_global_helper
+require _string_clone_init_helper
 
 struct Foo {
     a : int
@@ -235,6 +236,388 @@ def test_clone_temp(t : T?) {
 let {
     g_ctm_a <- [1, 2, 3]
     g_ctm_b := g_ctm_a
+}
+
+struct Finding {
+    index : int
+    text : string
+}
+
+struct NamedFinding : Finding {
+    name : string
+}
+
+struct FindingTree {
+    name : string
+    children : array<FindingTree>
+}
+
+variant FindingOrText {
+    finding : Finding
+    text : string
+}
+
+struct Report {
+    first : Finding
+    rows : array<Finding>
+    pair : tuple<int; string>
+    nested : tuple<Finding; array<tuple<int; string>>>
+    derived : NamedFinding
+    tree : FindingTree
+    choice : FindingOrText
+    choices : array<FindingOrText>
+    fixed : Finding[2]
+    words : string[2]
+    by_name : table<string; Finding>
+    by_index : table<int; string>
+    names : table<string>
+}
+
+def copied_string(t : T?; what : string; copy, source : string implicit) {
+    t |> success(!same_string_storage(copy, source), "{what} is a copy")
+    t |> success(copy == source && !empty(copy), "{what} has the text of its source")
+}
+
+def text_of(n : int) => "text {n}"
+
+def make_finding(n : int) => Finding(index = n, text = text_of(n))
+
+def make_report() : Report {
+    var report = Report(
+        first = make_finding(1),
+        rows <- [make_finding(2), make_finding(3)],
+        pair = (4, text_of(4)))
+    report.nested._0 = make_finding(5)
+    report.nested._1 <- [(6, text_of(6))]
+    report.derived = NamedFinding(text = text_of(7), name = text_of(8))
+    report.tree.name = text_of(9)
+    report.tree.children <- [FindingTree(name = text_of(10))]
+    report.choice = FindingOrText(finding = make_finding(11))
+    report.choices <- [FindingOrText(text = text_of(12))]
+    report.fixed[1] = make_finding(13)
+    report.words[1] = text_of(14)
+    report.by_name |> insert(text_of(15), make_finding(16))
+    report.by_index |> insert(17, text_of(17))
+    report.names |> insert(text_of(18))
+    return <- report
+}
+
+[test(description = "a clone of a temporary struct, tuple, variant, array or table copies every string in it, table keys included, and a clone of a plain struct keeps the pointers")]
+def test_clone_temp_copies_strings(t : T?) {
+    var source <- make_report()
+    invoke($(from : Report#) {
+        var copy : Report
+        copy := from
+        t |> copied_string("a struct field", copy.first.text, from.first.text)
+        t |> copied_string("an array element", copy.rows[1].text, from.rows[1].text)
+        t |> copied_string("a tuple element", copy.pair._1, from.pair._1)
+        t |> copied_string("a struct in a tuple", copy.nested._0.text, from.nested._0.text)
+        t |> copied_string("a tuple in an array", copy.nested._1[0]._1, from.nested._1[0]._1)
+        t |> copied_string("an inherited field", copy.derived.text, from.derived.text)
+        t |> copied_string("a field a struct adds", copy.derived.name, from.derived.name)
+        t |> copied_string("a recursive struct", copy.tree.children[0].name,
+            from.tree.children[0].name)
+        unsafe {
+            t |> copied_string("a struct in a variant", copy.choice.finding.text,
+                from.choice.finding.text)
+            t |> copied_string("a string in a variant", copy.choices[0].text, from.choices[0].text)
+        }
+        t |> copied_string("a fixed array of structs", copy.fixed[1].text, from.fixed[1].text)
+        t |> copied_string("a fixed array of strings", copy.words[1], from.words[1])
+        for (key, value, from_key, from_value in keys(copy.by_name), values(copy.by_name),
+                keys(from.by_name), values(from.by_name)) {
+            t |> copied_string("a table key", key, from_key)
+            t |> copied_string("a table value", value.text, from_value.text)
+        }
+        for (value, from_value in values(copy.by_index), values(from.by_index)) {
+            t |> copied_string("a string in a table", value, from_value)
+        }
+        for (key, from_key in keys(copy.names), keys(from.names)) {
+            t |> copied_string("a key of a table without values", key, from_key)
+        }
+        var called : Finding
+        clone(called, from.first)
+        t |> copied_string("an explicit clone", called.text, from.first.text)
+        let made := from.first
+        t |> copied_string("a variable made with :=", made.text, from.first.text)
+    }, unsafe(reinterpret<Report#>(source)))
+    invoke($(var from : table<string; Finding>#) {
+        var copy : table<string; Finding>
+        copy := from
+        for (key, value, from_key, from_value in keys(copy), values(copy),
+                keys(from), values(from)) {
+            t |> copied_string("a table key of a writable source", key, from_key)
+            t |> copied_string("a table value of a writable source", value.text, from_value.text)
+        }
+    }, unsafe(reinterpret<table<string; Finding>#>(source.by_name)))
+    let plain := source.first
+    t |> success(same_string_storage(plain.text, source.first.text), "a plain := keeps the pointer")
+    let names := source.names
+    for (key, from_key in keys(names), keys(source.names)) {
+        t |> success(same_string_storage(key, from_key),
+            "a plain := keeps the pointer of a table key")
+    }
+}
+
+struct Marked {
+    text : string
+}
+
+def operator :=(var into : Marked&; from : Marked) {
+    into.text = "regular {from.text}"
+}
+
+def operator :=(var into : Marked&; from : Marked#) {
+    into.text = "temporary {from.text}"
+}
+
+struct MarkedLeaf : Marked {
+    name : string
+}
+
+struct LeafWithRegularOperator : Marked {
+    name : string
+}
+
+def operator :=(var into : LeafWithRegularOperator&; from : LeafWithRegularOperator) {
+    into.text = "leaf {from.text}"
+    into.name = from.name
+}
+
+struct TakesAnything {
+    text : string
+}
+
+def operator :=(var into : TakesAnything&; from : auto(TT)) {
+    into.text := from.text
+}
+
+struct TakesBoth {
+    text : string
+}
+
+def operator :=(var into : TakesBoth&; from : TakesBoth | #) {
+    into.text := from.text
+}
+
+struct MarkedParts {
+    one : Marked
+    rows : array<Marked>
+    grid : array<Marked[2]>
+    cells : Marked[2][2]
+    pair : tuple<int; Marked>
+    by_name : table<string; Marked>
+    leaf : MarkedLeaf
+    own_leaf : LeafWithRegularOperator
+    anything : TakesAnything
+    both : TakesBoth
+    name : string
+}
+
+typedef distinct Title = string
+
+struct Titled {
+    title : Title
+    pair : tuple<Title; int>
+    all : array<Title>
+    by_index : table<int; Title>
+    by_title : table<Title; Title>
+    names : table<Title>
+}
+
+[test(description = "a clone of a temporary distinct string copies the string, alone, as a part of a struct, tuple, array or table, and as a table key")]
+def test_clone_temp_copies_distinct_strings(t : T?) {
+    var source = Titled(title = Title(text_of(1)), pair = (Title(text_of(2)), 2))
+    source.all |> push(Title(text_of(3)))
+    source.by_index |> insert(4, Title(text_of(4)))
+    source.by_title |> insert(Title(text_of(5)), Title(text_of(6)))
+    source.names |> insert(Title(text_of(7)))
+    invoke($(from : Titled#) {
+        var copy : Titled
+        copy := from
+        t |> copied_string("a struct field", *copy.title, *from.title)
+        t |> copied_string("a tuple element", *copy.pair._0, *from.pair._0)
+        t |> copied_string("an array element", *copy.all[0], *from.all[0])
+        for (value, from_value in values(copy.by_index), values(from.by_index)) {
+            t |> copied_string("a table value", *value, *from_value)
+        }
+        for (key, value, from_key, from_value in keys(copy.by_title), values(copy.by_title),
+                keys(from.by_title), values(from.by_title)) {
+            t |> copied_string("a table key", *key, *from_key)
+            t |> copied_string("the value of a distinct key", *value, *from_value)
+        }
+        for (key, from_key in keys(copy.names), keys(from.names)) {
+            t |> copied_string("a key of a table without values", *key, *from_key)
+        }
+        let alone := from.title
+        t |> copied_string("a value on its own", *alone, *from.title)
+        let text = text_of(8)
+        let returned := unsafe(reinterpret<Title#>(Title(text)))
+        t |> copied_string("a value with no variable behind it", *returned, text)
+    }, unsafe(reinterpret<Titled#>(source)))
+}
+
+def make_marked_parts() : MarkedParts {
+    var parts : MarkedParts
+    parts.one.text = "a"
+    parts.rows |> resize(1)
+    parts.rows[0].text = "b"
+    parts.grid |> resize(1)
+    parts.grid[0][1].text = "c"
+    parts.cells[1][1].text = "d"
+    parts.pair._1.text = "e"
+    parts.by_name[text_of(20)].text = "f"
+    parts.leaf.text = "g"
+    parts.leaf.name = text_of(21)
+    parts.own_leaf.text = "h"
+    parts.own_leaf.name = text_of(22)
+    parts.anything.text = text_of(23)
+    parts.both.text = text_of(24)
+    parts.name = text_of(25)
+    return <- parts
+}
+
+[test(description = "a part of a cloned value goes through the := that overload resolution picks for it: the one that takes a temporary value in a clone of a temporary, the regular one otherwise")]
+def test_clone_picks_the_operator_of_a_part(t : T?) {
+    var source <- make_marked_parts()
+    var regular : MarkedParts
+    regular := source
+    t |> equal(regular.one.text, "regular a", "a field of a regular value")
+    t |> equal(regular.rows[0].text, "regular b", "an array element of a regular value")
+    t |> equal(regular.own_leaf.text, "leaf h", "a derived struct of a regular value")
+    invoke($(from : MarkedParts#) {
+        var copy : MarkedParts
+        copy := from
+        t |> equal(copy.one.text, "temporary a", "a field")
+        t |> equal(copy.rows[0].text, "temporary b", "an array element")
+        t |> equal(copy.grid[0][1].text, "temporary c", "a fixed array in an array")
+        t |> equal(copy.cells[1][1].text, "temporary d", "a fixed array")
+        t |> equal(copy.pair._1.text, "temporary e", "a tuple element")
+        for (value in values(copy.by_name)) {
+            t |> equal(value.text, "temporary f", "a table value")
+        }
+        t |> equal(copy.leaf.text, "temporary g", "the operator of an ancestor")
+        t |> equal(copy.own_leaf.text, "temporary h", "the ancestor's, which takes a temporary")
+        t |> copied_string("a field added to such a part", copy.leaf.name, from.leaf.name)
+        t |> copied_string("a field of a part whose own operator takes no temporary",
+            copy.own_leaf.name, from.own_leaf.name)
+        t |> copied_string("a part whose operator takes auto", copy.anything.text,
+            from.anything.text)
+        t |> copied_string("a part whose operator takes both", copy.both.text, from.both.text)
+        t |> copied_string("a string beside them", copy.name, from.name)
+        for (key, from_key in keys(copy.by_name), keys(from.by_name)) {
+            t |> copied_string("the key of such a part", key, from_key)
+        }
+        var one : Marked
+        one := from.one
+        t |> equal(one.text, "temporary a", "a clone of the part itself")
+    }, unsafe(reinterpret<MarkedParts#>(source)))
+}
+
+[test(description = "a clone of a temporary table keeps its keys of a distinct type, whose own operator := takes no temporary")]
+def test_clone_of_a_temporary_table_keeps_distinct_keys(t : T?) {
+    var tickets <- { Ticket(1) }
+    var captions <- { Caption("two") => 2 }
+    invoke($(from : table<Ticket>#; named : table<Caption; int>#) {
+        var copy : table<Ticket>
+        copy := from
+        t |> success(copy |> key_exists(Ticket(1)))
+        var named_copy : table<Caption; int>
+        named_copy := named
+        t |> success(named_copy |> key_exists(Caption("two")))
+    }, unsafe(reinterpret<table<Ticket>#>(tickets)),
+        unsafe(reinterpret<table<Caption; int>#>(captions)))
+}
+
+struct Cell {
+    text : string
+}
+
+def operator :=(var into : Cell&; _from : Cell | #) {
+    into.text = "cell"
+}
+
+def operator :=(var into : array<Cell>&; from : array<Cell> | #) {
+    into |> resize(length(from))
+    into[0].text = "array"
+}
+
+def operator :=(var into : Cell[2]&; _from : Cell[2] | #) {
+    into[0].text = "fixed array"
+}
+
+def operator :=(var into : table<int; Cell>&; _from : table<int; Cell> | #) {
+    into |> insert(7, Cell(text = "table"))
+}
+
+def operator :=(var into : tuple<int; Cell>&; from : tuple<int; Cell> | #) {
+    into._0 = from._0 + 1
+    into._1.text = "tuple"
+}
+
+struct CellContainers {
+    row : array<Cell>
+    pair : Cell[2]
+    grid : array<Cell[2]>
+    rows : array<array<Cell>>
+    by_id : table<int; Cell>
+    numbered : tuple<int; Cell>
+    name : string
+}
+
+[test(description = "in a clone of a temporary, a := of a whole array, fixed array, table or tuple wins over the := of its elements")]
+def test_clone_temp_through_the_operator_of_a_container(t : T?) {
+    var source : CellContainers
+    source.row |> resize(1)
+    source.grid |> resize(1)
+    source.rows |> resize(1)
+    source.rows[0] |> resize(1)
+    source.by_id |> insert(1, Cell(text = "one"))
+    source.name = text_of(40)
+    invoke($(from : CellContainers#) {
+        var copy : CellContainers
+        copy := from
+        t |> equal(copy.row[0].text, "array")
+        t |> equal(copy.pair[0].text, "fixed array")
+        t |> equal(copy.grid[0][0].text, "fixed array")
+        t |> equal(copy.rows[0][0].text, "array")
+        for (key, value in keys(copy.by_id), values(copy.by_id)) {
+            t |> equal(key, 7)
+            t |> equal(value.text, "table")
+        }
+        t |> equal(copy.numbered._0, 1)
+        t |> equal(copy.numbered._1.text, "tuple")
+        t |> copied_string("a string beside them", copy.name, from.name)
+    }, unsafe(reinterpret<CellContainers#>(source)))
+}
+
+struct CountedRoot {
+    count : int
+}
+
+struct CountedLeaf : CountedRoot {
+    extra : int
+}
+
+def operator :=(var into : CountedRoot&; from : CountedRoot | #) {
+    into.count = from.count + 50
+}
+
+def operator :=(var into : CountedLeaf&; from : CountedLeaf) {
+    into.count = from.count + 60
+}
+
+def raw_clone(var into : CountedLeaf&; from : CountedLeaf#) {
+    into !:= from
+}
+
+[test(description = "a raw !:= of a temporary struct copies it, whatever operator := the struct or its ancestor has")]
+def test_raw_clone_of_a_temporary(t : T?) {
+    let source = CountedLeaf(count = 1, extra = 2)
+    var copy : CountedLeaf
+    raw_clone(copy, unsafe(reinterpret<CountedLeaf#>(source)))
+    t |> equal(copy.count, 1)
+    t |> equal(copy.extra, 2)
 }
 
 [test(description = "clone-initializing an array from another, global or local, copies every element and leaves the source intact")]
@@ -1718,6 +2101,14 @@ def operator :=(var into : Shared&; var _from : Shared ==const) {
     into.text = "writable"
 }
 
+def operator :=(var into : Shared&; _from : Shared# ==const) {
+    into.text = "constant temporary"
+}
+
+def operator :=(var into : Shared&; var _from : Shared# ==const) {
+    into.text = "writable temporary"
+}
+
 struct SharedParts {
     one : Shared
     list : array<Shared>
@@ -1748,6 +2139,72 @@ def test_clone_of_a_struct_keeps_the_constness_of_its_source(t : T?) {
     source.list |> resize(1)
     t |> check_shared(clone_shared(source), "constant")
     t |> check_shared(clone_writable_shared(source), "writable")
+}
+
+[test(description = "the := of a part of a temporary struct is picked by the constness of that struct, among the operators that take a temporary")]
+def test_clone_of_a_temporary_struct_keeps_the_constness_of_its_source(t : T?) {
+    var source : SharedParts
+    source.list |> resize(1)
+    invoke($(from : SharedParts#) {
+        var copy : SharedParts
+        copy := from
+        t |> check_shared(copy, "constant temporary")
+    }, unsafe(reinterpret<SharedParts#>(source)))
+    invoke($(var from : SharedParts#) {
+        var copy : SharedParts
+        copy := from
+        t |> check_shared(copy, "writable temporary")
+    }, unsafe(reinterpret<SharedParts#>(source)))
+}
+
+struct Brief {
+    text : string
+    numbers : array<int>
+}
+
+def operator :=(var into : Brief&; _from : Brief#) {
+    into.text = "temporary"
+}
+
+struct BriefOrWritable {
+    text : string
+    numbers : array<int>
+}
+
+def operator :=(var into : BriefOrWritable&; var _from : BriefOrWritable ==const) {
+    into.text = "writable"
+}
+
+def operator :=(var into : BriefOrWritable&; _from : BriefOrWritable#) {
+    into.text = "temporary"
+}
+
+struct BriefParts {
+    only : Brief
+    either : BriefOrWritable
+    list : array<BriefOrWritable>
+    pair : tuple<array<int>; Brief>
+}
+
+[test(description = "a part of a temporary struct goes to the := that takes only a temporary, where a regular value is cloned too and where a constant regular one has no operator")]
+def test_clone_of_a_temporary_needs_no_regular_clone(t : T?) {
+    var source : BriefParts
+    source.list |> resize(1)
+    source.only.text = "source"
+    var regular : Brief
+    regular := source.only
+    t |> equal(regular.text, "source", "a regular value")
+    invoke($(from : BriefParts#) {
+        var copy : BriefParts
+        copy := from
+        t |> equal(copy.only.text, "temporary", "a field")
+        t |> equal(copy.either.text, "temporary", "a field with a second operator")
+        t |> equal(copy.list[0].text, "temporary", "an array element")
+        t |> equal(copy.pair._1.text, "temporary", "a tuple element")
+        var one : Brief
+        one := from.only
+        t |> equal(one.text, "temporary", "the field itself")
+    }, unsafe(reinterpret<BriefParts#>(source)))
 }
 
 struct Labeled {

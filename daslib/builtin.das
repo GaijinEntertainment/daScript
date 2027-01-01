@@ -1463,7 +1463,13 @@ def clone(var a : array<auto(TT)>; var b : array<TT> ==const | #) {
 def clone(var a : table<auto(KT)>; b : table<KT> | #) {
     clear(a)
     for (k in keys(b)) {
-        __builtin_table_set_insert(a, k)
+        static_if (typeinfo is_temp(b) && typeinfo is_distinct(type<KT>)) {
+            var kk : KT
+            kk !:= unsafe(reinterpret<KT const#>(k))
+            __builtin_table_set_insert(a, kk)
+        } else {
+            __builtin_table_set_insert(a, k)
+        }
     }
 }
 
@@ -1483,14 +1489,30 @@ def clone(var a : table<string>; b : table<string> | #) {
 def clone(var a : table<auto(KT); auto(VT)>; b : table<KT; VT> ==const | #) {
     clear(a)
     for (k, v in keys(b), values(b)) {
-        unsafe(a[k]) := v
+        static_if (typeinfo is_temp(b) && typeinfo is_distinct(type<KT>)) {
+            var kk : KT
+            kk !:= unsafe(reinterpret<KT const#>(k))
+            unsafe(a[kk]) := unsafe(reinterpret<VT const#>(v))
+        } static_elif (typeinfo is_temp(b)) {
+            unsafe(a[k]) := unsafe(reinterpret<VT const#>(v))
+        } else {
+            unsafe(a[k]) := v
+        }
     }
 }
 
 def clone(var a : table<auto(KT); auto(VT)>; var b : table<KT; VT> ==const | #) {
     clear(a)
     for (k, v in keys(b), values(b)) {
-        unsafe(a[k]) := v
+        static_if (typeinfo is_temp(b) && typeinfo is_distinct(type<KT>)) {
+            var kk : KT
+            kk !:= unsafe(reinterpret<KT const#>(k))
+            unsafe(a[kk]) := unsafe(reinterpret<VT#>(v))
+        } static_elif (typeinfo is_temp(b)) {
+            unsafe(a[k]) := unsafe(reinterpret<VT#>(v))
+        } else {
+            unsafe(a[k]) := v
+        }
     }
 }
 
@@ -1503,7 +1525,11 @@ def clone(var a : table<string; auto(VT)>; b : table<string; VT> ==const | #) {
         } else {
             kk !:= k
         }
-        unsafe(a[kk]) := v
+        static_if (typeinfo is_temp(b)) {
+            unsafe(a[kk]) := unsafe(reinterpret<VT const#>(v))
+        } else {
+            unsafe(a[kk]) := v
+        }
     }
 }
 
@@ -1516,7 +1542,11 @@ def clone(var a : table<string; auto(VT)>; var b : table<string; VT> ==const | #
         } else {
             kk !:= k
         }
-        unsafe(a[kk]) := v
+        static_if (typeinfo is_temp(b)) {
+            unsafe(a[kk]) := unsafe(reinterpret<VT#>(v))
+        } else {
+            unsafe(a[kk]) := v
+        }
     }
 }
 

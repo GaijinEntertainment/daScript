@@ -147,7 +147,8 @@ heap string - a slice-per-element loop over a big string is O(n^2).
   constants are not allowed` - bind the inner string to a `let` first.
 - **`das_string` compares with `string` directly** - `das_str == "foo"`, `empty(das_str)`; never
   `string(das_str) == "foo"`. `to_int(s, true)` is the accept-hex parse.
-- `:=` on a string clones only under `options multiple_contexts` (see memory.md).
+- `:=` on a string clones only from a temporary (`#`) or under `options multiple_contexts` (see
+  memory.md).
 
 ## Regular expressions
 

@@ -485,7 +485,6 @@ namespace das {
         varB->type = new TypeDecl(str, varB->at);
         varB->type->at = str->at;
         varB->type->constant = str->canCloneFromConst();    // allow to clone from const
-        varB->type->implicit = true;
         varB->at = str->at;
         auto fn = new Function();
         fn->name = "clone";
@@ -2128,7 +2127,6 @@ namespace das {
         arg1->type->constant = fromConst;
         arg1->type->explicitConst = true;
         arg1->type->ref = false;
-        arg1->type->implicit = true;
         fn->arguments.push_back(arg1);
         auto block = new ExprBlock();
         block->at = at;
@@ -2213,7 +2211,6 @@ namespace das {
         arg1->type->constant = fromConst;
         arg1->type->explicitConst = true;
         arg1->type->ref = false;
-        arg1->type->implicit = true;
         fn->arguments.push_back(arg1);
         auto block = new ExprBlock();
         block->at = at;

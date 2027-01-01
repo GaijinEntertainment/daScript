@@ -1553,6 +1553,7 @@ namespace das {
         const auto &from = fn->arguments[1]->type;
         from->constant = source->constant;
         from->explicitConst = true;
+        from->temporary = source->temporary;
         return fn;
     }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup

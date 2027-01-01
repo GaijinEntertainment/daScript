@@ -749,7 +749,7 @@ Each context has its own heap. `SqlRunner` is bound to the context that opened i
 - Open a separate `SqlRunner` per thread (preferred - SQLite's WAL mode handles concurrent readers + one writer well)
 - Funnel all DB calls through one thread via a channel
 
-Strings produced by `query` / `_sql` are allocated on the calling context's heap - if you ship them to another context, clone (`clone_string(s)` or `:=` for fresh allocation in the destination's heap; `=` just copies the pointer, unsafe across contexts).
+Strings produced by `query` / `_sql` are allocated on the calling context's heap - if you ship them to another context, copy with `clone_string(s)` in the destination context (`=` copies the pointer, and so does `:=` unless the source is a temporary `#` string or `options multiple_contexts` is set).
 
 ## Patterns and anti-patterns
 
