@@ -10,52 +10,71 @@ require daslib/strings_boost
 require daslib/runtime_memory
 
 struct PinResult {
-    pinned_on : int
+    here : int
+    target : int
     seen : int
+    here_pinned : bool
+    negative_pinned : bool
+    past_top_pinned : bool
+    absent_pinned : bool
+    target_pinned : bool
+    hinted : bool
 }
 
-[test(description = "The current processor index is -1 or valid, a negative pin is ignored, and a hard pin moves a dedicated thread")]
+[test(description = "The current processor index is -1 or valid; on a dedicated thread a hard pin to the current processor is taken, an index outside the range and a processor the box does not have are refused, only Windows takes a hint, and a hard pin to another processor that the OS takes moves the thread; with no processor index every request is taken on macOS only")]
 def test_current_thread_affinity(t : T?) {
     t |> run("processor index is -1 or a valid index") @@(t : T?) {
         let cpu = get_current_processor()
         t |> success(cpu >= -1, "index {cpu}")
     }
-    t |> run("a negative index is ignored") @@(t : T?) {
-        set_current_thread_affinity(-1, true)
-        t |> success(get_current_processor() >= -1, "still running after a negative pin")
-    }
-    t |> run("a hard pin moves a dedicated thread to another processor") @@(t : T?) {
-        if (get_current_processor() < 0) {
-            t |> skip("{get_platform_name()}: no processor index to re-read")
-            return
-        }
+    t |> run("pin requests on a dedicated thread") @@(t : T?) {
         with_job_que() {
-            let processors = min(get_total_hw_threads(), 64)
-            if (processors < 2) {
-                t |> skip("one processor: nowhere to move")
-                return
-            }
+            let processors = clamp(get_total_hw_threads(), 1, 64)
             with_channel(1) $(ch) {
                 new_thread() @() {
-                    let target = (get_current_processor() + 1) % processors
-                    set_current_thread_affinity(target, true)
+                    let here = get_current_processor()
+                    let target = (here + 1) % processors
+                    var r = PinResult(here = here, target = target)
+                    r.here_pinned = set_current_thread_affinity(here, true)
+                    r.negative_pinned = set_current_thread_affinity(-1, true)
+                    r.past_top_pinned = set_current_thread_affinity(1000000, true)
+                    r.absent_pinned = set_current_thread_affinity(1023, true)
+                    r.target_pinned = set_current_thread_affinity(target, true)
                     var acc = 0
                     for (i in range(100000)) {
                         acc += i & 7
                     }
                     feint("{acc}")
-                    let seen = get_current_processor()
-                    set_current_thread_affinity(target, false)
-                    ch |> push_clone(PinResult(pinned_on = target, seen = seen))
+                    r.seen = get_current_processor()
+                    r.hinted = set_current_thread_affinity(target, false)
+                    ch |> push_clone(r)
                     ch |> notify_and_release
                 }
-                var pinned_on = -1
-                var seen = -2
+                var got : PinResult
                 ch |> for_each_clone() $(r : PinResult#) {
-                    pinned_on = r.pinned_on
-                    seen = r.seen
+                    got := r
                 }
-                t |> equal(seen, pinned_on, "on {pinned_on} after a pinned loop")
+                let platform = get_running_platform_name()
+                if (got.here < 0) {
+                    let qos = platform == "darwin"
+                    t |> equal(got.here_pinned, qos, "{platform}: a hard request")
+                    t |> equal(got.hinted, qos, "{platform}: a hint")
+                    return
+                }
+                t |> success(got.here_pinned, "a hard pin to the current processor is taken")
+                t |> success(!got.negative_pinned, "a negative index is refused")
+                t |> success(!got.past_top_pinned, "an index past the top is refused")
+                t |> success(!got.absent_pinned, "a pin to an absent processor is refused")
+                t |> equal(got.hinted, platform == "windows", "only Windows takes a hint")
+                if (got.target == got.here) {
+                    t |> skip("one processor: nowhere to move")
+                    return
+                }
+                if (!got.target_pinned) {
+                    t |> skip("the OS refused a pin to processor {got.target}")
+                    return
+                }
+                t |> equal(got.seen, got.target, "on {got.target} after a pinned loop")
             }
         }
     }
