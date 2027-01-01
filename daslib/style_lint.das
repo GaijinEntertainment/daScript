@@ -311,6 +311,7 @@ def private st047_block_keys(var sp : St047Speller?; blk : ExprBlock?;
 //! ``k < k' || (k == k' && rest)``, or one comparison; false when it
 //! is not a key-by-key ordering.
 def private st047_keys(var sp : St047Speller?; e : Expression?; var keys : array<St047Key>) : bool {
+    if (e == null) return false
     if (e is ExprBlock) return st047_block_keys(sp, e as ExprBlock, keys)
     if (e is ExprReturn) return st047_keys(sp, (e as ExprReturn).subexpr, keys)
     if (e is ExprIfThenElse) {
