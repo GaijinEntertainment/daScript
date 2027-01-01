@@ -528,3 +528,28 @@ def test_style027_suggested_form_keeps_source(t : T?) {
     t |> equal(length(rows), 1, "the filter keeps one row")
     t |> equal(length(src[0]) + length(src[1]), 3, "the source keeps its elements")
 }
+
+[test(description = "the style and perf rules run over a program compiled from a string, where no program is being compiled: a rule that asks which modules the program sees gets the program it was handed", timeout = 1200)]
+def test_lint_of_a_program_from_a_string(t : T?) {
+    let source = ("options gen2\nrequire ast\n" +
+        "def is_call(e : ExpressionPtr) : bool => string(e.__rtti) == \"ExprCall\"\n" +
+        "def digit(c : int) : bool => c >= '0' && c <= '9'\n" +
+        "def biggest(a, b : int) : int => a > b ? a : b\n" +
+        "[export]\ndef main \{\n    pass\n\}\n")
+    using() $(var cop : CodeOfPolicies) {
+        cop.no_optimizations = true
+        compile("lint_from_a_string", source, cop) $(ok; program; issues) {
+            if (!ok) {
+                t |> failure("the source failed to compile: {issues}")
+                return
+            }
+            let nothing : table<string>
+            var found : array<LintIssue>
+            style_lint_collect_issues(program, found, nothing, nothing)
+            perf_lint_collect_issues(program, found, nothing, nothing)
+            t |> equal(lint_rule_panics(program), "")
+            let codes <- [for (issue in found); issue.code]
+            t |> equal(join(codes, " "), "STYLE006 PERF020 PERF014 PERF015", "{found}")
+        }
+    }
+}

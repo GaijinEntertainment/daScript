@@ -6992,7 +6992,6 @@ The lint_fixups module holds the helpers the lint passes build their `--fix` edi
 - `lint_int_literal_as`
 - `lint_is_operand`
 - `lint_merge_fixes`
-- `lint_module_visible`
 - `lint_name_counts`
 - `lint_operand_text`
 - `lint_range`
@@ -7001,6 +7000,7 @@ The lint_fixups module holds the helpers the lint passes build their `--fix` edi
 - `lint_span_text`
 - `lint_token_fix`
 - `lint_unwritten_arg`
+- `lint_visible_modules` - The names of the modules the module of `prog` sees - itself, a require, or a public re-export of one.
 
 ### Annotations
 
