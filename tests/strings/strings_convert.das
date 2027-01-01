@@ -371,6 +371,23 @@ def test_try_to_uint64(t : T?) {
     expect_err_kind(t, try_to_uint64("-1"), ConversionError.invalid_argument)
 }
 
+[test(description = "a 20-digit number above the uint64 range fails each conversion to uint64, also behind leading zeros and where it wraps to a value that looks valid")]
+def test_uint64_past_the_top(t : T?) {
+    expect_ok_value(t, try_to_uint64("00018446744073709551615"), 18446744073709551615ul)
+    for (past_the_top in ["28446744073709551615", "28446744073709551616", "30000000000000000000",
+                          "99999999999999999999", "00030000000000000000000"]) {
+        expect_err_kind(t, try_to_uint64(past_the_top), ConversionError.out_of_range)
+        t |> equal(to_uint64(past_the_top, false), 0ul)
+        var thrown = false
+        try {
+            t |> accept(uint64(past_the_top))
+        } recover {
+            thrown = true
+        }
+        t |> success(thrown, past_the_top)
+    }
+}
+
 [test(description = "try_to_float parses integer, fractional and negative text and reports invalid input as an error")]
 def test_try_to_float_basic(t : T?) {
     expect_ok_value(t, try_to_float("13"), 13.f)
