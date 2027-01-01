@@ -15,6 +15,7 @@
 #endif
 
 #if defined(_WIN32) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+    #include <filesystem>
 // All Windows toolchains use the same <windows.h> Win32 API for executable
 // path, dynamic loader, and hardware breakpoints. The old _MSC_VER gate sent
 // clang-mingw / gcc-mingw to the platform-fallback branch, which fatally
@@ -753,6 +754,26 @@ namespace das {
 
     string get_suffix ( const string & req ) {
         return dasPathSuffix(req);
+    }
+
+    bool isSamePath ( const string & a, const string & b ) {
+        if ( a == b ) return true;
+        const string full = normalizeFileName(a.c_str());
+        if ( !full.empty() && full == normalizeFileName(b.c_str()) ) return true;
+#if defined(_WIN32) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+        std::error_code ec;
+        return std::filesystem::equivalent(das_utf8_to_wide(a.c_str()), das_utf8_to_wide(b.c_str()), ec);
+#else
+        return false;
+#endif
+    }
+
+    string fullPathIfExists ( const string & fileName ) {
+#if defined(_WIN32) && !defined(_GAMING_XBOX) && !defined(_DURANGO)
+        if ( GetFileAttributesW(das_utf8_to_wide(fileName.c_str()).c_str()) == INVALID_FILE_ATTRIBUTES ) return fileName;
+#endif
+        const string full = normalizeFileName(fileName.c_str());
+        return full.empty() ? fileName : full;
     }
 
     static mutex g_dasRootMutex;
