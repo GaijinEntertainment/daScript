@@ -65,10 +65,9 @@ reproducer (`flatten_fuzz_fail_seed<S>_unit<N>.das`). Fold residuals are
 Two value domains, selected by `--bool`:
 
 - **Integer** (default) - random `int` inputs sampled per unit; the differential
-  is *exact* (no float epsilon). Trap-free: no `/`, `%`, or array indexing; shift
-  counts masked to `& 31` (predication executes *both* arms, so a trapping op in
-  an untaken branch would panic the twin but not the original - inherent to
-  predication, and the shader backends flatten targets are trap-free anyway).
+  is *exact* (no float epsilon). A `/` or `%` stands behind a check of its divisor,
+  so the original never panics and a twin that computes the skipped division does.
+  No array indexing; shift counts masked to `& 31`.
 - **Bool** (`--bool`) - every value is `bool` (params, locals, return), the
   grammar is bool algebra (`&& || == != !`), and the oracle is **exhaustive**: a
   3-bool-input function has only 2^3 = 8 possible inputs, so each generated

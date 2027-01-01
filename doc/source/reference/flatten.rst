@@ -97,7 +97,9 @@ must have the same constant length — substituting each loop variable per copy.
 ``__``-prefixed name — ``__flat_*`` for the lowering scaffold (live masks, value temps,
 unrolled-loop locals) and ``__ssa_*`` for the single-assignment versions of reassigned
 user locals. The language reserves the ``__`` prefix (a user cannot declare such a name),
-so the generated names never collide with anything in the source.
+so the generated names never collide with anything in the source. A local of the source
+keeps its name; where two blocks declare one of the same name, the later takes a numbered
+suffix that no local, argument or global of the twin has.
 
 **break / continue** lower to predication, not jumps:
 
@@ -393,6 +395,8 @@ Supported subset
      - rewritten to a predicated select on the base operation
    * - bare block ``{ … }`` / ``with (x) { … }`` / ``unsafe { … }``
      - flattened in place / unwrapped to its body
+   * - an index or an integer division the original may skip
+     - computed under its predicate, so the twin panics only where the original does
    * - copyable value assignment
      - selects support scalars, vectors (``float4`` …), structs and tuples
    * - bare local decl (``var a : float3``), partially assigned under a branch
@@ -426,6 +430,10 @@ Everything outside the supported subset is rejected with a specific
      - no branchless form
    * - a whitelisted call that returns nothing
      - a call a backend's list keeps cannot be skipped, and it has no value to select
+   * - a store that may be skipped, into an ``array<T>`` or a table
+     - ``if (c) { a[i] = v }`` — a skipped store still touches an element, and the container may have none; use a fixed array
+   * - a store into something other than a part of a variable
+     - ``(c ? a : b) = x``, ``pick(a, 1) = x`` — the twin has no one place to write
    * - recursion
      - cannot inline a self-referential call
    * - a non-whitelisted leaf builtin

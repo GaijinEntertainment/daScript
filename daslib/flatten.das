@@ -86,6 +86,7 @@ class private FlatCtx {
     liveName  : string
     retName   : string
     hasRet    : bool
+    liveMayBeFalse : bool
     worklist  : array<string>
     takenNames : table<string>
     qualified : table<Variable?; string>
@@ -137,6 +138,14 @@ def private live_pred(ctx : FlatCtx?; structPred : ExpressionPtr; exclude : stri
     return acc
 }
 
+def private may_be_skipped(ctx : FlatCtx?; structPred : ExpressionPtr) : bool {
+    if (structPred != null || ctx.liveMayBeFalse) return true
+    for (mask in ctx.loopMasks) {
+        if (mask.breakMaskName != "" || mask.continueMaskName != "") return true
+    }
+    return false
+}
+
 def private emit_narrow(var out : array<ExpressionPtr>; name : string; term : ExpressionPtr) {
     if (term == null) {
         out |> push <| qmacro_expr(${ $i(name) = false; })
@@ -173,6 +182,16 @@ def private as_user_call(e : ExpressionPtr) : ExprCall? {
     return call
 }
 
+def private bound_index(var ctx : FlatCtx?; index, fallback, structPred : ExpressionPtr;
+                        var out : array<ExpressionPtr>) : ExpressionPtr {
+    let indexN = fresh(ctx, "__flat_index")
+    let pred = fallback == null ? null : live_pred(ctx, structPred)
+    // a skipped access still needs a valid element: any one will do
+    let value = pred == null ? index : qmacro($e(pred) ? $e(index) : $e(fallback))
+    out |> push <| qmacro_expr(${ let $i(indexN) = $e(value); })
+    return qmacro($i(indexN))
+}
+
 def private bind_indices(var ctx : FlatCtx?; var place : ExpressionPtr; structPred : ExpressionPtr;
                          var out : array<ExpressionPtr>) {
     var owner = place_owner(place)
@@ -181,16 +200,10 @@ def private bind_indices(var ctx : FlatCtx?; var place : ExpressionPtr; structPr
     }
     if (place is ExprAt) {
         var at = place as ExprAt
-        let indexN = fresh(ctx, "__flat_index")
-        var index = lift_expr(ctx, at.index, structPred, out)
-        let pred = live_pred(ctx, structPred)
-        let first = zero_const_of(at.index._type, at.at)
-        if (pred != null && first != null && !is_all_const(at.index)) {
-            // a skipped call still touches its element: any valid one will do
-            index = qmacro($e(pred) ? $e(index) : $e(first))
-        }
-        out |> push <| qmacro_expr(${ let $i(indexN) = $e(index); })
-        at.index = qmacro($i(indexN))
+        let index = lift_expr(ctx, at.index, structPred, out)
+        let keepsIndex = is_all_const(at.index) && !is_constant_out_of_bounds(at)
+        let fallback = keepsIndex ? null : zero_const_of(at.index._type, at.at)
+        at.index = bound_index(ctx, index, fallback, structPred, out)
     }
 }
 
@@ -224,6 +237,37 @@ def private refuse_pointers(var ctx : FlatCtx?; fn : Function const?) : bool {
     ctx.err = ("flatten: '{fn.name}' uses the pointer '{found}'; flatten takes " +
         "shader-like code, which has no pointers - pass the value or a reference")
     return true
+}
+
+def private hold_operand(var ctx : FlatCtx?; name : string; value, structPred : ExpressionPtr;
+                         var out : array<ExpressionPtr>) {
+    if (value is ExprVar) {
+        out |> push <| qmacro_expr(${ let $i(name) = $e(value); })
+        return
+    }
+    // the original does not compute a skipped value, which may panic
+    let pred = live_pred(ctx, structPred)
+    let zero = zero_const_of(value._type, value.at)
+    if (zero != null) {
+        out |> push <| qmacro_expr(${ let $i(name) = $e(pred) ? $e(value) : $e(zero); })
+        return
+    }
+    var valueType = clone_type(value._type)
+    valueType.flags.constant = false
+    valueType.flags.ref = false
+    out |> push <| qmacro_expr(${ var $i(name) : $t(valueType); })
+    out |> push <| qmacro_expr(${ $i(name) = $e(pred) ? $e(value) : $i(name); })
+}
+
+def private guard_panicking(var ctx : FlatCtx?; var value : ExpressionPtr;
+                            structPred : ExpressionPtr;
+                            var out : array<ExpressionPtr>) : ExpressionPtr {
+    if (!may_be_skipped(ctx, structPred) || !may_panic(value)) return value
+    let pred = live_pred(ctx, structPred)
+    if (expr_bt(value) == Type.tBool) return p_and(pred, value)
+    let heldN = fresh(ctx, "__flat_held")
+    hold_operand(ctx, heldN, value, structPred, out)
+    return qmacro($i(heldN))
 }
 
 def private is_global_ref(expr : ExprVar?) : bool {
@@ -326,9 +370,12 @@ def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : Expre
             return qmacro(0)
         }
         let argN = fresh(ctx, "__flat_arg")
-        let lifted = lift_expr(ctx, call.arguments[ai], structPred, out)
-        out |> push <| qmacro_expr(${ var $i(argN) = $e(lifted); })
-        subst |> replaceVariable(string(p.name)) <| qmacro($i(argN))
+        var lifted = lift_expr(ctx, call.arguments[ai], structPred, out)
+        var held = guard_panicking(ctx, lifted, structPred, out)
+        out |> push <| qmacro_expr(${ var $i(argN) = $e(held); })
+        var value = qmacro($i(argN))
+        value._type = clone_type(call.arguments[ai]._type)
+        subst |> replaceVariable(string(p.name)) <| value
     }
     var seenLocals : array<string>
     let calleeLocals <- collect_let_names(callee.body)
@@ -350,10 +397,13 @@ def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : Expre
     let savedLive = ctx.liveName
     let savedRet = ctx.retName
     let savedHas = ctx.hasRet
+    let savedLiveMayBeFalse = ctx.liveMayBeFalse
+    let skipped = may_be_skipped(ctx, structPred)
     var savedLoops <- ctx.loopMasks
     ctx.liveName = liveN
     ctx.retName = retN
     ctx.hasRet = !isVoidCallee
+    ctx.liveMayBeFalse = skipped
     ctx.worklist |> push(mangledName)
     var cbody = clone_expression(callee.body)
     qualify_globals(ctx, cbody)
@@ -363,29 +413,38 @@ def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : Expre
     ctx.liveName = savedLive
     ctx.retName = savedRet
     ctx.hasRet = savedHas
+    ctx.liveMayBeFalse = savedLiveMayBeFalse
     ctx.loopMasks <- savedLoops
     if (isVoidCallee) return null
     return qmacro($i(retN))
 }
 
-def private hold_operand(var ctx : FlatCtx?; name : string; value, structPred : ExpressionPtr;
-                         var out : array<ExpressionPtr>) {
-    if (value is ExprVar) {
-        out |> push <| qmacro_expr(${ let $i(name) = $e(value); })
-        return
+def private resizable_holder(var place : ExpressionPtr) : ExpressionPtr {
+    if (place == null) return null
+    var holder = place_owner(place)
+    if (place is ExprAt && holder._type != null &&
+            (holder._type.isGoodArrayType || holder._type.isGoodTableType)) {
+        return holder
     }
-    // the original does not compute a skipped value, which may panic
-    let pred = live_pred(ctx, structPred)
-    let zero = zero_const_of(value._type, value.at)
-    if (zero != null) {
-        out |> push <| qmacro_expr(${ let $i(name) = $e(pred) ? $e(value) : $e(zero); })
-        return
+    return resizable_holder(holder)
+}
+
+def private store_place(var ctx : FlatCtx?; target, structPred : ExpressionPtr;
+                        var out : array<ExpressionPtr>) : ExpressionPtr {
+    var place = clone_expression(target)
+    if (store_base(target) == null) {
+        refuse_statement(ctx, ("a store into '{describe(target)}', " +
+            "which is not a part of a variable,"))
     }
-    var valueType = clone_type(value._type)
-    valueType.flags.constant = false
-    valueType.flags.ref = false
-    out |> push <| qmacro_expr(${ var $i(name) : $t(valueType); })
-    out |> push <| qmacro_expr(${ $i(name) = $e(pred) ? $e(value) : $i(name); })
+    if (!ctx.ok || !may_panic(target)) return place
+    let holder = resizable_holder(place)
+    if (holder != null && may_be_skipped(ctx, structPred)) {
+        ctx.ok = false
+        ctx.err = ("flatten: a store into '{describe(holder)}', an array<T> or a table, " +
+            "cannot be skipped in the flattened twin - use a fixed array")
+    }
+    bind_indices(ctx, place, structPred, out)
+    return place
 }
 
 def private lift_operand(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr;
@@ -533,6 +592,10 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         if (!empty(steps)) {
             bind_indices(ctx, o.subexpr, structPred, out)
             out |> push_from(steps)
+        }
+        if (may_be_skipped(ctx, structPred) && is_constant_out_of_bounds(oe)) {
+            let fallback = zero_const_of(oe.index._type, oe.at)
+            o.index = bound_index(ctx, o.index, fallback, structPred, out)
         }
         return n
     }
@@ -709,6 +772,24 @@ def private typed_one(at : LineInfo; bt : Type) : ExpressionPtr {
     return null
 }
 
+def private lower_copy(var ctx : FlatCtx?; cp : ExprCopy?; structPred : ExpressionPtr;
+                       var out : array<ExpressionPtr>) {
+    let source = lower_value(ctx, cp.right, structPred, out)
+    let place = store_place(ctx, cp.left, structPred, out)
+    let pred = live_pred(ctx, structPred)
+    out |> push <| qmacro_expr(${ $e(place) = $e(pred) ? $e(source) : $e(place); })
+}
+
+def private lower_update(var ctx : FlatCtx?; target : ExpressionPtr; op : string;
+                         operand, structPred : ExpressionPtr; var out : array<ExpressionPtr>) {
+    let place = store_place(ctx, target, structPred, out)
+    var rhs = lower_value(ctx, operand, structPred, out)
+    let pred = live_pred(ctx, structPred)
+    var updated = new ExprOp2(at = target.at, op := op, left = clone_expression(place),
+        right = rhs)
+    out |> push <| qmacro_expr(${ $e(place) = $e(pred) ? $e(updated) : $e(place); })
+}
+
 def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : ExpressionPtr; var out : array<ExpressionPtr>) {   // nolint:STYLE037 - exact-type `is` ladder, one arm per statement kind
     if (stmt is ExprReturn) {
         let r = stmt as ExprReturn
@@ -718,26 +799,26 @@ def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : Ex
             out |> push <| qmacro_expr(${ $i(ctx.retName) = $e(pred) ? $e(valExpr) : $i(ctx.retName); })
         }
         emit_narrow(out, ctx.liveName, live_pred(ctx, structPred, ctx.liveName))
+        ctx.liveMayBeFalse = true
     } elif (stmt is ExprIfThenElse) {
         let ite = stmt as ExprIfThenElse
         let cN = fresh(ctx, "__flat_c")
-        let cond = lower_value(ctx, ite.cond, structPred, out)
+        var lifted = lower_value(ctx, ite.cond, structPred, out)
+        let cond = guard_panicking(ctx, lifted, structPred, out)
         out |> push <| qmacro_expr(${ let $i(cN) = $e(cond); })
         lower_branch(ctx, ite.if_true, p_and(structPred, qmacro($i(cN))), out)
         if (ite.if_false != null) {
             lower_branch(ctx, ite.if_false, p_and(structPred, qmacro(!$i(cN))), out)
         }
     } elif (stmt is ExprCopy) {
-        let cp = stmt as ExprCopy
-        let rhs = lower_value(ctx, cp.right, structPred, out)
-        let pred = live_pred(ctx, structPred)
-        out |> push <| qmacro_expr(${ $e(cp.left) = $e(pred) ? $e(rhs) : $e(cp.left); })
+        lower_copy(ctx, stmt as ExprCopy, structPred, out)
     } elif (stmt is ExprLet) {
         var letClone = clone_expression(stmt)
         var lc = letClone as ExprLet
         for (v in lc.variables) {
             if (v.init != null) {
-                v.init = lower_value(ctx, v.init, structPred, out)
+                var value = lower_value(ctx, v.init, structPred, out)
+                v.init = guard_panicking(ctx, value, structPred, out)
             } else {
                 v.init = zero_const_of(v._type, v.at)
             }
@@ -762,10 +843,7 @@ def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : Ex
     } elif (stmt is ExprOp2 && key_exists(ASSIGN_BASE, "{(stmt as ExprOp2).op}")) {
         let o = stmt as ExprOp2
         let bop = ASSIGN_BASE?["{o.op}"] ?? ""
-        let pred = live_pred(ctx, structPred)
-        var combined = new ExprOp2(at = o.at, op := bop, left = clone_expression(o.left),
-            right = lower_value(ctx, o.right, structPred, out))
-        out |> push <| qmacro_expr(${ $e(o.left) = $e(pred) ? $e(combined) : $e(o.left); })
+        lower_update(ctx, o.left, bop, o.right, structPred, out)
     } elif (stmt is ExprOp1 && ("{(stmt as ExprOp1).op}" == "++" || "{(stmt as ExprOp1).op}" == "--")) {
         let o = stmt as ExprOp1
         var one = typed_one(o.at, expr_bt(o.subexpr))
@@ -775,9 +853,7 @@ def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : Ex
             return
         }
         let bop = "{o.op}" == "++" ? "+" : "-"
-        let pred = live_pred(ctx, structPred)
-        var combined = new ExprOp2(at = o.at, op := bop, left = clone_expression(o.subexpr), right <- one)
-        out |> push <| qmacro_expr(${ $e(o.subexpr) = $e(pred) ? $e(combined) : $e(o.subexpr); })
+        lower_update(ctx, o.subexpr, bop, one, structPred, out)
     } elif (stmt is ExprBlock) {
         lower_list(ctx, stmt as ExprBlock, structPred, out)
     } elif (stmt is ExprWith) {
@@ -814,12 +890,14 @@ def private for_source_substs(var ctx : FlatCtx?; src : Expression?; at : LineIn
     var substs : array<ExpressionPtr>
     if (src is ExprConstRange) {
         for (i in (src as ExprConstRange).value) {
-            var e : ExpressionPtr = new ExprConstInt(at = at, value = i, isConstLiteral = true)
+            var e : ExpressionPtr = new ExprConstInt(at = at, value = i, isConstLiteral = true,
+                _type = new TypeDecl(baseType = Type.tInt))
             substs |> push(e)   // nolint:PERF006 -- macro-time, count is the (small) unroll bound
         }
     } elif (src is ExprConstURange) {
         for (i in (src as ExprConstURange).value) {
-            var e : ExpressionPtr = new ExprConstUInt(at = at, value = i, isConstLiteral = true)
+            var e : ExpressionPtr = new ExprConstUInt(at = at, value = i, isConstLiteral = true,
+                _type = new TypeDecl(baseType = Type.tUInt))
             substs |> push(e)   // nolint:PERF006 -- macro-time, count is the (small) unroll bound
         }
     } else {

@@ -1,15 +1,14 @@
 // flatten-fuzz — metamorphic differential fuzzer for daslib/flatten.
 //
-// Generates random trap-free, pure-integer daslang functions, compiles them
+// Generates random pure-integer daslang functions, compiles them
 // in-process, and checks the flattened twin against the pristine original over
 // many integer inputs: `f(x) == f_flat(x)` must hold for all x. The un-flattened
 // original is a free, independent ground truth that never trusts flatten.
 //
 // Mask-biased grammar (if/early-return/break/continue/nested loops/inlining) —
 // that combinatorial surface is where flatten bugs live. Integer domain only, so
-// the differential is EXACT. Trap-free (no div/mod/array-index, shift counts
-// masked) because predication executes both arms, and a trapping op in an
-// untaken branch would panic in the twin but not the original.
+// the differential is EXACT. A division stands behind a check of its
+// divisor: a twin that computes a skipped one panics.
 options gen2
 
 require daslib/rtti
@@ -56,7 +55,7 @@ def next_id(var g : Gen&) : int {
     return i
 }
 
-// ===== expressions / conditions (trap-free: integer or pure-bool) =====
+// ===== expressions / conditions (integer or pure-bool) =====
 
 def gen_leaf(var g : Gen&; scope : array<Var>) : string {
     if (empty(scope) || rnd(g, 100) < max(g.cfg.literalPct, g.cfg.constBias)) {
@@ -89,6 +88,8 @@ def gen_bool_expr(var g : Gen&; scope : array<Var>; depth : int) : string {
     return gen_leaf(g, scope)
 }
 
+def gen_division_op(var g : Gen&) : string => rnd(g, 2) == 0 ? "/" : "%"
+
 def gen_expr(var g : Gen&; scope : array<Var>; depth : int) : string {
     if (g.cfg.boolDomain) {
         return gen_bool_expr(g, scope, depth)
@@ -119,6 +120,10 @@ def gen_expr(var g : Gen&; scope : array<Var>; depth : int) : string {
         let b = gen_expr(g, scope, depth - 1)
         let c = gen_expr(g, scope, depth - 1)
         return "mad({a}, {b}, {c})"
+    } elif (k < 95) {
+        let n = gen_expr(g, scope, depth - 1)
+        let d = gen_expr(g, scope, depth - 1)
+        return "(({d} & 7) != 0 ? {n} {gen_division_op(g)} ({d} & 7) : {n})"
     }
     return gen_leaf(g, scope)
 }
@@ -351,6 +356,15 @@ def make_helper(var g : Gen&) : string {
     return hn
 }
 
+def gen_guarded_division(var g : Gen&; scope : array<Var>; target, indent : string) : string {
+    let n = gen_expr(g, scope, 1)
+    let d = "({gen_expr(g, scope, 1)} & 7)"
+    let q = "v{next_id(g)}"
+    let division = "{n} {gen_division_op(g)} {d}"
+    return ("{indent}if ({d} != 0) \{\n{indent}    let {q} = {division}\n" +
+        "{indent}    {target} = {q} * {q} + {division}\n{indent}\}\n")
+}
+
 def gen_stmt(var g : Gen&; var scope : array<Var>; depth, loopDepth : int; indent : string) : string {
     let mut = pick_mutable(g, scope)
     let canAssign = !empty(mut)
@@ -366,6 +380,9 @@ def gen_stmt(var g : Gen&; var scope : array<Var>; depth, loopDepth : int; inden
     if (canAssign && k < 56) {
         if (g.cfg.boolDomain) {
             return "{indent}{mut} = {gen_expr(g, scope, 2)}\n"
+        }
+        if (chance(g, 20)) {
+            return gen_guarded_division(g, scope, mut, indent)
         }
         let kk = rnd(g, 6)
         if (kk == 4) {

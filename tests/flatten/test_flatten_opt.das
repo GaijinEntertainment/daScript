@@ -74,6 +74,41 @@ def c_uni(x : float) : float {
     return x * p + x * q
 }
 
+// ----- a division behind `&&` stays there -----
+[flatten]
+def c_behind_and(x : int) : int {
+    let large = x != 0 && 10 / x > 2
+    let small = x != 0 && 10 / x < 5
+    return (large ? 1 : 0) + (small ? 2 : 0)
+}
+
+[flatten]
+def p_behind_and(x : int) : int => x > 0 && 10 / G_SEED > 1 ? 1 : 2
+
+[flatten]
+def p_behind_or(x : int) : int => x < 0 || 10 / G_SEED > 2 ? 1 : 2
+
+[flatten]
+def p_float_behind_select(x : float) : float => x > 0.0 ? x * (G_GAIN / G_BIAS) : x
+
+var G_WEIGHTS = fixed_array(1.0, 2.0, 4.0)
+
+// ----- a uniform reciprocal behind a check of its index -----
+[flatten]
+def p_behind_select(x : float) : float => G_SEED < 3 ? x / G_WEIGHTS[G_SEED] : x
+
+// ----- CSE: the first use is skippable, the next two are not -----
+[flatten]
+def c_first_skipped(a : float[4]; i, k : int) : float {
+    let n = k > 0 ? a[i] * 2.0 : 0.0
+    let j = a[i] * 2.0
+    return n + j * j + a[i] * 2.0
+}
+
+// ----- CSE: a division that always runs, next to an `&&` -----
+[flatten]
+def c_after_and(x : int; y : int) : int => (x > 1 && y < 9 ? 1 : 2) + x / y + (x / y) * 3
+
 // ----- alias elimination: a pure `let b = a` copy must collapse (b -> a), value unchanged -----
 [flatten]
 def c_alias(x : float) : float {
@@ -222,6 +257,28 @@ def test_flatten_opt(t : T?) {   // nolint:STYLE038 - a flat list of value cells
         for (v in GRID) {
             t |> equal(c_uni_flat(v), c_uni(v))
         }
+    }
+    t |> run("a value behind && or || or ?: does not run where it is skipped") @(t : T?) {
+        let weights = fixed_array(1.0, 2.0, 3.0, 4.0)
+        for (i in range(4)) {
+            let twin = c_first_skipped_flat(weights, i, i - 1)
+            t |> equal(twin, c_first_skipped(weights, i, i - 1))
+        }
+        for (x in [-4, 0, 1, 2, 3, 20]) {
+            t |> equal(c_behind_and_flat(x), c_behind_and(x))
+            t |> equal(c_after_and_flat(x, 7), c_after_and(x, 7))
+            t |> equal(p_behind_and_flat(x), p_behind_and(x))
+        }
+        let seed = G_SEED
+        G_SEED = 0
+        t |> equal(p_behind_and_flat(-1), 2)
+        t |> equal(p_behind_or_flat(-1), 1)
+        for (seed_now in [1, 2, 3]) {
+            G_SEED = seed_now
+            t |> equal(p_behind_or_flat(5), p_behind_or(5))
+            t |> equal(p_behind_select_flat(3.0), p_behind_select(3.0))
+        }
+        G_SEED = seed
     }
     t |> run("alias: pure copy let collapses") @(t : T?) {
         for (v in GRID) {

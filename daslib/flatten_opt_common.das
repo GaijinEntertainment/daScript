@@ -612,6 +612,74 @@ def public writes_through_argument(fn : Function const?; argIndex : int) : bool 
     return at != null && !at.flags.constant && (at.flags.ref || at.isRefType)
 }
 
+def private fixed_length(holder : TypeDeclPtr) : int {
+    if (holder == null || holder.isGoodArrayType || holder.isGoodTableType) return 0
+    return holder.isVectorType ? holder.vectorDim : holder.fixedDim
+}
+
+def private is_in_bounds(index : ExpressionPtr; holder : TypeDeclPtr) : bool {
+    var at = 0l
+    var signed = false
+    var known = clone_expression(index)
+    if (is_all_const(known)) {
+        known = eval_to_const(known)
+    }
+    return int_const(known, at, signed) && at >= 0l && at < int64(fixed_length(holder))
+}
+
+def public is_constant_out_of_bounds(at : ExprAt const?) : bool {
+    //! True for a constant index that a fixed array or a vector does not
+    //! have: a compile error, even where the program never gets to it.
+    return (fixed_length(at.subexpr._type) > 0 && is_all_const(at.index) &&
+        !is_in_bounds(at.index, at.subexpr._type))
+}
+
+def private is_safe_divisor(e : ExpressionPtr) : bool {
+    var value = 0l
+    var signed = false
+    if (int_const(e, value, signed)) return value != 0l && !(signed && value == -1l)
+    let lanes = const_lanes(e)
+    if (lanes.kind == CK_NONE || lanes.dim < 2) return false
+    for (k in range(lanes.dim)) {
+        if (lanes.i[k] == 0 || (lanes.kind == CK_INT && lanes.i[k] == -1)) return false
+    }
+    return true
+}
+
+def public division_may_panic(o : ExprOp2?) : bool =>
+    (o.op == "/" || o.op == "%") && !is_float_valued(o) && !is_safe_divisor(o.right)
+
+class private PanicFinder : AstVisitor {
+    found : bool
+    def override preVisitExprAt(expr : ExprAt?) : void {
+        found ||= !is_in_bounds(expr.index, expr.subexpr._type)
+    }
+    def override preVisitExprOp2(expr : ExprOp2?) : void {
+        found ||= division_may_panic(expr)
+    }
+}
+
+def public may_panic(e : ExpressionPtr) : bool {
+    //! True for an index or integer division in `e` that can panic.
+    var finder = new PanicFinder()
+    make_visitor(*finder) $(adapter) {
+        visit(e, adapter)
+    }
+    let found = finder.found
+    unsafe {
+        delete finder
+    }
+    return found
+}
+
+def public is_skippable(parent, child : ExpressionPtr) : bool {
+    //! True for an operand that `parent` does not always compute.
+    if (parent is ExprOp3) return child != (parent as ExprOp3).subexpr
+    if (!(parent is ExprOp2)) return false
+    let o = parent as ExprOp2
+    return (o.op == "&&" || o.op == "||") && child == o.right
+}
+
 class public MutCollect : AstVisitor {
     names : table<string>
     def note_store(lhs : Expression const?) : void {

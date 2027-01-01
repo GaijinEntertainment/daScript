@@ -23,8 +23,9 @@ daslang's ternary `cond ? a : b` **short-circuits** (it lowers to a real runtime
 `SimNode_IfThenElse`). So the differential tests prove *logical equivalence* only - they
 do **not** exercise the branchless "both arms always execute" behavior of a real PS2.0-class
 backend, where a predicated `arr[i]` / division on the dead path still executes.
+In daslang the twin never computes a skipped index or integer division, and
+`test_flatten_skipped_panics` checks that.
 
-That hazard is held off by the **builtin whitelist** (only pure, branch-safe builtins may
-survive into flattened output) plus the deliberate decision to be *permissive* on user-code
-indexing/division. Do **not** "tighten" anything here thinking the differential tests cover
-hardware safety - they don't, by construction.
+The hazard on such a backend is held off by the **builtin whitelist** (only pure, branch-safe builtins may
+survive into flattened output); a guard such as `live ? x / y : 0` is still a select there. The
+differential tests do not cover hardware safety, by construction.

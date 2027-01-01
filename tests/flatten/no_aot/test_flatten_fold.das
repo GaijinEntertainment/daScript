@@ -262,6 +262,11 @@ def test_flatten_fold(t : T?) {  // nolint:STYLE038 — flat list of independent
                      "regrouped '1 - b' must CSE-share with the albedo use: {rg}")
         let ra = bodies?["r_anyconst_flat"] ?? ""
         t |> success(ra |> find("_cse_") >= 0, "regrouped '0.5 - b' must CSE-share: {ra}")
+        let ca = bodies?["c_after_and_flat"] ?? ""
+        t |> equal(count_sub(ca, "x / y"), 1, "the division after && is shared: {ca}")
+        let pf = bodies?["p_float_behind_select_flat"] ?? ""
+        t |> success(pf |> find("x * _preshader_") >= 0,
+                     "a float division cannot panic, so it leaves its ?: {pf}")
         // fuse builds a vector of uniforms after the preshader pass:
         // the round that opens the fuse entry moves it up
         let hr = bodies?["hu_ret_flat"] ?? ""

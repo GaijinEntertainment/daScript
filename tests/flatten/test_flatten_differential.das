@@ -2517,3 +2517,291 @@ def sums_forty_terms(x : int) : int {
 def test_flatten_long_sum(t : T?) {
     t |> equal(sums_forty_terms_flat(3), 2460)
 }
+
+[flatten]
+def divides_when_it_can(x : int) : int {
+    var r = 1
+    if (x != 0) {
+        let q = 10 / x
+        r = q * q + 10 / x
+    }
+    if (x > 0) {
+        r += (10 / x) * (10 % x)
+    }
+    return r
+}
+
+[flatten]
+def divides_after_a_check(x : int) : int {
+    if (x == 0) {
+        return -1
+    }
+    let q = 10 / x
+    if (20 / x > 3) {
+        return q * q
+    }
+    return q + 1
+}
+
+[flatten]
+def divides_after_a_break(x : int) : int {
+    var r = 0
+    for (i in range(4)) {
+        if (i == x) {
+            break
+        }
+        let q = 12 / (x - i)
+        r += q * q
+    }
+    return r
+}
+
+[flatten]
+def divides_after_a_continue(x : int) : int {
+    var r = 0
+    for (i in range(4)) {
+        if (i == x) {
+            continue
+        }
+        let q = 12 / (x - i)
+        r += q * q
+    }
+    return r
+}
+
+[flatten]
+def divides_by_the_counter(x : int) : int {
+    var r = 0
+    for (i in range(3)) {
+        if (i != 0) {
+            let q = x / i
+            r += q * q
+        }
+    }
+    return r
+}
+
+[flatten]
+def takes_a_remainder(x : int) : int {
+    if (x == 0) {
+        return -1
+    }
+    let cell = 7 % x
+    return cell * cell
+}
+
+def squares_a_quotient(x : int) : int {
+    let q = 10 / x
+    if (20 / x > 3) {
+        return q * q
+    }
+    return q
+}
+
+[flatten]
+def divides_in_a_callee(x : int) : int {
+    var r = 1
+    if (x != 0) {
+        r = squares_a_quotient(x)
+    }
+    return r
+}
+
+[flatten]
+def unrolls_past_a_count(x : int; count : int) : int {
+    var a = fixed_array(1, 2, 3)
+    var r = 0
+    for (i in range(5)) {
+        if (i < count) {
+            r = r * 10 + a[i]
+            a[i] = x + i
+            a[i] += r
+        }
+    }
+    return r * 1000 + a[0] + a[1] * 10 + a[2] * 100
+}
+
+[flatten]
+def looks_at_the_previous(x : int; first : int) : int {
+    let a = fixed_array(1, 2, 3)
+    var r = 0
+    for (i in range(3)) {
+        r = r * 10 + (i > first ? a[i - 1] : x)
+    }
+    return r
+}
+
+[flatten]
+def looks_at_the_next(x : int; count : int) : int {
+    let a = fixed_array(1, 2, 3)
+    var r = 0
+    for (i in range(3)) {
+        r = r * 10 + (i + 1 < count ? a[i + 1] : x)
+        if (i + 1 < count && a[i + 1] > x) {
+            r ++
+        }
+        if (i + 1 >= count || a[i + 1] > x) {
+            r += 2
+        }
+    }
+    return r
+}
+
+[flatten]
+def walks_past_the_lanes(x : float3; count : int) : float {
+    var v = x
+    var r = 0.0
+    for (i in range(4)) {
+        if (i < count) {
+            v[i] = v[i] + float(i)
+            r += v[i]
+        }
+    }
+    return r * 10.0 + v.x + v.z
+}
+
+[flatten]
+def unrolls_past_the_end(x : int) : int {
+    let a = fixed_array(1, 2, 3)
+    var r = 0
+    for (i in range(5)) {
+        if (i < 3) {
+            let e = a[i]
+            r += e * e
+        }
+        if (i != 2) {
+            let q = x / (i - 2)
+            r += q * q
+        }
+    }
+    return r
+}
+
+[flatten]
+def negates_when_it_can(x : int; lanes : int2) : int {
+    if (x == INT_MIN) {
+        return 1
+    }
+    let halves = lanes / int2(2, -1)
+    let negated = x / -1
+    let rest = x % -1
+    return negated + rest + halves.x + halves.y
+}
+
+[flatten]
+def divides_a_lane_by_zero(lanes : int2; told : bool) : int {
+    if (told) {
+        let quotients = lanes / int2(2, 0)
+        return quotients.x
+    }
+    return 1
+}
+
+[flatten]
+def negates_a_long(x : int64) : int64 {
+    if (x == LONG_MIN) {
+        return 1l
+    }
+    let negated = x / -1l
+    return negated
+}
+
+def in_band(v : int) : bool => v > 3 && v < 9
+
+[flatten]
+def divides_in_an_argument(x : int) : int => x != 0 && in_band(10 / x) ? 1 : 2
+
+def raise_by_seven(var a : int[3]; i : int) {
+    a[i] += 7
+    a[i]++
+}
+
+[flatten]
+def stores_in_bounds(i : int) : int {
+    var a = fixed_array(4, 5, 6)
+    if (i < 3) {
+        a[i] = 2
+        raise_by_seven(a, i)
+    }
+    return a[0] * 10000 + a[1] * 100 + a[2]
+}
+
+var g_step = 0
+var g_steps = fixed_array(3, 5, 8)
+
+[flatten]
+def reads_globals_when_it_can(x : int) : int {
+    if (g_step > 0 && g_step < 3) {
+        return 10 / g_step + g_steps[g_step] * g_steps[g_step] + x
+    }
+    return x
+}
+
+[flatten]
+def reads_a_resizable_array(a : array<int>; i : int) : int {
+    if (i < length(a)) {
+        let e = a[i]
+        return e * e + a[i]
+    }
+    return -1
+}
+
+def operator +(a : Half; b : int) : int => a.v > 0.5 ? b + 1 : b
+
+[flatten]
+def writes_at_an_own_sum(x : float) : float {
+    var a = fixed_array(1.0, 2.0, 3.0)
+    let h = Half(v = x)
+    a[h + 1] = 5.0
+    return a[2]
+}
+
+[test(description = "the twin does not divide by zero, divide the smallest integer by -1, or read and write out of bounds where the original skips it: in a branch, after a return, a break or a continue, in an unrolled loop, also where the counter is past the end of a fixed array or a vector, a function that is called, an argument, a condition and the index of a store, and no later pass moves the division out of its guard")]
+def test_flatten_skipped_panics(t : T?) {
+    for (x in [-3, 0, 1, 2, 9]) {
+        t |> equal(divides_when_it_can_flat(x), divides_when_it_can(x), "a branch at {x}")
+        t |> equal(divides_after_a_check_flat(x), divides_after_a_check(x), "a return at {x}")
+        t |> equal(divides_after_a_break_flat(x), divides_after_a_break(x), "a break at {x}")
+        t |> equal(unrolls_past_the_end_flat(x), unrolls_past_the_end(x), "a loop at {x}")
+        t |> equal(divides_after_a_continue_flat(x), divides_after_a_continue(x),
+            "a continue at {x}")
+        t |> equal(divides_by_the_counter_flat(x), divides_by_the_counter(x), "a counter at {x}")
+        t |> equal(takes_a_remainder_flat(x), takes_a_remainder(x), "a remainder at {x}")
+        t |> equal(divides_in_a_callee_flat(x), divides_in_a_callee(x), "a callee at {x}")
+        t |> equal(divides_in_an_argument_flat(x), divides_in_an_argument(x), "an argument at {x}")
+        t |> equal(negates_when_it_can_flat(x, int2(x)), negates_when_it_can(x, int2(x)),
+            "{x} / -1")
+    }
+    for (count in range(4)) {
+        t |> equal(unrolls_past_a_count_flat(2, count), unrolls_past_a_count(2, count),
+            "a count of {count}")
+        t |> equal(looks_at_the_next_flat(2, count), looks_at_the_next(2, count),
+            "the next of {count}")
+        t |> equal(walks_past_the_lanes_flat(float3(1.0, 2.0, 3.0), count),
+            walks_past_the_lanes(float3(1.0, 2.0, 3.0), count), "{count} lanes")
+    }
+    for (first in range(3)) {
+        t |> equal(looks_at_the_previous_flat(7, first), looks_at_the_previous(7, first),
+            "the previous of {first}")
+    }
+    t |> equal(negates_when_it_can_flat(INT_MIN, int2(1, INT_MIN)), 1)
+    t |> equal(divides_a_lane_by_zero_flat(int2(7), false), 1)
+    t |> equal(negates_a_long_flat(LONG_MIN), 1l)
+    t |> equal(negates_a_long_flat(9l), -9l)
+    for (i in range(5)) {
+        t |> equal(stores_in_bounds_flat(i), stores_in_bounds(i), "a store at {i}")
+        g_step = i
+        t |> equal(reads_globals_when_it_can_flat(7), reads_globals_when_it_can(7), "global {i}")
+    }
+    let none : array<int>
+    let some <- [4, 6]
+    for (i in range(3)) {
+        t |> equal(reads_a_resizable_array_flat(none, i), -1, "an empty array at {i}")
+        t |> equal(reads_a_resizable_array_flat(some, i), reads_a_resizable_array(some, i), "{i}")
+    }
+}
+
+[test(description = "the index of a store may call a function of the program, its own operator here")]
+def test_flatten_call_in_store_index(t : T?) {
+    t |> equal(writes_at_an_own_sum_flat(1.0), writes_at_an_own_sum(1.0))
+}
