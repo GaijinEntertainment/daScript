@@ -44,6 +44,15 @@ def with_invoke(x : float) : float {
 }
 
 [flatten]
+def with_reference_to_select(x : float) : float {
+    var a = x
+    var b = 1.0
+    var chosen & = unsafe(x > 0.0 ? a : b)
+    chosen = 7.0
+    return a + b
+}
+
+[flatten]
 def with_skipped_store(var numbers : array<float>; i : int) : float {
     if (i < 3) {
         numbers[i] = 5.0
@@ -110,6 +119,7 @@ def main {
     var numbers : array<float>
     var slots : table<int; float>
     print("{with_try(1.0)} {with_goto(1.0)} {with_finally(1.0)} {with_invoke(1.0)}\n")
+    print("{with_reference_to_select(1.0)}\n")
     print("{with_skipped_store(numbers, 9)} {with_skipped_insert(slots, 9)}\n")
     var lamps : array<Lamp>
     print("{with_skipped_field(lamps, 9)} {with_skipped_store_in_a_callee(numbers, false)}\n")

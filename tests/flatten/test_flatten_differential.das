@@ -2518,6 +2518,61 @@ def test_flatten_long_sum(t : T?) {
     t |> equal(sums_forty_terms_flat(3), 2460)
 }
 
+struct Spot {
+    x : float
+    y : float
+}
+
+[flatten]
+def writes_through_a_local_reference(i : int) : int {
+    var a = fixed_array(4, 5, 6)
+    var at = i
+    var e & = unsafe(a[at])
+    at = 0
+    e = 9
+    return a[0] * 100 + a[1] * 10 + a[2] + at
+}
+
+[flatten]
+def writes_a_field_through_two_references(i : int) : float {
+    var spots = fixed_array(Spot(x = 1.0, y = 2.0), Spot(x = 3.0, y = 4.0))
+    var spot & = unsafe(spots[i])
+    var y & = unsafe(spot.y)
+    y += 9.0
+    return spots[0].y + spots[1].y * 100.0 + spot.x
+}
+
+[test(description = "a write through a local reference changes the element or the field it refers to, whose index is read once")]
+def test_flatten_local_reference(t : T?) {
+    for (i in range(3)) {
+        t |> equal(writes_through_a_local_reference_flat(i), writes_through_a_local_reference(i),
+            "element {i}")
+    }
+    for (i in range(2)) {
+        t |> equal(writes_a_field_through_two_references_flat(i),
+            writes_a_field_through_two_references(i), "field of element {i}")
+    }
+}
+
+var g_numbers : array<int>
+
+[flatten]
+def reads_a_number_when_told(i : int; told : bool) : int {
+    if (told) {
+        let number & = unsafe(g_numbers[i])
+        return number * number
+    }
+    return -1
+}
+
+[test(description = "a local reference the original skips reads no element of an empty array in the twin")]
+def test_flatten_skipped_reference(t : T?) {
+    g_numbers |> clear
+    t |> equal(reads_a_number_when_told_flat(0, false), -1)
+    g_numbers |> push(7)
+    t |> equal(reads_a_number_when_told_flat(0, true), 49)
+}
+
 [flatten]
 def divides_when_it_can(x : int) : int {
     var r = 1

@@ -30,6 +30,8 @@ def test_flatten_boundaries(t : T?) {
             let refusal = find(issues, "flatten: {kind} cannot be flattened")
             t |> success(refusal >= 0, "{kind}: {issues}")
         }
+        let reference = find(issues, "'chosen', a reference to something other than a variable")
+        t |> success(reference >= 0, issues)
     }
     t |> run("a store that may be skipped into an array<T> or a table is rejected") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_statement.das").issues
