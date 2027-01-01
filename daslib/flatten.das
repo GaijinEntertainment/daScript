@@ -957,8 +957,14 @@ def public flatten_fold_residuals(var func : FunctionPtr; no_fast_math : bool = 
         unsafe {
             delete v
         }
-        if (func.body is ExprBlock && has_fusable_select_chain(func.body as ExprBlock)) {
-            res |> push("an un-fused same-condition select chain (N selects should be 1)")
+        if (func.body is ExprBlock) {
+            if (has_fusable_select_chain(func.body as ExprBlock)) {
+                res |> push("an un-fused same-condition select chain (N selects should be 1)")
+            }
+            let constant = unpropagated_constant(func.body as ExprBlock)
+            if (constant != "") {
+                res |> push("a read of the local '{constant}', which only ever holds a literal")
+            }
         }
     }
     return <- res

@@ -192,7 +192,8 @@ def private extract_preshader(func : FunctionPtr; var blk : ExprBlock?; barriers
             var lc = s as ExprLet
             let vname = "{lc.variables[0].name}"
             var init = lc.variables[0].init
-            if (init != null && pex_eligible(pe, barriers, init)) {
+            if (init != null && !key_exists(pe.mutableVars, vname) &&
+                    pex_eligible(pe, barriers, init)) {
                 if (psh_has_compute(init)) {
                     let nm = pex_hoist_name(pe, init)
                     pe.rename[vname] = hoisted_ref(nm, init)
