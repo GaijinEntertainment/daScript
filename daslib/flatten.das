@@ -84,6 +84,8 @@ class private FlatCtx {
     retName   : string
     hasRet    : bool
     worklist  : array<string>
+    takenNames : table<string>
+    qualified : table<Variable?; string>
     loopMasks : array<LoopMask>
     whitelist : table<string>
     unrollFactor : int
@@ -213,6 +215,82 @@ def private refuse_pointers(var ctx : FlatCtx?; fn : Function const?) : bool {
     return true
 }
 
+def private is_global_ref(expr : ExprVar?) : bool {
+    let flags = expr.varFlags
+    return expr.variable != null && !flags.local && !flags.argument && !flags._block
+}
+
+class private NameFinder : AstVisitor {
+    locals : table<string>
+    globals : table<Variable?>
+    spelledWithModule : table<Variable?>
+    functions : array<Function?>
+    def override preVisitExprLet(expr : ExprLet?) : void {
+        for (local in expr.variables) {
+            locals |> insert("{local.name}")
+        }
+    }
+    def override preVisitExprVar(expr : ExprVar?) : void {
+        if (!is_global_ref(expr)) return
+        globals |> insert(expr.variable)
+        if (expr.name != expr.variable.name) {
+            spelledWithModule |> insert(expr.variable)
+        }
+    }
+    def override preVisitExpression(expr : ExpressionPtr) : void {
+        var callee = program_callee(expr)
+        if (callee != null && find_index(functions, callee) < 0) {
+            functions |> push(callee)
+        }
+    }
+}
+
+def private find_names(var ctx : FlatCtx?; var func : FunctionPtr) {
+    //! Fill `qualified`, the spelling of each global that shares its
+    //! name with a local or is spelled with its module somewhere, and
+    //! `takenNames`, the names a local cannot take in the whole twin.
+    var finder = new NameFinder()
+    for (arg in func.arguments) {
+        finder.locals |> insert("{arg.name}")
+        ctx.takenNames |> insert("{arg.name}")
+    }
+    finder.functions |> push(func)
+    make_visitor(*finder) $(adapter) {
+        var next = 0
+        while (next < length(finder.functions)) {
+            visit(finder.functions[next].body, adapter)
+            next ++
+        }
+    }
+    var mustQualify := finder.locals
+    for (global in keys(finder.spelledWithModule)) {
+        mustQualify |> insert("{global.name}")
+    }
+    for (global in keys(finder.globals)) {
+        let name = "{global.name}"
+        if (mustQualify |> key_exists(name)) {
+            let owner = global._module
+            let spelled = owner == compiling_module() ? "__" : "{owner.name}"
+            ctx.qualified |> insert(global, "{spelled}::{name}")
+        } else {
+            ctx.takenNames |> insert(name)
+        }
+    }
+    unsafe {
+        delete finder
+    }
+}
+
+def private qualify_globals(ctx : FlatCtx?; var body : ExpressionPtr) {
+    var refs <- find_var_refs(body)
+    for (varRef in refs) {
+        continue if (!is_global_ref(varRef))
+        ctx.qualified |> get(varRef.variable) $(spelled) {
+            varRef.name := spelled
+        }
+    }
+}
+
 def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr {
     let callee = call.func
     let mangledName = get_mangled_name(callee)
@@ -267,6 +345,7 @@ def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : Expre
     ctx.hasRet = !isVoidCallee
     ctx.worklist |> push(mangledName)
     var cbody = clone_expression(callee.body)
+    qualify_globals(ctx, cbody)
     subst |> apply_template(call.at, cbody, false)
     lower_list(ctx, cbody as ExprBlock, null, out)
     ctx.worklist |> pop()
@@ -495,8 +574,36 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
 def private lower_value(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr =>
     lift_expr(ctx, e, structPred, out)
 
+def private free_name(var ctx : FlatCtx?; wanted : string) : string {
+    var name = wanted
+    while (ctx.takenNames |> key_exists(name)) {
+        name = fresh(ctx, "{wanted}_")
+    }
+    return name
+}
+
+def private with_unique_locals(var ctx : FlatCtx?; blk : ExprBlock?) : ExprBlock const? {
+    var renames : Template
+    var anyTaken = false
+    for (statement in blk.list) {
+        continue if (!(statement is ExprLet))
+        for (local in (statement as ExprLet).variables) {
+            let name = "{local.name}"
+            let own = free_name(ctx, name)
+            ctx.takenNames |> insert(own)
+            if (own != name) {
+                renames |> renameVariable(name, own)
+                anyTaken = true
+            }
+        }
+    }
+    return blk if (!anyTaken)
+    var copy = clone_expression(blk)
+    return apply_template(renames, blk.at, copy, false) as ExprBlock
+}
+
 def private lower_list(var ctx : FlatCtx?; blk : ExprBlock?; structPred : ExpressionPtr; var out : array<ExpressionPtr>) {
-    for (s in blk.list) {
+    for (s in with_unique_locals(ctx, blk).list) {
         lower_stmt(ctx, s, structPred, out)
     }
 }
@@ -721,7 +828,7 @@ def private lower_for(var ctx : FlatCtx?; efor : ExprFor?; structPred : Expressi
             rules |> replaceVariable(van) <| perSource[vi][k]
         }
         for (ln in localNames) {
-            rules |> renameVariable(ln, "{ln}_{k}")
+            rules |> renameVariable(ln, free_name(ctx, "{ln}_{k}"))
         }
         apply_template(rules, efor.at, iblk, false)
         lower_branch(ctx, iblk, structPred, out)
@@ -748,8 +855,10 @@ def public flatten_function(var func : FunctionPtr; whitelist : table<string>; m
         hasRet = !func.result.isVoid, unrollFactor = 1, maxUnroll = maxUnroll, ok = true)
     ctx.whitelist := whitelist
     if (!(func.body is ExprBlock) || refuse_pointers(ctx, func)) return ctx
+    find_names(ctx, func)
     let bodyBlk = func.body as ExprBlock
     ast_gc_collect_scope(func) {
+        qualify_globals(ctx, func.body)
         var out : array<ExpressionPtr>
         out |> push <| qmacro_expr(${ var $i(ctx.liveName) = true; })
         if (ctx.hasRet) {

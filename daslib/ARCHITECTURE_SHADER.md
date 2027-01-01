@@ -20,6 +20,10 @@ Companion to `ARCHITECTURE.md` in this folder.
 - **`__flat_ret` carries `safeWhenUninitialized` only while every write is a
   self-referential select** - a lowering change that makes the bare-decl read observable
   turns the flag into a real uninitialized read.
+- **A global that shares its name with a local is spelled with its module in the whole twin**
+  (`qualify_globals`) - the lowering renames and moves locals by name, and two spellings of one
+  global are two variables to the optimizer. A global that keeps its name takes it from the
+  locals: `find_names` puts it in `takenNames`, so `free_name` gives it to none.
 - **A constant condition is the fold's, never the select-chain fusion's**
   (`build_select_chain`). Inference folds a guard on the loop counter alone to a literal, so
   two skipped iterations share the condition `false`. If they fuse, the first one's true arm

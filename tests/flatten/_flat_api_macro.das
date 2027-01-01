@@ -20,6 +20,11 @@ require daslib/rtti
 // precedence regressed, flatten would try to inline a recursive function and fail.
 let private MY_PRIMS : table<string> <- { "max", "min", "myrec", "g_writer" }
 
+var public flat_api_level = 40
+
+[no_aot]
+def public add_flat_api_level(x : int) : int => x + flat_api_level
+
 def private set_api_phase(var args : AnnotationArgumentList; ph : int) {
     for (a in args) {
         if (a.name == "phase") {
