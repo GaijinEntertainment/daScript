@@ -650,6 +650,7 @@ namespace das {
                 if ( dep != fnc ) {
                     uint32_t depFlags = getSideEffects(dep);
                     depFlags &= ~uint32_t(SideEffects::modifyArgument);
+                    if ( dep->captureString ) depFlags |= uint32_t(SideEffects::captureString);
                     flags |= depFlags;
                 }
             }

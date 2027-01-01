@@ -885,6 +885,32 @@ def keep_untyped(body : string implicit) {
     g_any_mail = unsafe(reinterpret<void?>(mail))
 }
 
+// more call links than the mark passes take
+[never_inline] def keep_down_1(body : string implicit) { keep_untyped(body) }
+[never_inline] def keep_down_2(body : string implicit) { keep_down_1(body) }
+[never_inline] def keep_down_3(body : string implicit) { keep_down_2(body) }
+[never_inline] def keep_down_4(body : string implicit) { keep_down_3(body) }
+[never_inline] def keep_down_5(body : string implicit) { keep_down_4(body) }
+[never_inline] def keep_down_6(body : string implicit) { keep_down_5(body) }
+[never_inline] def keep_down_7(body : string implicit) { keep_down_6(body) }
+[never_inline] def keep_down_8(body : string implicit) { keep_down_7(body) }
+[never_inline] def keep_down_9(body : string implicit) { keep_down_8(body) }
+[never_inline] def keep_down_10(body : string implicit) { keep_down_9(body) }
+[never_inline] def keep_down_11(body : string implicit) { keep_down_10(body) }
+[never_inline] def keep_down_12(body : string implicit) { keep_down_11(body) }
+[never_inline] def keep_down_13(body : string implicit) { keep_down_12(body) }
+[never_inline] def keep_down_14(body : string implicit) { keep_down_13(body) }
+[never_inline] def keep_down_15(body : string implicit) { keep_down_14(body) }
+[never_inline] def keep_down_16(body : string implicit) { keep_down_15(body) }
+
+def Mail(body : string) : Mail => Mail(id = 2, text = body)
+
+[never_inline]
+def keep_by_constructor(body : string implicit) {
+    var mail = new Mail(body)
+    g_any_mail = unsafe(reinterpret<void?>(mail))
+}
+
 [never_inline]
 def keep_in_generator(body : string) {
     g_mail_lines <- generator<int> {
@@ -929,4 +955,16 @@ def test_temp_string_stored_in_new_memory(t : T?) {
         }
         channel |> notify
     }
+}
+
+[test(description = "a string temporary is not reclaimed when the callee that keeps it is 16 calls down, or is a constructor that new calls")]
+def test_temp_string_kept_16_down_or_by_constructor(t : T?) {
+    let n = g_mail_number
+    let expected = "a text kept on the string heap {n}"
+    keep_down_16("a text kept on the string heap {n}")
+    t |> success(churn_strings(n) > 0)
+    t |> equal(unsafe(reinterpret<Mail?>(g_any_mail)).text, expected, "16 calls down")
+    keep_by_constructor("a text kept on the string heap {n}")
+    t |> success(churn_strings(n) > 0)
+    t |> equal(unsafe(reinterpret<Mail?>(g_any_mail)).text, expected, "a constructor")
 }
