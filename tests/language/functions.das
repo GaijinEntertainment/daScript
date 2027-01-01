@@ -321,6 +321,26 @@ def test_overload_by_named(t : T?) {
     t |> equal(over(1, count = 9), "1:I:9")
 }
 
+def over_generic(_x : int) : string => "function"
+def over_generic(_x : int[2]) : string => "function of an array"
+def over_generic(_x : auto(TT)) : string => "generic"
+def over_generic(_x : auto(TT)[2]) : string => "generic of an array"
+
+[test(description = "a function wins over every generic that matches the same named arguments, as it does in a call without names")]
+def test_function_beats_generic_in_a_named_call(t : T?) {
+    let pair : int[2]
+    t |> equal(over_generic([_x = 1]), "function")
+    t |> equal(over_generic([_x = pair]), "function of an array", "two generics match")
+    t |> equal(over_generic(pair), "function of an array")
+    t |> equal(over_generic([_x = 1.0]), "generic")
+    t |> equal(late_or_generic([_x = 1, _z = 5]), "function", "the function names a later typedef")
+}
+
+def late_or_generic(_x : auto; _y : int = 1; _z : int = 2) : string => "generic"
+def late_or_generic(_x : LateNamedInt; _z : int) : string => "function"
+
+typedef LateNamedInt = int
+
 [test(description = "a generic function takes a named argument beside its inferred positional for each instantiation")]
 def test_generic_named(t : T?) {
     t |> equal(gen_named(42, hint = "g"), "42:g")

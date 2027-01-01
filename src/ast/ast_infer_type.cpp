@@ -6425,7 +6425,7 @@ namespace das {
             }
             applyLSP(types, functions);
         }
-        if (generics.size() > 1 || functions.size() > 1) {
+        if (functions.size() > 1 || (functions.empty() && generics.size() > 1)) {
             reportExcess(expr, nonNamedTypes, "too many matching functions or generics: ", functions, generics);
         } else if (functions.size() == 0) {
             if (generics.size() == 1) {
@@ -6551,13 +6551,6 @@ namespace das {
             }
         } else {
             auto fun = functions.back();
-            if (generics.size() == 1) {
-                auto gen = generics.back();
-                if (fun->fromGeneric != gen) { // TODO: getOrigin??
-                    reportExcess(expr, nonNamedTypes, "too many matching functions or generics: ", functions, generics);
-                    return Visitor::visit(expr);
-                }
-            }
             if ( inArgumentInit && func==fun ) {
                 error("recursive call to " + func->name + " in argument initializer is not allowed", "", "",expr->at, CompilationError::recursion_function_argument);
                 return Visitor::visit(expr);

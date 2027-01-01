@@ -248,6 +248,7 @@
 - **`let c := src` runs the `operator :=` that `c := src` runs** - for a distinct type, an enumeration, a number and a string it copied the value instead. A clone of a table now keeps its string keys as they are, whatever operators a string has.
 - **A clone of a temporary value copies the strings in it** - a struct, tuple, variant, array or table cloned from a `T#` shared its strings with the source. Each part is temporary too, so its `operator :=` has to take a `T#`: declare the source as `T | #`, or `:=` is error 30341.
 - **A call with named arguments waits for an overload whose signature names a later typedef** - `pick([a = x]) $(v : int) { ... }` took another overload by the order of the declarations.
+- **A function wins over a generic in a call with named arguments too** - `num([a = 1])` with `num(a : int)` and `num(a : auto)` was error 30341, too many matching functions; `num(1)` takes the function.
 - **A generic that takes `auto(TT)#` refuses a regular value** - the call ended in error 30507, too many passes; now it is error 30341.
 - **`unsafe(blk(x))` covers the call of a block, a lambda or a function value by name** - it was error 31013 inside its own `unsafe`.
 - **An initializer through an unsafe `operator :=` needs `unsafe`** - `let a := b` compiled without it. A generic that runs an unsafe `operator :=`, `=` or `<-` is unsafe to call, and `unsafe` around the call is enough; before, no `unsafe` helped for an array or a table of such values.
