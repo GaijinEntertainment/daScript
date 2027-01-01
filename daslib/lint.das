@@ -910,8 +910,22 @@ struct private Lint034Summary {
     emptied : array<Lint034Container>
 }
 
+//! what one function body says on its own, before any callee is read
+struct private Lint034Calls {
+    names_scratch : bool
+    @do_not_delete callees : array<Function?>
+}
+
+//! a function whose callees are being summarized ahead of it
+struct private Lint034Waiting {
+    fn : Function?
+    @do_not_delete callees : array<Function?>
+    next : int
+}
+
 var private lint034_summary_memo : table<uint64; Lint034Summary>
 var private lint034_touches_memo : table<uint64; bool>
+var private lint034_calls_memo : table<uint64; Lint034Calls>
 var private lint034_reaches_memo : table<uint64; bool>
 var private lint034_home_module : uint64
 
@@ -1120,11 +1134,7 @@ class private Lint034Events : AstVisitor {
         return mine
     }
     def note_call_summary(var expr : ExprCall?) : void {
-        var reaches = lint034_touches(expr.func)
-        for (p in expr.func.arguments) {
-            reaches ||= lint034_reaches_scratch(p)
-        }
-        return if (!reaches)
+        return if (!lint034_wants_summary(expr.func))
         var summary = lint034_summary_of(expr.func)
         for (theirs in summary.emptied) {
             let mine = callee_container(expr, theirs)
@@ -1267,14 +1277,37 @@ def private lint034_flow_block(var flow : Lint034Flow; var blk : ExprBlock?) : v
     }
 }
 
+def private lint034_else_if(var arm : Expression?) : ExprIfThenElse? {
+    //! the `if` an else arm consists of: an `elif`, or an else that
+    //! holds that one statement and no `finally`
+    if (arm == null) return null
+    if (arm is ExprIfThenElse) return arm as ExprIfThenElse
+    if (!(arm is ExprBlock)) return null
+    var blk = arm as ExprBlock
+    if (length(blk.list) != 1 || !empty(blk.finalList)
+        || !(blk.list[0] is ExprIfThenElse)) return null
+    return blk.list[0] as ExprIfThenElse
+}
+
 def private lint034_flow_if(var flow : Lint034Flow; var ite : ExprIfThenElse?) : void {
-    lint034_apply(flow, ite.cond)
-    let entry := flow.now
-    lint034_flow(flow, ite.if_true)
-    let after_true <- flow.now
-    flow.now := entry
-    lint034_flow(flow, ite.if_false)
-    lint034_join(flow.now, after_true)
+    //! walks an `elif` chain arm by arm, so a chain of any length
+    //! takes no stack
+    var after_true : array<Lint034State>
+    var at = ite
+    var last_else : Expression?
+    while (at != null) {
+        lint034_apply(flow, at.cond)
+        let entry := flow.now
+        lint034_flow(flow, at.if_true)
+        after_true |> emplace(flow.now)
+        flow.now := entry
+        last_else = at.if_false
+        at = lint034_else_if(last_else)
+    }
+    lint034_flow(flow, last_else)
+    for (i in range(length(after_true))) {
+        lint034_join(flow.now, after_true[length(after_true) - 1 - i])
+    }
 }
 
 def private lint034_flow_loop(var flow : Lint034Flow; var body : Expression?) : void {
@@ -1354,54 +1387,144 @@ def private lint034_passes_to_caller(fn : Function const?; stale : Lint034Event)
     return lint034_arg_index(fn, stale.container.root) >= 0 || fn.flags.privateFunction
 }
 
+def private lint034_wants_summary(fn : Function const?) : bool {
+    //! true when a call to `fn` can change what its caller has to empty
+    return false if (fn == null || fn.body == null)
+    var reaches = lint034_touches(fn)
+    for (p in fn.arguments) {
+        reaches ||= lint034_reaches_scratch(p)
+    }
+    return reaches
+}
+
+def private lint034_wait_for_callees(var waiting : array<Lint034Waiting>;
+                                     var fn : Function?) : void {
+    //! `fn` takes the empty summary a cycle back to it reads, and
+    //! waits for its callees
+    var empty_summary : Lint034Summary
+    lint034_summary_memo[fn.getMangledNameHash] <- empty_summary
+    lint034_scan_calls(fn)
+    var entry = Lint034Waiting(fn = fn)
+    entry.callees := lint034_calls_memo[fn.getMangledNameHash].callees
+    waiting |> emplace(entry)
+}
+
+def private lint034_next_unsummarized(var entry : Lint034Waiting) : Function? {
+    while (entry.next < length(entry.callees)) {
+        var callee = entry.callees[entry.next++]
+        if (!key_exists(lint034_summary_memo, callee.getMangledNameHash)
+            && lint034_wants_summary(callee)) return callee
+    }
+    return null
+}
+
+def private lint034_summarize_callees_first(var fn : Function?) : void {
+    //! summarizes `fn` after every function it reaches that a call
+    //! asks a summary of, so a chain of calls of any length takes
+    //! no stack
+    var waiting : array<Lint034Waiting>
+    lint034_wait_for_callees(waiting, fn)
+    while (!empty(waiting)) {
+        var callee = lint034_next_unsummarized(waiting[length(waiting) - 1])
+        if (callee != null) {
+            lint034_wait_for_callees(waiting, callee)
+            continue
+        }
+        var done = waiting[length(waiting) - 1].fn
+        waiting |> pop()
+        var full = lint034_summarize(done)
+        var for_callers : Lint034Summary
+        for_callers.emptied <- full.emptied
+        for (stale in full.stale) {
+            for_callers.stale |> push(stale) if (lint034_passes_to_caller(done, stale))
+        }
+        lint034_summary_memo[done.getMangledNameHash] <- for_callers
+    }
+}
+
 def private lint034_summary_of(var fn : Function?) : Lint034Summary {
     //! what a call to `fn` leaves its caller to empty, and what it
     //! empties for the caller
     var for_callers : Lint034Summary
     return <- for_callers if (fn == null || fn.body == null)
     let key = fn.getMangledNameHash
-    if (key_exists(lint034_summary_memo, key)) {
-        for_callers := lint034_summary_memo[key]
-        return <- for_callers
+    if (!key_exists(lint034_summary_memo, key)) {
+        lint034_summarize_callees_first(fn)
     }
-    lint034_summary_memo[key] <- for_callers
-    var full = lint034_summarize(fn)
-    for_callers.emptied <- full.emptied
-    for (stale in full.stale) {
-        for_callers.stale |> push(stale) if (lint034_passes_to_caller(fn, stale))
-    }
-    lint034_summary_memo[key] := for_callers
+    for_callers := lint034_summary_memo[key]
     return <- for_callers
 }
 
-class private Lint034TouchScan : AstVisitor {
-    found : bool = false
+class private Lint034CallScan : AstVisitor {
+    calls : Lint034Calls
     def override preVisitExprVar(expr : ExprVar?) : void {
-        found ||= lint034_names_scratch_global(expr)
+        calls.names_scratch ||= lint034_names_scratch_global(expr)
     }
-    def override preVisitExprCall(expr : ExprCall?) : void {
-        found ||= lint034_touches(expr.func)
+    def override preVisitExprCall(var expr : ExprCall?) : void {
+        calls.callees |> push(expr.func) if (expr.func != null && expr.func.body != null)
     }
 }
+
+def private lint034_scan_calls(fn : Function const?) : void {
+    let key = fn.getMangledNameHash
+    return if (key_exists(lint034_calls_memo, key))
+    var scan = new Lint034CallScan()
+    make_visitor(*scan) $(adapter) {
+        visit(fn.body, adapter)
+    }
+    lint034_calls_memo[key] <- scan.calls
+    unsafe {
+        delete scan
+    }
+}
+
+def private lint034_in_home(fn : Function const?) : bool =>
+    (fn != null && fn.body != null && !fn.flags.builtIn
+        && intptr(fn._module) == lint034_home_module)
 
 def private lint034_touches(fn : Function const?) : bool {
     //! true when `fn`, or a function of the module under lint that
     //! it calls, names a `@scratch` container that outlives the call
-    return false if (fn == null || fn.body == null || fn.flags.builtIn
-        || intptr(fn._module) != lint034_home_module)
+    return false if (!lint034_in_home(fn))
     let key = fn.getMangledNameHash
     return lint034_touches_memo?[key] ?? false if (key_exists(lint034_touches_memo, key))
-    lint034_touches_memo[key] = false
-    var scan = new Lint034TouchScan()
-    make_visitor(*scan) $(adapter) {
-        visit(fn.body, adapter)
+    var pending : array<Function const?>
+    pending |> push(fn)
+    var called_from <- { key => key }
+    var found = false
+    var at_key = key
+    while (!found && !empty(pending)) {
+        let at = pending[length(pending) - 1]
+        pending |> pop()
+        at_key = at.getMangledNameHash
+        lint034_scan_calls(at)
+        lint034_calls_memo |> get(at_key) $(calls) {
+            found = calls.names_scratch
+            for (callee in calls.callees) {
+                continue if (!lint034_in_home(callee))
+                let callee_key = callee.getMangledNameHash
+                if (key_exists(lint034_touches_memo, callee_key)) {
+                    found ||= lint034_touches_memo?[callee_key] ?? false
+                } elif (!key_exists(called_from, callee_key)) {
+                    called_from[callee_key] = at_key
+                    pending |> push(callee)
+                }
+            }
+        }
     }
-    let found = scan.found
-    unsafe {
-        delete scan
+    if (!found) {
+        for (nothing_there in keys(called_from)) {
+            lint034_touches_memo[nothing_there] = false
+        }
+        return false
     }
-    lint034_touches_memo[key] = found
-    return found
+    // each function on the way down to it reaches it too
+    while (at_key != key) {
+        lint034_touches_memo[at_key] = true
+        at_key = called_from?[at_key] ?? key
+    }
+    lint034_touches_memo[key] = true
+    return true
 }
 
 def private lint035_field_key(st : Structure const?; name : string) : string =>
@@ -1670,6 +1793,7 @@ class LintVisitor : AstVisitor {
         lint018_param_uses |> clear()
         lint034_summary_memo |> clear()
         lint034_touches_memo |> clear()
+        lint034_calls_memo |> clear()
         lint034_reaches_memo |> clear()
     }
 
