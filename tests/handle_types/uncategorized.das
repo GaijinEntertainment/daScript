@@ -57,6 +57,19 @@ def test_handle_type(t : T?) {
     }
 }
 
+[test(description = "a data walk of a handled vector keeps its size when another walk of the type starts inside it")]
+def test_handle_vector_walk(t : T?) {
+    t |> equal(13, test_walk_in_walk(10, 3))
+    t |> equal(13, test_walk_in_walk(3, 10))
+    t |> equal(4, test_walk_in_walk(4, 0))
+}
+
+[test(description = "a data walk of a handled vector of fixed arrays visits every element of every array")]
+def test_handle_vector_of_fixed_arrays_walk(t : T?) {
+    t |> equal(15, test_walk_vector_of_fixed_arrays(5))
+    t |> equal(0, test_walk_vector_of_fixed_arrays(0))
+}
+
 // A handled sub-object of a literal is filled through a fake variable that carries its own
 // offset inside the literal.  Where the literal writes through a reference -- assignment or
 // move into an existing local, and the inline splice that lowers to one -- that offset used
