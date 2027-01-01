@@ -706,6 +706,8 @@ namespace das {
         ExpressionPtr chainAssignToAncestor(const string &opName, ExprOp2 *expr);
         bool userCloneReplacesBuiltin(ExprClone *expr) const;
 
+        bool markCallerUnsafe(ExprCall *expr);
+        void reportUnsafeCall(ExprCall *expr);
         bool initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at);
         ExpressionPtr promoteInitToAssign(const string &opName, const TypeDeclPtr &varType, const ExpressionPtr &init, const LineInfo &at);
 
@@ -1213,6 +1215,7 @@ namespace das {
 
     void inferTypes ( Program * program, TextWriter & logs, ModuleGroup & libGroup );
     void inferTypesDirty ( Program * program, TextWriter & logs, bool verbose, bool keepFoldedIfShape = false, das_hash_map<uint64_t, OverloadIndex> * libraryOverloadIndex = nullptr );
+    void forgetInferredDeclarations ( Program * program );
     InferCollectPolicy inferCollectPolicy ( Program * program );
     uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount, const InferCollectPolicy & policy, const vector<FunctionPtr> * pendingFunctions = nullptr );
     uint64_t gcCollectModuleRoot ( Program * program, uint64_t lastCount );

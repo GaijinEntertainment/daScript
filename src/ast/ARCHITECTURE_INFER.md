@@ -142,8 +142,8 @@ Two plain candidates select none, and the built-in operation runs, as an assignm
 `tryOperator` lookup does; among generics the most specialized one wins by the same
 `copmareFunctionSpecialization` ordering an assignment uses, and a tie selects none. An
 operator marked `[unsafe_operation]` is reported at the initialization site outside an
-`unsafe` block, as the call would be at an assignment, because the helper's own `unsafe`
-block would otherwise hide it. The lookup drops the declared constness, because an
+`unsafe` block, as the call would be at an assignment, except in a function that hands the
+need to its caller (`ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-clone`). The lookup drops the declared constness, because an
 initialization writes its destination whatever the declaration says. The variable is then
 move-initialized only when `T` cannot be copied: a workhorse call result is a constant value,
 and a copyable type never move-initializes from a constant. `isPromotedInitCall`

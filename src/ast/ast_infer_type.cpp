@@ -6934,9 +6934,8 @@ namespace das {
                 }
             }
         }
-        if (expr->func && expr->func->unsafeOperation && !safeExpression(expr)) {
-            error("unsafe call '" + expr->name + "' must be inside the 'unsafe' block", "", "",
-                  expr->at, CompilationError::unsafe_function_call);
+        if (expr->func && expr->func->unsafeOperation && !markCallerUnsafe(expr) && !safeExpression(expr)) {
+            reportUnsafeCall(expr);
         } else if (expr->func && expr->func->unsafeOutsideOfFor && !(expr->isForLoopSource || safeExpression(expr))) {
             error("'" + expr->name + "' is unsafe, when not source of the for-loop; must be inside the 'unsafe' block", "", "",
                   expr->at, CompilationError::unsafe_function_call);
@@ -7203,7 +7202,7 @@ namespace das {
         return live->gc_count;
     }
 
-    static void forgetInferredDeclarations(Program * program) {
+    void forgetInferredDeclarations(Program * program) {
         program->thisModule->globals.foreach([](auto & var) {
             var->fullyInferred = false;
         });
