@@ -72,8 +72,8 @@ each with an optional `comment_hygiene` flag. STYLE005 is gated by the shared po
 - **Accumulated state** (STYLE024/025). Unsafe-ness is folded child-to-parent -
   `preVisitExpression` pushes an `UnsafeFrame`, `visitExpression` pops it and adds its count to the
   parent - so a rule asks "how many nodes under this statement needed unsafe" instead of
-  re-walking. Inherently-unsafe node kinds mark the stack; `genFlags.generated` subtrees are
-  skipped.
+  re-walking. Inherently-unsafe node kinds mark the stack. A `genFlags.generated` call counts only
+  when it runs something the user wrote that needs unsafe; other generated nodes are skipped.
 - **Post-visit passes** (STYLE014/015 comment blocks, STYLE029/030 requires, STYLE040 duplicates)
   run after the walk and over `prog.getThisModule` only. The comment scan reconstructs blocks by
   reading source lines and maps each to the smallest enclosing function range, which is how the

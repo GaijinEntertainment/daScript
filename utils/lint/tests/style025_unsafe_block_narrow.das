@@ -308,3 +308,111 @@ def good_inscope_tuple_of_a_pointer() : void {
         print("{pair._0}\n")
     }
 }
+
+// --- Regression: an initializer through an unsafe operator ---
+// It needs the block: `let made = unsafe(from)` does not compile,
+// because the operator runs outside the parentheses.
+
+struct HoldsAssigned {
+    slot : AssignedUnsafely
+}
+
+def good_copy_initializer(from : AssignedUnsafely) : int {
+    var id = 0
+    unsafe {
+        let made = from
+        id = made.id
+    }
+    return id
+}
+
+def good_clone_initializer(from : AssignedUnsafely) : int {
+    var id = 0
+    unsafe {
+        let made := from
+        id = made.id
+    }
+    return id
+}
+
+def good_move_initializer(var from : AssignedUnsafely&) : int {
+    var id = 0
+    unsafe {
+        var made <- from
+        id = made.id
+    }
+    return id
+}
+
+def good_derived_initializer(from : AssignedDerived) : int {
+    var id = 0
+    unsafe {
+        let made = from
+        id = made.id
+    }
+    return id
+}
+
+def good_field_initializer(from : AssignedUnsafely) : int {
+    var id = 0
+    unsafe {
+        let made = HoldsAssigned(slot = from)
+        id = made.slot.id
+    }
+    return id
+}
+
+def good_initializer_from_a_local() : int {
+    var id = 0
+    var from : AssignedUnsafely
+    unsafe {
+        let made = from
+        id = made.id
+    }
+    return id
+}
+
+// --- Regression: `unsafe(p += 1)` does not parse ---
+
+def good_pointer_step(var p : int?) : bool {
+    unsafe {
+        p += 1
+    }
+    return p == null
+}
+
+def good_pointer_step_back(var p : int?) : bool {
+    unsafe {
+        p -= 1
+    }
+    return p == null
+}
+
+def good_block_in_a_generic(x : auto(TT)) : int {
+    unsafe {
+        let made := x
+        return made.id
+    }
+}
+
+def good_assignment_in_a_generic(x : auto(TT)) : int {
+    var made : TT -const -&
+    unsafe {
+        made = x
+    }
+    return made.id
+}
+
+struct NarrowSlot {
+    id : int
+}
+
+[unsafe_operation]
+def operator =(var dst : NarrowSlot&; src : NarrowSlot) {
+    dst.id = src.id
+}
+
+def good_narrowed_comprehension(slots : array<NarrowSlot>) : int {
+    let picked <- unsafe([for (slot in slots); slot])
+    return length(picked)
+}
