@@ -188,6 +188,40 @@ def test_lint034_sites(t : T?) {
     }
 }
 
+def private lint034_deep_source(hops, arms : int) : string {
+    //! a borrowed pointer stored `hops` private calls down, and one
+    //! stored in the last arm of an `elif` chain of `arms` arms
+    return build_string() $(var w) {
+        w |> write("options gen2\noptions auto_inline_functions = false\n\n")
+        w |> write("struct Session \{\n    n : int\n\}\n\n")
+        w |> write("var private @scratch g_ptrs : array<Session?>\n\n")
+        for (i in range(hops)) {
+            w |> write("def private hop_{i}(var s : Session?) : void \{\n")
+            w |> write("    hop_{i + 1}(s)\n\}\n\n")
+        }
+        w |> write("def private hop_{hops}(var s : Session?) : void \{\n")
+        w |> write("    g_ptrs |> push(s)\n\}\n\n")
+        w |> write("def bad_far_down(var s : Session?) : void \{\n    hop_0(s)\n\}\n\n")
+        w |> write("def bad_last_arm(var s : Session?; which : int) : void \{\n")
+        w |> write("    if (which == 0) \{\n")
+        for (i in range(1, arms)) {
+            w |> write("        print(\"{i}\\n\")\n    \} elif (which == {i}) \{\n")
+        }
+        w |> write("        g_ptrs |> push(s)\n    \}\n\}\n\n[export]\ndef main \{\n    pass\n\}\n")
+    }
+}
+
+[test(description = "LINT034 follows a borrowed pointer through two hundred calls and into the last arm of a hundred-arm elif chain", timeout = 1200)]
+def test_lint034_deep_code(t : T?) {
+    let path = path_join(test_temp_dir(), "lint034_deep.das")
+    t |> success(fwrite(path, lint034_deep_source(200, 100)))
+    compile_and_collect(t, path) $(issues; count) {
+        let found <- [for (issue in issues); issue; where find(issue, "LINT034") >= 0]
+        t |> equal(length(found), 2,
+            "one at the call, one at the push: {count} in all\n{join(issues, "\n")}")
+    }
+}
+
 [test(description = "a pointer-holding @pool declaration with no emptying call in its module is reported at the declaration, and a drained one is not")]
 def test_lint035_sites(t : T?) {
     t |> run("each line marked LINT035 gets one finding, the rest get none") @@(t : T?) {

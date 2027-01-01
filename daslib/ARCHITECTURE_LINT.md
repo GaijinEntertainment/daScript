@@ -204,14 +204,14 @@ style_lint is `ARCHITECTURE_STYLE_LINT.md`.
   emptied since - and joins two paths by keeping a store from either and an emptying only
   from both, so an emptying counts where every path makes it. A `return` runs the enclosing
   `finally` blocks on its own state before it is judged. A loop body is walked twice, so an
-  exit of the second round sees the first round's end state. A `goto` stands the rule down
-  with LINT010 and LINT023 (`flow_jumps`).
+  exit of the second round sees the first round's end state. An `elif` chain is walked in a
+  loop. A `goto` stands the rule down with LINT010 and LINT023 (`flow_jumps`).
 - **LINT034 reads a call through its summary** (`lint034_summary_of`, memoized per program):
   the stores it leaves in containers that hang off its parameters, plus those in its globals
   when it is private, and the containers every exit leaves empty. A private function's callers
-  are all in the module under lint and are walked too, which is what makes handing them the
-  duty sound; a public function's global is reported in that function. This moves a helper's
-  fill to its caller and pairs a queue function with its flush.
+  are all in the module under lint and walked too, so handing them the duty is sound; a public
+  function's global is reported in that function. This moves a helper's fill to its caller and
+  pairs a queue with its flush. Callees are summarized first, from a list: no stack per call.
 - **LINT034 reports at the store, not at the exit.** A function has many exits and the store
   is one; the fix adds an emptying at each exit, and the store is the line a suppression
   belongs on.
