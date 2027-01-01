@@ -33,3 +33,33 @@ def test_string_clone_global_init_multiple_contexts(t : T?) {
         t |> success(!same_string_storage(global_clone, global_source))
     }
 }
+
+[test(description = "under multiple_contexts a clone of a table, temporary or not, gets its own copy of every string key, a distinct string included")]
+def test_table_clone_copies_string_keys_multiple_contexts(t : T?) {
+    let source = get_das_root()
+    let by_text <- { source => 1 }
+    let by_root <- { Root(source) => 1 }
+    let texts <- { source }
+    unsafe {
+        let text_clones <- [clone_to_move(by_text),
+            clone_to_move(reinterpret<table<string; int>#>(by_text))]
+        for (copy in text_clones) {
+            for (key in keys(copy)) {
+                t |> equal(key, source)
+                t |> success(!same_string_storage(key, source))
+            }
+        }
+        let root_clones <- [clone_to_move(by_root),
+            clone_to_move(reinterpret<table<Root; int>#>(by_root))]
+        for (copy in root_clones) {
+            for (key in keys(copy)) {
+                t |> equal(*key, source)
+                t |> success(!same_string_storage(*key, source), "a distinct string")
+            }
+        }
+    }
+    let set_clone := texts
+    for (key in keys(set_clone)) {
+        t |> success(!same_string_storage(key, source), "a table without values")
+    }
+}

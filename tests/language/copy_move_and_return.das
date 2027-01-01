@@ -529,6 +529,25 @@ def test_clone_of_a_temporary_table_keeps_distinct_keys(t : T?) {
         unsafe(reinterpret<table<Caption; int>#>(captions)))
 }
 
+typedef distinct Handle = int?
+
+[test(description = "a clone of a temporary table keeps its pointer keys, a distinct pointer included")]
+def test_clone_of_a_temporary_table_keeps_pointer_keys(t : T?) {
+    var number = 5
+    unsafe {
+        var pointer = addr(number)
+        var handle = Handle(pointer)
+        let by_pointer <- clone_to_move(reinterpret<table<int?; int>#>({ pointer => 3 }))
+        t |> equal(by_pointer?[pointer] ?? 0, 3)
+        let by_handle <- clone_to_move(reinterpret<table<Handle; int>#>({ handle => 4 }))
+        t |> equal(by_handle?[handle] ?? 0, 4)
+        let pointers <- clone_to_move(reinterpret<table<int?>#>({ pointer }))
+        t |> success(pointers |> key_exists(pointer))
+        let handles <- clone_to_move(reinterpret<table<Handle>#>({ handle }))
+        t |> success(handles |> key_exists(handle))
+    }
+}
+
 struct Cell {
     text : string
 }

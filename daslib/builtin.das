@@ -1476,41 +1476,34 @@ def clone(var a : array<auto(TT)>; var b : array<TT> ==const | #) {
     }
 }
 
+def private _table_key_clone(key : auto(KT) | #) : KT -const -# -& {
+    //! A key of a table as a key of its clone, by no operator of the
+    //! user: a string is copied where `:=` copies it, a pointer is kept.
+    static_if (typeinfo is_string(_table_temp_key_plain(key))) {
+        var copy : KT -const -# -&
+        copy !:= key
+        return copy
+    } else {
+        return unsafe(reinterpret<KT -const -# -&>(key))
+    }
+}
+
 def clone(var a : table<auto(KT)>; b : table<KT> | #) {
     clear(a)
     for (k in keys(b)) {
-        static_if (typeinfo is_temp(b) && typeinfo is_distinct(type<KT>)) {
-            var kk : KT
-            kk !:= unsafe(reinterpret<KT const#>(k))
-            __builtin_table_set_insert(a, kk)
+        static_if (typeinfo is_temp_type(type<KT>)) {
+            __builtin_table_set_insert(a, _table_key_clone(k))
         } else {
             __builtin_table_set_insert(a, k)
         }
     }
 }
 
-def clone(var a : table<string>; b : table<string> | #) {
-    clear(a)
-    for (k in keys(b)) {
-        var kk : string
-        static_if (typeinfo is_temp(b)) {
-            kk !== clone_string(k)
-        } else {
-            kk !:= k
-        }
-        __builtin_table_set_insert(a, kk)
-    }
-}
-
 def clone(var a : table<auto(KT); auto(VT)>; b : table<KT; VT> ==const | #) {
     clear(a)
     for (k, v in keys(b), values(b)) {
-        static_if (typeinfo is_temp(b) && typeinfo is_distinct(type<KT>)) {
-            var kk : KT
-            kk !:= unsafe(reinterpret<KT const#>(k))
-            unsafe(a[kk]) := unsafe(reinterpret<VT const#>(v))
-        } static_elif (typeinfo is_temp(b)) {
-            unsafe(a[k]) := unsafe(reinterpret<VT const#>(v))
+        static_if (typeinfo is_temp_type(type<KT>)) {
+            unsafe(a[_table_key_clone(k)]) := v
         } else {
             unsafe(a[k]) := v
         }
@@ -1520,48 +1513,10 @@ def clone(var a : table<auto(KT); auto(VT)>; b : table<KT; VT> ==const | #) {
 def clone(var a : table<auto(KT); auto(VT)>; var b : table<KT; VT> ==const | #) {
     clear(a)
     for (k, v in keys(b), values(b)) {
-        static_if (typeinfo is_temp(b) && typeinfo is_distinct(type<KT>)) {
-            var kk : KT
-            kk !:= unsafe(reinterpret<KT const#>(k))
-            unsafe(a[kk]) := unsafe(reinterpret<VT#>(v))
-        } static_elif (typeinfo is_temp(b)) {
-            unsafe(a[k]) := unsafe(reinterpret<VT#>(v))
+        static_if (typeinfo is_temp_type(type<KT>)) {
+            unsafe(a[_table_key_clone(k)]) := v
         } else {
             unsafe(a[k]) := v
-        }
-    }
-}
-
-def clone(var a : table<string; auto(VT)>; b : table<string; VT> ==const | #) {
-    clear(a)
-    for (k, v in keys(b), values(b)) {
-        var kk : string
-        static_if (typeinfo is_temp(b)) {
-            kk !== clone_string(k)
-        } else {
-            kk !:= k
-        }
-        static_if (typeinfo is_temp(b)) {
-            unsafe(a[kk]) := unsafe(reinterpret<VT const#>(v))
-        } else {
-            unsafe(a[kk]) := v
-        }
-    }
-}
-
-def clone(var a : table<string; auto(VT)>; var b : table<string; VT> ==const | #) {
-    clear(a)
-    for (k, v in keys(b), values(b)) {
-        var kk : string
-        static_if (typeinfo is_temp(b)) {
-            kk !== clone_string(k)
-        } else {
-            kk !:= k
-        }
-        static_if (typeinfo is_temp(b)) {
-            unsafe(a[kk]) := unsafe(reinterpret<VT#>(v))
-        } else {
-            unsafe(a[kk]) := v
         }
     }
 }
@@ -1623,17 +1578,20 @@ def clone(var args; var nargs : array<auto(TT)?>) {
 }
 
 [unsafe_outside_of_for, nodiscard]
-def keys(a : table<auto(keyT); auto(valT)> ==const | #) : iterator<keyT -const> {
-    var it : iterator<keyT -const>
-    __builtin_table_keys(it, a, typeinfo sizeof(type<keyT>))
-    return <- it
-}
-
-[unsafe_outside_of_for, nodiscard]
-def keys(var a : table<auto(keyT); auto(valT)> ==const | #) : iterator<keyT -const> {
-    var it : iterator<keyT -const>
-    __builtin_table_keys(it, a, typeinfo sizeof(type<keyT>))
-    return <- it
+def keys(a : table<auto(keyT); auto(valT)> | #) {
+    //! Iterates over the keys of a table. A key of a temporary table is
+    //! temporary too when it holds a string or a pointer.
+    static_if (typeinfo is_temp(a) && typeinfo is_temp_type(type<keyT>)) {
+        var it : iterator<keyT -const#>
+        __builtin_table_keys(it, a, typeinfo sizeof(type<keyT>))
+        unsafe {
+            return <- it
+        }
+    } else {
+        var it : iterator<keyT -const>
+        __builtin_table_keys(it, a, typeinfo sizeof(type<keyT>))
+        return <- it
+    }
 }
 
 def values(a : table<auto(keyT)> ==const | #) {
@@ -1645,17 +1603,37 @@ def values(var a : table<auto(keyT)> ==const | #) {
 }
 
 [unsafe_outside_of_for, nodiscard]
-def values(a : table<auto(keyT); auto(valT)> ==const | #) : iterator<valT& const> {
-    var it : iterator<valT& const>
-    __builtin_table_values(it, a, typeinfo sizeof(type<valT>))
-    return <- it
+def values(a : table<auto(keyT); auto(valT)> ==const | #) {
+    //! Iterates over the values of a table by reference. A value of a
+    //! temporary table is temporary too, unless it is a plain value.
+    static_if (typeinfo is_temp(a) && typeinfo is_temp_type(type<valT>)) {
+        var it : iterator<valT const#&>
+        __builtin_table_values(it, a, typeinfo sizeof(type<valT>))
+        unsafe {
+            return <- it
+        }
+    } else {
+        var it : iterator<valT& const>
+        __builtin_table_values(it, a, typeinfo sizeof(type<valT>))
+        return <- it
+    }
 }
 
 [unsafe_outside_of_for, nodiscard]
-def values(var a : table<auto(keyT); auto(valT)> ==const | #) : iterator<valT&> {
-    var it : iterator<valT&>
-    __builtin_table_values(it, a, typeinfo sizeof(type<valT>))
-    return <- it
+def values(var a : table<auto(keyT); auto(valT)> ==const | #) {
+    //! Iterates over the values of a table by reference. A value of a
+    //! temporary table is temporary too, unless it is a plain value.
+    static_if (typeinfo is_temp(a) && typeinfo is_temp_type(type<valT>)) {
+        var it : iterator<valT#&>
+        __builtin_table_values(it, a, typeinfo sizeof(type<valT>))
+        unsafe {
+            return <- it
+        }
+    } else {
+        var it : iterator<valT&>
+        __builtin_table_values(it, a, typeinfo sizeof(type<valT>))
+        return <- it
+    }
 }
 
 def each_kv(a : table<auto(keyT)> ==const | #) {
@@ -1675,32 +1653,33 @@ def each_kv(var a : table<auto(keyT); auto(valT)[]> ==const | #) {
 }
 
 [unsafe_outside_of_for, nodiscard]
-def each_kv(a : table<auto(keyT); auto(valT)> ==const | #) : iterator<tuple<key : keyT; value : valT> -const> {
-    //! Iterates over a table as `(key, value)` named tuples. Both fields are copies (read-only view);
-    //! requires a copyable value type — non-copyable values (arrays, tables) are rejected at compile time.
+def each_kv(a : table<auto(keyT); auto(valT)> | #) {
+    //! Iterates over a table as `(key, value)` named tuples. Both fields
+    //! are copies, and the value type has to be copyable. A tuple of a
+    //! temporary table is temporary too, unless both are plain values.
     concept_assert(typeinfo can_copy(type<valT>), "each_kv requires a copyable value type")
-    var kit <- unsafe(keys(a))
-    var vit <- unsafe(values(a))
-    return <- generator<tuple<key : keyT; value : valT> -const> capture(<- kit, <- vit) {
-        for (k, v in kit, vit) {
-            yield (key = k, value = v)
+    var kit : iterator<keyT -const>     // a generator can't capture an iterator of temporary values
+    var vit : iterator<valT& const>
+    __builtin_table_keys(kit, a, typeinfo sizeof(type<keyT>))
+    __builtin_table_values(vit, a, typeinfo sizeof(type<valT>))
+    static_if (typeinfo is_temp(a)
+            && (typeinfo is_temp_type(type<keyT>) || typeinfo is_temp_type(type<valT>))) {
+        unsafe {
+            return <- generator<tuple<key : keyT; value : valT> -const#> capture(<- kit, <- vit) {
+                for (k, v in kit, vit) {
+                    yield unsafe(
+                        reinterpret<tuple<key : keyT; value : valT> -const#>((key = k, value = v)))
+                }
+                return false
+            }
         }
-        return false
-    }
-}
-
-[unsafe_outside_of_for, nodiscard]
-def each_kv(var a : table<auto(keyT); auto(valT)> ==const | #) : iterator<tuple<key : keyT; value : valT> -const> {
-    //! Iterates over a table as `(key, value)` named tuples. Both fields are copies (read-only view);
-    //! requires a copyable value type — non-copyable values (arrays, tables) are rejected at compile time.
-    concept_assert(typeinfo can_copy(type<valT>), "each_kv requires a copyable value type")
-    var kit <- unsafe(keys(a))
-    var vit <- unsafe(values(a))
-    return <- generator<tuple<key : keyT; value : valT> -const> capture(<- kit, <- vit) {
-        for (k, v in kit, vit) {
-            yield (key = k, value = v)
+    } else {
+        return <- generator<tuple<key : keyT; value : valT> -const> capture(<- kit, <- vit) {
+            for (k, v in kit, vit) {
+                yield (key = k, value = v)
+            }
+            return false
         }
-        return false
     }
 }
 

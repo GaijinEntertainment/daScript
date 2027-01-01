@@ -4,6 +4,7 @@ require dastest/testing_boost public
 require UnitTest
 require daslib/fuzzer
 require daslib/faker
+require _string_clone_init_helper
 
 let {
     TA_TOTAL = 100
@@ -304,7 +305,7 @@ struct Pt {
 [test(description = "each_kv visits every key-value pair of int, string and struct-valued tables, nothing for an empty one, agrees with zipped keys and values, and yields copies")]
 def test_each_kv(t : T?) {
     t |> run("int keys, int values") @(t : T?) {
-        var tab <- {for (i in range(10)); i => i * 10}
+        let tab <- {for (i in range(10)); i => i * 10}
         var n = 0
         var ksum = 0
         var vsum = 0
@@ -318,7 +319,7 @@ def test_each_kv(t : T?) {
         t |> equal(vsum, 450)
     }
     t |> run("string keys, float values") @(t : T?) {
-        var tab <- {"a" => 1.5, "b" => 2.5}
+        let tab <- {"a" => 1.5, "b" => 2.5}
         var s = 0.0
         for (kv in each_kv(tab)) {
             s += kv.value
@@ -326,7 +327,7 @@ def test_each_kv(t : T?) {
         t |> equal(s, 4.0)
     }
     t |> run("struct values") @(t : T?) {
-        var tab <- {1 => Pt(x = 10, y = 20), 2 => Pt(x = 30, y = 40)}
+        let tab <- {1 => Pt(x = 10, y = 20), 2 => Pt(x = 30, y = 40)}
         var xs = 0
         var ys = 0
         for (kv in each_kv(tab)) {
@@ -591,7 +592,7 @@ def test_key_bit_patterns(t : T?) {
 [test(description = "iterating the keys of int4- and float4-keyed tables with bool values yields every key intact")]
 def test_vector_keys_iterate_past_bool_values(t : T?) {
     t |> run("int4 keys, bool values") @(t : T?) {
-        var tab := {int4(1, 2, 3, 4) => true, int4(5, 6, 7, 8) => false}
+        let tab := {int4(1, 2, 3, 4) => true, int4(5, 6, 7, 8) => false}
         var sum = int4(0)
         for (k in keys(tab)) {
             sum += k
@@ -599,7 +600,7 @@ def test_vector_keys_iterate_past_bool_values(t : T?) {
         t |> equal(sum, int4(6, 8, 10, 12))
     }
     t |> run("float4 keys, bool values") @(t : T?) {
-        var tab := {float4(1.0) => true}
+        let tab := {float4(1.0) => true}
         var n = 0
         for (k in keys(tab)) {
             t |> equal(k, float4(1.0))
@@ -1425,5 +1426,146 @@ def test_float_keys_compare_by_bits(t : T?) {
             t |> equal(tab?[nan] ?? 0, 3)
             t |> equal(length(tab), count + 2)
         }
+    }
+}
+
+var g_entry_number = 7      // a variable, so no text below folds into a constant
+
+struct EntryCopies {
+    keys : array<string>
+    values : array<string>
+    pairs : array<tuple<key : string; value : string>>
+    collected : array<string>
+}
+
+def copy_entries(tab : table<string; string>#) : EntryCopies {
+    var copies : EntryCopies
+    for (key, value in keys(tab), values(tab)) {
+        let key_copy := key
+        copies.keys |> push(key_copy)
+        copies.values |> push_clone(value)
+    }
+    for (entry in each_kv(tab)) {
+        copies.pairs |> push_clone(entry)
+    }
+    copies.collected <- to_array(unsafe(values(tab)))
+    return <- copies
+}
+
+[test(description = "the keys and the values of a temporary table are temporary in a loop over keys, values and each_kv: :=, push_clone and to_array copy their strings")]
+def test_entries_of_a_temporary_table(t : T?) {
+    let key = "key {g_entry_number}"
+    let value = "value {g_entry_number}"
+    let tab <- { key => value }
+    let copies <- copy_entries(unsafe(reinterpret<table<string; string>#>(tab)))
+    let wanted = [key, value, key, value, value]
+    let copied = [
+        copies.keys[0],
+        copies.values[0],
+        copies.pairs[0].key,
+        copies.pairs[0].value,
+        copies.collected[0]
+    ]
+    let entry = ["a key", "a value", "the key of a pair", "the value of a pair", "to_array"]
+    for (from, to, which in wanted, copied, entry) {
+        t |> equal(to, from, which)
+        t |> success(!same_string_storage(to, from), which)
+    }
+}
+
+def add_numbers(tab : table<int; int>#; var into : table<int; int>) : array<int> {
+    var seen : array<int>
+    for (key, value in keys(tab), values(tab)) {
+        into |> insert(key, value)
+        seen |> push(key)
+    }
+    for (entry in each_kv(tab)) {
+        seen |> push(entry.value)
+    }
+    return <- seen
+}
+
+def double_numbers(var tab : table<int; int>#) : array<int> {
+    var seen : array<int>
+    for (key, value in keys(tab), values(tab)) {
+        value *= 2
+        seen |> push_from([key, value])
+    }
+    return <- seen
+}
+
+[test(description = "the keys and the values of a temporary table of numbers are plain numbers: they are pushed, inserted, and collected by a comprehension")]
+def test_numbers_of_a_temporary_table(t : T?) {
+    var into : table<int; int>
+    let tab <- { 3 => 4 }
+    lock(tab) $(temporary) {
+        let seen <- add_numbers(temporary, into)
+        t |> equal(seen[0], 3)
+        t |> equal(seen[1], 4)
+        let numbers : array<int> <- [for (key in keys(temporary)); key]
+        t |> equal(numbers[0], 3)
+        let pairs : array<tuple<key : int; value : int>> <- [for (kv in each_kv(temporary)); kv]
+        t |> equal(pairs[0].value, 4)
+    }
+    t |> equal(into?[3] ?? 0, 4)
+    var writable <- { 5 => 6 }
+    let doubled <- double_numbers(unsafe(reinterpret<table<int; int>#>(writable)))
+    t |> equal(doubled[0], 5)
+    t |> equal(doubled[1], 12)
+    t |> equal(writable?[5] ?? 0, 12, "written through the value")
+}
+
+def sum_implicit(tab : table<int; int> implicit) : int {
+    var sum = 0
+    for (key, value in keys(tab), values(tab)) {
+        sum += key + value
+    }
+    for (entry in each_kv(tab)) {
+        sum += entry.key * entry.value
+    }
+    return sum
+}
+
+struct Tally {
+    count : int
+}
+
+typedef TallyEntry = tuple<key : string; value : Tally>
+
+def operator =(var into : TallyEntry&; _from : TallyEntry | #) {
+    into.key = "assigned"
+}
+
+[test(description = "each_kv yields the entries as the table holds them, for a temporary table too: an operator = of the pair does not run")]
+def test_each_kv_runs_no_assignment_operator(t : T?) {
+    let tallies <- { "one" => Tally(count = 4) }
+    for (entry in each_kv(tallies)) {
+        t |> equal(entry.key, "one")
+    }
+    lock(tallies) $(temporary) {
+        for (entry in each_kv(temporary)) {
+            t |> equal(entry.key, "one", "a temporary table")
+            t |> equal(entry.value.count, 4)
+        }
+    }
+}
+
+def count_up(var tab : table<string; Tally>#) {
+    for (value in values(tab)) {
+        value.count++
+    }
+}
+
+[test(description = "keys, values and each_kv take a table argument declared implicit, and values of a writable temporary table writes into the table")]
+def test_entries_of_implicit_and_writable_tables(t : T?) {
+    let tab <- { 3 => 4 }
+    t |> equal(sum_implicit(tab), 19)
+    lock(tab) $(temporary) {
+        t |> equal(sum_implicit(temporary), 19, "a temporary table")
+    }
+    var tallies <- { "one" => Tally(count = 4) }
+    count_up(unsafe(reinterpret<table<string; Tally>#>(tallies)))
+    for (tally in values(tallies)) {
+        t |> equal(tally.count, 5)
     }
 }

@@ -215,7 +215,9 @@ dispatch, the walker, the adapter contract, the generic lanes - is
 - **The table lane's key and value binds are asymmetric on purpose.** `keys(tab)` yields
   non-const elements (writable temp copies), so the key lanes rebind the loop var through a
   `let` before the body sees it; `values(tab)` over the const table param already yields
-  `V& const` and binds directly. Keys are workhorse types, so the copy is free, and
+  `V& const` and binds directly. A temporary table yields its strings, pointers and structs
+  marked `#`: the lane takes a chain that counts them or computes a fresh value, and `linq.das`
+  refuses one that filters by such an entry or returns it. Keys are workhorse types, so the copy is free, and
   downstream `==const` composition (a `push_clone` of a bare projected key) needs the const.
 - **`TableAdapter` emits one flat `for` over `keys` / `values` of the invoke's only
   parameter, the table.** No callback wraps that loop, so a `return` inside it leaves the

@@ -1119,7 +1119,7 @@ def test_join_where_labels_shadow_range_vars(t : T?) {
 [test(description = "a table works as the second from source of a cross product")]
 def test_cross_from_table_source(t : T?) {
     let cars <- mk_cars()
-    var tags <- { 1 => "t1", 2 => "t2" }
+    let tags <- { 1 => "t1", 2 => "t2" }
     let rows <- %linq! from c in cars from kv in tags select "{c.name}:{kv.value}" %%
     t |> equal(length(rows), 6, "a table source works in the second from")
 }
