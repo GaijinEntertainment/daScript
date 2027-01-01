@@ -79,6 +79,12 @@ template <> struct das::das_alias<Point3> : das::das_alias_vec<Point3,float3> {}
 typedef das::vector<Point3> Point3Array;
 
 DAS_MOD_API void testPoint3Array(const das::TBlock<void, const Point3Array> & blk, das::Context * context, das::LineInfoArg * lineinfo);
+DAS_MOD_API int32_t testWalkInWalk(int32_t outerSize, int32_t innerSize);
+
+typedef das::vector<das::TDim<int32_t,3>> Int3DimArray;
+template <> struct das::typeName<das::TDim<int32_t,3>> { constexpr static const char * name() { return "int3dim"; } };
+
+DAS_MOD_API int32_t testWalkVectorOfFixedArrays(int32_t size);
 DAS_MOD_API das::TDim<int32_t,10> testCMRES ( das::Context * __context__ );
 
 struct SomeDummyType {

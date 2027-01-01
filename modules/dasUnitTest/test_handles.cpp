@@ -472,6 +472,42 @@ void testPoint3Array(const TBlock<void,const Point3Array> & blk, Context * conte
     context->invoke(blk, args, nullptr, at);
 }
 
+struct WalkInWalk final : DataWalker {
+    TypeAnnotation * type = nullptr;
+    Point3Array * inner = nullptr;
+    int32_t points = 0;
+    virtual void walk_dim ( char * pa, TypeInfo * ti ) override {
+        if ( auto vec = inner ) {
+            inner = nullptr;
+            type->walk(*this, vec);
+        }
+        DataWalker::walk_dim(pa, ti);
+    }
+    virtual void Float3 ( float3 & ) override { points ++; }
+};
+
+int32_t testWalkInWalk(int32_t outerSize, int32_t innerSize) {
+    Point3Array outer(outerSize), inner(innerSize);
+    WalkInWalk walker;
+    walker.type = (TypeAnnotation *) Module::require("UnitTest")->findAnnotation("Point3Array");
+    walker.inner = &inner;
+    walker.type->walk(walker, &outer);
+    return walker.points;
+}
+
+struct IntCounter final : DataWalker {
+    int32_t ints = 0;
+    virtual void Int ( int32_t & ) override { ints ++; }
+};
+
+int32_t testWalkVectorOfFixedArrays(int32_t size) {
+    Int3DimArray arr(size);
+    IntCounter walker;
+    auto type = (TypeAnnotation *) Module::require("UnitTest")->findAnnotation("Int3DimArray");
+    type->walk(walker, &arr);
+    return walker.ints;
+}
+
 
 // hands out a TestObjectNotLocal, whose annotation reports isLocal()==false. das code has no other
 // way to obtain one, and a value of a non-local type is what the inliner's argument temp must refuse.
@@ -819,6 +855,11 @@ Module_UnitTest::Module_UnitTest() : Module("UnitTest") {
         SideEffects::none, "testStringArgLength")->arg("str");
     addExtern<DAS_BIND_FUN(testPoint3Array)>(*this, lib, "testPoint3Array",
         SideEffects::modifyExternal, "testPoint3Array");
+    addExtern<DAS_BIND_FUN(testWalkInWalk)>(*this, lib, "test_walk_in_walk",
+        SideEffects::modifyExternal, "testWalkInWalk")->args({"outer_size","inner_size"});
+    addAnnotation(new ManagedVectorAnnotation<Int3DimArray>("Int3DimArray",lib));
+    addExtern<DAS_BIND_FUN(testWalkVectorOfFixedArrays)>(*this, lib, "test_walk_vector_of_fixed_arrays",
+        SideEffects::modifyExternal, "testWalkVectorOfFixedArrays")->args({"size"});
     // keyed handle whose index yields a pointer - the jit's pointer arm (see PtrSlotsAnnotation)
     addAnnotation(new PtrSlotsAnnotation(lib));
     addExtern<DAS_BIND_FUN(testPtrSlots)>(*this, lib, "testPtrSlots",

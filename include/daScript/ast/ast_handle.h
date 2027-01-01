@@ -570,24 +570,21 @@ namespace das
             if ( !ati.load() ) {
                 lock_guard<recursive_mutex> guard(g_handleTypeInfoMutex);
                 if ( !ati.load() ) {
-                    // gc_local: scratch TypeDecls just to drive makeTypeInfo —
-                    // read once, never stored on the result. RAII unlinks from
-                    // the thread gc_root immediately and deletes at scope exit.
-                    // BOTH nodes need a guard - the fixed-array head does not own its element.
+                    gc_guard scratchTypes;
                     auto elemType = new TypeDecl(*vecType);
-                    gc_local<TypeDecl> elemGuard(elemType);
                     elemType->ref = 0;
-                    gc_local<TypeDecl> dimType(makeFixedArrayTypeDecl(1, elemType));
-                    TypeInfo * tinfo = helpA.makeTypeInfo(nullptr, dimType);
+                    TypeInfo * tinfo = helpA.makeTypeInfo(nullptr, makeFixedArrayTypeDecl(1, elemType));
                     tinfo->flags |= TypeInfo::flag_isHandled;
                     this->ati.store(tinfo);
                 }
             }
             auto pVec = (VectorType *)vec;
-            auto tinfo = this->ati.load();
-            auto atit = *tinfo;
-            atit.dim[atit.dimSize - 1] = uint32_t(pVec->size());
-            atit.size = int(tinfo->size * pVec->size());
+            auto atit = *this->ati.load();
+            auto dim = (uint32_t *) alloca(atit.dimSize * sizeof(uint32_t));
+            memcpy(dim, atit.dim, atit.dimSize * sizeof(uint32_t));
+            dim[0] = uint32_t(pVec->size());
+            atit.dim = dim;
+            atit.size = int(atit.size * dim[0]);
             walker.walk_dim((char *)pVec->data(), &atit);
         }
         virtual bool isYetAnotherVectorTemplate() const override { return true; }
