@@ -508,13 +508,17 @@ struct LateCloned {
     v : int
 }
 
+struct LateClonedPart {
+    part : LateCloned
+}
+
 struct LateDeleted {
     v : int
 }
 
 var g_late_finalize_count = 0
 
-[test(description = "a =, <-, := or delete ahead of a user operator whose signature names a later typedef waits for that operator, and does not take the built-in copy, move, clone or finalizer")]
+[test(description = "a =, <-, := or delete ahead of a user operator whose signature names a later typedef waits for that operator, and does not take the built-in copy, move, clone or finalizer, and neither does a clone of a struct or an array that holds the type")]
 def test_assignment_ahead_of_unresolved_signature(t : T?) {
     var copy_to, copy_from : LateCopied
     copy_from.v = 4
@@ -528,6 +532,14 @@ def test_assignment_ahead_of_unresolved_signature(t : T?) {
     clone_from.v = 5
     clone_to := clone_from
     t |> equal(clone_to.v, 105)
+    var part_to : LateClonedPart
+    let part_from = LateClonedPart(part = clone_from)
+    part_to := part_from
+    t |> equal(part_to.part.v, 105)
+    var list_to : array<LateCloned>
+    let list_from = [clone_from]
+    list_to := list_from
+    t |> equal(list_to[0].v, 105)
     var deleted : LateDeleted
     delete deleted
     t |> equal(g_late_finalize_count, 1)
@@ -1207,4 +1219,337 @@ def test_ancestor_operator_in_unsafe_and_from_a_temporary(t : T?) {
     var target : OwnTemporary
     clone_into_temporary(unsafe(reinterpret<OwnTemporary&#>(target)), own)
     t |> equal(target.id, 8, "the struct's own operator for a temporary destination")
+}
+
+struct Score {
+    points : int
+}
+
+def operator :=(var dst : Score&; src : Score | #) {
+    dst.points += src.points + 100
+}
+
+typedef distinct ScoreId = int
+
+def operator :=(var dst : ScoreId&; src : ScoreId) {
+    dst !:= ScoreId(*src + 100)
+}
+
+struct Scored {
+    score : Score
+}
+
+struct ScoredWithId {
+    scored : Scored
+    id : ScoreId
+}
+
+struct BonusScore : Score {
+    bonus : int
+}
+
+struct WithBonus {
+    bonus : BonusScore
+}
+
+struct ScoreLink {
+    score : Score
+    next : ScoreLink?
+}
+
+typedef ScoreOr = variant<words : int4; score : Score; scored : Scored>
+
+[test(description = "a clone of a copyable struct, tuple, variant or fixed array runs the operator := of a part, however deep, one of an ancestor of the part and one of a distinct type included")]
+def test_clone_runs_the_operators_of_copyable_parts(t : T?) {
+    let score = Score(points = 1)
+    let from = ScoredWithId(scored = Scored(score = score), id = ScoreId(1))
+    var twice : ScoredWithId
+    twice := from
+    t |> equal(twice.scored.score.points, 101, "a field of a field")
+    t |> equal(*twice.id, 101, "a field of a distinct type")
+    let bonus := WithBonus(bonus = BonusScore(points = 1, bonus = 7))
+    t |> equal(bonus.bonus.points, 101, "the operator of the part's ancestor")
+    t |> equal(bonus.bonus.bonus, 7, "the field the part adds")
+    var link = ScoreLink(score = score)
+    let linked := link
+    t |> equal(linked.score.points, 101, "a struct with a pointer to itself")
+    let pair := (score, 5)
+    t |> equal(pair._0.points, 101, "a tuple")
+    t |> equal(pair._1, 5)
+    var grid : Score[2][2]
+    grid[1][1] = score
+    let grid_copy := grid
+    t |> equal(grid_copy[1][1].points, 101, "a fixed array of fixed arrays")
+    let either := ScoreOr(scored = Scored(score = score))
+    t |> equal((either as scored).score.points, 101, "a variant")
+}
+
+[test(description = "a clone of an array or a table, push_clone, insert_clone, a field initializer and a capture by clone run the operator := of the parts of copyable plain elements, and the clone of an array of the elements too")]
+def test_containers_clone_copyable_elements_by_their_operators(t : T?) {
+    let from = Scored(score = Score(points = 1))
+    let scores := [from.score]
+    t |> equal(scores[0].points, 101, "an array of the type")
+    let pair = fixed_array(from.score, from.score)
+    let pair_copy := pair
+    t |> equal(pair_copy[1].points, 101, "a constant fixed array")
+    let list := [from]
+    t |> equal(list[0].score.points, 101, "an array of structs that hold it")
+    var rows : array<Scored[2]>
+    rows |> resize(1)
+    rows[0][1] = from
+    let rows_copy := rows
+    t |> equal(rows_copy[0][1].score.points, 101, "an array of fixed arrays")
+    var by_id := { 1 => from }
+    t |> equal(unsafe(by_id[1]).score.points, 101, "a table")
+    by_id |> insert_clone(2, from)
+    t |> equal(unsafe(by_id[2]).score.points, 101, "insert_clone")
+    var pushed : array<Scored>
+    pushed |> push_clone(from)
+    t |> equal(pushed[0].score.points, 101, "push_clone")
+    let made = ScoredWithId(scored := from)
+    t |> equal(made.scored.score.points, 101, "a field initializer")
+    var captured <- @capture(:= from)() : int {
+        return from.score.points
+    }
+    t |> equal(invoke(captured), 101, "a capture by clone")
+    unsafe {
+        delete captured
+    }
+}
+
+def points_of_temporaries(scored : Scored#;
+                          list : array<Score>#) : tuple<field : int; element : int> {
+    let scored_copy := scored
+    let list_copy := list
+    return (field = scored_copy.score.points, element = list_copy[0].points)
+}
+
+[test(description = "a clone of a temporary copyable struct and of a temporary array of plain structs runs an operator := that takes a temporary value")]
+def test_clone_of_temporary_copyable_parts(t : T?) {
+    let scored = Scored(score = Score(points = 1))
+    let list = [scored.score]
+    let points = points_of_temporaries(unsafe(reinterpret<Scored#>(scored)),
+                                       unsafe(reinterpret<array<Score>#>(list)))
+    t |> equal(points.field, 101)
+    t |> equal(points.element, 101)
+}
+
+[test(description = "a clone that changes the alternative of a variant gives the operator := of the new one a zeroed destination, not the bytes of the old one")]
+def test_variant_clone_zeroes_the_new_alternative(t : T?) {
+    var to = ScoreOr(words = int4(9))
+    to := ScoreOr(score = Score(points = 1))
+    t |> equal((to as score).points, 101)
+}
+
+struct Ranked {
+    score : Score
+    rank : int
+}
+
+def operator :=(var dst : Ranked&; src : Ranked) {
+    dst !:= src
+    dst.rank = 7
+}
+
+[test(description = "the raw !:= runs the operators := of the parts when the type has none of its own, and inside the type's own operator it copies a copyable value whole; = runs no operator :=")]
+def test_raw_clone_and_operators_of_parts(t : T?) {
+    let scored = Scored(score = Score(points = 1))
+    var raw : Scored
+    raw !:= scored
+    t |> equal(raw.score.points, 101)
+    let ranked := Ranked(score = scored.score)
+    t |> equal(ranked.score.points, 1)
+    t |> equal(ranked.rank, 7)
+    let copied = scored
+    t |> equal(copied.score.points, 1)
+}
+
+struct ScoreTree {
+    score : Score
+    kids : array<ScoreTree>
+}
+
+struct NoOperator {
+    id : int
+    kids : array<NoOperator>
+}
+
+[test(description = "typeinfo has_user_clone is true when := of the type runs an operator := of the program, for the type, a part, an element or a table value, and false for a pointer to one and a key")]
+def test_has_user_clone(t : T?) {
+    t |> success(typeinfo has_user_clone(type<Score>))
+    t |> success(typeinfo has_user_clone(type<Score const>))
+    t |> success(typeinfo has_user_clone(type<Score#>))
+    t |> success(typeinfo has_user_clone(type<Scored#>))
+    t |> success(typeinfo has_user_clone(type<BonusScore>))
+    t |> success(typeinfo has_user_clone(type<ScoredWithId>))
+    t |> success(typeinfo has_user_clone(type<tuple<int; Score>>))
+    t |> success(typeinfo has_user_clone(type<ScoreOr>))
+    t |> success(typeinfo has_user_clone(type<Scored[2]>))
+    t |> success(typeinfo has_user_clone(type<array<Scored>>))
+    t |> success(typeinfo has_user_clone(type<table<int; Scored>>))
+    t |> success(typeinfo has_user_clone(type<ScoreTree>))
+    t |> success(!typeinfo has_user_clone(type<NoOperator>))
+    t |> success(!typeinfo has_user_clone(type<Score?>))
+    t |> success(!typeinfo has_user_clone(type<table<ScoreId; int>>))
+    t |> success(!typeinfo has_user_clone(type<int>))
+}
+
+struct LateScored {
+    score = late_score(1)
+}
+
+def clone_late_scored(var dst : LateScored; src : LateScored) {
+    dst := src
+}
+
+struct LateOperator {
+    points : int
+}
+
+def late_operator_is_found() : bool => typeinfo has_user_clone(type<LateOperator>)
+
+def operator :=(var dst : LateOperator&; src : LateOperatorSource) {
+    dst.points = src.points + 100
+}
+
+typedef LateOperatorSource = LateOperator
+
+[test(description = "a clone waits for the type a field takes from a function declared below it, and runs the operator := of that type")]
+def test_clone_waits_for_the_type_of_a_field(t : T?) {
+    let from = LateScored()
+    var to = default<LateScored>
+    to := from
+    t |> equal(to.score.points, 102, "the 1 of the default value and the 101 the operator adds")
+    clone_late_scored(to, from)
+    t |> equal(to.score.points, 203, "a function that reads the field type before it is known")
+    t |> success(typeinfo has_user_clone(type<LateScored>))
+    t |> success(late_operator_is_found(),
+                 "asked above an operator that names a type declared below it")
+}
+
+def late_score(points : int) : auto => later_score(points)
+
+def later_score(points : int) : auto => Score(points = points)
+
+struct FromTemporary {
+    points : int
+}
+
+def operator :=(var dst : FromTemporary&#; src : FromTemporary#) {
+    dst.points = src.points + 100
+}
+
+struct HoldsTemporary {
+    part : FromTemporary#
+}
+
+struct TakesTemporary {
+    points : int
+}
+
+def operator :=(var dst : TakesTemporary&; src : TakesTemporary#) {
+    dst.points = src.points + 100
+}
+
+struct HoldsTaker {
+    part : TakesTemporary
+}
+
+def points_of_clone(from : HoldsTaker) : int {
+    let to := from
+    return to.part.points
+}
+
+def points_of_clone(from : HoldsTaker#) : int {
+    var to : HoldsTaker
+    to := from
+    return to.part.points
+}
+
+[test(description = "an operator := of a part that takes only temporary values runs in a clone of a temporary struct and not in a clone of a regular one")]
+def test_operator_of_a_part_that_takes_only_temporary_values(t : T?) {
+    let from = HoldsTaker(part = TakesTemporary(points = 1))
+    t |> equal(points_of_clone(from), 1)
+    t |> equal(points_of_clone(unsafe(reinterpret<HoldsTaker#>(from))), 101)
+}
+
+[test(description = "a field of a temporary type in a regular struct is cloned by an operator := that takes only temporary values, and a regular field of the same type is copied")]
+def test_clone_of_a_field_of_a_temporary_type(t : T?) {
+    var from, to : HoldsTemporary
+    from.part.points = 1
+    to := from
+    t |> equal(to.part.points, 101)
+    t |> success(typeinfo has_user_clone(type<HoldsTemporary>))
+    let plain := (FromTemporary(points = 1), 5)
+    t |> equal(plain._0.points, 1)
+}
+
+struct HoldsPlain {
+    part : FromTemporary
+}
+
+struct TwoWay {
+    points : int
+}
+
+def operator :=(var dst : TwoWay&; src : TwoWay) {
+    dst.points = src.points + 10
+}
+
+def operator :=(var dst : TwoWay&#; src : TwoWay#) {
+    dst.points = src.points + 100
+}
+
+struct HoldsTwoWay {
+    part : TwoWay
+}
+
+struct TwoWayThenTemporary {
+    regular : HoldsTwoWay
+    temporary : HoldsTwoWay#
+}
+
+struct TakerThenTemporary {
+    regular : HoldsTaker
+    temporary : HoldsTaker#
+}
+
+struct TemporaryThenTaker {
+    temporary : HoldsTaker#
+    regular : HoldsTaker
+}
+
+struct PlainThenTemporary {
+    regular : HoldsPlain
+    temporary : HoldsPlain#
+}
+
+struct TemporaryThenPlain {
+    temporary : HoldsPlain#
+    regular : HoldsPlain
+}
+
+def points_of_both_fields(var from, to : auto) : int {
+    from.regular.part.points = 1
+    from.temporary.part.points = 1
+    to := from
+    return to.regular.part.points * 1000 + to.temporary.part.points
+}
+
+[test(description = "a part of a field of a temporary struct type is a temporary target: an operator := for a regular target leaves it to the copy, one for a temporary target runs, a type with both runs each in its field, and the order of the fields changes nothing")]
+def test_clone_of_a_part_of_a_temporary_field(t : T?) {
+    var takerFirst, takerFirstTo : TakerThenTemporary
+    t |> equal(points_of_both_fields(takerFirst, takerFirstTo), 1001)
+    var takerLast, takerLastTo : TemporaryThenTaker
+    t |> equal(points_of_both_fields(takerLast, takerLastTo), 1001)
+    t |> success(!typeinfo has_user_clone(type<TakerThenTemporary>))
+    t |> success(!typeinfo has_user_clone(type<TemporaryThenTaker>))
+    var plainFirst, plainFirstTo : PlainThenTemporary
+    t |> equal(points_of_both_fields(plainFirst, plainFirstTo), 1101)
+    var plainLast, plainLastTo : TemporaryThenPlain
+    t |> equal(points_of_both_fields(plainLast, plainLastTo), 1101)
+    t |> success(typeinfo has_user_clone(type<PlainThenTemporary>))
+    t |> success(typeinfo has_user_clone(type<TemporaryThenPlain>))
+    var twoWay, twoWayTo : TwoWayThenTemporary
+    t |> equal(points_of_both_fields(twoWay, twoWayTo), 11101)
 }

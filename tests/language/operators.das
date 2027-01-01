@@ -1329,10 +1329,11 @@ def test_own_logical_operator_in_a_chain(t : T?) {
     t |> equal(g_gate_calls, 4)
 }
 
-[test(description = "the finalize made for a pointer and the clone made for a variant run the built-in operators when the program has its own")]
+[test(description = "the finalize made for a pointer and the clones made for a variant and for a fixed array run the built-in operators when the program has its own")]
 def test_generated_functions_among_own_operators(t : T?) {
     g_own_operator_calls = 0
     t |> success(delete_a_pointer())
     t |> equal(clone_a_variant(), 2)
+    t |> equal(clone_fixed_arrays(), int2(102, 104))
     t |> equal(g_own_operator_calls, 0)
 }

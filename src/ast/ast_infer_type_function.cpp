@@ -1416,7 +1416,7 @@ namespace das {
         if (!type->canCopy()) return false;
         auto plain = new TypeDecl(*type);
         plain->constant = false;
-        return !userCloneTakes(plain, plain) && !findAncestorAssign("clone", plain, plain).function;
+        return !userCloneTakes(plain, plain) && !findAncestorAssign("clone", plain, plain).function && !partHasUserClone(plain, plain);
     }
     bool InferTypes::hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const {
         MatchingFunctions generics;
@@ -1466,6 +1466,7 @@ namespace das {
             }
             const bool hasClone = any_of(clones.begin(), clones.end(), isUserFunction);
             constantAllows &= hasClone || !type->constant || type->canCloneFromConst() || copiesConstantField(type);
+            if (reportedPending(pendingMark, "clone", at)) return AssignCheck::refused;
             canAssign = hasClone || (typeAllows && constantAllows);
             cloneIsUnsafe = any_of(clones.begin(), clones.end(), [](const Function *fn) { return fn->unsafeOperation; });
         }
@@ -1555,6 +1556,45 @@ namespace das {
         if (takes(false, false) || takes(true, false)) return true;
         return source->temporary && (takes(false, true) || takes(true, true));
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#clone-of-parts
+    bool InferTypes::partHasUserClone(const TypeDeclPtr &type, const TypeDeclPtr &source, SeenParts &seen) const {
+        const auto runs = [&](const TypeDeclPtr &part) {
+            if (!part || part->isVoid()) return false;
+            if (part->isUnresolved()) {
+                ++pendingCandidateCount;
+                return false;
+            }
+            const auto &from = part->temporary ? part : source;
+            TypeDeclPtr into = part;
+            if (type->temporary && !part->temporary) {
+                into = new TypeDecl(*part);
+                into->temporary = true;
+            }
+            return hasUserClone(into, from) || partHasUserClone(into, from, seen);
+        };
+        switch (type->baseType) {
+        case Type::tFixedArray:
+        case Type::tArray:
+            return runs(type->firstType);
+        case Type::tTable:
+            return runs(type->secondType);
+        case Type::tTuple:
+        case Type::tVariant:
+            return any_of(type->argTypes.begin(), type->argTypes.end(), runs);
+        case Type::tStructure: {
+            auto &seenStructs = seen[(type->temporary ? 1 : 0) + (source->temporary ? 2 : 0)];
+            if (!type->structType || !seenStructs.insert(type->structType).second) return false;
+            const auto &fields = type->structType->fields;
+            return any_of(fields.begin(), fields.end(), [&](const auto &field) { return !field.classMethod && runs(field.type); });
+        }
+        default:
+            return false;
+        }
+    }
+    bool InferTypes::partHasUserClone(const TypeDeclPtr &type, const TypeDeclPtr &source) const {
+        SeenParts seen;
+        return partHasUserClone(type, source, seen);
+    }
     bool InferTypes::userCloneTakes(const TypeDeclPtr &to, const TypeDeclPtr &from) const {
         MatchingFunctions generics;
         const auto functions = getAssignFunc("clone", to, from, generics);
@@ -1571,6 +1611,7 @@ namespace das {
         const auto fn = type->isTuple() ? makeCloneTuple(at, type, source->constant)
             : type->isVariant() ? makeCloneVariant(at, type, source->constant)
             : makeClone(type->structType);
+        fn->arguments[0]->type->temporary = type->temporary;
         const auto &from = fn->arguments[1]->type;
         from->constant = source->constant;
         from->explicitConst = true;

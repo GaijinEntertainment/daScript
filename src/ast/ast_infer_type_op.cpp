@@ -1244,7 +1244,10 @@ namespace das {
             reportCantClone("type " + describeType(expr->left->type) + " can't be cloned from " + describeType(expr->right->type),
                             expr->left->type, expr->at);
         } else if (!relaxedPointerConst && expr->right->type->constant && !expr->right->type->canCloneFromConst()) {
-            if (readsConstantField(expr) && copiesConstantField(expr->right->type)) {
+            const auto pendingMark = pendingCandidateCount;
+            const bool copiesField = readsConstantField(expr) && copiesConstantField(expr->right->type);
+            if (reportedPending(pendingMark, "clone", expr->at)) return Visitor::visit(expr);
+            if (copiesField) {
                 reportAstChanged();
                 auto raw = new ExprCopy(expr->at, expr->left, makeMutable(expr->at, expr->right, expr->right->type), true);
                 raw->generated = true;
@@ -1299,9 +1302,11 @@ namespace das {
                 }
             } else if (!expr->no_promotion && hasUserClone(cloneType, expr->right->type)) {
                 return callClone("_::clone");
-            } else if (reportedPending(pendingMark, "clone", expr->at)) {
+            }
+            const bool copiesWhole = rawCloneOfCopyable || !partHasUserClone(cloneType, expr->right->type);
+            if (reportedPending(pendingMark, "clone", expr->at)) {
                 return Visitor::visit(expr);
-            } else if (cloneType->canCopy(expr->right->type->isTemp() || multiContext)) {
+            } else if (copiesWhole && cloneType->canCopy(expr->right->type->isTemp() || multiContext)) {
                 reportAstChanged();
                 auto eCopy = new ExprCopy(expr->at, expr->left->clone(), expr->right->clone());
                 eCopy->allowCopyTemp = true;

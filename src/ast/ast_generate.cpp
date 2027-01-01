@@ -2223,7 +2223,7 @@ namespace das {
             const string & argn = variantType->argNames[argi];
             auto cb = new ExprBlock();
             cb->at = at;
-            if ( !variantType->argTypes[argi]->isVoid() && !variantType->argTypes[argi]->canCopy() ) {
+            if ( !variantType->argTypes[argi]->isVoid() ) {
                 auto dv = new ExprVar(at, "dest");
                 auto disv = new ExprIsVariant(at, dv, argn);
                 disv->no_promotion = true;

@@ -117,7 +117,7 @@ reference.
 Generated per type: arrays resize the destination and clone each element; tables clear it and
 re-insert every key/value; structs clone non-POD fields and copy POD ones; tuples element-wise;
 variants only the active element. A user-defined `def clone(var dest : T; src : T)` overrides all
-of that, and wins even for types not natively cloneable. For a struct derived from `T`, `:=` runs it
+of that, for a `T` inside another value too, and wins even for types not natively cloneable. For a struct derived from `T`, `:=` runs it
 for the `T` part and clones the added fields; a call `clone(a, b)` runs it alone.
 
 ---

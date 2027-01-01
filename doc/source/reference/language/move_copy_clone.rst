@@ -210,7 +210,8 @@ Clone (:=)
 --------------------
 
 The clone operator creates a deep copy of the right-hand side. Unlike ``=`` (which is a
-shallow bitwise copy), ``:=`` recursively clones all nested containers and non-POD fields:
+shallow bitwise copy), ``:=`` recursively clones all nested containers and non-POD fields, and
+runs the custom clone of any part that has one, except a key of a table:
 
 .. code-block:: das
 
@@ -256,7 +257,7 @@ This expands into:
 
 where ``clone_to_move`` creates a temporary clone and moves it into the new variable.
 
-For POD types, clone initialization is optimized to a plain copy.
+For POD types with no custom clone in them, clone initialization is optimized to a plain copy.
 
 --------------------
 Type Compatibility
@@ -288,7 +289,7 @@ The following table summarizes which operators work with which types:
      - ✗
      - ✓
      - ✓
-   * - Struct (all POD fields)
+   * - Struct (all POD fields, no custom clone)
      - ✓
      - ✓
      - ✓ (becomes copy)

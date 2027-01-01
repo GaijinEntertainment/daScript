@@ -57,6 +57,23 @@ def clone_a_variant() : int {
     return length(to as items)
 }
 
+struct OwnCloned {
+    id : int
+}
+
+def operator :=(var dst : OwnCloned&; src : OwnCloned) {
+    dst.id = src.id + 100
+}
+
+def clone_fixed_arrays() : int2 {
+    var from = fixed_array(OwnCloned(id = 1), OwnCloned(id = 2))
+    let from_constant = fixed_array(OwnCloned(id = 3), OwnCloned(id = 4))
+    var to, to_second : OwnCloned[2]
+    to := from
+    to_second := from_constant
+    return int2(to[1].id, to_second[1].id)
+}
+
 def loops_among_own_operators() : iterator<int> {
     return <- generator<int> {
         let items = [10, 20]
