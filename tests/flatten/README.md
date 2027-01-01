@@ -13,7 +13,7 @@ have no call primitive and no dynamic branch.
   and whitelisted builtins, plus unrolled loops, break/continue and the cross-module API.
 - `uncategorized_no_aot.das` - **supported-subset boundaries**. Compiles each `_err_*.das`
   fixture and asserts the specific loud `flatten:` error fires (recursion, loops,
-  non-whitelisted builtin) rather than silently emitting wrong output.
+  non-whitelisted builtin, try / goto / finally / invoke) rather than silently emitting wrong output.
 - `_err_*.das` - compile-failure fixtures (the `_` prefix keeps the runner from executing
   them as standalone tests).
 

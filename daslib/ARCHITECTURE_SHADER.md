@@ -67,12 +67,19 @@ Companion to `ARCHITECTURE.md` in this folder.
   after it is sound over borrowed tree nodes, and why a struct field holding a borrowed
   node needs no `@do_not_delete`. Node lifetime belongs to the AST GC: a lane the const
   fold drops is unreachable and collected at the enclosing `ast_gc_guard`.
-- **The whitelist admits value-returning primitives only.** `lower_stmt`'s fall-through arm
-  lowers an unrecognized statement for its lifted sub-lets and drops the statement itself,
-  which is correct exactly while every surviving call is pure - so `lift_expr` refuses a
-  whitelisted call that writes through a by-reference argument (`sincos`) rather than let
-  the drop delete the store. Predicating such a write would need per-out-param temps the
-  lowering does not own.
+- **The whitelist admits value-returning primitives only.** An expression
+  statement is dropped once the calls inside it are lifted, which is correct exactly while every
+  surviving call is pure - so `lift_expr` refuses a whitelisted call that writes through a
+  by-reference argument (`sincos`) rather than let the drop delete the store. Predicating such a
+  write would need per-out-param temps the lowering does not own.
+- **No statement leaves the twin silently.** `try`, `goto`, a `finally` section and an `invoke`
+  have no branchless form, so the lowering refuses them, and a kind of statement `lower_stmt`
+  has no arm for too. The checks leave by design: a shader cannot stop at an `assert` or a
+  `verify`, and the compiler has already applied an `assume`, a `static_assert` and a
+  `concept_assert`. The condition of a `verify` that may write is still lowered, as any value
+  is. A whitelisted call that returns nothing can only write, and is refused. The body of an
+  `unsafe` block is lowered like a plain block: its statements leave the block, so
+  `marked_safe` marks each expression on its own.
 
 ## shader_block_layout
 

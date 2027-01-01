@@ -391,12 +391,14 @@ Supported subset
      - loop-scoped (persistent) / per-iteration (per-copy) bool masks
    * - ``+=`` ``-=`` ``*=`` … and ``++`` / ``--``
      - rewritten to a predicated select on the base operation
-   * - bare block ``{ … }`` / ``with (x) { … }``
+   * - bare block ``{ … }`` / ``with (x) { … }`` / ``unsafe { … }``
      - flattened in place / unwrapped to its body
    * - copyable value assignment
      - selects support scalars, vectors (``float4`` …), structs and tuples
    * - bare local decl (``var a : float3``), partially assigned under a branch
      - the implicit zero-init is materialized, so the predicated select's false path reads a real node
+   * - ``assert`` / ``verify`` / ``static_assert`` / ``concept_assert``
+     - left out of the twin
    * - ``void`` functions
      - predicated writes to output globals (the writes-to-globals shader model)
 
@@ -420,6 +422,10 @@ Everything outside the supported subset is rejected with a specific
      - lockstep unroll needs one shared count; mismatched lengths are rejected
    * - move ``<-`` / clone ``:=``
      - predication is copy-only; a move/clone cannot be predicated
+   * - ``try`` / ``recover``, ``goto``, a ``finally`` section, ``invoke``
+     - no branchless form
+   * - a whitelisted call that returns nothing
+     - a call a backend's list keeps cannot be skipped, and it has no value to select
    * - recursion
      - cannot inline a self-referential call
    * - a non-whitelisted leaf builtin

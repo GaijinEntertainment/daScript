@@ -20,6 +20,7 @@ module flatten shared private
 require daslib/ast
 require daslib/ast_boost
 require daslib/templates_boost
+require daslib/macro_boost
 require daslib/rtti
 require daslib/flatten_opt
 require daslib/try_exits
@@ -146,6 +147,12 @@ def private program_callee(e : ExpressionPtr) : Function? {
         : e is ExprOp1 ? (e as ExprOp1).func
         : e is ExprOp2 ? (e as ExprOp2).func : null)
     return callee == null || callee.flags.builtIn || callee.body == null ? null : callee
+}
+
+def private inlined_callee(ctx : FlatCtx?; e : ExpressionPtr) : Function? {
+    var callee = program_callee(e)
+    if (callee == null) return null
+    return key_exists(ctx.whitelist, simple_name(string(callee.name))) ? null : callee
 }
 
 def private as_user_call(e : ExpressionPtr) : ExprCall? {
@@ -411,8 +418,7 @@ def private lift_operands(var ctx : FlatCtx?; operands : array<ExpressionPtr>;
 
 def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr {   // nolint:STYLE037,STYLE038 - exact-type `is` ladder, one arm per expression kind
     if (e == null) return null
-    let callee = program_callee(e)
-    if (callee != null && !key_exists(ctx.whitelist, simple_name(string(callee.name)))) {
+    if (inlined_callee(ctx, e) != null) {
         return inline_call(ctx, as_user_call(e), structPred, out)
     }
     if (e is ExprCall) {
@@ -568,11 +574,64 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         o.subexpr = lift_expr(ctx, (e as ExprRef2Value).subexpr, structPred, out)
         return n
     }
+    if (e is ExprInvoke) {
+        refuse_statement(ctx, "invoke")
+    }
     return clone_expression(e)
 }
 
 def private lower_value(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr =>
     lift_expr(ctx, e, structPred, out)
+
+def private refuse_statement(var ctx : FlatCtx?; kind : string) {
+    if (!ctx.ok) return
+    ctx.ok = false
+    ctx.err = "flatten: {kind} cannot be flattened"
+}
+
+class private SafeMarker : AstVisitor {
+    def override preVisitExpression(var e : ExpressionPtr) : void {
+        e.genFlags.alwaysSafe = true
+    }
+}
+
+def private marked_safe(body : ExpressionPtr) : ExpressionPtr {
+    var copy = clone_expression(body)
+    var marker = new SafeMarker()
+    make_visitor(*marker) $(adapter) {
+        visit(copy, adapter)
+    }
+    unsafe {
+        delete marker
+    }
+    return copy
+}
+
+def private lower_expression_statement(var ctx : FlatCtx?; stmt : ExpressionPtr;
+                                       structPred : ExpressionPtr;
+                                       var out : array<ExpressionPtr>) {
+    if (stmt is ExprAssume || stmt is ExprStaticAssert) return
+    if (stmt is ExprTryCatch) {
+        refuse_statement(ctx, "try / recover")
+    } elif (stmt is ExprGoto || stmt is ExprLabel) {
+        refuse_statement(ctx, "goto")
+    } elif (stmt is ExprInvoke) {
+        refuse_statement(ctx, "invoke")
+    } elif (stmt is ExprAssert) {
+        // the twin has no check; what a verify computes is still pure
+        let check = stmt as ExprAssert
+        if (check.isVerify && has_sideeffects(check.arguments[0])) {
+            lower_value(ctx, check.arguments[0], structPred, out)
+        }
+    } elif (stmt is ExprCall || (stmt._type != null && !stmt._type.isVoid)) {
+        let unread = lower_value(ctx, stmt, structPred, out)
+        if (ctx.ok && unread._type != null && unread._type.isVoid) {
+            refuse_statement(ctx, "'{describe(unread)}', a whitelisted call that returns nothing,")
+        }
+    } else {
+        refuse_statement(ctx, "the statement '{describe(stmt)}'")
+    }
+}
 
 def private free_name(var ctx : FlatCtx?; wanted : string) : string {
     var name = wanted
@@ -603,6 +662,10 @@ def private with_unique_locals(var ctx : FlatCtx?; blk : ExprBlock?) : ExprBlock
 }
 
 def private lower_list(var ctx : FlatCtx?; blk : ExprBlock?; structPred : ExpressionPtr; var out : array<ExpressionPtr>) {
+    if (!empty(blk.finalList)) {
+        refuse_statement(ctx, "a finally section")
+        return
+    }
     for (s in with_unique_locals(ctx, blk).list) {
         lower_stmt(ctx, s, structPred, out)
     }
@@ -688,8 +751,10 @@ def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : Ex
     } elif (stmt is ExprMove || stmt is ExprClone) {
         ctx.ok = false
         ctx.err = "flatten: move (<-) / clone (:=) cannot be predicated; only copyable-value assignment is supported"
+    } elif (inlined_callee(ctx, stmt) != null) {
+        inline_call(ctx, as_user_call(stmt), structPred, out)
     } elif (program_callee(stmt) != null) {
-        lower_value(ctx, stmt, structPred, out)
+        lower_expression_statement(ctx, stmt, structPred, out)
     } elif (stmt is ExprOp2 && key_exists(ASSIGN_BASE, "{(stmt as ExprOp2).op}")) {
         let o = stmt as ExprOp2
         let bop = ASSIGN_BASE?["{o.op}"] ?? ""
@@ -713,8 +778,10 @@ def private lower_stmt(var ctx : FlatCtx?; stmt : ExpressionPtr; structPred : Ex
         lower_list(ctx, stmt as ExprBlock, structPred, out)
     } elif (stmt is ExprWith) {
         lower_branch(ctx, (stmt as ExprWith).body, structPred, out)
+    } elif (stmt is ExprUnsafe) {
+        lower_branch(ctx, marked_safe((stmt as ExprUnsafe).body), structPred, out)
     } else {
-        lower_value(ctx, stmt, structPred, out)
+        lower_expression_statement(ctx, stmt, structPred, out)
     }
 }
 
