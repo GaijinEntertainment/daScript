@@ -14,6 +14,7 @@ require _metal_boxes
 require dasllama/dasllama_metal_mul
 require dasllama/dasllama_box_runtime   // with_step_races
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_convert
 require dasllama/dasllama_gguf
 require daslib/enum_trait   // a loop over the kernels' roles
@@ -152,6 +153,15 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
         metal_release(w.buf)
     }
     metal_release(scratch.buf)
+}
+
+//! `blk` with the fused kernels on for one row and for two, whatever DASLLAMA_METAL_KQ_FAT says
+def with_fused_kernels(blk : block<void>) {
+    let own = metal_kq_fat_mode()
+    set_metal_kq_fat(3)
+    with_put_back(${ set_metal_kq_fat(own); }) {
+        invoke(blk)
+    }
 }
 
 //! a kit for planes of `f`: `unit` = every race and probe went for the matrix unit, else against it
@@ -881,6 +891,10 @@ def check_table(t : T?) {
     t |> equal([for (m in [MulHas(), MulHas.unpack, MulHas.matrix8, MulHas.plain8]); length(missing_words(m))], [0, 1, 1, 1])
     t |> equal(formats_where() $(f) => mul_has(f).two_tile, "k4")
     t |> equal(formats_where() $(f) => mul_has(f).two_half && !mul_has(f).walk_half, "")
-    t |> equal(formats_where() $(f) => !metal_fuses(f), "q51 iq3s iq3xxs iq2s iq2xs iq2xxs iq4nl32 q4032 q5032 mlx6b q20 q10 iq1s iq1m tq2 tq1")
     t |> equal(formats_where() $(f) => !mul_has(f).two_half, "q8 q51 iq4nl32 iq3s4 q4032 q5032 mlx4 mlx8 mlx4b mlx8b mlx6b q20 q10")
+    with_fused_kernels() {
+        t |> equal(formats_where() $(f) => !metal_fuses(f), "q51 iq3s iq3xxs iq2s iq2xs iq2xxs iq4nl32 q4032 q5032 mlx6b q20 q10 iq1s iq1m tq2 tq1")
+        set_metal_kq_fat(1)
+        t |> equal(length(formats_where() $(f) => metal_fuses(f)), 0, "DASLLAMA_METAL_KQ_FAT under 2 turns a row's fused passes off")
+    }
 }

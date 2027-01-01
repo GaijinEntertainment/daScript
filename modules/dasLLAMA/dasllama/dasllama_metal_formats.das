@@ -72,7 +72,7 @@ def metal_formats : array<KqFmt> => <- [for (f in type<KqFmt>); f; where metal_s
 
 //! one row's norm, multiplies and sum in one dispatch each
 def metal_fuses(f : KqFmt) : bool =>
-    has_kernel(f, KernelRole.fused_norm) && has_kernel(f, KernelRole.fused_add) && has_kernel(f, KernelRole.fused_gate)
+    metal_kq_fat_mode() >= 2 && has_kernel(f, KernelRole.fused_norm) && has_kernel(f, KernelRole.fused_add) && has_kernel(f, KernelRole.fused_gate)
 
 //! the format's name as model files and logs spell it
 def format_name(f : KqFmt) : string => ggml_type_name(kq_ggml_type(f))
