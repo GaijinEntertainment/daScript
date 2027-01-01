@@ -5300,7 +5300,7 @@ class StyleLintVisitor : AstVisitor {
     }
 
     def override preVisitExprReturn(expr : ExprReturn?) : void {
-        if (expr.genFlags.generated) return
+        return if (expr.genFlags.generated || expr.returnFlags.fromComprehension)
         var has = expr.returnFlags.returnReference
         if (!has && expr.subexpr != null && expr.subexpr._type != null) {
             let t = expr.subexpr._type
