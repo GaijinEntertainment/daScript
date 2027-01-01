@@ -2384,3 +2384,91 @@ def test_flatten_global_named_like_a_local(t : T?) {
             "a renamed local at {x}")
     }
 }
+
+[flatten]
+def assigns_in_unsafe(x : float) : uint {
+    var r = 3u
+    if (x > 1.0) {
+        unsafe {  // nolint:STYLE025 - the block is what is tested
+            let bits = reinterpret<uint>(x)
+            r = bits
+        }
+    }
+    return r
+}
+
+[flatten]
+def returns_in_unsafe(x : float) : uint {
+    unsafe {
+        return reinterpret<uint>(x) + 1u
+    }
+}
+
+[flatten]
+def breaks_in_unsafe(x : int) : int {
+    var r = 0
+    for (i in range(5)) {
+        unsafe {  // nolint:STYLE024 - the block is what is tested
+            if (i > x) {
+                break
+            }
+            r += i + 1
+        }
+    }
+    return r
+}
+
+[unsafe_operation]
+def needs_unsafe(x : float) : float => x * 3.0
+
+[flatten]
+def calls_in_unsafe(x : float) : float {
+    var r = x
+    unsafe {  // nolint:STYLE025 - the block is what is tested
+        r += needs_unsafe(x)
+    }
+    return r
+}
+
+[test(description = "the statements of an unsafe block run in the twin: an assignment, a return, a break, an unsafe cast and a call of an unsafe function")]
+def test_flatten_unsafe_block(t : T?) {
+    for (x in [-1.0, 1.0, 2.5]) {
+        t |> equal(assigns_in_unsafe_flat(x), assigns_in_unsafe(x), "an assignment at {x}")
+        t |> equal(returns_in_unsafe_flat(x), returns_in_unsafe(x), "a return at {x}")
+        t |> equal(calls_in_unsafe_flat(x), calls_in_unsafe(x), "a call at {x}")
+    }
+    for (x in [-1, 2, 9]) {
+        t |> equal(breaks_in_unsafe_flat(x), breaks_in_unsafe(x), "a break at {x}")
+    }
+}
+
+[flatten]
+def checks_its_argument(x : float) : float {
+    static_assert(typeinfo sizeof(type<float>) == 4, "a float has four bytes")
+    concept_assert(typeinfo is_numeric(x), "a number is expected")
+    assert(x > 0.0, "the argument is positive")
+    verify(!is_nan(x))
+    assume doubled = x * 2.0
+    return sqrt(doubled)
+}
+
+[flatten]
+def checks_a_bound(x : float) : float {
+    assert(x < 1.0, "the argument is below one")
+    verify(x < 2.0)
+    return x + 1.0
+}
+
+[flatten]
+def checks_an_element(i : int) : int {
+    let a = fixed_array(4, 5, 6)
+    assert(a[i] > 0, "the element is positive")
+    return i
+}
+
+[test(description = "the twin has no assert, verify, static_assert or concept_assert, so it goes on where a check of the original fails or panics, and reads through an assume")]
+def test_flatten_asserts(t : T?) {
+    t |> equal(checks_its_argument_flat(0.5), checks_its_argument(0.5))
+    t |> equal(checks_a_bound_flat(5.0), 6.0)
+    t |> equal(checks_an_element_flat(3), 3)
+}

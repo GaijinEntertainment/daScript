@@ -24,6 +24,13 @@ def test_flatten_boundaries(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_while.das").issues
         t |> success(find(issues, "while loops are not supported") >= 0, "expected while error, got: {issues}")
     }
+    t |> run("try, goto, finally and invoke are rejected") @(t : T?) {
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_statement.das").issues
+        for (kind in ["try / recover", "goto", "a finally section", "invoke"]) {
+            let refusal = find(issues, "flatten: {kind} cannot be flattened")
+            t |> success(refusal >= 0, "{kind}: {issues}")
+        }
+    }
     t |> run("non-whitelisted builtin is rejected") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_builtin.das").issues
         t |> success(find(issues, "not on the whitelist") >= 0, "expected whitelist error, got: {issues}")
@@ -66,5 +73,20 @@ def test_flatten_boundaries(t : T?) {
     t |> run("parallel for sources of unequal length are rejected") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_parallel_len.das").issues
         t |> success(find(issues, "same length") >= 0, "expected parallel-length error, got: {issues}")
+    }
+}
+
+[test(description = "an invoke used as a value and a whitelisted call that returns nothing each fail to compile with their flatten error")]
+def test_flatten_refused_values(t : T?) {
+    t |> run("invoke as a value is rejected: returned, kept in a local, in a verify") @(t : T?) {
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_invoke_value.das").issues
+        let refusal = "flatten: invoke cannot be flattened"
+        let refused = (length(issues) - length(replace(issues, refusal, ""))) / length(refusal)
+        t |> equal(refused, 3, issues)
+    }
+    t |> run("a whitelisted call that returns nothing is rejected") @(t : T?) {
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_kept_void.das").issues
+        let refusal = find(issues, "'g_void_writer(x)', a whitelisted call that returns nothing")
+        t |> success(refusal >= 0, issues)
     }
 }
