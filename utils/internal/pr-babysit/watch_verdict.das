@@ -20,18 +20,49 @@ def public watch_verdict(fail_count : int; pending_count : int; reviewed_tip : b
     // a tip that conflicts with its base outranks a red check: nothing
     // merges before the rebase, and the rebase re-runs CI
     return WatchVerdict.conflict if (conflicted)
-    // a red check outranks the review - babysit fixes CI first, Copilot
-    // re-reviews the fix anyway
     return WatchVerdict.ci_red if (fail_count > 0)
-    // triage does not wait for the matrix - the loop iterates against the review, not CI
-    return WatchVerdict.review_to_triage if (reviewed_tip && unresolved > 0)
-    return WatchVerdict.ready_to_merge if (reviewed_tip && unresolved == 0 && pending_count == 0)
-    // a reviewer over its limit answers nothing at all: once CI is
-    // green and the wait for the review is spent, the watch says so
-    let green = pending_count == 0 && unresolved == 0
-    return WatchVerdict.green_unreviewed if (green && !reviewed_tip && review_wait_over)
+    return WatchVerdict.review_to_triage if (unresolved > 0)
+    return WatchVerdict.keep_polling if (pending_count > 0)
+    return WatchVerdict.ready_to_merge if (reviewed_tip)
+    // no review is due on most tips, and a reviewer over its limit
+    // may answer nothing: the watch says so once the wait is spent
+    return WatchVerdict.green_unreviewed if (review_wait_over)
     return WatchVerdict.keep_polling
 }
+
+let public REVIEW_REQUESTS_PER_PR = 2
+
+def public request_block_reason(requests : int; review_lines : array<string>) : string {
+    //! why a Copilot review is not requested, "" when it may be: a
+    //! PR gets the request at open and one more, after a review
+    if (requests == 0) {
+        return "this PR has no earlier request, and a re-request follows a review"
+    }
+    if (requests >= REVIEW_REQUESTS_PER_PR) {
+        return "Copilot already got {requests} requests on this PR"
+    }
+    if (empty(reviewed_shas(review_lines))) {
+        return "the first request brought no review of the code and is not repeated"
+    }
+    return ""
+}
+
+let COPILOT_REFUSAL = " Copilot was unable to review"
+
+//! a refusal opens with the sentence; a review may quote it
+def public is_refusal(line : string) : bool {
+    let body_at = find(line, " ")
+    return body_at >= 0 && find(line, COPILOT_REFUSAL) == body_at
+}
+
+//! "<commit> <start of the body>" lines -> commits Copilot reviewed
+def public reviewed_shas(lines : array<string>; refusals_too : bool = false) : array<string> =>
+    [for (l in lines); slice(l, 0, find(l + " ", " "));
+        where refusals_too || !is_refusal(l)]
+
+//! a refusal on the tip ends the wait for its review at once
+def public review_wait_spent(waited_polls, review_polls : int; refused_tip : bool) : bool =>
+    refused_tip || waited_polls >= review_polls
 
 // polls a green, unreviewed tip is given to wait for its review
 def public review_wait_polls(wait_min : int; interval_sec : int) : int =>

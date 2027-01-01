@@ -7,15 +7,15 @@ PR creation is `skills/internal/make_pr.md`; comment verdicts are
 
 GitHub mechanics live in the tool:
 `daslang utils/internal/pr-babysit/main.das -- --pr <N> --watch`. Exit codes: `0` ready to
-merge, `1` request/API failure, `2` CI red (failing checks named), `3` a review targets the
-tip with unresolved threads, `4` the tip conflicts with its base (GitHub's `mergeable` read
-false), `5` the timeout ended first - a thread can still be open (*Stop rule*), `6` CI green with no
-review of the tip
-(below). Run it BARE in the
-background, never piped - a pipeline reports the last command's exit code, and the exit code
-IS the verdict. A lane red on master, with its control posted on the PR (see *CI red*), is passed
-as `--ignore "<check name>"` (repeatable) so the watch keeps reporting the lanes that are the
-PR's. When GitHub changes, fix the tool, not this file.
+merge, `1` request/API failure, `2` CI red (failing checks named), `3` a review thread is
+open, on any tip, `4` the tip conflicts with its base (GitHub's `mergeable` read false), `5`
+nothing actionable within the timeout, `6` CI green with no review of the tip (below), `7`
+the review budget refuses `--request-review` (*Re-request*). After exit `5` start the same
+watch again, without `--request-review`: a second request exits `7` and watches nothing.
+Run it BARE in the background, never piped - a pipeline reports the last command's exit
+code, and the exit code IS the verdict. A lane red on master, with its control posted on the
+PR (see *CI red*), is passed as `--ignore "<check name>"` (repeatable) so the watch keeps
+reporting the lanes that are the PR's. When GitHub changes, fix the tool, not this file.
 
 ## Review budget
 
@@ -43,9 +43,8 @@ a refusal arrives (below), or a `--watch` ends at exit `6` - unless CI is red or
 conflicts with its base.** A push in that window leaves the first review on a superseded tip.
 
 **A review whose body says Copilot was unable to review is no review.** A reviewer over its
-limit leaves either nothing at all or that refusal, on the tip. `--watch` takes the refusal
-for a review of the tip and can exit `0` on it: read the body of Copilot's latest review
-before calling a tip reviewed.
+limit leaves either nothing at all or that refusal, on the tip, and the tool counts neither
+as a review.
 
 ## Stop rule
 
@@ -74,13 +73,8 @@ own. Per-finding verdicts: `skills/internal/review_triage.md`.
 **`--watch` exit `6` means CI is green, no thread is open, and no review of the tip arrived
 within `--review-wait-min` (5 by default) of the watch first seeing the matrix green.** A tip
 pushed after Copilot's latest review ends here, and so does a PR whose reviewer is over its
-limit and leaves nothing. Next: re-request if *Review budget* allows it, else report
-merge-ready.
-
-**A thread open on a tip Copilot did not review keeps the watch polling until exit `5`.**
-On every exit `5` run `--list-unresolved` and triage each thread it prints; when it prints
-none, start the watch again, without `--request-review`. After a push made before the first
-review arrived, run it 15 minutes after the PR opened too.
+limit, at once when it left a refusal on the tip. Next: re-request if *Review budget* allows
+it, else report merge-ready.
 
 ## The loop
 
@@ -180,22 +174,13 @@ after the next review is unambiguously new; otherwise a stale comment from a sup
 commit is indistinguishable from a live one.
 
 ```
-daslang utils/internal/pr-babysit/main.das -- --pr <N> --request-review
-daslang utils/internal/pr-babysit/main.das -- --pr <N> --watch --review-wait-min 30
+daslang utils/internal/pr-babysit/main.das -- --pr <N> --request-review --watch --review-wait-min 30
 ```
 
-The first sends the request and returns; the second blocks until something needs action.
-They are never one command: `--request-review --watch` sends the request again, by GraphQL,
-at half the watch's timeout when no review of the tip has come, and a slow review then costs
-the PR a third one. This is the PR's one re-request (*Review budget*). Before sending it,
-list the requests Copilot already got, one line each:
-
-```
-gh api repos/<owner>/<repo>/issues/<N>/timeline --paginate --jq '.[] | select(.event == "review_requested" and .requested_reviewer.login == "Copilot") | .created_at'
-```
-
-Send only when it prints exactly one line - the request at open - and that request brought
-a review. Two lines or more mean the re-request is spent, whoever sent it: do not send. The
-stop rule's last case then holds once a review newer than the last line is on the PR, or 30
-minutes after that line. Exit `6` of this watch, and nothing earlier, means the re-request
-brought no review back.
+Requests, then blocks until something needs action. This is the PR's one re-request
+(*Review budget*), and the tool sends it only when Copilot got exactly one request on the
+PR and that request brought a review. Otherwise it sends nothing and exits `7`, naming the
+reason and the time of the last request. Two requests or more mean the re-request is spent,
+whoever sent it: the stop rule's last case then holds once a review newer than that request
+is on the PR, or 30 minutes after it. The watch sends nothing of its own. Exit `6` of this
+watch, and nothing earlier, means the re-request brought no review back.

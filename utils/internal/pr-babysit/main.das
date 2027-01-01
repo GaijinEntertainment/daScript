@@ -1,15 +1,16 @@
 options gen2
 
 // pr-babysit - the GitHub mechanics of the babysit loop (skills/internal/babysit.md keeps the policy).
-// Exit codes: 0 ready to merge, 1 request/api failure, 2 CI red, 3 review to triage,
+// Exit codes: 0 ready to merge, 1 request/api failure, 2 CI red,
+// 3 an open review thread,
 // 4 the tip conflicts with its base (rebase before anything else),
 // 5 watch timeout, 6 CI green but no review of the tip within
-// --review-wait-min (a reviewer over its limit leaves no trace).
+// --review-wait-min, 7 the review budget refuses --request-review.
 // Thread resolution is GraphQL-only - REST has none.
-// Bot reviewers never
-// appear in requested_reviewers or reviewRequests and Copilot converts a request into a
-// review within seconds, so the only trustworthy signal is the review arriving in
-// /pulls/N/reviews with commit_id == the requested tip.
+// Bot reviewers never appear in requested_reviewers or
+// reviewRequests: a request is read from the issue timeline, a review
+// from /pulls/N/reviews - commit_id == the tip, and a body that does
+// not open with Copilot's refusal.
 
 require strings
 require daslib/fio
@@ -17,6 +18,9 @@ require daslib/clargs
 require daslib/strings_boost
 require daslib/strings_convert
 require watch_verdict
+require ../../common/text_lines.das
+
+let COPILOT = "copilot-pull-request-reviewer[bot]"
 
 [CommandLineArgs]
 struct Config {
@@ -27,7 +31,7 @@ struct Config {
     @clarg_doc = "GitHub repository, owner/name"
     repo : string = "GaijinEntertainment/daScript"
 
-    @clarg_doc = "Request a Copilot review of the current tip"
+    @clarg_doc = "Request Copilot's second review, of the current tip; exit 7 if the budget refuses"
     request_review : bool
 
     @clarg_doc = "Block until action is needed; the exit code names it (the header lists them)"
@@ -86,7 +90,7 @@ def private gh_lines(args : array<string>; var ok : bool&) : array<string> {
     ok = gh(args, out) == 0
     var lines : array<string>
     if (ok) {
-        lines <- [for (l in split(out, "\n")); trim(l); where !empty(trim(l))]
+        lines <- non_empty_lines(out)
     }
     return <- lines
 }
@@ -97,9 +101,21 @@ def private check_lines(cfg : Config; var ok : bool&) : array<string> {
         "--json", "name,bucket", "--jq", ".[] | .bucket + \" \" + .name"], ok)
 }
 
-def private bot_review_shas(cfg : Config; var ok : bool&) : array<string> {
+// "<commit> <start of the body>" per Copilot review; the start
+// carries the refusal sentence reviewed_shas drops
+def private copilot_review_lines(cfg : Config; var ok : bool&) : array<string> {
+    let jq = (".[] | select(.user.login == \"{COPILOT}\") | .commit_id + \" \" + " +
+        "((.body // \"\")[0:120] | gsub(\"\\\\s+\"; \" \"))")
     return <- gh_lines(["api", "repos/{cfg.repo}/pulls/{cfg.pr}/reviews", "--paginate",
-        "--jq", ".[] | select(.user.type==\"Bot\") | .commit_id"], ok)
+        "--jq", jq], ok)
+}
+
+// one line per review request Copilot got on the PR, whoever sent it
+def private copilot_requests(cfg : Config; var ok : bool&) : array<string> {
+    let jq = (".[] | select(.event == \"review_requested\" and " +
+        ".requested_reviewer.login == \"Copilot\") | .created_at")
+    return <- gh_lines(["api", "repos/{cfg.repo}/issues/{cfg.pr}/timeline", "--paginate",
+        "--jq", jq], ok)
 }
 
 // "<id> <path>" per unresolved thread; paginated - an undercounted page must never read as zero
@@ -148,9 +164,25 @@ def private request_review(cfg : Config) : int {
         to_log(LOG_ERROR, "pr-babysit: cannot read {cfg.repo}#{cfg.pr} - is gh authenticated?\n")
         return 1
     }
+    var requests_ok = false
+    var reviews_ok = false
+    let requests <- copilot_requests(cfg, requests_ok)
+    let review_lines <- copilot_review_lines(cfg, reviews_ok)
+    if (!requests_ok || !reviews_ok) {
+        let unread = requests_ok ? "reviews" : "review requests"
+        to_log(LOG_ERROR, "pr-babysit: cannot read the {unread} of {cfg.repo}#{cfg.pr}\n")
+        return 1
+    }
+    let blocked = request_block_reason(length(requests), review_lines)
+    if (!empty(blocked)) {
+        let last = empty(requests) ? "" : "; last request {requests[length(requests) - 1]}"
+        to_log(LOG_ERROR, "pr-babysit: no review requested on {cfg.repo}#{cfg.pr} - {blocked}" +
+            "{last} (skills/internal/babysit.md, Review budget)\n")
+        return 7
+    }
     var out : string
     let rc = gh(["api", "-X", "POST", "repos/{cfg.repo}/pulls/{cfg.pr}/requested_reviewers",
-        "-f", "reviewers[]=copilot-pull-request-reviewer[bot]"], out)
+        "-f", "reviewers[]={COPILOT}"], out)
     if (rc != 0) {
         to_log(LOG_ERROR, "pr-babysit: review request refused (rc={rc})\n{out}\n")
         return 1
@@ -159,23 +191,10 @@ def private request_review(cfg : Config) : int {
     return 0
 }
 
-// re-request rail for a PR Copilot has already reviewed - REST accepts but may not re-trigger
-// there; GraphQL requestReviews(botIds, union) is the reported-reliable path
-def private request_review_graphql(cfg : Config) : bool {
-    let pr_id = gh_line(["api", "repos/{cfg.repo}/pulls/{cfg.pr}", "--jq", ".node_id"])
-    let bot_id = gh_line(["api", "repos/{cfg.repo}/pulls/{cfg.pr}/reviews",
-        "--jq", "[.[] | select(.user.type==\"Bot\") | .user.node_id] | last"])
-    return false if (empty(pr_id) || empty(bot_id) || bot_id == "null")
-    let mutation = "mutation \{ requestReviews(input: \{ pullRequestId: \"{pr_id}\", botIds: [\"{bot_id}\"], union: true \}) \{ clientMutationId \} \}"
-    var out : string
-    return gh(["api", "graphql", "-f", "query={mutation}"], out) == 0
-}
-
 def private watch(cfg : Config) : int {
     let polls = poll_budget(cfg.timeout_min, cfg.interval_sec)
     let review_polls = review_wait_polls(cfg.review_wait_min, cfg.interval_sec)
     var last_state = ""
-    var escalated = false
     var waited_head = ""
     var waited_polls = 0
     for (poll in range(polls)) {
@@ -187,14 +206,15 @@ def private watch(cfg : Config) : int {
         var checks_ok = false
         var reviews_ok = false
         var inscope checks <- check_lines(cfg, checks_ok)
-        var inscope reviews <- bot_review_shas(cfg, reviews_ok)
+        var inscope review_lines <- copilot_review_lines(cfg, reviews_ok)
         let unresolved = unresolved_count(cfg)
         if (empty(head) || !checks_ok || !reviews_ok || unresolved < 0) {
             to_log(LOG_WARNING, "pr-babysit: api read failed, retrying\n")
             continue
         }
         let cls <- classify_checks(checks, cfg.ignore)
-        let reviewed = reviews |> has_value(head)
+        let reviewed = reviewed_shas(review_lines) |> has_value(head)
+        let refused = !reviewed && has_value(reviewed_shas(review_lines, true), head)
         let conflicted = conflicted_from(tip.mergeable)
         let ignored_note = empty(cls.ignored) ? "" : ", {length(cls.ignored)} ignored ({join(cls.ignored, ", ")})"
         let checks_note = "{length(cls.fails)} failed, {cls.pending} pending{ignored_note}"
@@ -209,24 +229,20 @@ def private watch(cfg : Config) : int {
         waited_polls = green_unreviewed && head == waited_head ? waited_polls + 1 : 0
         waited_head = head
         let verdict = watch_verdict(length(cls.fails), cls.pending, reviewed, unresolved,
-            conflicted, waited_polls >= review_polls)
+            conflicted, review_wait_spent(waited_polls, review_polls, refused))
         if (verdict == WatchVerdict.conflict) {
             to_log(LOG_ERROR, "pr-babysit: the tip conflicts with its base - rebase first\n")
         } elif (verdict == WatchVerdict.ci_red) {
             to_log(LOG_ERROR, "pr-babysit: CI red - {join(cls.fails, ", ")}\n")
         } elif (verdict == WatchVerdict.green_unreviewed) {
-            to_log(LOG_WARNING, "pr-babysit: CI green on {slice(head, 0, 9)}, no review of the " +
-                "tip within {cfg.review_wait_min} min - the reviewer may be over its limit; " +
+            let why = (refused ? "Copilot was unable to review the tip" :
+                "no review of the tip within {cfg.review_wait_min} min - none is due, " +
+                "or the reviewer is over its limit")
+            to_log(LOG_WARNING, "pr-babysit: CI green on {slice(head, 0, 9)}, {why}; " +
                 "the merge is the user's call\n")
         }
         let ec = exit_for(verdict)
         return ec if (ec >= 0)
-        // REST accepted but never re-triggered
-        if (cfg.request_review && !escalated && !reviewed && poll >= polls / 2) {
-            escalated = true
-            let sent = request_review_graphql(cfg)
-            to_log(LOG_WARNING, "pr-babysit: no review at half timeout - GraphQL re-request {sent ? "sent" : "unavailable"}\n")
-        }
     }
     to_log(LOG_ERROR, "pr-babysit: nothing actionable within {cfg.timeout_min} min\n")
     return 5
