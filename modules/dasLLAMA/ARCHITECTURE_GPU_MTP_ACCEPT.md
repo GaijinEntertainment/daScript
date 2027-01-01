@@ -203,23 +203,24 @@ and the step's rows get no cheaper past eight.
 
 ### A draft scores the classifier's lowest rows {#vk-draft-rows}
 
-**On the Vulkan home a speculative draft scores a prefix of the classifier, because the draft's classifier read is a
+**On a GPU home a speculative draft scores a prefix of the classifier, because the draft's classifier read is a
 whole pass over the largest plane of the model and the verify scores every row anyway.** The NextN head's draft and the
 block drafter's selected pass run the classifier GEMV, the pick and the device's selection over the lowest token ids
-alone (`vk_draft_rows`); the verify's rows read the whole vocabulary, so a token past the cut is never drafted and the
-verify's own pick stands at its position - a round's output is the uncut round's wherever both accept, and a draft the
+alone (`vk_draft_rows`, `metal_draft_rows`, `cud_draft_rows`); the verify's rows read the whole vocabulary, so a token past
+the cut is never drafted and the verify's own pick stands at its position - a round's output is the uncut round's wherever both accept, and a draft the
 cut withheld costs the round the rows after it. A tokenizer sorts its merges by rank, so the ids past the cut are the
 rare tail and the special tokens. A draft that lands its logits row on the host reads the rows past the cut as never
 proposed (`mark_undrafted`), and the block drafter's pass that lands whole rows for the host's walk keeps the vocabulary.
 
-The cut is the device's own where the knob does not name one (`DASLLAMA_VK_DRAFT_ROWS`, `vk_draft_rows_by_vendor`):
-98,304 rows on an AMD device, the whole vocabulary elsewhere - an integrated AMD device reads the classifier at its
+One setting names the cut for every engine and home, `DASLLAMA_DRAFT_ROWS`: `auto` leaves it to the home, `all` scores
+every id, and a number of 1 or more is the cut, which Metal rounds up to whole groups of 256. Any other word fails the
+load (`refuse_draft_rows`), 0 among them, which reads as no drafting and as no cut alike.
+
+A home's own cut is 98,304 rows on Metal (`StepRes.cls_rows`) and on an AMD device under Vulkan (`vk_draft_rows_by_vendor`),
+the whole vocabulary on CUDA and on any other Vulkan device; Qwen3.5 in dasLLAMA_LLM cuts at 98,304 on every GPU home.
+An integrated AMD device reads the classifier at its
 memory's pace, and on the Coder (248,320 rows) on a Radeon 8060S (rizen) the cut takes one stream's 512-token row from 47.0 to 48.9 tok/s under
 the head's rounds (42.5 to 44.7 behind 4,096 tokens) and from 53.2 to 57.5 under the block drafter's.
-
-The Metal home cuts the NextN head's draft the same way (`metal_draft_rows`, `DASLLAMA_METAL_DRAFT_ROWS`, `StepRes.cls_rows`):
-the draft's classifier GEMV, the chained draft's pick and a draft step's selection read the rows under the cut, and a draft
-that lands its logits on the host reads the rows past it as never proposed. Its own cut is the AMD device's 98,304 rows.
 
 ### The block drafter's rounds of a tick {#dflash-tick-rounds}
 

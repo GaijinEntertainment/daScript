@@ -5,6 +5,7 @@ options _dasllama_internal = true
 
 require dastest/testing_boost public
 require dasllama/dasllama   // the shared engine, whose dropped models a family's outlive
+require dasllama/dasllama_gpu_knee   // with_draft_rows_said
 require dasllama_llm/dasllama_llm
 require _made_qwen35
 require _qwen35_chats
@@ -51,6 +52,22 @@ def test_family_by_home(t : T?) {
     }
     for (how in [LlmSettings(home = "cpu", drafter = "d.gguf"), LlmSettings(home = "cpu", must_draft = true)]) {
         t |> success(find(family->refuses(MODEL, how), "not on cpu") >= 0, "drafts on the CPU")
+    }
+}
+
+[test(description = "under a DASLLAMA_DRAFT_ROWS that names no token ids the family refuses, bakes and loads nothing on any home, and says which setting it is")]
+def test_unread_draft_rows(t : T?) {
+    var family = find_llm_family("qwen35")
+    var inscope all <- homes()
+    with_draft_rows_said("0") {
+        for (home in keys(all)) {
+            let how = LlmSettings(home = home)
+            var why = ""
+            t |> success(family->load("no_such.gguf", how, why) == null, home)
+            for (said in [why, family->refuses("no_such.gguf", how), family->bake("no_such.gguf", how)]) {
+                t |> success(said |> starts_with("DASLLAMA_DRAFT_ROWS=0 "), "{home}: '{said}'")
+            }
+        }
     }
 }
 

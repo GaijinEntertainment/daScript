@@ -9,6 +9,7 @@ require dasllama/dasllama_chat_template
 require dasllama/dasllama_box_runtime   // nolint:STYLE030,LINT019 - [init]-only: the box's file of raced tensor kernels, which the profile reads
 require dasllama/dasllama_common   // the box profile
 require dasllama/dasllama_gpu_kernels_common   // GkClsSelArgs
+require dasllama/dasllama_gpu_knee   // refuse_draft_rows
 require dasllama/dasllama_gpu_tier   // the layout of a landing
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_kv_dtype
@@ -1231,6 +1232,8 @@ class LlamaFamily : LlmFamily {
 }
 
 def private refuse_settings(how : LlmSettings) : string {
+    let unread = refuse_draft_rows()
+    return unread if (!empty(unread))
     return "the llama family is served on metal, not on {how.home}" if (how.home != "metal")
     return "the llama family has no mode '{how.mode}'" if (!empty(how.mode))
     return "the llama family takes no pictures" if (!empty(how.tower))

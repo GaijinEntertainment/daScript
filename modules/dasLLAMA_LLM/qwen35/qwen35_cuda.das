@@ -1896,7 +1896,7 @@ def private lay_layers(var m : Qwen35Cuda) {
     }
     if (m.drafts > 0l) {
         var ids = m->plane(f.head)
-        ids.d = draft_ids(m.shape, -1l)
+        ids.d = draft_ids(m.shape)
         m.likely <- cud_mul(m.k, [ids], true)
     }
     if (m.block_drafter != null) {

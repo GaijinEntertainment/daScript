@@ -166,6 +166,9 @@ struct public GpuTierEnv {
     @clarg_doc = "The environment's spelling of the GPU home (the program's is `set_gpu_home`, dasllama-server's its `--gpu vulkan | cuda` key): on, the CUDA home takes the GPU tier's seats in place of the Vulkan home (with DASLLAMA_GPU on) - the whole-model driver for a dense q8 model on an NVIDIA card through the driver API and NVRTC, no Vulkan call made, and the tower seats on the CUDA tower driver - the vision towers (gemma3v, gemma4v, gemma4uv, qwen3v, qwen25v), every audio tower (the whisper-class towers, qwen3a, gemma4a, canary, parakeet, GigaAM), the whisper decoder, the transducer and CTC heads and the silero VAD. Off, the Vulkan home holds the seats until a program moves them. A build without dasCUDA (`DAS_CUDA_DISABLED`, or a 32-bit host) has no CUDA home: the knob is ignored with one warning and the Vulkan home keeps the tier."
     cuda : bool = false
 
+    @clarg_doc = "The token ids a speculative draft is picked from on a GPU home, the lowest: the NextN head's draft and the block drafter's selected pass score the classifier's rows up to there alone, so a token past it is never drafted and the verify's own pick stands at its position - the verify scores the whole vocabulary. `all` = every id; a number of 1 or more = so many, which Metal rounds up to whole groups of 256; `auto` = the home's own: 98304 for Qwen3.5 in dasLLAMA_LLM, and elsewhere 98304 on Metal and on an AMD device under Vulkan, every id on the others. Anything else fails the load."
+    draft_rows : string = "auto"
+
     @clarg_default_doc = "-1 (auto)"
     @clarg_doc = "How many MoE layers to stream rather than hold resident; -1 is auto."
     gpu_moe_stream : Option<int64>
@@ -373,10 +376,6 @@ struct public MetalEnv {
 
     @clarg_doc = "Serve head-72 tower attention at %64 canvases on the lifted flash kernel (no score slab, no rowstat pass, no head restrides - the gemma3v-geometry ViTs); 0 pins the three-pass slab - the A/B rail."
     tower_flash : bool = true
-
-    @clarg_default_doc = "the home's own"
-    @clarg_doc = "The classifier rows a speculative draft scores on the Metal home: the NextN head's draft and the block drafter's selected pass score the lowest token ids alone, in whole groups of 256, so a token past the cut is never drafted and the verify's own pick stands at its position - the verify scores the whole vocabulary. 0 = the whole vocabulary; -1 = the home's own: 98304 rows."
-    draft_rows : int64 = -1l
 
     @clarg_doc = "Fused single-pass decode attention (a head of 64, 96, 128, 256 or 512 on every KV codec; sliding windows, attention sinks, the logit soft cap and a second head class included), on the single row, the speculative verify's rows and the batch; 0 is the A/B rail to the chunked pair."
     attn_d : bool = true
@@ -720,10 +719,6 @@ struct public VulkanEnv {
 
     @clarg_doc = "The Vulkan one-row command's wide twin (the form past the wide position) attends on the decode tile form on a flat layer of head 512 or 256 wherever the device has the tile's stamps: each K and V row read once for every query head of its K/V head, where the row form reads them once a group of query heads. 0 = the row form's wide pieces."
     vk_attn_tile_far : int64 = 1l
-
-    @clarg_default_doc = "the device's own"
-    @clarg_doc = "The classifier rows a speculative draft scores on the Vulkan home: the NextN head's draft and the block drafter's selected pass score the lowest token ids alone, so a token past the cut is never drafted and the verify's own pick stands at its position - the verify scores the whole vocabulary. 0 = the whole vocabulary; -1 = the device's own: 98304 rows on an AMD device, the whole vocabulary elsewhere."
-    vk_draft_rows : int64 = -1l
 
     @clarg_doc = "The Vulkan home's prefill flash pass at a head of 256 on its wide cm2 stamps - 128 query rows of a head a workgroup, the keys walked once for all of them (the deltanet hybrids' attention, gemma-3's global layers): a whole pass with no softcap. 0 = the 64-row stamps."
     vk_fa_wide : int64 = 1l

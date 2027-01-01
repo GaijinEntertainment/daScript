@@ -29,6 +29,7 @@ require daslib/f16_cvt
 require daslib/json_boost
 require daslib/array_boost
 require dasllama/dasllama_tokenizer   // load_tokenizer_auto — load_model_ populates the Model's tokenizer
+require dasllama/dasllama_gpu_knee   // refuse_draft_rows
 require daslib/fio
 require strings
 require daslib/strings_boost   // join - the plane-size log line
@@ -3751,10 +3752,19 @@ def load_arm_tier {
     }
 }
 
+//! no model loads under a setting that says nothing a home can go by: fails the load of `path` naming the setting
+def refuse_settings(path : string) {
+    let unread = refuse_draft_rows()
+    if (!empty(unread)) {
+        panic("dasLLAMA: '{path}' is not loaded - {unread}")
+    }
+}
+
 //! Load a model AND its tokenizer from a GGUF — the full user-facing entry point. Arch and
 //! tokenizer backend are both auto-selected from GGUF metadata; `mode` picks the weight quant.
 //! Applies the tune sidecar's "runtime" knobs first (see apply_box_profile_runtime).
 def load_model_(path : string; mode : QuantMode = QuantMode.q8) : Model {
+    refuse_settings(path)
     metal_refuse_quant(path, mode)
     apply_box_profile_runtime()   // before load: a backend pin must precede the backend-for-load select
     load_arm_tier()

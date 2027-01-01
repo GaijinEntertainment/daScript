@@ -3,7 +3,7 @@ options _dasllama_internal = true
 
 module qwen35_vulkan shared public
 
-require dasllama/dasllama_env   // the settings of the box: which rows a draft is picked from
+require dasllama/dasllama_env   // the settings of the box
 require dasllama/dasllama_lint public
 require dasllama/dasllama_box_runtime   // nolint:STYLE030,LINT019 - [init]-only: the box's file of races, which the profile reads and a load keeps its own in
 require dasllama/dasllama_common   // the box profile
@@ -2111,7 +2111,7 @@ def private lay_layers(var m : Qwen35Vulkan) {
     }
     if (m.drafts > 0l) {
         var ids = m->plane(f.head)
-        ids.d = draft_ids(m.shape, g_env_vulkan.vk_draft_rows)
+        ids.d = draft_ids(m.shape)
         m.likely <- vul_mul(m.k, w, [ids], true)
     }
     if (m.block_drafter != null) {

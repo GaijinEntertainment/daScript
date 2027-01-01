@@ -556,7 +556,7 @@ def private df_drop(uid : uint64) {
 //! the pass's launches over `rows` token rows from the anchor `tok` at `pos`: the rows embedded, the layers over the session's
 //! ring, the `nd` draft rows through the trunk's classifier into `g.logits` and, on a selector file, their selector rows into
 //! `g.hsel` - nothing landed, nothing waited
-def private df_pass_enc(t : Model; dr : DflashDrafter; var g : DflashCud; ring : DfRing; var s : void?; tok, pos, rows, nd, lo, nctx, dlo : int64) {
+def private df_pass_enc(t : Model; dr : DflashDrafter; var g : DflashCud; ring : DfRing; var s : void?; tok, pos, rows, nd, lo, nctx, dlo, scored_rows : int64) {
     let d = dr.dim
     if (cud_rdec_emb_on()) {
         unsafe {
@@ -586,7 +586,7 @@ def private df_pass_enc(t : Model; dr : DflashDrafter; var g : DflashCud; ring :
     }
     let draft_rows = g.hn + uint64(d * 4l)   // row 0 is the anchor's: the drafts are the rows after it
     cud_rdec_rq_rows(s, cud_rdec_cls_fmt(), draft_rows, g.xq, g.xs, nd * d, nd)
-    cud_rdec_cls_rows(s, g.xq, g.xs, g.logits, nd)
+    cud_rdec_cls_rows(s, g.xq, g.xs, g.logits, nd, scored_rows)
     g.feed_kq = -1   // the trunk's classifier feed, not a site's
     if (dr.v2) {
         df_rq(g, s, draft_rows, nd * d, nd, DFLASH_SITE_SELH)
@@ -603,7 +603,7 @@ def private df_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos, rows,
     cud_rdec_commit_kick()   // the trunk's recurrent commit beside the pass: the pass reads none of its slots
     var s = g_cud.stream
     let vocab = t.config.vocab_size
-    df_pass_enc(t, dr, g, ring, s, tok, pos, rows, nd, lo, nctx, dlo)
+    df_pass_enc(t, dr, g, ring, s, tok, pos, rows, nd, lo, nctx, dlo, vocab)
     cuda_memcpy_dtoh(g.land.host, g.logits, uint64(nd * vocab * 4l), s)
     if (dr.v2) {
         unsafe {
@@ -745,10 +745,10 @@ def private df_select_pass(t : Model; dr : DflashDrafter; uid : uint64; tok, pos
     return DflashSelect.failed if (ring.rk == 0ul)
     cud_rdec_commit_kick()   // the trunk's recurrent commit beside the pass: the pass reads none of its slots
     var s = g_cud.stream
-    df_pass_enc(t, dr, g, ring, s, tok, pos, rows, nd, lo, nctx, dlo)
-    let vocab = t.config.vocab_size
-    let nsl = gk_dflash_topk_slices(vocab)
-    var ka = gk_dflash_topk_args(vocab, dr.topk)
+    let scored_rows = cud_draft_rows(t.config.vocab_size)   // a row's logits sit that far apart
+    df_pass_enc(t, dr, g, ring, s, tok, pos, rows, nd, lo, nctx, dlo, scored_rows)
+    let nsl = gk_dflash_topk_slices(scored_rows)
+    var ka = gk_dflash_topk_args(scored_rows, dr.topk)
     enc_dflash_topk_slices_cls(s, fixed_array(g.logits, g.logits, g.pid, g.pval), ka.slices, nsl * nd)
     enc_dflash_topk_merge_cls(s, fixed_array(g.pval, g.pid, g.cid, g.cval), ka.merge, nd)
     let soft = temp > 0.0

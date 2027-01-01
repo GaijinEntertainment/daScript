@@ -27,9 +27,8 @@ require _scheduler_cells   // capture_stops_leg, counting_prompt: the n-gram cap
 require _compares   // mismatch_exact, logits_maxdiff: the capture cell's compares
 require _scheduler_rig   // sched_replies: the block-drafter cell's streams
 require dasllama/dasllama_dflash   // dflash_on_device: the block-drafter cell's pass runs on the device
-require dasllama/dasllama_gpu_knee   // nolint:STYLE030,LINT019 — VK_DRAFT_ROWS_AMD: the draft cut the Vulkan cell pins, unused in the darwin world
+require dasllama/dasllama_gpu_knee   // nolint:STYLE030,LINT019 — VK_DRAFT_ROWS_AMD, set_draft_rows_said: the draft cut the Vulkan cell pins, unused in the darwin world
 require dasllama/dasllama_lever   // with_put_back: the cell's pins handed back however it leaves
-require ?vulkan dasllama/dasllama_vulkan_common   // set_vk_draft_rows_: the cell's draft cut
 
 // The whole-model resident driver on the hyper-connection carrier (Qwen3.8-Flash-Next UD-IQ4_XS, three shards, the large
 // tier, DASLLAMA_GPU=1): the wide residual's mixer seams, the n-gram side input and the deltanet sigmoid out-gate on the
@@ -538,7 +537,7 @@ let private BLOCK_HARSH_CUT = 64l    //! a draft cut under the space's id: the c
 def private block_rounds_leg(t : T?; tr : Model; prompt, plain : array<int64>; cut : int64; tag : string) : int64 {
     var accepted : int64
     static_if (typeinfo builtin_module_exists(vulkan)) {
-        set_vk_draft_rows_(cut)
+        set_draft_rows_said(cut > 0l ? "{cut}" : "all")
         var one : array<array<int64>>
         one |> push_clone(prompt)
         let v0 = moe_gpu_resident_verifies()
@@ -557,16 +556,17 @@ def private block_rounds_leg(t : T?; tr : Model; prompt, plain : array<int64>; c
 }
 
 //! the block drafter's rounds on the Coder's form `tr`: one stream under three draft cuts, then two streams' blocks in one verify
+[cold_path]
 def private block_rounds_cell(t : T?; var tr : Model) {
     unsafe {   // the cell captures the block's model by reference
         t |> run("the Flash-Next Coder + its DFlash2 drafter on the chain: one stream's rounds against the plain reply under three draft cuts, then two streams' blocks in one verify") @capture(& tr)(t : T ?) {
             static_if (typeinfo builtin_module_exists(vulkan)) {
-                let rows_pin = vk_draft_rows_()
+                let rows_pin = draft_rows_said_pin()
                 let spec0 = get_mtp_spec()
                 set_mtp_spec(true)   // the rounds' verify lands its rows on the device only under the speculative knob
                 with_put_back($ {
                     set_mtp_spec(spec0)
-                    set_vk_draft_rows_(rows_pin)
+                    restore_draft_rows_said(rows_pin)
                     detach_block_drafter()
                 }) {
                     t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the Coder at two mirror regions (the load log names any decline)")
@@ -593,7 +593,7 @@ def private block_rounds_cell(t : T?; var tr : Model) {
                             let harsh = block_rounds_leg(t, tr, pa, plain.ids[0], BLOCK_HARSH_CUT, "the cut at {BLOCK_HARSH_CUT} rows")
                             t |> success(off > 0l && rule > 0l, "the count's drafts land with the cut off ({off}) and at the rule's rows ({rule})")
                             t |> success(harsh < off, "control: a cut the count's tokens sit past lands fewer drafts ({harsh} against {off}) - the pass scores the cut's rows alone")
-                            set_vk_draft_rows_(rows_pin)   // the streams' leg runs at the device's own cut
+                            restore_draft_rows_said(rows_pin)   // the streams' leg runs at the device's own cut
                             t |> equal(rdec_tick_streams(), 2l, "the tier's rounds carry two streams on the armed chain")
                             let joint0 = moe_gpu_resident_joint_verifies()
                             var ref_a <- sched_replies(tr, only_a, BLOCK_TOKENS, mirror_kv_dtype(), true)

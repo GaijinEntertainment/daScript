@@ -2,10 +2,10 @@ options gen2
 options _dasllama_internal = true
 
 require dastest/testing_boost public
+require dasllama/dasllama_gpu_knee   // the draft cut's setting
 require dasllama/dasllama_gguf
 require dasllama/dasllama_gpu_planes   // dev_image_bytes
 require dasllama/dasllama_kqformat
-require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_mint_only
 require dasllama/dasllama_weight_file
 require dasllama/dasllama_weight_image
@@ -565,16 +565,12 @@ def test_dflash_file(t : T?) {
     }
 }
 
-[test(description = "a draft is picked from as many of the lowest ids as the box's setting says, from every one at 0 or past the vocabulary, and from the family's own number where it says none; a test's own number stands before the setting's")]
+[test(description = "a draft is picked from as many of the lowest ids as DASLLAMA_DRAFT_ROWS says, from every one at all or past the vocabulary, and from the family's own number at auto")]
 def test_qwen35_file_draft_ids(t : T?) {
     let shape = Qwen35Shape(vocab = 248320l)
-    for (asked, want in [4096l, 0l, 300000l, -1l], [4096l, 248320l, 248320l, 98304l]) {
-        t |> equal(draft_ids(shape, asked), want, "asked for {asked}")
-    }
-    with_put_back(${ set_draft_ids_(-1l); }) {
-        for (own, want in [256l, 0l], [256l, 248320l]) {
-            set_draft_ids_(own)
-            t |> equal(draft_ids(shape, 4096l), want, "a test's own {own}")
+    for (said, want in ["4096", "all", "300000", "auto"], [4096l, 248320l, 248320l, 98304l]) {
+        with_draft_rows_said(said) {
+            t |> equal(draft_ids(shape), want, "asked for {said}")
         }
     }
 }

@@ -9,6 +9,7 @@ module _metal_mtp_cells shared public
 //! counting walks stay token-exact; no entry loads a model
 
 require dastest/testing_boost public
+require dasllama/dasllama_gpu_knee   // nolint:STYLE030,LINT019 - the draft cut's setting, read in the das_metal half
 require dasllama/dasllama   // nolint:STYLE029,LINT019 - the public facade
 require dasllama/dasllama_batch   // nolint:STYLE030,LINT019 - verify_batch_step
 require dasllama/dasllama_mtp_gemma   // nolint:STYLE030,LINT019 - gemma_drafter_sidecar
@@ -1457,8 +1458,8 @@ def private far_slice_cell(t : T?; m : Model; tag : string; prompt : array<int64
 
 let private DRAFT_ROWS_CUT = 4096l   //! the draft cut the cell asks: sixteen groups of 256 rows
 
-//! the draft's row cut (`DASLLAMA_METAL_DRAFT_ROWS`, through its probe
-//! seam): a draft step under the cut lands the uncut draft's logits on
+//! the draft's row cut (`DASLLAMA_DRAFT_ROWS`, through its
+//! lever): a draft step under the cut lands the uncut draft's logits on
 //! the rows under it and no row past it, its pick among them - the
 //! uncut draft's rows past the cut all scored, and a draft off another
 //! seed token under the cut outside the bar (the controls); then the
@@ -1468,11 +1469,11 @@ def private draft_rows_cell(t : T?; m : Model; tag : string; prompt : array<int6
     static_if (typeinfo builtin_module_exists(das_metal)) {
         let c = m.config
         let vocab = c.vocab_size
-        let cut0 = get_metal_draft_rows_()
+        let cut0 = draft_rows_said_pin()
         var inscope whole : array<float>
         with_dasllama_jobque() {
             for (leg in range(3)) {
-                set_metal_draft_rows_(leg == 0 ? 0l : DRAFT_ROWS_CUT)
+                set_draft_rows_said(leg == 0 ? "all" : "{DRAFT_ROWS_CUT}")
                 var s = make_run_state(c, KVDtype.f16, KVDtype.f16)
                 metal_prefill_eval(m, s, prompt)
                 let seed = argmax_of(s.logits, vocab)
@@ -1508,7 +1509,7 @@ def private draft_rows_cell(t : T?; m : Model; tag : string; prompt : array<int6
         }
         count_cell(t, m, "{tag} draft rows {DRAFT_ROWS_CUT}", prompt, 1l)
         count_cell(t, m, "{tag} draft rows {DRAFT_ROWS_CUT}", prompt, 2l)
-        set_metal_draft_rows_(cut0)
+        restore_draft_rows_said(cut0)
     }
 }
 

@@ -5,6 +5,8 @@ options _dasllama_internal = true
 //! home times its own stamps and hands the times here, so the rule a window serves and the rule its race prices are one.
 module dasllama_gpu_knee shared public
 require dasllama/dasllama_lint public
+require dasllama/dasllama_env
+require dasllama/dasllama_lever
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_gpu_math public   // SplitKnee, split_k_share: the share arithmetic the cm2 chunk is
 require math
@@ -625,10 +627,57 @@ let VK_DRAFT_ROWS_AMD = 98_304l   //! the classifier rows an AMD device's drafts
 //! the classifier rows a device of `vendor` scores a speculative draft over with no ask (0 = the whole vocabulary)
 def vk_draft_rows_by_vendor(vendor : uint) : int64 => vendor == VK_VENDOR_AMD ? VK_DRAFT_ROWS_AMD : 0l
 
+//! what `DASLLAMA_DRAFT_ROWS` says
+[lever]
+def draft_rows_said : string {
+    return g_env_gpu.draft_rows
+}
+
+let private DRAFT_ROWS_OWN = -1l
+let private DRAFT_ROWS_UNREAD = -2l
+
+//! `said` as the count of the lowest token ids a draft is picked from: 0 = every one, -1 = the home's own count, -2 = it says none of these
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
+def draft_rows_named(said : string) : int64 {
+    return DRAFT_ROWS_OWN if (empty(said) || said == "auto")
+    return 0l if (said == "all")
+    let rows = try_to_int64(said) ?? 0l
+    return rows > 0l ? rows : DRAFT_ROWS_UNREAD
+}
+
+//! ... as it stands now, for a home that is up: a load refused the rest
+def draft_rows_asked : int64 => max(draft_rows_named(draft_rows_said()), DRAFT_ROWS_OWN)
+
+let private DRAFT_ROWS_OLD_NAMES = fixed_array("DASLLAMA_VK_DRAFT_ROWS", "DASLLAMA_METAL_DRAFT_ROWS")   //! the settings this one took the place of
+var private g_draft_rows_told = false
+
+//! why no model loads under `DASLLAMA_DRAFT_ROWS` as it stands, "" = one may. A setting it took the place of is named, once a process
+def refuse_draft_rows : string {
+    if (!g_draft_rows_told) {
+        g_draft_rows_told = true
+        for (name in DRAFT_ROWS_OLD_NAMES) {
+            if (env_is_set(name)) {
+                to_log(LOG_WARNING, "dasLLAMA: {name} is read no more, DASLLAMA_DRAFT_ROWS is the setting for every GPU home: auto, all, or a number of token ids\n")
+            }
+        }
+    }
+    let said = draft_rows_said()
+    return "" if (draft_rows_named(said) != DRAFT_ROWS_UNREAD)
+    return "DASLLAMA_DRAFT_ROWS={said} names no token ids to draft from: it takes auto (the home's own number), all (every id) or a number of 1 or more"
+}
+
 //! the classifier rows a draft scores of `vocab`: the ask's where 0 or more, else the device's; 0 or `vocab` and past scores every row
-def vk_draft_rows_of(ask, device, vocab : int64) : int64 {
+def draft_rows_of(ask, device, vocab : int64) : int64 {
     let rows = ask >= 0l ? ask : device
     return rows > 0l && rows < vocab ? rows : vocab
+}
+
+//! `home`'s line on a load: a draft scores `rows` of `vocab`
+def say_draft_rows(home : string; rows, vocab : int64) {
+    let said = draft_rows_said()
+    if (rows < vocab || said != "auto") {
+        to_log(LOG_INFO, "dasLLAMA {home}: a draft scores the classifier's lowest {rows} of {vocab} rows (DASLLAMA_DRAFT_ROWS={said}; all = every row)\n")
+    }
 }
 
 let private UNDRAFTED = -1.0e30   //! a landed draft row's logit past the draft cut: the device scored no such row

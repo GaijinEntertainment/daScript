@@ -4,6 +4,7 @@ options _dasllama_internal = true
 
 module dasllama_metal_decode shared public
 
+require dasllama/dasllama_gpu_knee   // mark_undrafted
 require dasllama/dasllama_lint public
 require math
 require strings
@@ -2757,8 +2758,6 @@ def private encode_draft_step(t : Model; var r : StepRes; with_cls : bool = true
     r.cb = cb
 }
 
-let private DRAFT_UNSCORED = -1.0e30   //! a landed draft row's logit past the draft's cut
-
 // land the draft step: logits + mtp_h handoff
 // (the seam variant lands the KV row ONLY). NO watermark/dn-cursor touch — the draft rewrites
 // a row BELOW the watermark in its OWN slab and never runs the recurrent branch
@@ -2772,10 +2771,8 @@ def private finish_draft_step(t : Model; var s : Session; r : StepRes; seam : bo
             land_draft_row(t, s, seam ? null : metal_buffer_contents(r.hc ? r.bhc_save : r.bxf),
                 (seam || r.blog_zero_copy != null) ? null : metal_buffer_contents(r.blog))
         }
-        if (!seam && r.cls_rows < t.config.vocab_size) {   //! the rows past the draft's cut hold an earlier step's logits: no draft scored them
-            for (i in range64(r.cls_rows, t.config.vocab_size)) {
-                s.logits[i] = DRAFT_UNSCORED
-            }
+        if (!seam) {
+            mark_undrafted(s.logits, r.cls_rows, t.config.vocab_size)
         }
     } else {
         to_log(LOG_ERROR, "dasLLAMA metal MTP draft: dispatch failed ({cb_error_text(r.cb)})\n")   // nolint:PERF028,PERF026 — error path on a failed draft dispatch

@@ -21,6 +21,7 @@ require ?vulkan dasllama/dasllama_vulkan_common   // the resolved coopmat mode, 
 require ?vulkan dasllama/dasllama_vulkan_decode   // the greedy chain's mode pin and its hits and misses
 require ?cuda dasllama/dasllama_cuda_decode   // ... the CUDA home's
 require ?cuda dasllama/dasllama_cuda_classes_rows   // hc_mix_one_stamped, hc_mix_one_fits, hc_mix_one_grid_cap: the sites the one-launch mixer takes
+require ?cuda dasllama/dasllama_cuda_common   // cud_draft_rows: the draft cut of that home
 require ?cuda dasllama/dasllama_kqformat   // KQ_FMT_COUNT: the rows leaf's knee a format
 require strings   // ends_with, slice, replace: a Vulkan stamp name respelled as the CUDA home's census name, and as its half-state twin's
 require dasllama/dasllama_math   // with_dasllama_jobque_
@@ -2000,12 +2001,15 @@ def cuda_far_row_rows(var h : Held; m : Model; rel : float = SPLIT_BAR_REL) {
     }
 }
 
-//! which home's rule `home_draft_rows` read, by the knob that picks the home: a label's words
+//! which home's rule `home_draft_rows` read, by the knob that picks the home, and the cut asked: a label's words
 def home_draft_rows_label() : string
-    => gpu_want_cuda() ? "DASLLAMA_CUDA=1: that home scores the whole table" : "DASLLAMA_CUDA unset: the Vulkan home's draft cut where the build carries it"
+    => (gpu_want_cuda() ? "DASLLAMA_CUDA=1: that home's draft cut" : "DASLLAMA_CUDA unset: the Vulkan home's draft cut where the build carries it") + ", DASLLAMA_DRAFT_ROWS={draft_rows_said()}"
 
-//! the classifier rows a device draft scores of `vocab`: the Vulkan home's draft cut, every row on another home
+//! the classifier rows a device draft scores of `vocab`: the draft cut of the home that is asked for
 def home_draft_rows(vocab : int64) : int64 {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        return cud_draft_rows(vocab) if (gpu_want_cuda())
+    }
     static_if (typeinfo builtin_module_exists(vulkan)) {
         return vk_draft_rows(vocab) if (!gpu_want_cuda())
     }

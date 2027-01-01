@@ -37,8 +37,9 @@ require _scheduler_rig   // make_req, drain, toks_of: the scheduler's streams
 require _metal_blob_twin   // nolint:STYLE029,STYLE030,LINT019 - the tile's counts, das_metal halves
 require ?vulkan dasllama/dasllama_vulkan_dflash   // nolint:STYLE030,LINT019 - the discrete cell's static_if reads the Vulkan arm
 require ?cuda dasllama/dasllama_cuda_dflash   // nolint:STYLE030,LINT019 - ... and the CUDA arm
-require ?vulkan dasllama/dasllama_vulkan_common   // nolint:STYLE030,LINT019 - set_vk_draft_rows_: the discrete cells' draft cut
+require dasllama/dasllama_gpu_knee   // with_draft_rows_said: the cells' draft cut
 require dasllama/dasllama_lever   // with_put_back: the cut handed back however a cell leaves
+require daslib/linq   // any
 
 let PROMPT = "Write a complete, well-commented Python module that implements a token-bucket rate limiter with per-key buckets, a sliding-window variant, a thread-safe wrapper, and a pytest test suite. Write at least 600 lines. Do not stop early."
 let STEPS = 24l
@@ -589,10 +590,13 @@ def discrete_lossless_walk(t : T?; m : Model; drafter, tag : string; chat : bool
     }
 }
 
+let private DRAFT_CUT = 4096l   //! a draft cut with the count's line ends under it and most of its words past it
+
 //! one drafter file's legs on the discrete trunk `m`: the counting walk the plain walk's with every pass on the device
 //! selector and its walk; the walk knob off, the host's walk over the landed lists drafts the same ids; the selector knob
 //! off, the host's selector over the landed logits drafts them too; every walk's trunk served on the device. A DFlash file
-//! (`dflash2` false) carries no selector: its pass ends at the top-k, with no walk for either side
+//! (`dflash2` false) carries no selector: its pass ends at the top-k, with no walk for either side. Last, a walk under a draft cut: lossless, and
+//! no draft past the cut
 def discrete_drafter_legs(t : T?; m : Model; drafter, tag : string; chat : bool = false; dflash2 : bool = true) {
     return if (!model_available(t, path_join(_model_tier::models_dir(), drafter)))
     let selector0 = dflash_device_selector()
@@ -620,6 +624,14 @@ def discrete_drafter_legs(t : T?; m : Model; drafter, tag : string; chat : bool 
     t |> equal(cp.passes, c.passes,
         "{tag}: the control - a plain walk of {length(plain)} ids with the drafter attached runs no pass (its rows' context still commits: {cp.commits - c.commits} commits)")
     detach_dflash_drafter()
+    set_dflash_record(true)
+    with_draft_rows_said("{DRAFT_CUT}") {
+        discrete_lossless_walk(t, m, drafter, "{tag} device arm, its drafts cut at {DRAFT_CUT} ids", chat)
+    }
+    var inscope cut_drafts <- dflash_recorded_drafts()
+    detach_dflash_drafter()
+    t |> success(!empty(cut_drafts) && !any(cut_drafts) $(id) => id >= DRAFT_CUT, "{tag}: under the cut every draft is one of the lowest {DRAFT_CUT} ids")
+    t |> success(any(dev_drafts) $(id) => id >= DRAFT_CUT, "{tag}: the control - with no cut a draft lies past them")
     set_dflash_device_selector(true, false)
     set_dflash_record(true)
     let host_walk = discrete_lossless_walk(t, m, drafter, "{tag} device arm, the host's walk", chat)
@@ -715,24 +727,11 @@ def discrete_embed_leg(t : T?; m : Model; drafter, tag : string) {
     discrete_lossless_walk(t, m, drafter, "{tag}, the walk after the embedding call")
     detach_dflash_drafter()
 }
-//! `body` with the Vulkan home's draft cut off (`set_vk_draft_rows_(0)`) and put back after: the device selector scores the vocabulary the host's does
-def with_vk_draft_cut_off(body : block<void>) {
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        let cut0 = vk_draft_rows_()
-        set_vk_draft_rows_(0l)
-        with_put_back($ { set_vk_draft_rows_(cut0) }) {
-            invoke(body)
-        }
-    } else {
-        invoke(body)
-    }
-}
-
 //! each drafter file of `drafters` on the discrete trunk `m` the caller loaded: its legs (`discrete_drafter_legs`), and under
 //! `stop_embed` the stop and embedding legs after them
 def discrete_drafter_cells(t : T?; m : Model; drafters : array<string>; tag : string; stop_embed : bool = false; chat : bool = false;
                            dflash2 : bool = true) {
-    with_vk_draft_cut_off() {
+    with_draft_rows_said("all") {
         for (d in drafters) {
             discrete_drafter_legs(t, m, d, "{tag}, {base_name(d)}", chat, dflash2)
             if (stop_embed) {
@@ -769,7 +768,7 @@ def discrete_sampled_cell(t : T?; m : Model; title, drafter, tag : string) {
     static_if (typeinfo module_exists(dasllama_cuda_dflash) || typeinfo module_exists(dasllama_vulkan_dflash)) {
         unsafe {   //! the cell captures the loaded trunk by reference
             t |> run(title) @capture(& m)(t : T ?) {
-                with_vk_draft_cut_off() {
+                with_draft_rows_said("all") {
                     sampled_modes_walk(t, m, drafter, device = true, tag = tag, joint = true)
                 }
             }
@@ -1215,7 +1214,7 @@ def private e2b_metal_twins(t : T?; var m : Model) {
     unsafe {   //! the cell captures the loaded trunk by reference
         t |> run("gemma-4-E2B, the sampled DFlash walks on the Metal device arm: the exact walk spends one draw a judged row and opens on the plain sampled walk's first id, a stop id, the rejection walks accept some and reject some, the device selector, verify-ahead and soft pick give the same stream") @capture(& m)(t : T ?) {
             //! the device selector draws over the draft cut's rows, the host's walk over the vocabulary: uncut, one distribution
-            with_metal_draft_rows(0l) {
+            with_draft_rows_said("all") {
                 sampled_modes_walk(t, m, E2B_DRAFTER_FILE, device = true, tag = "E2B sampled metal", joint = true)
             }
         }
