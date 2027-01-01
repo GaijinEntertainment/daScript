@@ -701,7 +701,7 @@ namespace das {
     }
     Function * InferTypes::selectPipedWinner(MatchingFunctions &pipedFns, MatchingFunctions &pipedGens,
             const vector<TypeDeclPtr> &types, das_hash_map<Function *, pair<int, int>> &landing,
-            bool &useGenerics, MatchingFunctions &ambiguousFunctions) const {
+            bool &useGenerics, MatchingFunctions &ambiguousFunctions, const vector<MakeFieldDeclPtr> &named) const {
         // least padding wins; functions win over generics at equal padding
         auto minPad = [&](const MatchingFunctions &fns) -> int {
             int best = -1;
@@ -724,21 +724,12 @@ namespace das {
         }
         if (winners.size() > 1) {
             // aligned substitute distance over the slots the user actually filled (cf. computeSubstituteDistance).
-            // types is positionals + block (block last) in both the positional and named cases, so paramAt aligns
-            // it the same way; named args match by name and don't participate in this distance.
             int p = int(types.size()) - 1;
             vector<pair<int, Function *>> fnm;
             for (auto fn : winners) {
-                int dist = 0;
+                int dist = computeNamedSubstituteDistance(named, fn);
                 for (int ai = 0, ais = int(types.size()); ai != ais; ++ai) {
-                    const auto &funType = fn->arguments[ai < p ? ai : landing[fn].first]->type;
-                    if (!types[ai]->isSameType(*funType, RefMatters::no, ConstMatters::no,
-                                               TemporaryMatters::no, AllowSubstitute::no)) {
-                        dist += 100;
-                    }
-                    if (funType->constant != types[ai]->constant) {
-                        dist += 1;
-                    }
+                    dist += argumentDistance(*types[ai], *fn->arguments[ai < p ? ai : landing[fn].first]->type);
                 }
                 fnm.push_back(make_pair(dist, fn));
             }
@@ -940,7 +931,7 @@ namespace das {
             return nullptr;
         }
         bool useGenerics = false;
-        auto winner = selectPipedWinner(pipedFns, pipedGens, nonNamedTypes, landing, useGenerics, ambiguousFunctions);
+        auto winner = selectPipedWinner(pipedFns, pipedGens, nonNamedTypes, landing, useGenerics, ambiguousFunctions, *expr->arguments);
         if (!winner) {
             return nullptr;
         }
@@ -1876,19 +1867,22 @@ namespace das {
         return passType.isSameType(paramType, RefMatters::no, ConstMatters::no, TemporaryMatters::no, AllowSubstitute::no)
             && !TypeDecl::pointerVoidnessDiffers(passType, paramType);
     }
+    int InferTypes::argumentDistance(const TypeDecl &argType, const TypeDecl &funType) {
+        // tiebreaker: a candidate that exactly matches caller's constness
+        // is more specific than one accepting a wider const range.
+        return (passesWithoutCast(argType, funType) ? 0 : 100) + (funType.constant != argType.constant ? 1 : 0);
+    }
     int InferTypes::computeSubstituteDistance(const vector<TypeDeclPtr> &arguments, const FunctionPtr &fn) {
         int distance = 0;
         for (size_t i = 0, is = arguments.size(); i != is; ++i) {
-            const auto &argType = arguments[i];
-            const auto &funType = fn->arguments[i]->type;
-            if (!passesWithoutCast(*argType, *funType)) {
-                distance += 100;
-            }
-            // tiebreaker: a candidate that exactly matches caller's constness
-            // is more specific than one accepting a wider const range.
-            if (funType->constant != argType->constant) {
-                distance += 1;
-            }
+            distance += argumentDistance(*arguments[i], *fn->arguments[i]->type);
+        }
+        return distance;
+    }
+    int InferTypes::computeNamedSubstituteDistance(const vector<MakeFieldDeclPtr> &arguments, const FunctionPtr &fn) {
+        int distance = 0;
+        for (const auto &arg : arguments) {
+            distance += argumentDistance(*namedArgType(arg), *fn->findArgument(arg->name)->type);
         }
         return distance;
     }
@@ -2122,12 +2116,12 @@ namespace das {
             return false;
         }
     }
-    void InferTypes::applyLSP(const vector<TypeDeclPtr> &arguments, MatchingFunctions &functions) {
+    void InferTypes::applyLSP(const vector<TypeDeclPtr> &arguments, MatchingFunctions &functions, const vector<MakeFieldDeclPtr> &named) {
         if (functions.size() <= 1)
             return;
         vector<pair<int, Function *>> fnm;
         for (auto &fn : functions) {
-            auto dist = computeSubstituteDistance(arguments, fn);
+            auto dist = computeSubstituteDistance(arguments, fn) + computeNamedSubstituteDistance(named, fn);
             fnm.push_back(make_pair(dist, fn));
         }
         sort(fnm.begin(), fnm.end(), [&](auto a, auto b) { return a.first < b.first; });

@@ -6417,14 +6417,7 @@ namespace das {
         const auto pendingMark = pendingCandidateCount;
         findMatchingFunctionsAndGenerics(functions, generics, expr->name, nonNamedTypes, *expr->arguments, true);
         if (reportedPending(pendingMark, expr->name, expr->at)) return Visitor::visit(expr);
-        if (functions.size() > 1) {
-            vector<TypeDeclPtr> types;
-            types.reserve(expr->arguments->size());
-            for (const auto &arg : *expr->arguments) {
-                types.push_back(arg->value->type);
-            }
-            applyLSP(types, functions);
-        }
+        applyLSP(nonNamedTypes, functions, *expr->arguments);
         if (functions.size() > 1 || (functions.empty() && generics.size() > 1)) {
             reportExcess(expr, nonNamedTypes, "too many matching functions or generics: ", functions, generics);
         } else if (functions.size() == 0) {
