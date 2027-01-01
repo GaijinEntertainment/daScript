@@ -49,7 +49,8 @@ let private STD_WHITELIST : table<string> <- {
     "dot", "cross", "length", "normalize", "distance", "reflect", "refract",
     "hmin", "hmax", "hadd",
     "lerp", "mix", "step", "smooth_step", "rcp", "mad",
-    "float2", "float3", "float4", "int2", "int3", "int4", "uint2", "uint3", "uint4"
+    "float", "float2", "float3", "float4", "int", "int2", "int3", "int4",
+    "uint", "uint2", "uint3", "uint4"
 }
 
 let private ASSIGN_BASE : table<string; string> <- {
@@ -89,6 +90,7 @@ class private FlatCtx {
     qualified : table<Variable?; string>
     loopMasks : array<LoopMask>
     whitelist : table<string>
+    inlineListed : bool
     unrollFactor : int
     maxUnroll : int
     ok        : bool
@@ -152,6 +154,7 @@ def private program_callee(e : ExpressionPtr) : Function? {
 def private inlined_callee(ctx : FlatCtx?; e : ExpressionPtr) : Function? {
     var callee = program_callee(e)
     if (callee == null) return null
+    if (ctx.inlineListed) return callee
     return key_exists(ctx.whitelist, simple_name(string(callee.name))) ? null : callee
 }
 
@@ -914,12 +917,15 @@ def private lower_for(var ctx : FlatCtx?; efor : ExprFor?; structPred : Expressi
 }
 
 [macro_function]
-def public flatten_function(var func : FunctionPtr; whitelist : table<string>; maxUnroll : int = FLATTEN_MAX_UNROLL) : FlatCtx? {
-    //! Flatten `func`'s body in place to branchless, call-free form: user calls inlined, control
-    //! flow → predicated `?:`, early `return` → a live mask. `whitelist` = leaf builtins allowed to
-    //! survive; `maxUnroll` caps unroll. Returns FlatCtx (`.ok`/`.err`); body is uninferred after.
+def public flatten_function(var func : FunctionPtr; whitelist : table<string>;
+                            maxUnroll : int = FLATTEN_MAX_UNROLL;
+                            inlineListed : bool = false) : FlatCtx? {
+    //! Flatten `func` in place to branchless, call-free form, left
+    //! uninferred. Calls in `whitelist` stay; with `inlineListed` only
+    //! those with no body. Returns FlatCtx (`.ok`/`.err`).
     var ctx = new FlatCtx(counter = 0, liveName = "__flat_live", retName = "__flat_ret",
-        hasRet = !func.result.isVoid, unrollFactor = 1, maxUnroll = maxUnroll, ok = true)
+        hasRet = !func.result.isVoid, unrollFactor = 1, maxUnroll = maxUnroll,
+        inlineListed = inlineListed, ok = true)
     ctx.whitelist := whitelist
     if (!(func.body is ExprBlock) || refuse_pointers(ctx, func)) return ctx
     find_names(ctx, func)
@@ -1175,7 +1181,8 @@ class FlattenAnnotation : AstFunctionAnnotation {
             return false
         }
         if (ph != PHASE_LOWERED && ph != PHASE_FOLDED && ph != PHASE_OPTIMIZED && ph != PHASE_FUSED) {
-            let ctx = flatten_function(twin, STD_WHITELIST, args |> find_arg("max_unroll") ?as tInt ?? FLATTEN_MAX_UNROLL)
+            let maxUnroll = args |> find_arg("max_unroll") ?as tInt ?? FLATTEN_MAX_UNROLL
+            let ctx = flatten_function(twin, STD_WHITELIST, maxUnroll, true)
             if (!ctx.ok) {
                 errors := ctx.err
                 return false

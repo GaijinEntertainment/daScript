@@ -454,7 +454,8 @@ passes a standard pure-math default.
 
 A whitelisted name is matched by its *simple* (un-mangled) name, so an
 OR-typed primitive (e.g. ``saturate(x : float | int)``) is kept regardless of
-which monomorphization the call resolved to.
+which monomorphization the call resolved to. ``[flatten]`` keeps only builtins
+that way: a program's own function named ``saturate`` is inlined.
 
 Public API
 ==========
@@ -463,8 +464,11 @@ Public API
     The thin annotation. Generates ``<name>_flat`` with the standard whitelist.
     Use it when you just want a flattened twin to call.
 
-``flatten_function(var func, whitelist : table<string>) : FlatCtx?``
+``flatten_function(var func, whitelist : table<string>, maxUnroll : int = 4096, inlineListed : bool = false) : FlatCtx?``
     Flattens ``func``'s body in place using the caller-supplied primitive set.
+    ``maxUnroll`` caps the iterations a loop nest may unroll to. A whitelisted
+    function that has a body is kept as a call; with ``inlineListed`` it is
+    inlined, as ``[flatten]`` does.
     Backends call this directly with their own ``[hint]`` primitives, before
     their own macro walks the result. Inspect ``.ok`` / ``.err``. The body is
     uninferred afterward — re-infer before reading types.

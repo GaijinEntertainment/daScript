@@ -2472,3 +2472,34 @@ def test_flatten_asserts(t : T?) {
     t |> equal(checks_a_bound_flat(5.0), 6.0)
     t |> equal(checks_an_element_flat(3), 3)
 }
+
+def saturate(h : Half) : float => h.v * 100.0
+
+def min(a, b : Half) : Half => a.v < b.v ? a : b
+
+def sign(h : Half) : float {
+    if (h.v < 0.0) {
+        return -1.0
+    }
+    return 1.0
+}
+
+[flatten]
+def own_named_like_builtins(x : float) : float =>
+    saturate(min(Half(v = x), Half(v = 1.5))) + sign(Half(v = x)) + min(x, 0.25)
+
+[flatten]
+def casts_and_constructor(x : int) : float3 {
+    let scale = float(x) * 0.5
+    return float3(x, int(scale), scale) + float3(float(uint(x) & 3u))
+}
+
+[test(description = "a program's own function named like a builtin on the whitelist is inlined, the builtin of that name stays, and the casts to float, int and uint are on the whitelist")]
+def test_flatten_own_function_named_like_a_builtin(t : T?) {
+    for (x in [-2.0, 0.0, 0.5, 4.0]) {
+        t |> equal(own_named_like_builtins_flat(x), own_named_like_builtins(x), "at {x}")
+    }
+    for (x in [0, 3, 7]) {
+        t |> equal(casts_and_constructor_flat(x), casts_and_constructor(x), "casts at {x}")
+    }
+}
