@@ -3,6 +3,7 @@ options max_unreserved_size = 16384
 
 require daslib/archive
 require dastest/testing_boost public
+require strings
 
 struct NonRawStruct {
     name : string
@@ -22,4 +23,14 @@ def test_load_past_max_unreserved_size(t : T?) {
         t |> equal(loaded[i].name, "n{i}")
         t |> equal(loaded[i].value, i)
     }
+}
+
+[test(description = "a string loads past max_unreserved_size, because the load takes its buffer before it resizes")]
+def test_string_load_past_max_unreserved_size(t : T?) {
+    var text = repeat("ab", 50000)
+    var inscope data <- mem_archive_save(text)
+    var loaded : string
+    t |> success(mem_archive_load(data, loaded, true))
+    t |> equal(length(loaded), 100000)
+    t |> success(loaded == text, "the loaded string is the saved one")
 }
