@@ -283,6 +283,94 @@ def test_strict_inverse_trig_has_one_body_for_every_width(t : T?) {
     arcs_match_at_every_width(t, rise, rise, run, run, "at the pinned rises")
 }
 
+//! the vector bodies answer one ulp nearer zero than the exact arc
+//! here: asin of x, acos of y
+var g_inexact_arcs = uint2(0xbf7d25ee, 0xbf7caff7)
+let STRICT_INEXACT_ARC_BITS = uint2(0xbfb5f031, 0x403ec144)
+
+[test(description = "under strict_math exp, exp2, log2, pow, tanh, asin, acos, safe_asin, safe_acos, atan and atan2 of a float give the bits of the x lane of their float4 forms, and all but the first four give the pinned bits of the strict bodies, asin, acos and their safe forms also at two points where the exact arc rounds to the next float")]
+def test_strict_floats_take_the_vector_body(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    for (i in range(48)) {
+        let x = float(i) * 0.37 - 4.0
+        let unit = x * 0.07
+        let positive = x * x + 0.25
+        t |> strictEqual(exp(x), exp(float4(x)).x, "exp of {x}")
+        t |> strictEqual(exp2(x), exp2(float4(x)).x, "exp2 of {x}")
+        t |> strictEqual(log2(positive), log2(float4(positive)).x, "log2 of {positive}")
+        t |> strictEqual(pow(positive, x), pow(float4(positive), float4(x)).x,
+            "pow of {positive}, {x}")
+        t |> strictEqual(tanh(x), tanh(float4(x)).x, "tanh of {x}")
+        t |> strictEqual(asin(unit), asin(float4(unit)).x, "asin of {unit}")
+        t |> strictEqual(acos(unit), acos(float4(unit)).x, "acos of {unit}")
+        t |> strictEqual(safe_asin(x), safe_asin(float4(x)).x, "safe_asin of {x}")
+        t |> strictEqual(safe_acos(x), safe_acos(float4(x)).x, "safe_acos of {x}")
+        t |> strictEqual(atan(x), atan(float4(x)).x, "atan of {x}")
+        t |> strictEqual(atan2(x, unit), atan2(float4(x), float4(unit)).x, "atan2 of {x}")
+    }
+    let p = uint_bits_to_float(g_arc_points)
+    let arcs = float3(asin(p.x), acos(p.y), atan(p.z))
+    t |> equal(float_bits_to_uint(arcs), STRICT_ARC_BITS.xyz)
+    t |> equal(float_bits_to_uint(float2(safe_asin(p.x), safe_acos(p.y))), STRICT_ARC_BITS.xy)
+    let rise = uint_bits_to_float(g_arc_rises)
+    t |> equal(float_bits_to_uint(atan2(rise.x, g_arc_run)), STRICT_ARC2_BITS.x)
+    t |> equal(float_bits_to_uint(tanh(g_tanh_angles.x)), STRICT_TANH_BITS.x)
+    let q = uint_bits_to_float(g_inexact_arcs)
+    t |> equal(float_bits_to_uint(float2(asin(q.x), acos(q.y))), STRICT_INEXACT_ARC_BITS)
+    t |> equal(float_bits_to_uint(float2(safe_asin(q.x), safe_acos(q.y))), STRICT_INEXACT_ARC_BITS)
+}
+
+//! even integers at and past the ends of int
+var g_past_int = float4(2147483648.0, 3000000000.0, -2147483648.0, -3000000000.0)
+var g_negative_base = -1.0
+
+[test(description = "under strict_math pow of a float takes no sign from an exponent past the range of int and keeps it for an odd exponent that fits: pow of -1 is 1 there and -1 at 3")]
+def test_strict_pow_of_a_float_signs_as_the_vector(t : T?) {
+    for (i in range(4)) {
+        t |> equal(pow(g_negative_base, g_past_int[i]), 1.0, "pow of -1 and {g_past_int[i]}")
+    }
+    t |> equal(pow(g_negative_base, 3.0), -1.0)
+}
+
+var g_infinity = uint_bits_to_float(0x7f800000)
+var g_not_a_number = uint_bits_to_float(0x7fc00000)
+//! its square is past the range of a float
+var g_near_max = 3.0e38
+
+[test(description = "under strict_math hypot of two floats is the square root of the sum of their squares in double, rounded to a float, an infinity where either is one even beside a NaN, and hypot of a vector of every width is hypot of each lane")]
+def test_strict_hypot_has_one_body(t : T?) {
+    if (HOST_FAST_MATH) {
+        t |> skip("a fast-math runtime promises no bits")
+        return
+    }
+    for (i in range(48)) {
+        let x = float(i) * 0.37 - 4.0
+        let y = float(47 - i) * 1.3 - 20.0
+        let squares = double(x) * double(x) + double(y) * double(y)
+        t |> strictEqual(hypot(x, y), float(sqrt(squares)), "hypot of {x}, {y}")
+        let xs = float4(x, x + 0.1, x + 0.2, x + 0.3)
+        let ys = float4(y, y + 0.4, y + 0.5, y + 0.6)
+        let lanes = float4(hypot(xs.x, ys.x), hypot(xs.y, ys.y),
+            hypot(xs.z, ys.z), hypot(xs.w, ys.w))
+        t |> strictEqual(hypot(xs, ys), lanes, "hypot of four from {x}")
+        t |> strictEqual(hypot(xs.xyz, ys.xyz), lanes.xyz, "hypot of three from {x}")
+        t |> strictEqual(hypot(xs.xy, ys.xy), lanes.xy, "hypot of two from {x}")
+        let w8 = vfloat8(xs, ys)
+        t |> strictEqual(hypot(w8, vfloat8(ys, xs)), vfloat8(lanes, lanes), "hypot of 8 from {x}")
+        let w16 = vfloat16(w8, w8)
+        t |> strictEqual(hypot(w16, vfloat16(vfloat8(ys, xs), vfloat8(ys, xs))),
+            vfloat16(vfloat8(lanes, lanes), vfloat8(lanes, lanes)), "hypot of 16 from {x}")
+    }
+    t |> equal(hypot(g_infinity, g_not_a_number), g_infinity)
+    t |> equal(hypot(g_not_a_number, -g_infinity), g_infinity)
+    t |> success(is_nan(hypot(g_not_a_number, g_a)), "a NaN beside a number is a NaN")
+    t |> equal(hypot(g_near_max, g_near_max), g_infinity)
+    t |> equal(hypot(float4(g_infinity), float4(g_not_a_number)), float4(g_infinity))
+}
+
 def private columns4(c0, c1, c2, c3 : float4) : float4x4 {
     var m : float4x4
     m[0] = c0
@@ -612,6 +700,20 @@ def test_quaternion_lane_sums_of_a_plain_module_follow_the_box(t : T?) {
     let flat4 = columns4(float4(g_edge_x, 0.0), float4(g_edge_y, 0.0), float4(-g_normal, 0.0),
         float4(g_lanes3, 1.0))
     t |> equal(called_quat(flat4), rotation, "quat of float4x4")
+}
+
+[test(description = "sinh, cosh, asinh, acosh, atanh, expm1, log10, log1p, cbrt and exp_std have no strict body, so under strict_math they stay the C library's")]
+def test_the_c_library_keeps_the_rest(t : T?) {
+    for (name in ["sinh", "cosh", "asinh", "acosh", "atanh", "expm1", "log10", "log1p", "cbrt",
+            "exp_std"]) {
+        var seen = 0
+        get_module("math") |> for_each_function(name) $(fn) {
+            t |> success(get_strict_builtin_function_address(fn) == null,
+                "{name} has no strict body")
+            seen ++
+        }
+        t |> success(seen > 0, "{name} is a function of math")
+    }
 }
 
 [test(description = "get_strict_builtin_function_address answers the strict body of sincos of a float, apart from the address of its plain one in a build that fuses, and null for sincos of a double, which has no strict body and no strict link name")]

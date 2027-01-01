@@ -58,7 +58,7 @@ on every x86-64 box. The reciprocal estimates are not: AMD and Intel tables give
 ## Strict math rounds twice in every build {#strict-unfused}
 
 In a module with `options strict_math` (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-covers`, repo
-root) the interpreter's node for `mad`, `sin`, `cos`, `tan`, `sincos`, the vector `tanh`, `asin`,
+root) the interpreter's node for `mad`, `sin`, `cos`, `tan`, `sincos`, `tanh`, `asin`,
 `acos`, `safe_asin`, `safe_acos`, `atan` and `atan2`, and `atan_est` and `atan2_est` calls
 a `strict_*` function of `fused_math.h`. `strict_mad` is a product and a sum, of a vector through
 `v_madd_unfused`; in a 32-bit x86 build the float one multiplies and adds in SSE, because the x87
@@ -78,7 +78,8 @@ both, so the plain node runs the code it ran without it.
 
 Both JITs write the same steps in place, as a product and a sum. `sincos` of a float, `sin`,
 `cos`, `tan` and `tanh` of a wide vector, the inverse trigonometric functions of a vector of any
-width, `atan_est` and `atan2_est` of a float, the matrix functions and the quaternion functions
+width, `atan_est` and `atan2_est` of a float, the functions of a float with a strict node whose
+plain node calls the C library, `hypot`, the matrix functions and the quaternion functions
 are calls of the runtime in both JITs, and in a strict module the call goes to the function the strict node inlines
 (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root). The Newton step of `rsqrt_est` on
 x86-64 is outside: it has no strict node, and both JITs fuse it in a strict module as the runtime
@@ -137,8 +138,7 @@ bodies that the header does not follow fails there. So does one to `v_quat_slerp
 backends do wherever the sign of the determinant is the same. The scalar backend is no reference
 for it: a `DAS_VECMATH_SCALAR` build does not build the test. `test_vecmath_fast_math` runs the four trigonometric bodies and `v_asin_unfused`, `v_acos_unfused`,
 `v_atan_unfused` and `v_atan2_unfused` under fast math.
-`tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give; a WebAssembly
-build is excused the rows of `hypot`.
+`tests/math_bits/_strict_bits.txt` (repo root) holds the bits every box must give.
 
 ## No build contracts a product and a sum on its own {#no-contraction}
 

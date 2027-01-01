@@ -287,30 +287,9 @@ namespace das {
             cbrt(v_extract_w(a))
         );
     }
-    __forceinline vec4f vhypot(vec4f a, vec4f b){
-        return v_make_vec4f(
-            hypot(v_extract_x(a), v_extract_x(b)),
-            hypot(v_extract_y(a), v_extract_y(b)),
-            hypot(v_extract_z(a), v_extract_z(b)),
-            hypot(v_extract_w(a), v_extract_w(b))
-        );
-    }
-    __forceinline vec4f vfmod(vec4f a, vec4f b){
-        return v_make_vec4f(
-            fmod(v_extract_x(a), v_extract_x(b)),
-            fmod(v_extract_y(a), v_extract_y(b)),
-            fmod(v_extract_z(a), v_extract_z(b)),
-            fmod(v_extract_w(a), v_extract_w(b))
-        );
-    }
-    __forceinline vec4f vremainder(vec4f a, vec4f b){
-        return v_make_vec4f(
-            remainder(v_extract_x(a), v_extract_x(b)),
-            remainder(v_extract_y(a), v_extract_y(b)),
-            remainder(v_extract_z(a), v_extract_z(b)),
-            remainder(v_extract_w(a), v_extract_w(b))
-        );
-    }
+    __forceinline vec4f vhypot(vec4f a, vec4f b){return each_lane<fhypot>(a, b);}
+    __forceinline vec4f vfmod(vec4f a, vec4f b){return each_lane<ffmod>(a, b);}
+    __forceinline vec4f vremainder(vec4f a, vec4f b){return each_lane<fremainder>(a, b);}
     __forceinline vec4f vtrunc(vec4f a){return v_trunc(a);}
 
     __forceinline void sincosF ( float a, float & sv, float & cv ) {

@@ -112,6 +112,16 @@ def test_never_fast_math_keeps_flags_off(t : T?) {
     expect_unstamped(t, function_ir(out, "_block_ Cd implementation"), "a block literal in a [never_fast_math] function")
 }
 
+[test(description = "in a program with options fast_math a module with options strict_math still calls the runtime for exp, exp2, log2, pow and tanh of a float: the dump holds no LLVM intrinsic for them, and log2 of -1 in a global's initializer is the 0 of the strict body, where the intrinsic answers a NaN", timeout = 1200)]
+def test_strict_floats_call_the_runtime_under_fast_math(t : T?) {
+    let out = jit_dump(t, "modules/dasLLVM/tests/_strict_under_fast_math_root.das", [])
+    t |> success(find(out, "LOG2 0\n") >= 0, "log2 of -1 is the strict body's: {tail(out)}")
+    t |> success(find(out, "REST ") >= 0, "the fixture printed the other four: {tail(out)}")
+    for (name in ["exp", "log2", "pow", "tanh"]) {
+        t |> equal(-1, find(out, "@llvm.{name}"), "no intrinsic for {name} in the dump")
+    }
+}
+
 [test(description = "under options fast_math f32_to_f16(float(d)) keeps both its roundings: no fptrunc or fpext carries a flag, the program runs under -jit, and the double whose float is a tie between two halves rounds to the even half 0x3C00", timeout = 1200)]
 def test_fast_math_keeps_every_conversion_rounding(t : T?) {
     let out = jit_dump(t, "modules/dasLLVM/tests/_fast_math_conversions_root.das", [])

@@ -16,7 +16,12 @@ a wide vector, in ``determinant`` of ``float3x3`` and ``float3x4``, ``inverse`` 
 ``float3x4`` and ``look_at``, and in ``quat_from_unit_arc``, ``quat`` of a matrix,
 ``quat_slerp`` and ``decompose``. ``rcp_est`` and ``rsqrt_est`` start from the CPU's own
 table. ``exp`` and ``pow`` of a ``float`` or a ``double``, among others, come from the C
-library of the platform. On one box the interpreter, the LLVM JIT and the x86-64 JIT give
+library of the platform. In the interpreter and the JITs, under ``options strict_math``,
+``exp``, ``exp2``, ``log2``, ``pow``, ``tanh``, the inverse trigonometric functions and
+``hypot`` of a ``float``, and ``hypot`` of a float vector, do not: they have one body on
+every box, which for ``exp``, ``exp2``, ``log2`` and ``pow`` is the estimate the vectors
+have, without the C library's answers at 0: ``log2(0.0)`` is -127 and ``pow(0.0, 0.5)`` is 7.7e-20. On
+one box the interpreter, the LLVM JIT and the x86-64 JIT give
 the same bits, the sign and payload of a NaN aside, unless the program sets
 ``options fast_math`` or is compiled for a CPU class other than the box's. ``log`` of a
 ``float`` and the vector ``exp``, ``exp2``, ``log``, ``log2`` and ``pow`` are estimates; for

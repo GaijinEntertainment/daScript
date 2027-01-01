@@ -120,7 +120,8 @@ one. `log` is it scaled by ln2, scalar `log` too, and `pow` is `exp2(log2_est(x)
 inherit the error, pow amplified by |y|. The estimate reads the exponent through a mask and never
 produces -inf or NaN: log2(0) is -127 and log2(-x) == log2(|x|); `pow_est(-2, 3)` is +8 for the same
 reason, and `pow` puts the sign back for an odd integer exponent (`v_pow_signed`) to answer libm's
--8. A caller that needs IEEE's -inf and NaN has the scalar `log2`. `tests/llvm_vector_math.das` pins
+-8. A caller that needs IEEE's -inf and NaN has `log2` of a float in a module without
+`options strict_math`, or `log2` of a double. `tests/llvm_vector_math.das` pins
 the bounds and the special values. An exponent past the range of int is even, so `pow` takes no
 sign from it on any target.
 
@@ -132,10 +133,13 @@ library the runtime is linked with (`calls_c_library`). Their last bits belong t
 LLVM's intrinsics for them become calls of the library the DLL is linked with, and on Windows the
 two differ by an ulp or two. So the JIT has no intrinsic for them (`has_intrinsic`), and the call
 goes to the runtime's own function, as any other builtin's does. The runtime hands a JIT the
-address of the library's function there, in place of its wrapper's.
+address of the library's function there, in place of its wrapper's. In a module with
+`options strict_math` the call of `exp`, `exp2`, `log2`, `pow` and `tanh` of a float goes to the
+strict body instead, as every call with one does.
 
 Under `options fast_math` the `@llvm.*` intrinsics stay: the program asks for speed over bits, and
-the optimizer knows them - `pow(x, 2.0)` becomes a product.
+the optimizer knows them - `pow(x, 2.0)` becomes a product. A module with `options strict_math`
+takes none there either: its calls still go to the strict body.
 
 ### The reciprocal estimates {#reciprocal-estimates}
 

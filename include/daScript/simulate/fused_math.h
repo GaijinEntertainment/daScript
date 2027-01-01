@@ -46,6 +46,37 @@ namespace das {
         cv = v_extract_x(c);
     }
 
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-floats
+    __forceinline float strict_ftanh ( float x ) { return v_extract_x(v_tanh_unfused(v_set_x(x))); }
+    __forceinline float strict_fasin ( float x ) { return v_extract_x(v_asin_unfused(v_set_x(x))); }
+    __forceinline float strict_facos ( float x ) { return v_extract_x(v_acos_unfused(v_set_x(x))); }
+    __forceinline float strict_fsafe_asin ( float x ) {
+        return v_extract_x(v_safe_asin_unfused(v_set_x(x)));
+    }
+    __forceinline float strict_fsafe_acos ( float x ) {
+        return v_extract_x(v_safe_acos_unfused(v_set_x(x)));
+    }
+    __forceinline float strict_fatan ( float x ) { return v_extract_x(v_atan_unfused(v_set_x(x))); }
+    __forceinline float strict_fatan2 ( float y, float x ) {
+        return v_extract_x(v_atan2_unfused(v_set_x(y), v_set_x(x)));
+    }
+    // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-floats
+    __forceinline float strict_fhypot ( float x, float y ) {
+        if ( isinf(x) || isinf(y) ) return HUGE_VALF;
+        double dx = x, dy = y;
+        return float(sqrt(dx * dx + dy * dy));
+    }
+    template <float (*fn)(float, float)>
+    __forceinline vec4f each_lane ( vec4f x, vec4f y ) {
+        return v_make_vec4f(
+            fn(v_extract_x(x), v_extract_x(y)),
+            fn(v_extract_y(x), v_extract_y(y)),
+            fn(v_extract_z(x), v_extract_z(y)),
+            fn(v_extract_w(x), v_extract_w(y))
+        );
+    }
+    __forceinline vec4f strict_hypot ( vec4f x, vec4f y ) { return each_lane<strict_fhypot>(x, y); }
+
     // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-lane-sums
     __forceinline float strict_dot3 ( vec4f a, vec4f b ) { return v_extract_x(v_dot3_x_strict(a, b)); }
     __forceinline float strict_lengthSq3 ( vec4f a ) { return v_extract_x(v_dot3_x_strict(a, a)); }
