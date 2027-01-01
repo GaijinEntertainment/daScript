@@ -280,9 +280,9 @@ namespace  das {
 
 #if defined(_MSC_VER) && defined(_M_IX86)
         // constraint: MSVC x86 fails with C1001 when the CRT expf intrinsic is inlined next to vecmath code
-        static __forceinline float Exp   ( float a )          { return v_extract_x(v_exp(v_set_x(a))); }
-        static __forceinline float Exp2  ( float a )          { return v_extract_x(v_exp2(v_set_x(a))); }
-        static __forceinline float Log2  ( float a )          { return v_extract_x(v_log2_est_p5(v_set_x(a))); }
+        static __forceinline float Exp   ( float a )          { return StrictExp(a); }
+        static __forceinline float Exp2  ( float a )          { return StrictExp2(a); }
+        static __forceinline float Log2  ( float a )          { return StrictLog2(a); }
         static __forceinline float Pow   ( float a, float b ) { return v_extract_x(v_pow(v_set_x(a), v_set_x(b))); }
 #else
         static __forceinline float Exp   ( float a )          { return expf(a); }
@@ -300,6 +300,13 @@ namespace  das {
         static __forceinline float StrictSin ( float a )      { return v_extract_x(strict_sin(v_set_x(a))); }
         static __forceinline float StrictCos ( float a )      { return v_extract_x(strict_cos(v_set_x(a))); }
         static __forceinline float StrictTan ( float a )      { return v_extract_x(strict_tan(v_set_x(a))); }
+        // src/ast/ARCHITECTURE_STRICT_MATH.md#strict-floats
+        static __forceinline float StrictExp ( float a )      { return v_extract_x(v_exp(v_set_x(a))); }
+        static __forceinline float StrictExp2 ( float a )     { return v_extract_x(v_exp2(v_set_x(a))); }
+        static __forceinline float StrictLog2 ( float a )     { return v_extract_x(v_log2_est_p5(v_set_x(a))); }
+        static __forceinline float StrictPow ( float a, float b ) {
+            return v_extract_x(v_pow_signed(v_set_x(a), v_set_x(b)));
+        }
         static __forceinline float ATan   ( float a, Context &, LineInfo * )         { return v_extract_x(v_atan_x(v_set_x(a))); }
         static __forceinline float ATan_est ( float a, Context &, LineInfo * )       { return v_extract_x(v_atan_est_x(v_set_x(a))); }
         static __forceinline float ASin   ( float a, Context &, LineInfo * )         { return v_extract_x(v_asin_x(v_set_x(a))); }

@@ -296,10 +296,12 @@ class public CollectExternVisitor : AstVisitor {
 
     def override preVisitFunction(var fun : FunctionPtr) : void {
         uid.reset(fun)
+        jit_target.strict_math = uid.strict_math
     }
 
     def override visitFunction(fun : FunctionPtr) : FunctionPtr {
         uid.reset(null)
+        jit_target.strict_math = false
         return fun
     }
 
@@ -671,8 +673,10 @@ def collect_external_functions(standalone_context : LLVMOpaqueValue?; ctx : LLVM
                 m |> for_each_global() $(var glob) {
                     if (glob.init != null && is_used(prog, glob)) {
                         extern_resolver.uid.strict_math = m.moduleFlags.strictMath
+                        extern_resolver.jit_target.strict_math = m.moduleFlags.strictMath
                         visit_expression(glob.init, adapter_resolve)
                         extern_resolver.uid.strict_math = false
+                        extern_resolver.jit_target.strict_math = false
                     }
                 }
             }

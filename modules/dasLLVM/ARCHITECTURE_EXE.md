@@ -52,7 +52,9 @@ references the function, LLVM drops it, and the first invoke throws.
 A builtin with a strict body has a slot of its own for the calls of a strict module, named apart
 from the plain one, and the walk fills it through `jit_init_strict_extern_function`, which stores the address of the
 builtin's strict body (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-node`, repo root). The walk
-names a slot in the mode of the module it is walking, a global's initializer included.
+names a slot in the mode of the module it is walking, a global's initializer included, and it
+asks in that mode which calls the emitter writes in place and gives no slot: in a fast-math
+program a strict module's `log2` of a float is a call, and has a slot.
 `tests/llvm_exe.das` holds the shape.
 
 ## A split exe's accessor slots {#split-exe-slots}

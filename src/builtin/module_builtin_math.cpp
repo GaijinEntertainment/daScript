@@ -29,14 +29,16 @@ namespace das {
             ADD_MATH_STRICT_EX(TT(TT), TT, Sin, "sin", "x") \
             ADD_MATH_STRICT_EX(TT(TT), TT, Cos, "cos", "x") \
             ADD_MATH_STRICT_EX(TT(TT), TT, Tan, "tan", "x")
-#define ADD_MATH_POW(TT) \
-            ADD_MATH_FN1(TT, Exp, "exp") \
+#define ADD_MATH_STRICT_FN1(TT, FN, NAME) ADD_MATH_STRICT_EX(TT(TT), TT, FN, NAME, "x")
+#define ADD_MATH_STRICT_FN2(TT, FN, NAME) ADD_MATH_STRICT_EX(TT(TT,TT), TT, FN, NAME, "x", "y")
+#define ADD_MATH_POW(TT, C_LIBRARY_FN1, C_LIBRARY_FN2) \
+            C_LIBRARY_FN1(TT, Exp, "exp") \
             ADD_MATH_FN1(TT, Log, "log") \
-            ADD_MATH_FN1(TT, Exp2, "exp2") \
-            ADD_MATH_FN1(TT, Log2, "log2") \
+            C_LIBRARY_FN1(TT, Exp2, "exp2") \
+            C_LIBRARY_FN1(TT, Log2, "log2") \
             ADD_MATH_FN1(TT, Rcp, "rcp") \
             ADD_MATH_FN1(TT, RcpEst, "rcp_est") \
-            ADD_MATH_FN2(TT, Pow, "pow")
+            C_LIBRARY_FN2(TT, Pow, "pow")
 #define ADD_MATH_ROUNDING(TT) \
             ADD_MATH_FN1(TT, Floor, "floor") \
             ADD_MATH_FN1(TT, Ceil, "ceil") \
@@ -526,10 +528,10 @@ namespace das {
             ADD_MATH_TRIG(float3)
             ADD_MATH_TRIG(float4)
             // exp functions
-            ADD_MATH_POW(float)
-            ADD_MATH_POW(float2)
-            ADD_MATH_POW(float3)
-            ADD_MATH_POW(float4)
+            ADD_MATH_POW(float, ADD_MATH_STRICT_FN1, ADD_MATH_STRICT_FN2)
+            ADD_MATH_POW(float2, ADD_MATH_FN1, ADD_MATH_FN2)
+            ADD_MATH_POW(float3, ADD_MATH_FN1, ADD_MATH_FN2)
+            ADD_MATH_POW(float4, ADD_MATH_FN1, ADD_MATH_FN2)
             // op3
             ADD_MATH_STRICT_MAD(float)
             ADD_MATH_FN3(float, Lerp, "lerp", "a", "b", "t")
@@ -695,17 +697,17 @@ namespace das {
             addExternInline<DAS_BIND_FUN(fexp_std)>(*this, lib, "exp_std", SideEffects::none, "fexp_std")->arg("x");
             addExternInline<DAS_BIND_FUN(fexp_est)>(*this, lib, "exp_est", SideEffects::none, "fexp_est")->arg("x");
             // too big for intrinsic
-            addExternInline<DAS_BIND_FUN(fasin)>(*this, lib, "asin", SideEffects::none, "fasin")->arg("x");
-            addExternInline<DAS_BIND_FUN(facos)>(*this, lib, "acos", SideEffects::none, "facos")->arg("x");
-            addExternInline<DAS_BIND_FUN(fsafe_asin)>(*this, lib, "safe_asin", SideEffects::none, "fsafe_asin")->arg("x");
-            addExternInline<DAS_BIND_FUN(fsafe_acos)>(*this, lib, "safe_acos", SideEffects::none, "fsafe_acos")->arg("x");
-            addExternInline<DAS_BIND_FUN(fatan)>(*this, lib, "atan", SideEffects::none, "fatan")->arg("x");
-            withStrictNode<DAS_BIND_FUN(strict_fatan_est)>(addExternInline<DAS_BIND_FUN(fatan_est)>(*this, lib, "atan_est", SideEffects::none, "fatan_est"))->arg("x");
-            addExternInline<DAS_BIND_FUN(fatan2)>(*this, lib, "atan2", SideEffects::none, "fatan2")->args({"y","x"});
-            withStrictNode<DAS_BIND_FUN(strict_fatan2_est)>(addExternInline<DAS_BIND_FUN(fatan2_est)>(*this, lib, "atan2_est", SideEffects::none, "fatan2_est"))->args({"y","x"});
+            ADD_MATH_STRICT_FN(float(float), fasin, strict_fasin, "asin")->arg("x");
+            ADD_MATH_STRICT_FN(float(float), facos, strict_facos, "acos")->arg("x");
+            ADD_MATH_STRICT_FN(float(float), fsafe_asin, strict_fsafe_asin, "safe_asin")->arg("x");
+            ADD_MATH_STRICT_FN(float(float), fsafe_acos, strict_fsafe_acos, "safe_acos")->arg("x");
+            ADD_MATH_STRICT_FN(float(float), fatan, strict_fatan, "atan")->arg("x");
+            ADD_MATH_STRICT_FN(float(float), fatan_est, strict_fatan_est, "atan_est")->arg("x");
+            ADD_MATH_STRICT_FN(float(float,float), fatan2, strict_fatan2, "atan2")->args({"y","x"});
+            ADD_MATH_STRICT_FN(float(float,float), fatan2_est, strict_fatan2_est, "atan2_est")->args({"y","x"});
             addExternInline<DAS_BIND_FUN(fsinh)>(*this, lib, "sinh", SideEffects::none, "fsinh")->arg("x");
             addExternInline<DAS_BIND_FUN(fcosh)>(*this, lib, "cosh", SideEffects::none, "fcosh")->arg("x");
-            addExternInline<DAS_BIND_FUN(ftanh)>(*this, lib, "tanh", SideEffects::none, "ftanh")->arg("x");
+            ADD_MATH_STRICT_FN(float(float), ftanh, strict_ftanh, "tanh")->arg("x");
             addExternInline<DAS_BIND_FUN(fasinh)>(*this, lib, "asinh", SideEffects::none, "fasinh")->arg("x");
             addExternInline<DAS_BIND_FUN(facosh)>(*this, lib, "acosh", SideEffects::none, "facosh")->arg("x");
             addExternInline<DAS_BIND_FUN(fatanh)>(*this, lib, "atanh", SideEffects::none, "fatanh")->arg("x");
@@ -714,7 +716,7 @@ namespace das {
             addExternInline<DAS_BIND_FUN(fexpm1)>(*this, lib, "expm1", SideEffects::none, "fexpm1")->arg("x");
             addExternInline<DAS_BIND_FUN(fcbrt)>(*this, lib, "cbrt", SideEffects::none, "fcbrt")->arg("x");
             addExternInline<DAS_BIND_FUN(ftrunc)>(*this, lib, "trunc", SideEffects::none, "ftrunc")->arg("x");
-            addExternInline<DAS_BIND_FUN(fhypot)>(*this, lib, "hypot", SideEffects::none, "fhypot")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float(float,float), fhypot, strict_fhypot, "hypot")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(ffmod)>(*this, lib, "fmod", SideEffects::none, "ffmod")->args({"x","y"});
             addExternInline<DAS_BIND_FUN(fremainder)>(*this, lib, "remainder", SideEffects::none, "fremainder")->args({"x","y"});
             ADD_MATH_STRICT_FN(float2(float2), vasin, strict_asin, "asin")->arg("x");
@@ -774,9 +776,9 @@ namespace das {
             addExternInlineEx<float2(float2),DAS_BIND_FUN(vtrunc)>(*this, lib, "trunc", SideEffects::none, "vtrunc")->arg("x");
             addExternInlineEx<float3(float3),DAS_BIND_FUN(vtrunc)>(*this, lib, "trunc", SideEffects::none, "vtrunc")->arg("x");
             addExternInlineEx<float4(float4),DAS_BIND_FUN(vtrunc)>(*this, lib, "trunc", SideEffects::none, "vtrunc")->arg("x");
-            addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(vhypot)>(*this, lib, "hypot", SideEffects::none, "vhypot")->args({"x","y"});
-            addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(vhypot)>(*this, lib, "hypot", SideEffects::none, "vhypot")->args({"x","y"});
-            addExternInlineEx<float4(float4,float4),DAS_BIND_FUN(vhypot)>(*this, lib, "hypot", SideEffects::none, "vhypot")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float2(float2,float2), vhypot, strict_hypot, "hypot")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float3(float3,float3), vhypot, strict_hypot, "hypot")->args({"x","y"});
+            ADD_MATH_STRICT_FN(float4(float4,float4), vhypot, strict_hypot, "hypot")->args({"x","y"});
             addExternInlineEx<float2(float2,float2),DAS_BIND_FUN(vfmod)>(*this, lib, "fmod", SideEffects::none, "vfmod")->args({"x","y"});
             addExternInlineEx<float3(float3,float3),DAS_BIND_FUN(vfmod)>(*this, lib, "fmod", SideEffects::none, "vfmod")->args({"x","y"});
             addExternInlineEx<float4(float4,float4),DAS_BIND_FUN(vfmod)>(*this, lib, "fmod", SideEffects::none, "vfmod")->args({"x","y"});
@@ -853,7 +855,7 @@ namespace das {
             ADD_WIDE_FN1(WT, WT, wide_map1, vexpm1,         "expm1",      "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vcbrt,          "cbrt",       "x") \
             ADD_WIDE_FN1(WT, WT, wide_map1, vtrunc,         "trunc",      "x") \
-            ADD_WIDE_FN(WT, wide_map2, vhypot,         "hypot",      "x", "y") \
+            ADD_WIDE_STRICT_FN(WT, wide_map2, vhypot, strict_hypot, "hypot", "x", "y") \
             ADD_WIDE_FN(WT, wide_map2, vfmod,          "fmod",       "x", "y") \
             ADD_WIDE_FN(WT, wide_map2, vremainder,     "remainder",  "x", "y") \
             ADD_WIDE_PLAIN(WT, wide_lerp_scalar,     "lerp",            "a", "b", "t") \

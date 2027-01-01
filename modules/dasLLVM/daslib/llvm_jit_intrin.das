@@ -532,7 +532,7 @@ def public has_intrinsic(target : JitTarget; expr : ExprCallFunc?) {
         || (call_name == "$::hash" && !hashes_in_place(expr))
         || (call_name == "builtin::vload" && !moves_as_one_value(expr._type))
         || (call_name == "builtin::vstore" && !moves_as_one_value(expr.arguments[1]._type))
-        || (!g_jit_fast_math && calls_c_library(expr))
+        || ((!g_jit_fast_math || target.strict_math) && calls_c_library(expr))
         || (!expr.arguments |> empty() && argType.isHandle)) return false
     return get_intrinsic(target, call_name) != null
 }

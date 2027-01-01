@@ -7,9 +7,9 @@ options no_aot = true // a script a CMake target runs, not a test
 //! command line names, all on this box, and compares the bits. Exits
 //! with 1 when any tier differs; a NaN equals every other NaN. Under
 //! `--strict` the program has `options strict_math`, and the rows
-//! `_strict_bits.txt` names also have to have its bits, `hypot` on
-//! WebAssembly excepted. `--dumped` runs no tier: it compares a
-//! folder another run dumped with `_strict_bits.txt`.
+//! `_strict_bits.txt` names also have to have its bits. `--dumped`
+//! runs no tier: it compares a folder another run dumped with
+//! `_strict_bits.txt`.
 
 require daslib/clargs
 require daslib/fio
@@ -42,8 +42,6 @@ struct Config {
     @clarg_doc = "Compare this folder's rows with _strict_bits.txt; run no tier"
     dumped : string
 }
-
-let DIFFERS_IN_WASM_LIBC <- { "hypot" }
 
 //! one way to run the program
 struct Tier {
@@ -280,27 +278,22 @@ def save_strict_bits(tier : Tier; rows : array<string>; unchecked : array<bool>)
     to_log(LOG_INFO, "{length(lines)} rows are in {path}\n")
 }
 
-//! how many of the `_strict_bits.txt` rows checked on this platform
-//! have other bits in `tier`
+//! how many of the `_strict_bits.txt` rows have other bits in `tier`
 def compare_strict_bits(tier : Tier; unchecked : array<bool>) : int {
     let saved <- saved_rows()
     if (empty(saved)) {
         to_log(LOG_ERROR, "no saved rows in {strict_bits_path()}\n")
         return 1
     }
-    let on_wasm = get_running_platform_name() == "emscripten"
     var differs = 0
-    var compared = 0
     for (expected in saved) {
-        continue if (on_wasm && DIFFERS_IN_WASM_LIBC |> key_exists(split(expected.row, ".")[0]))
-        compared++
         let line = line_of_row(tier, expected.row, unchecked)
         continue if (expected.line == line)
         to_log(LOG_ERROR, "  saved: {expected.line}\n  here:  {line}\n")
         differs++
     }
     to_log(differs == 0 ? LOG_INFO : LOG_ERROR,
-        "{tier.name}: {differs} of {compared} saved rows differ\n")
+        "{tier.name}: {differs} of {length(saved)} saved rows differ\n")
     return differs
 }
 

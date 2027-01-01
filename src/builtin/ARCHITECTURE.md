@@ -261,6 +261,8 @@ temporary pointer has no copy to make and is refused.
 called the wrapper would jump twice more to reach the function: through the import table of the
 library, and on MSVC through a stub in front of that - 0.4 to 0.7 ns on calls of 2 to 4. So
 `jitCallsCLibrary` (`module_builtin_math.cpp`) sets the address both JITs call (`builtinAddress`) to
-the function's own. Its result is the wrapper's, bit for bit. The link name stays the wrapper's, so
+the function's own. Its result is the wrapper's, bit for bit. In a module with
+`options strict_math` both JITs call the strict body of a float function in its place
+(`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-floats`, repo root). The link name stays the wrapper's, so
 an executable and an AOT object link what the runtime exports. A 32-bit MSVC build sets none: there
 `exp`, `exp2`, `log2` and `pow` of a float are vecmath's (`sim_policy.h`).

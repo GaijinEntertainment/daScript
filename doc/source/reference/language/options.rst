@@ -198,7 +198,20 @@ Optimization
        matrix by a matrix and by a vector, ``rotate``, ``orthonormal_inverse``, ``inverse`` of
        ``float4x4`` and ``float3x4``, ``determinant`` of ``float4x4``, ``quat_mul``,
        ``quat_mul_vec``, ``quat_from_unit_vec_ang``, ``quat_from_euler``, ``euler_from_quat``,
-       ``quat_slerp``, ``compose`` and ``decompose``. A sum over the lanes of a
+       ``quat_slerp``, ``compose`` and ``decompose``. Without the option the C library
+       computes ``exp``, ``exp2``, ``log2``, ``pow``, ``tanh``, ``asin``, ``acos``,
+       ``safe_asin``, ``safe_acos``, ``atan``, ``atan2`` and ``hypot`` of a float, and two
+       libraries differ in the last bit. With it each has one body and gives the same bits
+       on every box: the body of its vector form, and for ``hypot``, of a float vector of any
+       width too, the square root of the sum of the squares in double. ``exp``, ``exp2``,
+       ``log2`` and ``pow`` of a float are then the estimates the vectors have, with none of
+       the special values of the C library: ``log2(0.0)`` is -127, ``pow(0.0, 0.5)`` is
+       7.7e-20, and ``pow`` of a negative base and a fractional exponent is a number, not a
+       NaN. Such a ``pow`` is off by up to 7e-6 of its value times the exponent: 0.07% at an
+       exponent of 100, 40% at 1e5. ``atan2`` of a float is then for normal numbers and
+       zeros: of two numbers both below 1.2e-38 in size it is not their angle, and of two
+       infinities it is a NaN. A program that needs more takes the function of a ``double``.
+       A sum over the lanes of a
        vector adds in one order on every box. It is (x + y) + z in ``dot``, ``length``, ``length_sq``,
        ``inv_length``, ``inv_length_sq``, ``distance``, ``distance_sq``, ``inv_distance``,
        ``inv_distance_sq``, ``normalize``, ``fast_normalize``, ``reflect`` and ``refract`` of
@@ -207,7 +220,9 @@ Optimization
        It is (x + y) + (z + w) in ``hadd`` and ``normalize`` of ``float4``, in ``quat_slerp``,
        ``quat_from_unit_arc``, ``quat`` of a matrix and ``decompose``, and in ``hadd`` of a wide
        vector (``vfloat8``, ``vfloat16``). None of the rewrites of ``fast_math`` applies. These
-       keep the bits of the box: the functions the C library computes, ``rcp_est`` and
+       keep the bits of the box: the functions the C library computes (``sinh``, ``cosh``,
+       ``asinh``, ``acosh``, ``atanh``, ``expm1``, ``log10``, ``log1p``, ``cbrt``,
+       ``exp_std``, and every elementary function of a double), ``rcp_est`` and
        ``rsqrt_est``. So do ``sin``, ``cos`` and ``sincos`` of an angle of 2^31 and above, and
        ``quat_from_unit_vec_ang``, ``quat_from_euler`` and ``quat_slerp``, which are built on
        them. So does ``cross`` where a zero is multiplied by an infinity, and what is built on

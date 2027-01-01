@@ -242,7 +242,8 @@ def is_isa_verb(func : Function const?) : bool {
 }
 
 //! the rows of `math` whose handlers take a vector of floats and
-//! nothing else: the runtime calls the C library for a float
+//! nothing else: for a float the runtime calls the C library, and
+//! under strict math its strict body
 let private FLOAT_LANES_ONLY <- {
     intrinsic_key("math", "pow_est"), intrinsic_key("math", "pow"),
     intrinsic_key("math", "exp"), intrinsic_key("math", "exp2"),

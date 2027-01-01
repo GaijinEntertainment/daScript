@@ -60,6 +60,14 @@ correctness required it, and the alternative that was rejected.
   `pow_est` is the same without the xor, which is `GLSLstd450.Pow` - undefined for a negative
   base, as GLSL leaves it.
 
+- **Strict floats** (`fused_math.h`, `StrictExp` to `StrictPow` in `sim_policy.h`) - in a module
+  with `options strict_math` `exp`, `exp2`, `log2`, `pow`, `tanh`, the inverse trigonometric
+  functions and `hypot` of a float run the vector body on one lane, or `strict_fhypot`, where
+  the plain node calls the C library. Correctness requires it because two C libraries differ in
+  the last bit (`src/ast/ARCHITECTURE_STRICT_MATH.md#strict-floats`, repo root). Rejected
+  alternative: the C library call of the entry above, cheaper for `exp`, `exp2` and `pow` and
+  not the same on every box. The plain nodes are unchanged.
+
 - **`lerp` rounds its product** (`Lerp` in `sim_policy.h`, `lerp_vec_float` in `aot_builtin_math.h`) -
   a product and a sum where a build whose vecmath fuses (aarch64, a default x86-64 build) had one
   fused step. Correctness requires it because the scalar arm and both JITs round the product.

@@ -241,6 +241,17 @@ def test_exe_strict_calls(t : T?) {
     }
 }
 
+let private STRICT_UNDER_FAST_MATH_ROOT = "modules/dasLLVM/tests/_strict_under_fast_math_root.das"
+
+[test(description = "a standalone exe of a fast-math program calls the runtime for the floats of its strict module, in a function and in a global's initializer: it prints the four a function computes, and log2 of -1 in an initializer is the 0 of the strict body", timeout = 1200)]
+def test_exe_strict_floats_under_fast_math(t : T?) {
+    with_temp_dir(t, "llvm_exe_strict_fast_math_") $(dir) {
+        let out = build_and_run(t, dir, "one", STRICT_UNDER_FAST_MATH_ROOT, [], [])
+        t |> success(find(out, "LOG2 0\n") >= 0, "log2 of -1 in an initializer: {tail(out)}")
+        t |> success(find(out, "REST ") >= 0, "the four a function computes: {tail(out)}")
+    }
+}
+
 // A standalone exe built split (`--jit-split-modules`: one partition a das module, the entry in a
 // partition of its own) and split-plus-LTO (`--jit-lto`: bitcode partitions, the link inlines across
 // them) runs the fixture the way the one-unit exe does, and leaves no partition object beside itself.

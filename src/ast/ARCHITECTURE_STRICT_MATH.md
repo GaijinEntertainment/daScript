@@ -105,9 +105,8 @@ both JITs, on every box
 - `mad` of a `float`, a `double`, `float2`, `float3`, `float4` and the wide float vectors;
 - `sin`, `cos` and `tan` of a `float`, `float2`, `float3`, `float4` and the wide float vectors;
 - `sincos` of a `float`;
-- `tanh` of `float2`, `float3`, `float4` and the wide float vectors;
-- `asin`, `acos`, `safe_asin`, `safe_acos`, `atan` and `atan2` of `float2`, `float3`, `float4` and
-  the wide float vectors, and `atan_est` and `atan2_est` of those and of a `float`;
+- `tanh`, `asin`, `acos`, `safe_asin`, `safe_acos`, `atan`, `atan2`, `atan_est` and `atan2_est` of
+  a `float`, `float2`, `float3`, `float4` and the wide float vectors;
 - `*` of `float4x4`, `float3x4` and `float3x3` by a matrix and by a vector, `rotate`,
   `inverse` and `determinant` of `float4x4`, and `orthonormal_inverse` of `float3x4`;
 - `quat_mul`, `quat_mul_vec`, `quat_from_unit_vec_ang`, `quat_from_euler`, `euler_from_quat`,
@@ -128,15 +127,20 @@ These add the lanes of a vector in one order on every box (`#strict-lane-sums`):
 
 `quat_conjugate` changes signs and nothing else, so it has no strict node.
 
+These have one body on every box where the plain ones call the C library (`#strict-floats`):
+
+- `exp`, `exp2`, `log2` and `pow` of a `float`;
+- `hypot` of a `float`, `float2`, `float3`, `float4` and the wide float vectors.
+
 Every other call compiles as it does without the option. Many of those give the same bits on
 every box anyway: the arithmetic, `sqrt`, the roundings, `min`, `max`, `abs`, `lerp`, and the
 vector `exp`, `exp2`, `log`, `log2` and `pow`, whose bodies have no fused step.
 `tests/math_bits/_strict_bits.txt` names the rows that do on x86-64 and aarch64
 (`tests/ARCHITECTURE.md#math-bits-strict`, repo root). These do not:
 
-- the functions the C library computes: `exp`, `exp2`, `log2`, `pow`, `tanh`, `asin`, `acos`,
-  `safe_asin`, `safe_acos`, `atan`, `atan2` of a `float`, the hyperbolic and the other elementary
-  functions, and every one of them of a `double`;
+- the functions the C library computes: `sinh`, `cosh`, `asinh`, `acosh`, `atanh`, `expm1`,
+  `log10`, `log1p` and `cbrt` of a float and of a float vector, `exp_std` of a float, and every
+  elementary function of a `double`;
 - `rcp_est` and `rsqrt_est`, which start from the CPU's own table; the step of `rsqrt_est` on
   x86-64 is fused as the runtime was built, in a strict module too;
 - a float converted to an integer it does not fit;
@@ -147,6 +151,37 @@ vector `exp`, `exp2`, `log`, `log2` and `pow`, whose bodies have no fused step.
 - `cross` on aarch64 where a lane multiplies a zero by an infinity, and what is built on it:
   `determinant` of `float3x3` and `float3x4`, `inverse` of `float3x4`, `look_at`,
   `quat_mul_vec`, `quat_from_unit_arc`, `quat` of a matrix and `decompose`.
+
+## The floats the C library computes {#strict-floats}
+
+Without the option `exp`, `exp2`, `log2`, `pow`, `tanh`, `asin`, `acos`, `safe_asin`, `safe_acos`,
+`atan`, `atan2` and `hypot` of a `float` are calls of the C library the runtime is linked with, and
+two libraries differ in the last bit. A 32-bit x86 build by MSVC takes `exp`, `exp2`, `log2` and
+`pow` from vecmath without the option too. The strict nodes of all but `hypot` (`strict_ftanh` to
+`strict_fatan2` in `include/daScript/simulate/fused_math.h`, `StrictExp`, `StrictExp2`,
+`StrictLog2` and `StrictPow` in `include/daScript/simulate/sim_policy.h`, repo root) call the body
+of the vector form on one lane, so a float gives the bits of the x lane of a `float4`. In a strict
+module neither JIT writes one of these for a float in place: both call the runtime, and the call
+goes to the strict body (`#strict-node`). dasLLVM has intrinsics for `exp`, `exp2`, `log2`, `pow`
+and `tanh` in a fast-math program, and takes none of them in a strict module of one.
+
+- `exp`, `exp2`, `log2` and `pow` of a float are then the estimates the vectors have. `log2` is
+  `v_log2_est_p5` (`modules/dasLLVM/ARCHITECTURE_VECTOR_MATH.md#vector-log2-estimate`, repo
+  root), within 1e-5 of the exact `log2`, and `pow` is `exp2` of it times the exponent. So `pow`
+  is off by up to 7e-6 of its value times the exponent: 0.07% at an exponent of 100, 40% at 1e5,
+  and no digit is right at 1e6. Less exact than the C library, and the same on every box.
+- These bodies give none of IEEE's special values. `log2` of 0 is -127, of a negative number the
+  log of its size, of an infinity 128. `pow` of 0 is 2 to the power of -127 times the exponent:
+  7.7e-20 for 0.5, 0.41 for 0.01, 1.7e38 for -1, and 0 from an exponent of about 1.2 up. `pow` of
+  a negative base and a fractional exponent is a number, and `exp` and `exp2` of a NaN are an
+  infinity. `atan2` is for normal numbers and zeros, as its vector is: of two numbers both below
+  1.2e-38 in size it is not their angle, and of two infinities it is a NaN. A strict module that
+  needs IEEE's answers, or a `pow` with a big exponent, takes the function of a `double`.
+- vecmath has no `hypot`. `strict_fhypot` is the square root of the sum of the squares in
+  `double`, rounded to a `float`: a square of a float is exact in a double, so every step is one
+  IEEE operation. A 32-bit x86 build that computes doubles on the x87 unit rounds at another
+  width and is outside this. It answers an infinity where either argument is one, beside a NaN too, as the C
+  library does. `hypot` of a vector calls it for each lane.
 
 ## One order for the lanes of a sum {#strict-lane-sums}
 
