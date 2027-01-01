@@ -1652,7 +1652,7 @@ namespace das {
         return isString ? cloneStringValue(var->at, var->init) : nullptr;
     }
     bool InferTypes::clonesString(const TypeDeclPtr &source) const {
-        return (source->isDistinct() ? source->firstType : source)->isString() && (source->temporary || multiContext);
+        return isStringOrDistinctString(source) && (source->temporary || multiContext);
     }
     ExpressionPtr InferTypes::cloneStringValue(const LineInfo &at, const ExpressionPtr &source) const {
         const auto call = new ExprCall(at, "clone_string");

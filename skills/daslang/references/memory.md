@@ -96,7 +96,9 @@ any generator it captures a local `src`: that needs `unsafe` and moves the conta
 iterator.
 
 `var x := y` (clone-init) expands to `var x <- clone_to_move(y)`. Cloning is allowed across the
-regular/temporary (`#`) boundary.
+regular/temporary (`#`) boundary. A `Name#` of `typedef distinct Name = string` follows the rules of
+`string#`: refused by `=`, `push` and a `Name` argument, copied by `:=`, by `push_clone`, and as a
+key of table `insert`. One of a distinct pointer follows those of `int?#`: `insert` refuses that key.
 
 ### Per-field and per-element modes
 

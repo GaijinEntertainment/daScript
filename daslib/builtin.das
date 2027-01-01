@@ -892,6 +892,29 @@ def reserve(var Tab : table<auto(keyT); auto>; newSize : int64) {
     __builtin_table_reserve(Tab, uint64(newSize))
 }
 
+def private _table_temp_key_plain(key : auto(KT) implicit) {
+    //! A key as its type without the distinct one, for `typeinfo`.
+    unsafe {
+        static_if (typeinfo is_distinct(key)) {
+            return reinterpret<typedecl(*key) -const -&#>(key)
+        } else {
+            return reinterpret<KT -const -&#>(key)
+        }
+    }
+}
+
+[unused_argument(Tab)]
+def private _table_temp_key_slot(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #) : valT? {
+    //! The slot of a temporary key. The table copies the string of a
+    //! key it does not have yet.
+    static_if (typeinfo is_string(_table_temp_key_plain(at))) {
+        return unsafe(reinterpret<valT?>(__builtin_table_insert_temp_string(Tab,
+            unsafe(reinterpret<string#>(at)), typeinfo sizeof(type<valT>))))
+    } else {
+        return unsafe(addr(Tab[at]))
+    }
+}
+
 def _table_index_and_init(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #) : valT& {
     let sz0 = length(Tab)
     var p & = unsafe(Tab[at])
@@ -982,12 +1005,11 @@ def get_value(var Tab : table<auto(keyT); auto(valT)> ==const; at : keyT | #) : 
         concept_assert(false, "can't get value, which is void")
         return type<valT>
     } static_elif (typeinfo can_copy(type<valT>)) {
-        static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
+        static_if (typeinfo is_temp(at)) {
             unsafe {
                 var slot = Tab?[at]
                 if (slot == null) {
-                    slot = reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                        typeinfo sizeof(type<valT>)))
+                    slot = _table_temp_key_slot(Tab, at)
                     *slot = default<valT>
                 }
                 return *slot
@@ -1003,10 +1025,8 @@ def get_value(var Tab : table<auto(keyT); auto(valT)> ==const; at : keyT | #) : 
 
 def clone_value(var Tab : table<auto(keyT); smart_ptr<auto(valT)>>; at : keyT | #) : smart_ptr<valT> {
     unsafe {
-        static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-            return clone_to_move(*reinterpret<smart_ptr<valT>?>(
-                __builtin_table_insert_temp_string(Tab, at,
-                    typeinfo sizeof(type<smart_ptr<valT>>))))
+        static_if (typeinfo is_temp(at)) {
+            return clone_to_move(*_table_temp_key_slot(Tab, at))
         } else {
             var t := Tab[at]
             return <- t
@@ -1028,8 +1048,12 @@ def erase(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #) : bool {
 }
 
 def insert(var Tab : table<auto(keyT)>; at : keyT | #) {
-    static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-        __builtin_table_set_insert_temp_string(Tab, at)
+    static_if (typeinfo is_temp(at)) {
+        static_if (typeinfo is_string(_table_temp_key_plain(at))) {
+            __builtin_table_set_insert_temp_string(Tab, unsafe(reinterpret<string#>(at)))
+        } else {
+            __builtin_table_set_insert(Tab, at)
+        }
     } else {
         __builtin_table_set_insert(Tab, at)
     }
@@ -1038,9 +1062,8 @@ def insert(var Tab : table<auto(keyT)>; at : keyT | #) {
 [unused_argument(Tab, at)]
 def insert_clone(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; var val : valT ==const | #) {
     static_if (typeinfo can_clone(val)) {
-        static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-            *unsafe(reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                typeinfo sizeof(type<valT>)))) := val
+        static_if (typeinfo is_temp(at)) {
+            *_table_temp_key_slot(Tab, at) := val
         } else {
             unsafe(Tab[at]) := val
         }
@@ -1053,9 +1076,8 @@ def insert_clone(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; var val
 def insert_clone(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; val : valT ==const | #) {
     static_if (typeinfo can_clone(val)) {
         static_if (typeinfo can_clone_from_const(val)) {
-            static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-                *unsafe(reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                    typeinfo sizeof(type<valT>)))) := val
+            static_if (typeinfo is_temp(at)) {
+                *_table_temp_key_slot(Tab, at) := val
             } else {
                 unsafe(Tab[at]) := val
             }
@@ -1070,9 +1092,8 @@ def insert_clone(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; val : v
 [unused_argument(Tab, at, val)]
 def insert(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; var val : valT ==const | #) {
     static_if (typeinfo can_copy(type<valT>)) {
-        static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-            *unsafe(reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                typeinfo sizeof(type<valT>)))) = val
+        static_if (typeinfo is_temp(at)) {
+            *_table_temp_key_slot(Tab, at) = val
         } else {
             unsafe(Tab[at]) = val
         }
@@ -1085,9 +1106,8 @@ def insert(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; var val : val
 def insert(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; val : valT ==const | #) {
     static_if (typeinfo can_copy(type<valT>)) {
         static_if (typeinfo can_clone_from_const(val)) {
-            static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-                *unsafe(reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                    typeinfo sizeof(type<valT>)))) = val
+            static_if (typeinfo is_temp(at)) {
+                *_table_temp_key_slot(Tab, at) = val
             } else {
                 unsafe(Tab[at]) = val
             }
@@ -1102,9 +1122,8 @@ def insert(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; val : valT ==
 [unused_argument(Tab, at, val)]
 def emplace(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; @move_out var val : valT -#&) {
     static_if (typeinfo can_move(val)) {
-        static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-            *unsafe(reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                typeinfo sizeof(type<valT>)))) <- val
+        static_if (typeinfo is_temp(at)) {
+            *_table_temp_key_slot(Tab, at) <- val
         } else {
             unsafe(Tab[at]) <- val
         }
@@ -1117,10 +1136,9 @@ def emplace(var Tab : table<auto(keyT); auto(valT)>; at : keyT | #; @move_out va
 def emplace(var Tab : table<auto(keyT); smart_ptr<auto(valT)>>; at : keyT | #;
             @move_out var val : smart_ptr<valT>&) {
     static_if (typeinfo can_move(val)) {
-        static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
+        static_if (typeinfo is_temp(at)) {
             unsafe {
-                *reinterpret<smart_ptr<valT>?>(__builtin_table_insert_temp_string(Tab, at,
-                    typeinfo sizeof(type<smart_ptr<valT>>))) <- val
+                *_table_temp_key_slot(Tab, at) <- val
             }
         } else {
             Tab[at] <- val
@@ -1201,9 +1219,8 @@ def get_with_default(var Tab : table<auto(keyT); auto(valT)> ==const; at : keyT 
     unsafe {
         var pval = Tab?[at]
         if (pval == null) {
-            static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-                pval = reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                    typeinfo sizeof(type<valT>)))
+            static_if (typeinfo is_temp(at)) {
+                pval = _table_temp_key_slot(Tab, at)
             } else {
                 pval = addr(Tab[at])
             }
@@ -1225,9 +1242,8 @@ def modify(var Tab : table<auto(keyT); auto(valT)> ==const; at : keyT | #; blk :
     unsafe {
         var pval = Tab?[at]
         if (pval == null) {
-            static_if (typeinfo is_temp(at) && typeinfo is_string(at)) {
-                pval = reinterpret<valT?>(__builtin_table_insert_temp_string(Tab, at,
-                    typeinfo sizeof(type<valT>)))
+            static_if (typeinfo is_temp(at)) {
+                pval = _table_temp_key_slot(Tab, at)
             } else {
                 pval = addr(Tab[at])
             }

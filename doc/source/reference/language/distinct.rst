@@ -82,6 +82,25 @@ value, and the nominal wall still holds, so ``table<EntityId; string>`` refuses 
 key and a key of any other distinct type over ``int`` at compile time. Arrays, struct fields,
 tuple and variant fields all work as well.
 
+----------------
+Temporary values
+----------------
+
+A temporary value of a distinct type over a string or a pointer follows the rules of that
+string or pointer (see :ref:`Temporary types <temporary>`). Take ``typedef distinct EntityName =
+string``. An ``EntityName#`` is refused where a ``string#`` is: by ``=``, by ``push``, as a result,
+and as an argument declared ``EntityName``. It is copied where a ``string#`` is copied:
+
+.. das-doc: expect error[30341]
+.. code-block:: das
+
+    typedef distinct EntityName = string
+
+    def remember(var names : array<EntityName>; name : EntityName#) {
+        names |> push_clone(name)       // copies the string
+        names |> push(name)             // error, the string may not outlive the call
+    }
+
 -----------------------
 Assignment across types
 -----------------------
