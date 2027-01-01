@@ -944,6 +944,30 @@ def private for_source_substs(var ctx : FlatCtx?; src : Expression?; at : LineIn
     return <- substs
 }
 
+def private reads_a_global(var element : ExpressionPtr) : bool {
+    for (varRef in find_var_refs(element)) {
+        return true if (is_global_ref(varRef))
+    }
+    return false
+}
+
+def private hold_changing_elements(var ctx : FlatCtx?; var elements : array<ExpressionPtr>;
+                                   written : table<string>; structPred : ExpressionPtr;
+                                   var out : array<ExpressionPtr>) {
+    //! An array literal is built once, before the first iteration: an
+    //! element that reads what the loop may write is held in a local.
+    for (element in elements) {
+        continue if (!reads_mutable(element, written) && !reads_a_global(element))
+        let heldN = fresh(ctx, "__flat_elem")
+        var lifted = lift_expr(ctx, element, structPred, out)
+        var held = guard_panicking(ctx, lifted, structPred, out)
+        out |> push <| qmacro_expr(${ let $i(heldN) = $e(held); })
+        var read = qmacro($i(heldN))
+        read._type = clone_type(element._type)
+        element = read
+    }
+}
+
 def private lower_for(var ctx : FlatCtx?; efor : ExprFor?; structPred : ExpressionPtr; var out : array<ExpressionPtr>) {
     let nIter = length(efor.iterators)
     if (nIter == 0 || length(efor.sources) != nIter) {
@@ -954,11 +978,13 @@ def private lower_for(var ctx : FlatCtx?; efor : ExprFor?; structPred : Expressi
     var perSource : array<array<ExpressionPtr>>
     perSource |> reserve(nIter)
     var count = -1
+    let written <- collect_mutable(efor.body as ExprBlock)
     for (si in range(nIter)) {
         var s <- for_source_substs(ctx, efor.sources[si], efor.at)
         if (!ctx.ok) {
             return
         }
+        hold_changing_elements(ctx, s, written, structPred, out)
         if (count >= 0 && length(s) != count) {
             ctx.ok = false
             ctx.err = "flatten: parallel for sources must all have the same length ({count} vs {length(s)})"

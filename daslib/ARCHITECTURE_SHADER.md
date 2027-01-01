@@ -36,6 +36,11 @@ Companion to `ARCHITECTURE.md` in this folder.
   way (`is_constant_out_of_bounds`). The preshader and the CSE move such a value out of a
   `?:`, `&&` or `||` only from an operand that always runs (`is_skippable`; the CSE keeps a
   depth, `CseTally.skippableDepth`).
+- **An array literal is built once, before its loop.** Unrolling puts each element in place of
+  the loop variable, so an element that reads a variable the body writes, or a global, which
+  a called function may write, would be read again in every copy. `hold_changing_elements`
+  holds such an element in a `__flat_elem` local ahead of the first copy. Any other element
+  is pasted as it is, so a loop over constants and arguments lowers as before.
 - **A constant condition is the fold's, never the select-chain fusion's**
   (`build_select_chain`). Inference folds a guard on the loop counter alone to a literal, so
   two skipped iterations share the condition `false`. If they fuse, the first one's true arm
