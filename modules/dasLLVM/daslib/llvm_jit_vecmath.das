@@ -248,9 +248,11 @@ def v_pow(x, y : Ir) : Ir {
     return select(zeroth, like(x, 1.0lf), v_exp2(fmul(v_log2_est_p5(x), y)))
 }
 
-//! `v_pow` with the sign of `x` where `y` is odd
+//! `v_pow` signed as `x` for an odd `y`; a `y` past int is even
 def v_pow_signed(target : JitTarget; x, y : Ir) : Ir {
-    let odd = (v_cvt_vec4i(target, y) & int_like(y, 1u)) << int_like(y, 31u)
+    let fits = fcmp(unary("fabs", y), like(y, 2147483648.0lf), LLVMRealPredicate.LLVMRealOLT)
+    let int_y = select(fits, v_cvt_vec4i(target, y), int_like(y, 0u))
+    let odd = (int_y & int_like(y, 1u)) << int_like(y, 31u)
     return float_bits(int_bits(v_pow(x, y)) ^ (odd & int_bits(x)), x)
 }
 
