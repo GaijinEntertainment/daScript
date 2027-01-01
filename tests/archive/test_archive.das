@@ -496,16 +496,21 @@ struct private HugeElement {
     values : float4[64]
 }
 
+def private load_from(var stream : Serializer?; var value : auto(TT)&) : bool {
+    var arch = Archive(reading = true, stream = stream)
+    arch |> serialize(value)
+    return stream->OK()
+}
+
 def private check_damaged_load(t : T?; var loaded : array<auto(TT)>; tail : int; limit : uint64) {
     var claimed_length = 4000000
     var inscope data <- mem_archive_save(claimed_length)
     data |> resize(length(data) + tail)
     var stream = new MemSerializer(data)
-    var arch = Archive(reading = true, stream = stream)
     let before = heap_allocation_stats().x
-    arch |> serialize(loaded)
+    let ok = stream |> load_from(loaded)
     let allocated = heap_allocation_stats().x - before
-    t |> success(!stream->OK())
+    t |> success(!ok)
     t |> equal(length(loaded), 0)
     t |> success(allocated < limit, "{allocated} bytes allocated for {tail} bytes of data")
     unsafe {
@@ -562,4 +567,46 @@ def test_save_and_load_of_elements_without_bytes(t : T?) {
     t |> success(mem_archive_load(pair_data, loaded_pair, true))
     t |> equal(length(loaded_pair.list), 9)
     t |> equal(loaded_pair.last, 7)
+}
+
+[test(description = "an array of strings whose last string is cut short fails the load and ends empty")]
+def test_last_element_cut_short(t : T?) {
+    var words <- ["a", "bbbbb"]
+    var inscope data <- mem_archive_save(words)
+    data |> resize(length(data) - 4)
+    var loaded : array<string>
+    t |> success(!mem_archive_load(data, loaded, true))
+    t |> equal(length(loaded), 0)
+}
+
+class UnsizedStream : Serializer {
+    inner : MemSerializer?
+    def UnsizedStream(data : array<uint8>) {
+        inner = new MemSerializer(data)
+    }
+    def operator delete {
+        unsafe {
+            delete inner
+        }
+    }
+    def override write(bytes : void? implicit; size : int) : bool => inner->write(bytes, size)
+    def override read(bytes : void? implicit; size : int) : bool => inner->read(bytes, size)
+    def override error(code : string) : void {
+        inner->error(code)
+    }
+    def override OK : bool => inner->OK()
+}
+
+[test(description = "an array of raw data that is cut short fails to load from a stream that does not know its size, and ends empty")]
+def test_raw_array_cut_short_from_unsized_stream(t : T?) {
+    var inscope items <- [for (i in range(100)); i]
+    var inscope data <- mem_archive_save(items)
+    data |> resize(length(data) - 4)
+    var stream = new UnsizedStream(data)
+    var inscope loaded : array<int>
+    t |> success(!load_from(stream, loaded))
+    t |> equal(length(loaded), 0)
+    unsafe {
+        delete stream
+    }
 }

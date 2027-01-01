@@ -261,9 +261,9 @@ def public serialize(var arch : Archive; var value : array<auto(TT)>) {
                     arch |> _::serialize(value[index])
                 }
             }
-            if (length(value) != len) {
-                unsafe { delete value; }
-            }
+        }
+        if (!arch.stream->OK()) {
+            unsafe { delete value; }
         }
     } else {
         var len = length(value)
