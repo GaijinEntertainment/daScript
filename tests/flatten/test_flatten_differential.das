@@ -5,6 +5,7 @@ require dastest/testing_boost public
 require daslib/flatten
 require math
 require _flat_api_macro
+require _flat_other_module
 
 //! Differential tests for daslib/flatten: each `[flatten]`-annotated
 //! function is run against its generated `<name>_flat` twin over an
