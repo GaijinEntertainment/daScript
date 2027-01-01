@@ -336,9 +336,32 @@ def private body_read_count(var blk : ExprBlock?; nm : string) : int {
     return total
 }
 
+def private is_constant_local(s : ExpressionPtr; mutableVars : table<string>) : bool {
+    if (!(s is ExprLet) || length((s as ExprLet).variables) != 1) return false
+    let local = (s as ExprLet).variables[0]
+    return (!is_flat_temp(local.name) && local.init != null && is_all_const(local.init) &&
+        !key_exists(mutableVars, "{local.name}"))
+}
+
+def public unpropagated_constant(var blk : ExprBlock?) : string {
+    //! The name of a local that is read although it only ever
+    //! holds a literal, or "".
+    let mutableVars <- collect_mutable(blk)
+    for (s in blk.list) {
+        if (is_constant_local(s, mutableVars)) {
+            let local = (s as ExprLet).variables[0]
+            if (local.init |> is_expr_const() && body_read_count(blk, "{local.name}") > 0) {
+                return "{local.name}"
+            }
+        }
+    }
+    return ""
+}
+
 def private const_prop_locals(var blk : ExprBlock?) : bool {
     var changed = false
     var constmap : table<string; ExpressionPtr>
+    let mutableVars <- collect_mutable(blk)
     var i = 0
     while (i < length(blk.list)) {
         if (!empty(constmap) && reads_any(blk.list[i], constmap)) {
@@ -346,21 +369,13 @@ def private const_prop_locals(var blk : ExprBlock?) : bool {
             changed = true
         }
         var s = blk.list[i]
-        if (s is ExprLet && length((s as ExprLet).variables) == 1) {
-            var lc = s as ExprLet
-            if (!is_flat_temp(lc.variables[0].name) && lc.variables[0].init != null && is_all_const(lc.variables[0].init)) {
-                var oldInit = lc.variables[0].init
-                if (oldInit |> is_expr_const()) {
-                    constmap["{lc.variables[0].name}"] = oldInit
-                    changed = true
-                } else {
-                    var folded = eval_to_const(oldInit)
-                    if (folded |> is_expr_const() && folded != oldInit) {
-                        lc.variables[0].init = folded
-                        constmap["{lc.variables[0].name}"] = folded
-                        changed = true
-                    }
-                }
+        if (is_constant_local(s, mutableVars)) {
+            var local = (s as ExprLet).variables[0]
+            var folded = local.init |> is_expr_const() ? local.init : eval_to_const(local.init)
+            if (folded |> is_expr_const()) {
+                local.init = folded
+                constmap["{local.name}"] = folded
+                changed = true
             }
         }
         i ++

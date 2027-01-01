@@ -2170,3 +2170,51 @@ def test_flatten_own_operators(t : T?) {
         t |> equal(own_not_twice_flat(g), own_not_twice(g), "!! {on}")
     }
 }
+
+[flatten]
+def lane_of_a_constant(x : float) : float3 {
+    var r = float3(1.0, 2.0, 3.0)
+    if (x > 1.0) {
+        r.x = x * 2.0
+    }
+    r.y += x
+    return r
+}
+
+[flatten]
+def lane_of_an_integer_vector(x : int) : int4 {
+    var r = int4(1, 2, 3, 4)
+    if (x > 1) {
+        r.w = x
+    }
+    return r
+}
+
+[flatten]
+def lanes_of_a_default(x : float) : float3 {
+    var r : float3
+    r.xy = float2(x, x + 1.0)
+    return r
+}
+
+[flatten]
+def lane_in_a_loop(x : float) : float3 {
+    var r = float3(0.0)
+    for (_i in range(3)) {
+        r.z += x
+        r.x = r.z * x
+    }
+    return r
+}
+
+[test(description = "a store to one lane, or to some lanes, of a vector that starts as a constant works in the twin")]
+def test_flatten_lane_of_a_constant_vector(t : T?) {
+    for (x in [-1.0, 0.0, 1.5, 4.0]) {
+        t |> equal(lane_of_a_constant_flat(x), lane_of_a_constant(x), "one lane at {x}")
+        t |> equal(lanes_of_a_default_flat(x), lanes_of_a_default(x), "two lanes at {x}")
+        t |> equal(lane_in_a_loop_flat(x), lane_in_a_loop(x), "in a loop at {x}")
+    }
+    for (x in [0, 1, 2, 9]) {
+        t |> equal(lane_of_an_integer_vector_flat(x), lane_of_an_integer_vector(x), "int4 at {x}")
+    }
+}
