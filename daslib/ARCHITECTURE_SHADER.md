@@ -72,6 +72,9 @@ Companion to `ARCHITECTURE.md` in this folder.
   surviving call is pure - so `lift_expr` refuses a whitelisted call that writes through a
   by-reference argument (`sincos`) rather than let the drop delete the store. Predicating such a
   write would need per-out-param temps the lowering does not own.
+- **`[flatten]` inlines a listed function that has a body** (`inlineListed`): its list names
+  builtins, and a program's own `saturate` is not one of them. A backend's list names its own
+  helpers, which have bodies, so `flatten_function` keeps a listed call unless told otherwise.
 - **No statement leaves the twin silently.** `try`, `goto`, a `finally` section and an `invoke`
   have no branchless form, so the lowering refuses them, and a kind of statement `lower_stmt`
   has no arm for too. The checks leave by design: a shader cannot stop at an `assert` or a
