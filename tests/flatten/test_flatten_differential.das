@@ -2218,3 +2218,169 @@ def test_flatten_lane_of_a_constant_vector(t : T?) {
         t |> equal(lane_of_an_integer_vector_flat(x), lane_of_an_integer_vector(x), "int4 at {x}")
     }
 }
+
+
+[flatten]
+def same_local_in_branches(x : float) : float {
+    var r = 0.0
+    if (x > 1.0) {
+        var a = x + 5.0
+        a *= 2.0
+        r += a
+    } else {
+        let a = x + 7.0
+        r -= a
+    }
+    return r
+}
+
+[flatten]
+def same_local_in_loops(x : int) : int {
+    var r = 0
+    for (i in range(2)) {
+        for (j in range(2)) {
+            let a = x + i * j
+            r += a
+        }
+        for (j in range(3)) {
+            let a = x - i * j
+            r += a * 10
+        }
+    }
+    return r
+}
+
+[flatten]
+def same_local_in_blocks(x : float) : float {
+    var r = 0.0
+    {
+        let a = x + 5.0
+        r += a
+    }
+    {
+        let a = x * 7.0
+        r += a
+    }
+    let a = x * 11.0
+    return r + a
+}
+
+[flatten]
+def loop_local_meets_an_argument(a_1 : float) : float {
+    var r = 0.0
+    for (_i in range(3)) {
+        let a = r + 1.0
+        r += a * a_1
+    }
+    return r
+}
+
+def returns_in_branches(x : float) : float {
+    if (x > 1.0) {
+        let a = x + 5.0
+        return a
+    } else {
+        let a = x * 7.0
+        return a
+    }
+}
+
+[flatten]
+def same_local_in_a_callee(a : float) : float =>
+    returns_in_branches(a) + returns_in_branches(a * 2.0)
+
+[test(description = "two branches, loops or blocks of one function, or two branches of a function it calls, may each declare a local of the same name, and a loop's local does not take the name of an argument")]
+def test_flatten_same_local_name(t : T?) {
+    for (x in [-3.0, 0.5, 1.0, 2.0, 8.0]) {
+        t |> equal(same_local_in_branches_flat(x), same_local_in_branches(x), "branches at {x}")
+        t |> equal(same_local_in_blocks_flat(x), same_local_in_blocks(x), "blocks at {x}")
+        t |> equal(loop_local_meets_an_argument_flat(x), loop_local_meets_an_argument(x),
+            "a loop's local and an argument at {x}")
+        t |> equal(same_local_in_a_callee_flat(x), same_local_in_a_callee(x), "a callee at {x}")
+    }
+    for (x in [-2, 0, 5]) {
+        t |> equal(same_local_in_loops_flat(x), same_local_in_loops(x), "loops at {x}")
+    }
+}
+
+var tally = 40
+
+def add_tally(x : int) : int => x + tally
+
+def reads_tally_before_its_own(x : int) : int {
+    let before = tally
+    let tally = x
+    return before + tally
+}
+
+[flatten]
+def global_around_a_block(x : int) : int {
+    var r = tally
+    if (x > 0) {
+        let tally = x * 2
+        r += tally
+    }
+    for (_i in range(2)) {
+        r += tally
+        let tally = tally + x
+        r += tally
+    }
+    return r + tally
+}
+
+[flatten]
+def global_in_a_callee(x : int) : int {
+    let tally = x * 2
+    return add_tally(x) * 100 + reads_tally_before_its_own(x) + tally
+}
+
+[flatten]
+def global_and_a_local_of_the_callee(x : int) : int => reads_tally_before_its_own(x)
+
+[flatten]
+def global_named_like_an_argument(tally : int) : int => add_tally(1) * 100 + tally
+
+[flatten]
+def global_of_another_module(x : int) : int {
+    let flat_api_level = x * 2
+    return add_flat_api_level(x) * 100 + flat_api_level
+}
+
+var step_1 = 50
+
+[flatten]
+def global_named_like_a_renamed_local(x : int) : int {
+    var r = 0
+    for (i in range(3)) {
+        let step = x + i
+        r += step * step_1
+    }
+    return r
+}
+
+[flatten]
+def global_spelled_two_ways(x : int) : int {
+    var r = tally * x + 1
+    __::tally = x
+    r += tally * x + 1
+    __::tally = 40
+    return r
+}
+
+[test(description = "a global keeps its value in the twin next to a local or an argument of the same name: before the local is declared, in its initializer, in a function that is called, in another module, when it is also spelled with its module, and when the twin would give its name to a local")]
+def test_flatten_global_named_like_a_local(t : T?) {
+    for (x in [-2, 0, 3]) {
+        t |> equal(global_around_a_block_flat(x), global_around_a_block(x), "a block at {x}")
+        t |> equal(global_in_a_callee_flat(x), global_in_a_callee(x), "a callee at {x}")
+        t |> equal(global_and_a_local_of_the_callee_flat(x), global_and_a_local_of_the_callee(x),
+            "a local of the callee at {x}")
+        t |> equal(global_named_like_an_argument_flat(x), global_named_like_an_argument(x),
+            "an argument at {x}")
+        t |> equal(global_of_another_module_flat(x), global_of_another_module(x),
+            "another module at {x}")
+        t |> equal(global_spelled_two_ways_flat(x), global_spelled_two_ways(x),
+            "two spellings at {x}")
+        t |> equal(global_named_like_a_renamed_local_flat(x), global_named_like_a_renamed_local(x),
+            "a renamed local at {x}")
+    }
+}
