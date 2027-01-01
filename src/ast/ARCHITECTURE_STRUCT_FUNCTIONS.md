@@ -92,8 +92,8 @@ A parameter `T` does not take a `T#`. So a temporary source gets a generated `cl
 same body and the source as `T#`, which makes every part of it temporary in turn: strings are copied, and
 the operator of a part is picked for a temporary (`makeFieldwiseClone`). No generated `clone` takes its
 source as `implicit`: it would take a temporary too, compete with an operator written for `T#`, and hide
-from the parts that they are temporary. The table generics of `daslib/builtin.das` mark the entries
-themselves, because `keys` and `values` drop the mark.
+from the parts that they are temporary. The entries of a temporary table come marked from `keys` and
+`values`, save for plain values such as numbers.
 
 An operator that takes the temporary sees temporary parts in its own body, so `:=` copies the strings
 there, and `=` of one is an error.

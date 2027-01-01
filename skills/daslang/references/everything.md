@@ -312,7 +312,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `insert_default` - Inserts key `key` with the given const `value` into table `tab` only if the key does not already exist; existing entries are left unchanged.
 - `is_scratch` - Reads the container's scratch mark back.
 - `key_exists` - Checks whether the key `at` exists in the table `Tab` and returns `true` if found.
-- `keys` - Creates an iterator over all keys of the mutable table `a`, allowing enumeration of the table's key set.
+- `keys` - Creates an iterator over all keys of the table `a`, as copies in unspecified (slot) order.
 - `length` - Returns the number of elements currently stored in a table or dynamic array `a`.
 - `lock` - Locks a constant table for the duration of `blk`, preventing structural modifications while providing read-only access through a temporary reference.
 - `lock_forever` - Permanently locks a table, preventing any future insertions, deletions, or structural modifications, and returns a temporary reference to it.
@@ -347,7 +347,7 @@ The BUILTIN module contains core runtime functions available in all daslang prog
 - `to_array_temp` - Returns an `array` over the fixed array `a`'s own storage: nothing is allocated, and the result is valid only while `a` is.
 - `to_table` - Converts a fixed-size array of key-value tuples `a` into a `table<keyT, valT>` by cloning each key and value.
 - `to_table_move` - Converts a mutable dynamic array of keys `a` into a set-style `table<keyT, void>`, moving its elements and freeing the source array.
-- `values` - Returns a read-only iterator over all values in a `table<keyT, valT>`, yielding each value by const reference.
+- `values` - Returns an iterator over all values in a `table<keyT, valT>`, yielding each value by reference: a const one for a const table, one to write through for a mutable table.
 
 ### das::string manipulation
 

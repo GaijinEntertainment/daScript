@@ -516,7 +516,7 @@ def test_table_join_lead(t : T?) {
 [test(description = "where, select and keys over a raw each_kv iterator work without _fold")]
 def test_each_kv_tier2(t : T?) {
     t |> run("where/select/to_array over each_kv") @(t : T?) {
-        var tab <- {"a" => 1, "b" => 2, "c" => 3}
+        let tab <- {"a" => 1, "b" => 2, "c" => 3}
         var vals <- unsafe(each_kv(tab)) |> _where(_.value > 1) |> _select(_.value) |> to_array()
         vals |> sort()  // slot order is unspecified
         t |> equal(length(vals), 2)
@@ -525,7 +525,7 @@ def test_each_kv_tier2(t : T?) {
         delete vals
     }
     t |> run("keys participate in the chain") @(t : T?) {
-        var tab <- {for (i in range(6)); i => i * i}
+        let tab <- {for (i in range(6)); i => i * i}
         let n = unsafe(each_kv(tab)) |> _where(_.key % 2 == 0) |> count()
         t |> equal(n, 3)
     }

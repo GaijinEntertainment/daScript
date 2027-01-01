@@ -61,7 +61,7 @@ def race_seams_line(seams : array<RaceSeam>; found : array<int64>) : string {
 
 //! the distinct hashes of a candidate's passes, in hex, space-separated
 def race_distinct_hashes(hashes : array<uint64>) : string {
-    var distinct <- {for (h in hashes); h}
+    let distinct <- {for (h in hashes); h}
     return join([for (h in keys(distinct)); "{h:x}"], " ")
 }
 

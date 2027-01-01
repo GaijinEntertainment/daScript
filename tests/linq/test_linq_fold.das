@@ -1837,7 +1837,7 @@ def test_group_by_inner_select_sum_fold_parity(t : T?) {
         let foldGot <- _fold(arr._group_by(_ % 4)._select((K = _._0, T = _._1 |> select(@(x : int) => x + 1) |> sum)))
         let refGot  <- (arr._group_by(_ % 4)._select((K = _._0, T = _._1 |> select(@(x : int) => x + 1) |> sum)))
         tt |> equal(length(refGot), length(foldGot))
-        var refMap <- { for (r in refGot); r.K => r.T }
+        let refMap <- { for (r in refGot); r.K => r.T }
         let foldMap <- { for (f in foldGot); f.K => f.T }
         // Use ?[k] (safe lookup, no auto-insert) to avoid locking refMap while iterating its keys.
         for (k in keys(refMap)) {
@@ -1943,7 +1943,7 @@ def test_group_by_min_max_first_fold_parity(t : T?) { // nolint:STYLE038 flat li
         let foldGot <- _fold(_common::people._group_by(_.name)._select((K = _._0, MinAge = _._1 |> select(@(p : _common::Person) => p.age) |> min)))
         let refGot  <- (_common::people._group_by(_.name)._select((K = _._0, MinAge = _._1 |> select(@(p : _common::Person) => p.age) |> min)))
         tt |> equal(length(refGot), length(foldGot))
-        var refMap <- { for (r in refGot); r.K => r.MinAge }
+        let refMap <- { for (r in refGot); r.K => r.MinAge }
         let foldMap <- { for (f in foldGot); f.K => f.MinAge }
         for (k in keys(refMap)) {
             tt |> equal(refMap?[k] ?? -1, foldMap?[k] ?? -1)
@@ -2096,7 +2096,7 @@ def test_group_by_average_fold_parity(t : T?) { // nolint:STYLE038 flat list of 
         let foldGot <- _fold([10, 20, 30, 11, 21, 31, 12]._group_by(_ % 3)._select((K = _._0, Avg = _._1 |> average)))
         let refGot  <- ([10, 20, 30, 11, 21, 31, 12]._group_by(_ % 3)._select((K = _._0, Avg = _._1 |> average)))
         tt |> equal(length(refGot), length(foldGot))
-        var refAvg <- {for (r in refGot); r.K => r.Avg}
+        let refAvg <- {for (r in refGot); r.K => r.Avg}
         let foldAvg <- {for (f in foldGot); f.K => f.Avg}
         for (k in keys(refAvg)) {
             tt |> equal(refAvg?[k] ?? -1.0lf, foldAvg?[k] ?? -1.0lf)

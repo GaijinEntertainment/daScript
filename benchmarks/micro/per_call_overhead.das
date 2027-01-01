@@ -52,7 +52,7 @@ def per_call_overhead(b : B?) {
         }
         g_sink += int64(s)
     }
-    var tab <- { 1 => 1, 2 => 2, 3 => 3, 4 => 4 }
+    let tab <- { 1 => 1, 2 => 2, 3 => 3, 4 => 4 }
     b |> run("table_keys_loop_entry/{M}", M) {
         var s = 0
         for (i in range(M)) {

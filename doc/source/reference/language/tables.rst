@@ -205,6 +205,21 @@ A table can be iterated over with the ``for`` loop:
 
 A table that holds no associative data only has keys.
 
+The keys and the values of a temporary table are temporary as well (see :ref:`Temporary types
+<temporary>`), and so is a tuple of ``each_kv``. A plain value - a number, a ``bool``, an
+enumeration - holds no memory of the table and is as in any other table. Clone any other entry to
+keep it:
+
+.. das-doc: expect error[30341]
+.. code-block:: das
+
+    def remember(var names : array<string>; tab : table<int; string>#) {
+        for ( name in values(tab) ) {
+            names |> push_clone(name)       // copies the string
+            names |> push(name)             // error, name is string#
+        }
+    }
+
 .. seealso::
 
     :ref:`Datatypes <datatypes_and_values>` for a list of key and value types,

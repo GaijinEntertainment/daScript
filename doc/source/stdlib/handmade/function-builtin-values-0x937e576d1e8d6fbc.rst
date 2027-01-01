@@ -1,1 +1,1 @@
-Returns a read-only iterator over all values in a `table<keyT, valT>`, yielding each value by const reference.
+Returns an iterator over all values in a `table<keyT, valT>`, yielding each value by reference: a const one for a const table, one to write through for a mutable table. A value of a temporary table is temporary too, unless it is a plain value such as a number: clone it to keep it.

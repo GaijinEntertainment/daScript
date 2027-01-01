@@ -98,7 +98,7 @@ def private print_mint_diff(oldText, newText : string) {
     var newR = newDoc?["race"]
     if (newR != null && newR.value is _object) {
         for (k, kv in keys(unsafe(newR.value as _object)), values(unsafe(newR.value as _object))) {
-            var rows = kv?["rows"]
+            let rows = kv?["rows"]
             if (rows == null || !(rows.value is _object)) {
                 continue
             }

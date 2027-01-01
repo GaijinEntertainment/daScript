@@ -99,6 +99,8 @@ iterator.
 regular/temporary (`#`) boundary. A `Name#` of `typedef distinct Name = string` follows the rules of
 `string#`: refused by `=`, `push` and a `Name` argument, copied by `:=`, by `push_clone`, and as a
 key of table `insert`. One of a distinct pointer follows those of `int?#`: `insert` refuses that key.
+The keys and the values of a `table<K; V>#` in a loop over `keys`, `values` or `each_kv` are
+temporary too, save for plain values: a number, a `bool`, an enumeration.
 
 ### Per-field and per-element modes
 

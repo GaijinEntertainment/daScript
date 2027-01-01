@@ -455,7 +455,7 @@ def private slot_list_path(obj : string) : string => "{obj}.slots"
 //! returns this partition's slot names, one a line, and puts the
 //! earlier ones back
 [arch(at = "../ARCHITECTURE_CODEGEN_IDENTITY.md#split-obj-cache-exe")]
-def private collect_partition_slots(var slots_before : table<string>) : string {
+def private collect_partition_slots(slots_before : table<string>) : string {
     var names <- [for (name in keys(g_split_glob_names)); name]
     names |> sort()
     for (name in keys(slots_before)) {

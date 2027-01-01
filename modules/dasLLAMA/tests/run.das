@@ -1818,7 +1818,7 @@ def missing_models(var c : RunCensus; files : array<string>; dir : string) : arr
     //! file of the model-free suite names no stocked model, and a name a file hands only to its
     //! scratch calls (`names_only_written`) is a file the test writes: neither is missing.
     //! Non-private: test_run_suites.das pins it
-    var reached <- reached_names(c, files)
+    let reached <- reached_names(c, files)
     let free <- {for (f in free_files()); base_name(f)}
     let fixture = census_text(c, SCRATCH_FIXTURE)
     var inscope fixtures <- [for (name in keys(reached)); census_text(c, name); where name |> starts_with("_")]
@@ -1874,7 +1874,7 @@ def private census_opens(var c : RunCensus; model, path, categories, family : st
 
 //! `opened_models` over the run's census `c`
 def opened_models(var c : RunCensus; files : array<string>; dir, categories, family : string; full : bool) : array<string> {
-    var reached <- reached_names(c, files)
+    let reached <- reached_names(c, files)
     var out : table<string>
     for (name in keys(reached)) {
         for (model in census_models(c, name)) {
