@@ -314,6 +314,7 @@ struct CudRdec {
     sel_ask : bool              //! the next command of `sel_ask_rows` rows lands its selection in place of its logits rows
     sel_ask_rows : int64
     sel_landed : int64          //! the rows the last command's selection covered (0 = its rows or picks alone)
+    sel_scored_rows : int64          //! ... and the classifier rows each of them has: the vocabulary, or a draft's cut
     weight_bytes : int64        //! the plan's weight bytes on the device (`cud_rdec_note_weight_bytes`): the first token's paging bar
     emb_blk : int64             //! the token table's arena block the one-row command gathers off; -1 = the host's row rides the in block
     ple : int64                 //! the per-layer-embedding width (0 = no such branch); `ple_all` = layers x ple, a row's side slices back to back
@@ -409,6 +410,7 @@ struct CudRdec {
     //! the NextN draft head (`cud_rdec_set_head`): one more attention layer at index n_layers, its eh_proj plane, the cat rows' planes, its own token
     //! blocks and rope rows, the carry's landing and the same-slab verify's rollback copies (`ARCHITECTURE_GPU_VULKAN_MTP.md`'s shape)
     head : CudLayer
+    draft_rows : int64       //! the classifier rows a draft scores (`cud_draft_rows`), fixed when the driver is prepared: the captured draft command reads it
     head_on : bool           //! the head's planes are in the arena and its draft command runs
     head_planned : bool      //! the driver was prepared with the head: its norms block, its K/V slot and the cat planes
     carry : bool             //! the driver was prepared with the carry: the last layer's residual step keeps the post-norm rows, which land in the out block
@@ -980,9 +982,10 @@ def cud_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidd
     if (!empty(refused)) return cud_decline("{length(refused)} kernels did not compile ({refused[0]} first)")
     if (cud_kq_grid() == 0ul) return cud_decline("the codebook grid did not upload: {cuda_last_error()}")   // a capture allocates nothing: the kq leaves' seventh plane lands before the first chain
     crd_drop()
-    g_crd = new CudRdec(n_layers = n_layers, dim = dim, qd = qd, kv_dim = kv_dim, n_heads = n_heads, hidden = hidden, vocab = vocab,
+    g_crd = new CudRdec(n_layers = n_layers, dim = dim, qd = qd, kv_dim = kv_dim, n_heads = n_heads, hidden = hidden, vocab = vocab, draft_rows = cud_draft_rows(vocab),
         neox = neox, qk_norm = qk_norm, q_gated = q_gated, head_size = head_size, eps = eps, scale = scale, kv_dt = dt, nv4_fp4_query = rdec_nv4_fp4_query(), regions = regions, cos_elems = cos_elems,
         head_planned = head, carry = carry, verify_rows = verify_rows, roll_region = -1l)
+    say_draft_rows("cuda resident", g_crd.draft_rows, vocab)
     var r & = unsafe(*g_crd)
     r.unit_bytes = kv_unit_bytes(dt)
     r.mir_units = mir_units + kv_row_units(dt, RDEC_MIR_SLACK)
@@ -3724,19 +3727,19 @@ def private crd_layer_tail(r : CudRdec; var s : void?; L : CudLayer; nrows : int
 }
 
 //! the classifier over the rows' feed, its epilogue, the picks into the out block, the logits after them where asked, the
-//! one-launch mixer's stall mark beside them
-def private crd_cls_tail(r : CudRdec; var s : void?; nrows : int64; logits_on : bool) {
+//! one-launch mixer's stall mark beside them; `scored_rows` = the classifier's lowest rows that are read, a draft's cut (one row's)
+def private crd_cls_tail(r : CudRdec; var s : void?; nrows : int64; logits_on : bool; scored_rows : int64) {
     let nr = uint(nrows)
-    crd_gemv(s, r.cls_fmt, r.cls_regs, r.xq, r.xs, r.logits, r.dim, r.vocab, 0u, 1l, nr, uint(r.vocab))
+    crd_gemv(s, r.cls_fmt, r.cls_regs, r.xq, r.xs, r.logits, r.dim, scored_rows, 0u, 1l, nr, uint(scored_rows))
     if (r.cls_cap > 0.0 || r.nsupp > 0l) {
-        var pce = GkClsEpiArgs(vocab = uint(r.vocab), cap = r.cls_cap, nsupp = uint(r.nsupp), rows = nr)
-        enc_cls_epi(s, fixed_array(r.logits, r.nsupp > 0l ? r.supp : r.dummy), pce, cls_epi_wgs(r.vocab, nrows))
+        var pce = GkClsEpiArgs(vocab = uint(scored_rows), cap = r.cls_cap, nsupp = uint(r.nsupp), rows = nr)
+        enc_cls_epi(s, fixed_array(r.logits, r.nsupp > 0l ? r.supp : r.dummy), pce, cls_epi_wgs(scored_rows, nrows))
     }
-    var pcp = ArgmaxArgs(vocab = uint(r.vocab))
+    var pcp = ArgmaxArgs(vocab = uint(scored_rows))
     enc_cls_argmax_part(s, fixed_array(r.logits, r.pick_part_max, r.pick_part_id), pcp, nrows * int64(CLS_ARGMAX_CHUNKS))
     enc_cls_argmax_fin(s, fixed_array(r.pick_part_max, r.pick_part_id, r.pick), pcp, nrows)
     if (logits_on) {
-        crd_land(s, r, r.logits, int64(CRD_OUT_LOGITS_WORDS), r.vocab * nrows)
+        crd_land(s, r, r.logits, int64(CRD_OUT_LOGITS_WORDS), scored_rows * nrows)
     }
     crd_land_stall(s, r, crd_out_host(r, int64(CRD_OUT_STALL_WORD)))
 }
@@ -3983,7 +3986,7 @@ def private crd_hc_draft_chain(var r : CudRdec; seg : int64; logits_on, gathered
     crd_land(s, r, r.hcres, r.out_hid_word, r.hid_w)
     crd_hc_mix(r, s, r.hc_mtp_site, 1l, true)
     crd_rq_rows(s, r.cls_fmt, r.xb, r.xq, r.xs, dim)
-    crd_cls_tail(r, s, 1l, logits_on)
+    crd_cls_tail(r, s, 1l, logits_on, r.draft_rows)
 }
 
 //! the hyper-connection chain's segment `seg` over `nrows` rows: the first opens the wide rows off the in block's rows, a later one
@@ -4052,7 +4055,7 @@ def private crd_hc_chain(var r : CudRdec; seg, nrows : int64; logits_on, gathere
     return if (seg_host_layer >= 0l)
     crd_hc_mix(r, s, r.hc_final_site, nrows, true)
     crd_rq_rows(s, r.cls_fmt, r.xb, r.xq, r.xs, dim * nrows, nrows)
-    crd_cls_tail(r, s, nrows, logits_on)
+    crd_cls_tail(r, s, nrows, logits_on, r.vocab)
     crd_land_hid(r, s, nrows)
     if (vrows) {
         crd_hc_verify_warm(r, s, nrows, unsplit)
@@ -4119,7 +4122,7 @@ def private crd_chain(var r : CudRdec; seg, nrows : int64; logits_on, gathered, 
         }
     }
     return if (seg_host_layer >= 0l)
-    crd_cls_tail(r, s, nrows, logits_on)
+    crd_cls_tail(r, s, nrows, logits_on, r.vocab)
     crd_land_hid(r, s, nrows)
     if (vhead) {
         if (nrows > 1l) {   // head row i's carry half is the trunk's post-norm row i - 1
@@ -4143,7 +4146,7 @@ def private crd_draft_chain(var r : CudRdec; logits_on, gathered, unsplit : bool
     cud_words(s, r.in_dev + uint64(crd_in_hrow_word(r) * 4l), r.hsrc, r.dim)
     crd_head_prelude(r, s, 1l)
     crd_attn_layer(r, s, r.n_layers, r.head, 1l, unsplit, r.head_tok)
-    crd_cls_tail(r, s, 1l, logits_on)
+    crd_cls_tail(r, s, 1l, logits_on, r.draft_rows)
     crd_land_hid(r, s, 1l)
 }
 
@@ -4513,7 +4516,8 @@ def private crd_launch(var r : CudRdec; cmd : CrdCmd; nrows : int64; logits_on, 
     r.sel_landed = 0l
     if (selected) {
         r.sel_ask = false
-        var pcs = GkClsSelArgs(vocab = uint(r.vocab))
+        r.sel_scored_rows = cmd == CrdCmd.draft ? r.draft_rows : r.vocab
+        var pcs = GkClsSelArgs(vocab = uint(r.sel_scored_rows))
         enc_cls_select(g_cud.stream, fixed_array(r.logits, r.sel_words_dev, r.sel_hdr_dev, r.sel_ids_dev, r.sel_vals_dev, r.sel_rec_dev), pcs, nrows)
         verify(cud_sync(), "cud decode: the selection did not land")
         r.sel_landed = nrows
@@ -4562,6 +4566,7 @@ def cud_rdec_sel_land_rows(row0, nrows : int64; var dst : array<float>) {
     let dp = unsafe(addr<void?>(dst[0]))
     cuda_memcpy_dtoh(dp, r.logits + uint64(row0 * r.vocab * 4l), uint64(nrows * r.vocab * 4l), g_cud.stream)
     verify(cud_sync(), "cud decode: the late logits landing did not land")
+    mark_undrafted(dst, r.sel_scored_rows, r.vocab)
 }
 
 //! RdecTokenSeqFn: the short window's peel on a recurrent model - `nrows` consecutive rows of the selected region from `pos` through
@@ -4655,10 +4660,10 @@ def cud_rdec_land_carry(row : int64; var dst : array<float>) {
 }
 
 //! The trunk classifier over `nrows` rows of a feed in its plane's requant (`cud_rdec_rq_rows` under `cud_rdec_cls_fmt`) into `y`,
-//! [nrows][vocab], on the caller's stream: a dependant's launch - the block drafter's draft rows
-def cud_rdec_cls_rows(var s : void?; xq, xs, y : uint64; nrows : int64) {
+//! [nrows][scored_rows], the classifier's lowest rows, on the caller's stream: a dependant's launch - the block drafter's draft rows
+def cud_rdec_cls_rows(var s : void?; xq, xs, y : uint64; nrows, scored_rows : int64) {
     let r & = unsafe(*g_crd)
-    crd_gemv(s, r.cls_fmt, r.cls_regs, xq, xs, y, r.dim, r.vocab, 0u, 1l, uint(nrows), uint(r.vocab))
+    crd_gemv(s, r.cls_fmt, r.cls_regs, xq, xs, y, r.dim, scored_rows, 0u, 1l, uint(nrows), uint(scored_rows))
 }
 
 //! the trunk classifier plane's format
@@ -4757,10 +4762,10 @@ def cud_rdec_draft(x : array<float>; token : int64; h : array<float>; cossin : a
     }
     r.drafts++
     crd_count_gathers(r, gathered, 1l, false, true)
-    if (pick_only) {
-        return crd_landed_pick(r)
+    if (!pick_only && r.sel_landed == 0l) {   // the row landed whole
+        crd_logits_out(r, logits)
+        mark_undrafted(logits, r.draft_rows, r.vocab)
     }
-    crd_logits_out(r, logits)
     return crd_landed_pick(r)
 }
 

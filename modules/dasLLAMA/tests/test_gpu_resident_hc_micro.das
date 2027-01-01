@@ -44,7 +44,7 @@ require daslib/linq   // any
 // `harness/micro_qwen4exp_hcmixer.py`. The feed cell loads the trunk alone and holds the window chain and the split token
 // command against the CPU chain, the draft cell the device draft against the CPU forward_mtp, each on the asked home
 // (DASLLAMA_CUDA=1 runs it on the CUDA home). The whole-form, pick-log, two-region, batched-step and joint-round cells
-// compare the device's logits form against form and session against session, and with the draft-cut cell they are the
+// compare the device's logits form against form and session against session, and they are the
 // Vulkan tier's: each skips off the Vulkan home (`vulkan_home_asked`) and in a build without dasVulkan. Skips: no trunk
 // or head file under the models dir, the GPU tier not armed (DASLLAMA_GPU=1 on a device that serves the whole-model
 // driver), not `-jit`; the indexer codecs cell also skips under DASLLAMA_VK_KV32=1, which arms the f32 mirror over the codecs
@@ -286,34 +286,28 @@ def private draft_leg(tr : Model; prompt : array<int64>) : DraftLeg {
 
 let private MICRO_PROMPT_TOKEN = 3000l   //! the token the cell's one landed draft takes
 
-[test(description = "On micro-qwen4exp on the Vulkan home with the draft cut pinned at 4096 rows, every id the NextN head drafts over four rounds of depth 3 sits under the cut and a draft's landed logits row reads every row past the cut as never proposed, its best row under the cut; with the cut pinned off the same rounds draft an id past it and the landed row's logits past it are scored")]
+[test(description = "On micro-qwen4exp with the draft cut pinned at 4096 rows, every id the NextN head drafts over four rounds of depth 3 sits under the cut and a draft's landed logits row reads every row past the cut as never proposed, its best row under the cut, and a sampled stream drafts no id past it, off the device's selection and off a row landed late, while it takes such ids itself; with the cut pinned off the same rounds draft an id past it and the landed row's logits past it are scored")]
 def test_gpu_resident_hc_micro_draft_rows(t : T?) {
     t |> run("micro-qwen4exp: the head's drafts under a draft cut of 4096 rows, and with the cut off") @(t : T?) {
-        if (!micro_ready(t) || !vulkan_home_asked(t, "the draft cut is the Vulkan home's")) return
-        static_if (typeinfo builtin_module_exists(vulkan)) {
-            let depth_pin = mtp_depth_pin()
-            let cut_pin = mtp_chain_min_p_pin()
-            let rows_pin = vk_draft_rows_()
-            with_put_back($ {
-                set_vk_draft_rows_(rows_pin)
-                restore_mtp_chain_min_p(cut_pin)
-                restore_mtp_depth(depth_pin)
-            }) {
-                set_mtp_depth(DEPTH)
-                set_mtp_chain_min_p(0.0)   // every round drafts the depth: the trunk's default cut would end a chain at its first doubted draft
-                micro_draft_rows_leg(t, MICRO_DRAFT_CUT)
-                micro_draft_rows_leg(t, 0l)
-            }
-        } else {
-            t |> skip("dasVulkan not present")
+        return if (!micro_ready(t))
+        let depth_pin = mtp_depth_pin()
+        let cut_pin = mtp_chain_min_p_pin()
+        with_put_back($ {
+            restore_mtp_chain_min_p(cut_pin)
+            restore_mtp_depth(depth_pin)
+        }) {
+            set_mtp_depth(DEPTH)
+            set_mtp_chain_min_p(0.0)   // every round drafts the depth: the trunk's default cut would end a chain at its first doubted draft
+            micro_draft_rows_leg(t, MICRO_DRAFT_CUT)
+            micro_draft_rows_leg(t, 0l)
         }
     }
 }
 
 //! one leg of the draft-cut cell under the pin `cut` (0 = the cut off), on a load of its own: a model records its draft command once
+[cold_path]
 def private micro_draft_rows_leg(t : T?; cut : int64) {
-    static_if (typeinfo builtin_module_exists(vulkan)) {
-        set_vk_draft_rows_(cut)
+    with_draft_rows_said(cut > 0l ? "{cut}" : "all") {
         var tr <- load_micro_form(0l)
         t |> success(moe_gpu_resident_active(), "the whole-model driver armed on the trunk and its head (the load log names any decline)")
         let vocab = tr.config.vocab_size

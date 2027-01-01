@@ -1,8 +1,10 @@
 options gen2
+options _dasllama_internal = true
 
 module qwen35 shared public
 
 require dasllama/dasllama_lint public
+require dasllama/dasllama_gpu_knee   // refuse_draft_rows
 require dasllama_llm/dasllama_llm
 require qwen35/qwen35_file
 require qwen35/qwen35_cpu
@@ -118,6 +120,8 @@ def private homes : array<string> {
 let private KV_FORMATS = [KVDtype.f16, KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
 
 def private refuse_settings(path : string; how : LlmSettings) : string {
+    let unread = refuse_draft_rows()
+    return unread if (!empty(unread))
     var inscope served <- homes()
     return "this build's qwen35 family is served on {served}, not on '{how.home}'" if (!has_value(served, how.home))
     return "the qwen35 family has no mode '{how.mode}'" if (!empty(how.mode))

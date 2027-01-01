@@ -4055,10 +4055,8 @@ def vk_alt_device_set : int64 {
 }
 
 [arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
-def vk_draft_rows(vocab : int64) : int64 {
-    let ask = g_vk_draft_rows_probe >= 0l ? g_vk_draft_rows_probe : g_env_vulkan.vk_draft_rows
-    return vk_draft_rows_of(ask, g_gpu != null && g_vk_alt_device_on ? vk_draft_rows_by_vendor(g_gpu.vendor) : 0l, vocab)
-}
+def vk_draft_rows(vocab : int64) : int64 =>
+    draft_rows_of(draft_rows_asked(), g_gpu != null && g_vk_alt_device_on ? vk_draft_rows_by_vendor(g_gpu.vendor) : 0l, vocab)
 
 var private g_vk_pick_log_probe = false   //! PROBE SEAM (`set_vk_pick_log_`)
 
@@ -4069,16 +4067,6 @@ def set_vk_pick_log_(on : bool) {
 }
 
 def vk_pick_log_() : bool => g_vk_pick_log_probe
-
-var private g_vk_draft_rows_probe = -1l   //! PROBE SEAM (`set_vk_draft_rows_`): a cell's ask in the knob's place; under 0 = none
-
-//! PROBE SEAM: a cell's draft cut in `DASLLAMA_VK_DRAFT_ROWS`' place (0 = the whole vocabulary, under 0 = the knob's); pin it before the load records the draft command
-def set_vk_draft_rows_(rows : int64) {
-    g_vk_draft_rows_probe = rows
-}
-
-//! PROBE SEAM: what `set_vk_draft_rows_` last wrote
-def vk_draft_rows_() : int64 => g_vk_draft_rows_probe
 
 //! PROBE SEAM: the device's own rules off, so a cell's "bit off" leg serves the class's own stamp on any device
 def set_vk_alt_device_rules_(on : bool) {

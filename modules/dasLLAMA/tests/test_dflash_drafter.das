@@ -4,6 +4,7 @@ options persistent_heap
 options _dasllama_internal = true
 
 require dastest/testing_boost public
+require dasllama/dasllama_gpu_knee   // the draft cut's setting
 require dasllama/dasllama   // the public facade - engine + arch registrations
 require dasllama/dasllama_common   // set_metal_mode, allow_cpu_prefill, generate, generate_mtp_greedy, the overrides
 require dasllama/dasllama_dflash   // the subject: the DFlash2 block drafter's loader, seams and CPU arm
@@ -695,7 +696,7 @@ def private metal_lossless_legs(t : T?; var m : Model; drafter : string; fmts, t
         set_metal_dflash_knobs(knobs)
         set_metal_dn_fold(false)   //! these legs count the reject's replays: the shadow region's round
         //! the device selector draws over the draft cut's rows, the host's selector over the vocabulary: uncut, one distribution
-        with_metal_draft_rows(0l) {
+        with_draft_rows_said("all") {
             metal_lossless_trunk_legs(t, m, drafter, fmts, trunk_fmts, tag, rows8)
         }
         set_metal_dn_fold(fold0)
@@ -878,7 +879,7 @@ def private dflash_27b_metal_cells(t : T?; var m : Model) {
             return if (!arm_on(t, "dflash-27b-sampled-metal") || !model_available(t, drafter))
             on_metal_trunk() {
                 //! the device selector draws over the draft cut's rows, the host's walk over the vocabulary: uncut, one distribution
-                with_metal_draft_rows(0l) {
+                with_draft_rows_said("all") {
                     sampled_modes_walk(t, m, DRAFTER_FILE, device = true, tag = "sampled metal", tokens_hold = true)
                 }
             }
@@ -1033,7 +1034,7 @@ def private sampled_walks_cell(t : T?; var m : Model; tag : string) {
         return if (!model_available(t, path_join(_model_tier::models_dir(), DRAFTER_FILE)))
         on_metal_trunk() {
             //! the device selector draws over the draft cut's rows, the host's walk over the vocabulary: uncut, one distribution
-            with_metal_draft_rows(0l) {
+            with_draft_rows_said("all") {
                 sampled_modes_walk(t, m, DRAFTER_FILE, true, tag)
             }
         }

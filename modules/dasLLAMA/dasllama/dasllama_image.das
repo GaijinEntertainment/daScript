@@ -2806,6 +2806,7 @@ def gguf_live_rearm(want : GpuTierWant; t : Model) : string {
 //! blob image minted in memory (a mode other than q8 fails naming it)
 [arch(at="../ARCHITECTURE_ENGINE_MEMORY.md#gguf-live-load"), arch(at="../ARCHITECTURE_IMAGE_LEDGER.md#live-load-non-image")]
 def load_model_uncached(path : string; mode : QuantMode = QuantMode.q8) : Model {
+    refuse_settings(path)
     apply_box_profile_runtime()
     load_arm_tier()
     if (get_metal_mode() != MetalMode.off) {
@@ -2872,6 +2873,7 @@ def private mint_memory(path : string; metal : bool; var out : Model) : string {
 //! The Metal home's image of `path` minted into memory, nothing written: the model a Metal run serves with no image rail.
 //! Panics naming the gate where the Metal home does not take the model. Call inside ``with_job_que()``.
 def load_model_metal_memory(path : string) : Model {
+    refuse_settings(path)
     apply_box_profile_runtime()   // before the load, as every load does: the box's crowns and knees are the served route's
     guard_interp_gguf_load(path)
     return <- home_minted(path, true)
@@ -3075,6 +3077,7 @@ def load_model_cached(path : string; mode : QuantMode = QuantMode.q8;
     if (planar_only && gpu_want_auto()) {   //! the CPU flavor asked by name: the CPU home's load, which arms nothing
         return <- cpu_flavor_value() $() : Model => <- load_model_cached(path, mode, true)
     }
+    refuse_settings(path)
     // under Metal the GPU serves through the override registries, so "no backend registered" would be a false alarm
     if (get_metal_mode() == MetalMode.off) {
         warn_gpu_backend_absent()

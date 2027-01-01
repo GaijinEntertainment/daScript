@@ -32,6 +32,7 @@ require ?vulkan dasllama/dasllama_vulkan_classes
 require ?vulkan dasllama/dasllama_vulkan_common   // GpuState / g_gpu - the device shell ple_proj_gemv_why reads, where the module exists
 require ?vulkan vulkan/vulkan_boost   // subgroup_properties / compute_subgroup_size_pinnable - the pin cell's own reading of the device
 require ?vulkan dasllama/dasllama_vulkan_tower   // vulkan_tower_front_route - the fronts' route asked before any device is up, where the module exists
+require ?cuda dasllama/dasllama_cuda_common   // cud_draft_rows: the draft cut of that home
 require dasllama/dasllama_metal_shapes   // moe_metal_ok - the Metal routed block's admission, portable
 require ?das_metal dasllama/dasllama_metal_common   // decline - the required-mode panic, where the module exists
 require ?das_metal dasllama/dasllama_metal_decode   // the metal decode override `set_metal_mode` selects
@@ -41,6 +42,7 @@ require dasllama/dasllama_image   // save_model_image / load_model_image / image
 require dasllama/dasllama_arch_llama   // the arch the trimmed lane's shell names, registered for its map
 require dasllama/dasllama_ple   // ple_check_table, ple_gather_row: the per-layer embedding table's host reads on a trimmed lane
 require daslib/fio
+require daslib/rtti   // this_context().last_exception: a refused load's words
 require daslib/defer   // defer() { reset_rows_f32() } - a rows pin never outlives its cell
 require strings
 require daslib/strings_boost
@@ -2652,7 +2654,7 @@ def test_vk_alt_rule_bits(t : T?) {
     t |> equal(vk_alt_rule_bits(0u), 0l, "... nor an unset vendor")
 }
 
-[test(description = "The draft cut's rule: `vk_draft_rows_by_vendor` answers 98,304 rows for AMD's vendor id and none for NVIDIA's, Intel's and an unset one; `vk_draft_rows_of` takes an ask of 0 or more over the device's own - 0 and a count at or past the vocabulary scoring every row - and the device's own under a negative ask")]
+[test(description = "The draft cut's rule: `vk_draft_rows_by_vendor` answers 98,304 rows for AMD's vendor id and none for NVIDIA's, Intel's and an unset one; `draft_rows_of` takes an ask of 0 or more over the device's own - 0 and a count at or past the vocabulary scoring every row - and the device's own under a negative ask")]
 def test_vk_draft_rows(t : T?) {
     t |> equal(vk_draft_rows_by_vendor(VK_VENDOR_AMD), VK_DRAFT_ROWS_AMD, "AMD (0x1002): the drafts score the lowest 98,304 rows")
     t |> equal(VK_DRAFT_ROWS_AMD, 98_304l, "... 32,768 + 65,536")
@@ -2660,13 +2662,78 @@ def test_vk_draft_rows(t : T?) {
     t |> equal(vk_draft_rows_by_vendor(0x8086u), 0l, "... as Intel")
     t |> equal(vk_draft_rows_by_vendor(0u), 0l, "... and an unset vendor")
     let vocab = 248_320l
-    t |> equal(vk_draft_rows_of(-1l, VK_DRAFT_ROWS_AMD, vocab), VK_DRAFT_ROWS_AMD, "no ask: the device's own rows")
-    t |> equal(vk_draft_rows_of(-1l, 0l, vocab), vocab, "no ask on a device with no rule: every row")
-    t |> equal(vk_draft_rows_of(0l, VK_DRAFT_ROWS_AMD, vocab), vocab, "an ask of 0 scores every row over the device's own")
-    t |> equal(vk_draft_rows_of(4096l, VK_DRAFT_ROWS_AMD, vocab), 4096l, "an ask stands over the device's own")
-    t |> equal(vk_draft_rows_of(vocab, 0l, vocab), vocab, "an ask of the vocabulary is every row")
-    t |> equal(vk_draft_rows_of(vocab + 1l, 0l, vocab), vocab, "an ask past the vocabulary is every row")
-    t |> equal(vk_draft_rows_of(-1l, VK_DRAFT_ROWS_AMD, 30_000l), 30_000l, "the device's rows past a small vocabulary are every row")
+    t |> equal(draft_rows_of(-1l, VK_DRAFT_ROWS_AMD, vocab), VK_DRAFT_ROWS_AMD, "no ask: the device's own rows")
+    t |> equal(draft_rows_of(-1l, 0l, vocab), vocab, "no ask on a device with no rule: every row")
+    t |> equal(draft_rows_of(0l, VK_DRAFT_ROWS_AMD, vocab), vocab, "an ask of 0 scores every row over the device's own")
+    t |> equal(draft_rows_of(4096l, VK_DRAFT_ROWS_AMD, vocab), 4096l, "an ask stands over the device's own")
+    t |> equal(draft_rows_of(vocab, 0l, vocab), vocab, "an ask of the vocabulary is every row")
+    t |> equal(draft_rows_of(vocab + 1l, 0l, vocab), vocab, "an ask past the vocabulary is every row")
+    t |> equal(draft_rows_of(-1l, VK_DRAFT_ROWS_AMD, 30_000l), 30_000l, "the device's rows past a small vocabulary are every row")
+}
+
+[test(description = "`DASLLAMA_DRAFT_ROWS` empty and at `auto` leaves a draft's cut to the home, `all` lifts it and a number of 1 or more is the cut; 0, a number below it or past 64 bits and any other word are answered with the setting, what it says and what it takes")]
+def test_draft_rows_setting(t : T?) {
+    for (said, rows in ["", "auto", "all", "1", "4096"], [-1l, -1l, 0l, 1l, 4096l]) {
+        with_draft_rows_said(said) {
+            t |> equal(draft_rows_asked(), rows, "'{said}'")
+            t |> equal(refuse_draft_rows(), "", "'{said}' loads")
+        }
+    }
+    for (said in ["0", "-1", "ALL", "4096x", "64k", "1.5", "99999999999999999999"]) {
+        with_draft_rows_said(said) {
+            let why = refuse_draft_rows()
+            t |> success(why |> starts_with("DASLLAMA_DRAFT_ROWS={said} ") && find(why, "auto") > 0 && find(why, "all (every id)") > 0, "'{said}' is refused: {why}")
+            t |> equal(draft_rows_asked(), -1l, "... and cuts nothing")
+        }
+    }
+}
+
+[test(description = "Under `DASLLAMA_DRAFT_ROWS=0` the cached load, the plain one, the load with no image and the Metal load into memory each fail naming the setting, before they look for the file")]
+def test_draft_rows_refused_at_every_load(t : T?) {
+    own_load("no file is opened: each load is refused before it looks for one")
+    let loads <- [
+        (name = "cached", load = @@(path : string) : Model => <- load_model_cached(path)),
+        (name = "plain", load = @@(path : string) : Model => <- load_model_(path)),
+        (name = "no image", load = @@(path : string) : Model => <- load_model_uncached(path)),
+        (name = "Metal, in memory", load = @@(path : string) : Model => <- load_model_metal_memory(path))]
+    with_draft_rows_said("0") {
+        for (l in loads) {
+            var why = ""
+            try {
+                var m <- invoke(l.load, "no_such_model.gguf")
+                delete m
+            } recover {
+                why = clone_string(this_context().last_exception)
+            }
+            t |> success(find(why, "DASLLAMA_DRAFT_ROWS=0 ") >= 0, "{l.name}: {why}")
+        }
+    }
+}
+
+[test(description = "On CUDA a draft's cut is the number asked, or the vocabulary where it is past it, `all`, or not asked")]
+def test_cud_draft_rows(t : T?) {
+    static_if (typeinfo builtin_module_exists(cuda)) {
+        for (said, rows in ["auto", "all", "257", "151937"], [151936l, 151936l, 257l, 151936l]) {
+            with_draft_rows_said(said) {
+                t |> equal(cud_draft_rows(151936l), rows, "'{said}' of 151936")
+            }
+        }
+    } else {
+        t |> skip("no dasCUDA on this build")
+    }
+}
+
+[test(description = "On Metal a draft's cut is rounded up to whole groups of 256 ids and never passes the vocabulary, the largest count there is included; `all` is the vocabulary")]
+def test_metal_draft_rows(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        for (said, rows in ["1", "256", "257", "151935", "9223372036854775807", "all"], [256l, 256l, 512l, 151936l, 151936l, 151936l]) {
+            with_draft_rows_said(said) {
+                t |> equal(metal_draft_rows(151936l), rows, "'{said}' of 151936")
+            }
+        }
+    } else {
+        t |> skip("no das_metal on this build")
+    }
 }
 
 [test(description = "The mirror poison's V word: the largest finite half (0x7BFF twice) where a KHR flash tile reads an f16 mirror's V rows, and all-ones - NaN - where no KHR tile reads them or the mirror is not f16")]

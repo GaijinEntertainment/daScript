@@ -6599,8 +6599,8 @@ def private metal_decode_env_announce {
     if (!g_env_metal.moe_row_tiles) {
         to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_MOE_ROW_TILES=0 - a step of two rows or more keeps the fused pair's down over mlx4b expert stacks, no row tiles (numerics move with the form)\n")
     }
-    if (g_env_metal.draft_rows >= 0l) {
-        to_log(LOG_INFO, "dasLLAMA metal decode: DASLLAMA_METAL_DRAFT_ROWS={g_env_metal.draft_rows} - a draft scores the classifier's lowest rows up to that cut in whole groups of 256, 0 the whole table\n")
+    if (draft_rows_asked() >= 0l) {
+        to_log(LOG_INFO, "dasLLAMA metal decode: DASLLAMA_DRAFT_ROWS={draft_rows_said()} - a draft scores that many of the classifier's lowest rows, in whole groups of 256 (all = every row)\n")
     }
     if (!g_env_metal.hc_fused_aff) {
         to_log(LOG_WARNING, "dasLLAMA metal decode: DASLLAMA_METAL_HC_FUSED_AFF=0 - the one-row hyper-connection mixer over an affine member runs the staged chain (numerics move with the form)\n")

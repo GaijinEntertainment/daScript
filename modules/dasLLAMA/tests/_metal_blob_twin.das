@@ -182,15 +182,6 @@ def with_metal_kq_fat(level : int; body : block<void>) {
     }
 }
 
-//! `body` under the speculative draft's classifier row cut pinned to `rows` (0 = every row), the cut put back after
-def with_metal_draft_rows(rows : int64; body : block<void>) {
-    static_if (typeinfo builtin_module_exists(das_metal)) {
-        under_knob(get_metal_draft_rows_(), rows, @@set_metal_draft_rows_, body)
-    } else {
-        invoke(body)
-    }
-}
-
 //! the overrides a Metal cell selects, as the process held them before the cell's first write: `metal_overrides_seat` reads
 //! them, `restore_metal_overrides` puts them back
 struct MetalOverridesSeat {

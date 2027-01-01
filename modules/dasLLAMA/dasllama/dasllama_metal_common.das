@@ -17,7 +17,7 @@ require dasllama/dasllama_gpu_tier
 require dasllama/dasllama_math
 require dasllama/dasllama_gpu_math   // kv_ring_row / kv_ring_runs: a region position's row, a span's runs
 require dasllama/dasllama_gpu_kernels_common   // iq4_lut: the IQ4_NL codebook value every home reads
-require dasllama/dasllama_gpu_knee   // vk_draft_rows_of: the draft cut's rule, one for both GPU homes
+require dasllama/dasllama_gpu_knee   // draft_rows_of: the draft cut's rule, one for every GPU home
 require dasllama/dasllama_kv_codec  // tq4_fill_signs — GPU and CPU must share the exact sign vector
 require dasllama/dasllama_convert   // cvt_f32_to_f16, cvt_f16_to_f32: a half recurrent state between the host's floats and the pool
 require dasllama/dasllama_layout   // METAL_KQ_SCALE_ROW, kq_scale_d_tail: a K-quant scale plane's Metal form
@@ -2122,22 +2122,12 @@ def route_table(rows : array<RouteAt>) : array<uint64> {
     return <- rt
 }
 
-var private g_metal_draft_rows_probe = -1l   //! PROBE SEAM (`set_metal_draft_rows_`): a cell's ask in the knob's place; under 0 = none
-
-//! PROBE SEAM: a cell's draft cut in `DASLLAMA_METAL_DRAFT_ROWS`' place (0 = the whole vocabulary, under 0 = the knob's)
-def public set_metal_draft_rows_(rows : int64) {
-    g_metal_draft_rows_probe = rows
-}
-
-//! the cut `set_metal_draft_rows_` last wrote (under 0 = none, the knob's)
-def public get_metal_draft_rows_ : int64 => g_metal_draft_rows_probe
-
 //! the classifier rows a speculative draft scores of `vocab`: the knob's lowest token ids, rounded up to whole groups of 256,
-//! the home's own cut - the AMD device's - where the knob names none; 0, or `vocab` and past, scores every row
+//! the home's own cut - the AMD device's - where the knob names none; `all`, or `vocab` and past, scores every row
 [arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
 def metal_draft_rows(vocab : int64) : int64 {
-    let ask = g_metal_draft_rows_probe >= 0l ? g_metal_draft_rows_probe : g_env_metal.draft_rows
-    return vk_draft_rows_of(ask < 0l ? -1l : (ask + 255l) & ~255l, VK_DRAFT_ROWS_AMD, vocab)
+    let ask = draft_rows_asked()
+    return draft_rows_of(ask < 0l ? -1l : (min(ask, vocab) + 255l) & ~255l, VK_DRAFT_ROWS_AMD, vocab)
 }
 
 //! layer `l`'s K and V rows of position `pos` in `s`'s region, as pointers into the arena's memory: a test's witness of a stored

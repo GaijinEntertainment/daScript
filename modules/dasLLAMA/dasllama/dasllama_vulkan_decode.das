@@ -126,11 +126,7 @@ def vk_rdec_prepare(n_layers, n_attn, dim, qd, kv_dim, head_size, n_heads, hidde
                  qk_norm = qk_norm, kv_dt = dt)
     var r & = unsafe(*g_rd)
     r.draft_rows = vk_draft_rows(vocab)
-    if (g_env_vulkan.vk_draft_rows >= 0l) {
-        to_log(LOG_INFO, "dasLLAMA vulkan resident: DASLLAMA_VK_DRAFT_ROWS={g_env_vulkan.vk_draft_rows} - a draft scores the classifier's lowest {r.draft_rows} of {vocab} rows\n")
-    } elif (r.draft_rows < vocab) {
-        to_log(LOG_INFO, "dasLLAMA vulkan resident: a draft scores the classifier's lowest {r.draft_rows} of {vocab} rows, this device's own cut (DASLLAMA_VK_DRAFT_ROWS names another, 0 the whole table)\n")
-    }
+    say_draft_rows("vulkan resident", r.draft_rows, vocab)
     if (g_gpu.integrated && g_env_gpu.gpu_pf_key_gelems != 32l) {
         to_log(LOG_INFO, "dasLLAMA vulkan resident: DASLLAMA_GPU_PF_KEY_GELEMS={g_env_gpu.gpu_pf_key_gelems} - a prompt window comes down in 256-row steps until its rows x keys x key-row width is under that many billions\n")
     }

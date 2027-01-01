@@ -316,6 +316,10 @@ struct CudMapped {
 
 let CUD_VRAM_HEADROOM = 512l << 20l   //! the bytes a budget leaves the driver, the kernels' modules and the display
 
+//! the classifier rows a draft scores of `vocab` on this home: every one where `DASLLAMA_DRAFT_ROWS` names no count
+[arch(at="../ARCHITECTURE_GPU_MTP_ACCEPT.md#vk-draft-rows")]
+def cud_draft_rows(vocab : int64) : int64 => draft_rows_of(draft_rows_asked(), 0l, vocab)
+
 //! the free bytes of the card a plan may fill, the other processes' growth left out too: a card filled past it is not refused on
 //! Windows, which moves planes to system memory without a word
 def cud_plan_room : uint64 => uint64(max(int64(cuda_device_unclaimed_memory()) - 2l * CUD_VRAM_HEADROOM, 0l))

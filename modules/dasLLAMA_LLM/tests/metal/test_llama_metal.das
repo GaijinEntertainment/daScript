@@ -7,6 +7,7 @@ require dastest/testing_boost public
 require dasllama/dasllama_common   // pin_metal_tensor_crowns
 require dasllama/dasllama_chat_template   // ModelText, encode_, decode_
 require dasllama/dasllama_env   // models_dir_resolved
+require dasllama/dasllama_gpu_knee   // with_draft_rows_said
 require dasllama/dasllama_math   // with_dasllama_jobque_
 require dasllama/dasllama_kqformat
 require dasllama/dasllama_metal_mul   // step_tile_crown
@@ -504,7 +505,7 @@ def test_extra_cache(t : T?) {
     ask_model(t, MODEL, LlmSettings(home = "metal", ctx = 1024l, streams = 1l, extra_tokens = 2048l), [("lost and back", @@lost_and_back)])
 }
 
-[test(description = "the family refuses, with a reason, a home, a mode, a drafter, a cache's format, a file and a GPU it does not serve")]
+[test(description = "the family refuses, with a reason, a home, a mode, a drafter, a cache's format, a file and a GPU it does not serve, and a DASLLAMA_DRAFT_ROWS that names no token ids")]
 def test_refusals(t : T?) {
     var family = find_llm_family("llama")
     t |> success(find(family->refuses(MODEL, LlmSettings(home = "cpu")), "cpu") >= 0, "a home")
@@ -518,6 +519,9 @@ def test_refusals(t : T?) {
         t |> success(find(family->refuses(MODEL, LlmSettings(home = "metal", kv = kv)), "not as {kv}") >= 0, "a cache of {kv}")
     }
     t |> success(find(family->refuses("no_such.gguf", LlmSettings(home = "metal")), "no_such.gguf") >= 0, "a file")
+    with_draft_rows_said("0") {
+        t |> success(family->refuses(MODEL, LlmSettings(home = "metal")) |> starts_with("DASLLAMA_DRAFT_ROWS=0 "), "ids a draft cannot be picked from")
+    }
     let crowns = get_metal_tensor_crowns()
     pin_metal_tensor_crowns("mulmm_bf16")
     t |> success(find(family->refuses(MODEL, LlmSettings(home = "metal")), "no matrix unit") >= 0, "a GPU whose race of the Q8_0 tiles its simdgroup ones won")

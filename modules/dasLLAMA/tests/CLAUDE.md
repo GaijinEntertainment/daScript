@@ -368,9 +368,9 @@ step earlier 49% away. `mtp-far-<tag>` = a stream whose slice lies apart
 from two standing streams' in the mirror arena, wherever the free list places it: its window feeds the mirror and its six
 rounds draft, each round's next token a near stream's plain step's (the control: its slice starts past the arena's first,
 so a route entry of zero would read another slice's rows), both streams' picks decoded in the log; the plain stream drafts
-none (the counters' control). `mtp-draftrows-<tag>` = the draft's row cut (`DASLLAMA_METAL_DRAFT_ROWS`, the
-home's own 98304 rows where unset; the cell sets it through `set_metal_draft_rows_` and puts back what
-`get_metal_draft_rows_` read): a draft step under a cut of 4096 rows lands the draft's logits with the cut off (0) on the
+none (the counters' control). `mtp-draftrows-<tag>` = the draft's row cut (`DASLLAMA_DRAFT_ROWS`, the
+home's own 98304 rows where unset; the cell sets it through `set_draft_rows_said` and puts back what
+`draft_rows_said_pin` read): a draft step under a cut of 4096 rows lands the draft's logits with the cut off (`all`) on the
 rows under it within 1e-3 and none past it, its pick among them, both argmax pieces logged, the draft with the cut off
 scoring every row and a draft off another seed token under the cut outside the 1e-3 bar (the controls); the depth-1 and
 depth-2 counting walks under the cut the plain walk's token for token. `mtp-warm-<tag>` = the
@@ -557,7 +557,7 @@ its first walk and puts each back at the value its getter read before it), its a
   drafting round drafting three and verifying four rows (`metal_verify_split().rows`), and with no depth set, every round
   drafting past three and verifying one row more (the control), every round counting each of its rows' drafts with the
   confidence cut pinned off (`set_dflash_confidence(0)`, put back as found), both walks the plain walk's token for token; every walk with
-  the draft cut off (`with_metal_draft_rows(0)`: the device selector draws over the cut's rows, the host's selector over the
+  the draft cut off (`with_draft_rows_said("all")`: the device selector draws over the cut's rows, the host's selector over the
   vocabulary); skips without das_metal;
 - `dflash-27b-k4-cpu` / `dflash-27b-k4-metal` - the two arms again with the drafter's Q4_K_M file (Q4_K planes, Q6_K at some
   layers' v and down), every one of its weight planes first asserted tagged with its disk type's format; the device arm
@@ -3072,12 +3072,13 @@ the host - the ask keeps the chain's host form, every routed layer's experts the
 arms the pool. A fourth, the CUDA home's too (`_token_table`), loads the trunk once a home of the token table: `host`
 arms the driver with the host embedding the rows, and `auto` and `card` arm it with the N-row command gathering them on the
 card - the trunk's untied F16 table is q8 rows of its own under a q8 load. The
-carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. The cells from
-the draft cut to `test_gpu_resident_hc_micro_indexer_codecs`, all below, are the Vulkan tier's, each skipping off the Vulkan
-home (`vulkan_home_asked`) and in a build without dasVulkan. These compare the device's logits, not counters: the draft cut (`test_gpu_resident_hc_micro_draft_rows`: pinned at 4096 rows
-through `set_vk_draft_rows_` no drafted id and no scored logit sits past the cut and every row under it is scored;
+carrier's `ssm_a` holds positive values (a decay past 1), so the window runs the per-token deltanet scan. The draft cut
+(`test_gpu_resident_hc_micro_draft_rows`) runs on either home: pinned at 4096 rows through `set_draft_rows_said` no drafted
+id and no scored logit sits past the cut and every row under it is scored;
 a sampled stream under it drafts no id past the cut, from the device's selection and from a row landed late, and takes such ids itself;
-pinned off, the same rounds draft past it), the whole form against the host form over a 40-token prompt and eight fed
+pinned off, the same rounds draft past it.
+The other cells from there to `test_gpu_resident_hc_micro_indexer_codecs`, all below, are the Vulkan tier's, each skipping off the Vulkan
+home (`vulkan_home_asked`) and in a build without dasVulkan. These compare the device's logits, not counters: the whole form against the host form over a 40-token prompt and eight fed
 steps (`_whole_form`, which also holds the lane's minted router and indexer halves on the loaded model), the whole
 form's landed picks replayed by the host form (`_pick_log`, the picks one select off the control), two sessions on two
 mirror regions in both forms (`_two_regions`), the batched step's rows against each session alone (`_batched_step`) and
@@ -4093,7 +4094,8 @@ constant's `//!`). With its regular DFlash drafter's Q8_0 and Q4_K_M files (`dra
 form on both discrete homes (`discrete_drafter_form`, `_dflash_cells.das`: `device_form(ctx = DISCRETE_MIRROR_CTX, host_ctx = DISCRETE_CTX,
 strict_ctx = true) |> asking(KVDtype.f16)`, an f16 mirror of 8192 positions asked whole, the sessions at 1024) runs `discrete_drafter_cells` of `_dflash_cells.das`
 for both files over a chat turn - each walk on the device arm the plain walk's on the same device, every pass ending on the
-device's top-k (a regular DFlash file carries no selector, so no walk on either side); the CPU form's first codec, its context
+device's top-k (a regular DFlash file carries no selector, so no walk on either side), and under a draft cut of 4096 ids no
+draft past it (the control: a draft past it with no cut); the CPU form's first codec, its context
 cut to `HOST_CTX` and the Metal mode off, both put back, runs `cpu_drafter_lossless` for both files - every plane tagged with
 its disk type's format, then the lossless walk over a chat turn on the CPU arm with drafts accepted. A drafter cell skips
 without its file, the discrete legs on a build with no discrete DFlash arm. Every test skips off the JIT or without the
