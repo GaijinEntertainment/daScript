@@ -422,6 +422,7 @@ namespace das
             if ( autoT->temporary != initT->temporary )
                 return nullptr;
         }
+        if ( topLevel && passType && autoT->temporary && !autoT->implicit && !initT->temporary && !initT->implicit && initT->isTempType(autoT->ref) ) return nullptr;
         // auto? can't be inferred from non-pointer
         if ( autoT->isPointer() ) {
             if ( !initT->isPointer() || !initT->firstType ) {
