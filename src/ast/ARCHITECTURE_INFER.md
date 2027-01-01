@@ -192,7 +192,7 @@ site saves the count before the lookup and returns the node unrewritten and unty
   (`inferNamedThenByNameOperator`, `tryProperty`);
 - a piped block that fits no overload as written is tried again across default arguments, and
   a pending candidate there must not let another overload take the padded call
-  (`tryPipedCallPadding`).
+  (`tryPipedCallPadding`, and `tryPipedNamedCallPadding` for a call with named arguments).
 
 A site that looks up without `inferFunctionCall` reports the error itself (`reportedPending`).
 

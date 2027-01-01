@@ -6416,6 +6416,7 @@ namespace das {
         MatchingFunctions functions, generics;
         const auto pendingMark = pendingCandidateCount;
         findMatchingFunctionsAndGenerics(functions, generics, expr->name, nonNamedTypes, *expr->arguments, true);
+        if (reportedPending(pendingMark, expr->name, expr->at)) return Visitor::visit(expr);
         if (functions.size() > 1) {
             vector<TypeDeclPtr> types;
             types.reserve(expr->arguments->size());
@@ -6439,6 +6440,7 @@ namespace das {
                     if (auto demoted = tryPipedNamedCallPadding(expr, nonNamedTypes, pipedAmbiguous)) {
                         return demoted; // reportAstChanged already called inside
                     }
+                    if (reportedPending(pendingMark, expr->name, expr->at)) return Visitor::visit(expr);
                     if (!pipedAmbiguous.empty()) {
                         reportExcess(expr, nonNamedTypes, "too many matching functions or generics: ", pipedAmbiguous, generics);
                         return Visitor::visit(expr);
@@ -6452,10 +6454,6 @@ namespace das {
                     auto tp = expr->nonNamedArguments[0]->type;
                     auto vSelf = expr->nonNamedArguments[0];
                     if (vSelf->rtti_isTypeDecl() && tp->isStructure()) {
-                        if (pendingSince(pendingMark)) {
-                            reportPendingSignature(expr->name, expr->at);
-                            return Visitor::visit(expr);
-                        }
                         if (auto owner = findStaticMethodOwner(tp->structType, expr->name)) {
                             reportAstChanged();
                             expr->name = staticMethodName(owner, expr->name);

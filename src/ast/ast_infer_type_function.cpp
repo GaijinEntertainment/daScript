@@ -926,7 +926,9 @@ namespace das {
     ExpressionPtr InferTypes::tryPipedNamedCallPadding(ExprNamedCall *expr, const vector<TypeDeclPtr> &nonNamedTypes, MatchingFunctions &ambiguousFunctions) {
         das_hash_map<Function *, pair<int, int>> landing;
         MatchingFunctions pipedFns, pipedGens;
+        const auto pendingMark = pendingCandidateCount;
         findMatchingPipedNamedFunctionsAndGenerics(pipedFns, pipedGens, expr->name, nonNamedTypes, *expr->arguments, true, landing);
+        if (pendingSince(pendingMark)) return nullptr;
         if (pipedFns.empty() && pipedGens.empty()) {
             return nullptr;
         }
