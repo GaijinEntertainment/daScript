@@ -2826,6 +2826,14 @@ namespace das {
             } else if (expr->trait == "is_pod") {
                 reportAstChanged();
                 return new ExprConstBool(expr->at, expr->typeexpr->isPod());
+            } else if (expr->trait == "has_user_clone") {
+                const auto pendingMark = pendingCandidateCount;
+                auto into = new TypeDecl(*expr->typeexpr);
+                into->constant = into->temporary = false;
+                const bool runs = hasUserClone(into, expr->typeexpr) || partHasUserClone(into, expr->typeexpr);
+                if (reportedPending(pendingMark, "clone", expr->at)) return Visitor::visit(expr);
+                reportAstChanged();
+                return new ExprConstBool(expr->at, runs);
             } else if (expr->trait == "is_raw") {
                 reportAstChanged();
                 return new ExprConstBool(expr->at, expr->typeexpr->isRawPod());

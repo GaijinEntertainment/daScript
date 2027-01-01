@@ -63,8 +63,35 @@ of its own is cloned by the ``clone`` of its ancestor and then field by field fo
 
 An ``operator :=`` is chosen as a function is chosen for a call, for the whole value and for each field, element or table value
 in it, at an assignment and at an initialization alike. One that takes ``var src`` does not take a constant. When a type has an
-``operator :=`` and none of its overloads takes the source, the clone does not compile. A value that can be copied is copied
-whole, without the operators of its parts, except a temporary one that holds a string.
+``operator :=`` and none of its overloads takes the source, the clone does not compile.
+
+A value that can be copied is copied whole when no ``operator :=`` of the program takes part in its clone, except one that
+holds a string and is temporary or is cloned under ``options multiple_contexts``. Otherwise it is cloned part by part, as a
+value that can't be copied is:
+
+.. code-block:: das
+
+    struct Counter {
+        id : int
+    }
+
+    def operator := ( var dst : Counter&; src : Counter ) {
+        dst.id = src.id + 100
+    }
+
+    struct Named {
+        counter : Counter
+        name : string
+    }
+
+    def duplicate ( from : Named ) : Named {
+        var to : Named
+        to := from      // runs the operator for to.counter, copies to.name
+        return to
+    }
+
+``typeinfo has_user_clone(type<Named>)`` is true when the type, a part of it, an element of an array or a value of a table
+has an ``operator :=`` of the program. A key of a table is always copied.
 
 Cloning is permitted across the regular/temporary boundary: a temporary value can be cloned into a regular one and vice versa (see :ref:`Temporary types <temporary>`).
 A clone of a temporary value copies every string in it, however deep; a pointer is copied as a pointer. A clone of a regular
@@ -85,7 +112,7 @@ second operator for ``T#``:
 
 A type whose only ``operator :=`` takes ``T#`` keeps the built-in clone for a regular source.
 
-POD types are copied instead of cloned:
+POD types with no ``operator :=`` in them are copied instead of cloned:
 
 .. code-block:: das
 
@@ -140,8 +167,8 @@ This expands to (as printed by ``daslang -log``, which shows the instantiated ge
         }
     }
 
-When the element type is POD, both generics substitute a single ``memcpy`` for the
-element-by-element loop.
+When the element type is POD and has no ``operator :=``, its own or of a part, both generics substitute a
+single ``memcpy`` for the element-by-element loop.
 
 For tables, the ``clone`` generic is called, which in turn clones its values:
 
@@ -228,6 +255,8 @@ This expands to:
             dest.s = src.s
         }
     }
+
+When the active element changes, ``dest`` is zeroed before its index is set.
 
 .. _clone_to_move:
 

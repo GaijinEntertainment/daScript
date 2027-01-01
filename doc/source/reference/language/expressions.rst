@@ -49,7 +49,7 @@ Some handled types may be movable but not copyable.
     dst := src          // dst is now a deep copy of src
 
 Clone is syntactic sugar for calling the ``clone`` function.
-For POD types, clone falls back to a regular copy.
+For POD types with no ``operator :=`` in them, clone falls back to a regular copy.
 
 (see :ref:`Move, Copy, and Clone <move_copy_clone>` for a complete guide, and
 :ref:`Clone <clone>` for detailed cloning rules).

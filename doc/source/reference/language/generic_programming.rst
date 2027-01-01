@@ -121,6 +121,7 @@ All ``typeinfo`` traits can operate on either an expression or a ``type<T>`` arg
 * ``typeinfo can_move(expr)`` — true if the type can be moved
 * ``typeinfo can_clone(expr)`` — true if the type can be cloned
 * ``typeinfo can_clone_from_const(expr)`` — true if can be cloned from a const source
+* ``typeinfo has_user_clone(expr)`` — true if the type, a part, an array element or a table value has an ``operator :=`` of the program (see :ref:`Clone <clone>`)
 * ``typeinfo can_new(expr)`` — true if can be heap-allocated with ``new``
 * ``typeinfo can_delete(expr)`` — true if can be deleted
 * ``typeinfo can_delete_ptr(expr)`` — true if pointer can be deleted

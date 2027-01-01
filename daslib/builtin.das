@@ -1414,7 +1414,7 @@ def move_to_move_ref(var move_src : auto(SS)& ==const; _t : type<auto(TT)>) : TT
 
 def clone_dim(var a; b : auto ==const | #) {
     static_if (typeinfo is_dim(a) && typeinfo is_dim(b) && typeinfo dim(a) == typeinfo dim(b)) {
-        static_if (typeinfo is_pod(a)) {
+        static_if (typeinfo has_user_clone(b) ? false : typeinfo is_pod(a)) {
             unsafe {
                 memcpy(addr(a[0]), addr(b[0]), typeinfo sizeof(a[0]) * length(a))
             }
@@ -1430,7 +1430,7 @@ def clone_dim(var a; b : auto ==const | #) {
 
 def clone_dim(var a; var b : auto ==const | #) {
     static_if (typeinfo is_dim(a) && typeinfo is_dim(b) && typeinfo dim(a) == typeinfo dim(b)) {
-        static_if (typeinfo is_pod(a)) {
+        static_if (typeinfo has_user_clone(b) ? false : typeinfo is_pod(a)) {
             unsafe {
                 memcpy(addr(a[0]), addr(b[0]), typeinfo sizeof(a[0]) * length(a))
             }
@@ -1449,7 +1449,7 @@ def clone(var a : array<auto(TT)>; b : array<TT> ==const | #) {
     reserve(a, ln)
     unsafe(resize(a, ln))
     return if (ln == 0)
-    static_if (typeinfo is_pod(type<TT>)) {
+    static_if (typeinfo has_user_clone(b) ? false : typeinfo is_pod(type<TT>)) {
         unsafe {
             memcpy(addr(a[0]), addr(b[0]), typeinfo sizeof(a[0]) * ln)
         }
@@ -1465,7 +1465,7 @@ def clone(var a : array<auto(TT)>; var b : array<TT> ==const | #) {
     reserve(a, ln)
     unsafe(resize(a, ln))
     return if (ln == 0)
-    static_if (typeinfo is_pod(type<TT>)) {
+    static_if (typeinfo has_user_clone(b) ? false : typeinfo is_pod(type<TT>)) {
         unsafe {
             memcpy(addr(a[0]), addr(b[0]), typeinfo sizeof(a[0]) * ln)
         }

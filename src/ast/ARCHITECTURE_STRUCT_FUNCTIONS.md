@@ -66,8 +66,8 @@ constant source every part is constant. So a type gets two generated clones, one
 and one for a writable one, each `==const` (`makeFieldwiseClone`). The `clone` of an array and `clone_dim`
 in `daslib/builtin.das` are pairs for the same reason.
 
-A type that can be copied gets no clone: it is copied whole, and no operator of its parts runs. A
-temporary value that holds a string can't be copied, so it is cloned.
+A type that can be copied gets no clone and is copied whole, unless an operator of a part runs
+(`#clone-of-parts`). A temporary value that holds a string can't be copied, so it is cloned.
 
 When no operator takes the source and the type has one for a regular value (`hasUserClone`), its own or
 an ancestor's, `:=` becomes an ordinary call of `clone`, which reports what does not match. The built-in
@@ -75,6 +75,26 @@ copy would pass the operator by.
 
 For a temporary source an operator for temporaries counts too. A type that has only such operators leaves
 a regular source to the built-in clone.
+
+## A copyable type with an operator in a part (`ast_infer_type_function.cpp`) {#clone-of-parts}
+
+A raw copy of a whole value passes the operators of its parts by, so each place that would make one
+asks `partHasUserClone` first: `:=` itself, and the copy of a constant field (`copiesConstantField`).
+The `memcpy` of plain elements in `clone` of an array and in `clone_dim` (`daslib/builtin.das`) asks
+`typeinfo has_user_clone`, which gives the same answer for the type and its parts together. They ask with
+`? :`, because a program can declare its own `operator !` and `&&`.
+
+- The walk goes through struct fields, tuple and variant elements, fixed arrays, array elements and
+  table values, and stops at a pointer. A key of a table is never cloned by an operator.
+- A part is temporary when the whole value is, or when its own type says so (`Part#`): an operator for
+  temporaries counts for it then. That holds for the target as for the source, so under a field `Part#` an
+  operator that takes a regular target does not count. A struct is walked once for each pair of the two.
+- An operator whose signature is not resolved yet and a part whose type is not are counted as pending, so
+  the answer waits for both.
+- When a type or its ancestor has an operator of its own, a raw `!:=` of a copyable value is a raw copy:
+  inside that operator a call of `clone` would reach it again.
+- The clone of a variant (`makeCloneVariant`, `ast_generate.cpp`) zeroes the value before it sets another
+  alternative, copyable ones included: an operator may read its destination.
 
 ## `:=` as an initializer (`ast_infer_type_helper.cpp`, `ast_infer_type_function.cpp`) {#clone-init}
 
@@ -90,7 +110,8 @@ right with no operator too, so it is also made while the signature of one is pen
 
 A parameter `T` does not take a `T#`. So a temporary source gets a generated `clone` of its own, with the
 same body and the source as `T#`, which makes every part of it temporary in turn: strings are copied, and
-the operator of a part is picked for a temporary (`makeFieldwiseClone`). No generated `clone` takes its
+the operator of a part is picked for a temporary (`makeFieldwiseClone`). A temporary target gets one the
+same way, with the target as `T#`. No generated `clone` takes its
 source as `implicit`: it would take a temporary too, compete with an operator written for `T#`, and hide
 from the parts that they are temporary. The entries of a temporary table come marked from `keys` and
 `values`, save for plain values such as numbers.
@@ -133,8 +154,8 @@ assignment or the call, and an `unsafe` block there is enough.
 A function generated for the fields of a struct handles the storage of each, so it reads the field raw
 (`makeRawField`): a property of the same name does not stand in for it. A constant field is written
 through a `reinterpret` to its plain type (`makeMutable`). `:=` reads it as a constant, so an overload
-that writes its source is not picked. A field that can be copied and has no `:=` of its own is copied when
-its type can't be cloned from a constant (`copiesConstantField`): a constant pointer goes to one.
+that writes its source is not picked. A field that can be copied and has no `:=`, its own or of a part, is
+copied when its type can't be cloned from a constant (`copiesConstantField`): a constant pointer goes to one.
 
 ## A generic that names the struct (`ast_infer_type_function.cpp`) {#own-generic}
 

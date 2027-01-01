@@ -110,7 +110,7 @@ the stored hash differs from the hash of the type it loads into
 
 `is_int`/`is_int64`/`is_float`/`is_double` are exact scalar checks, not "numeric".
 
-**Capabilities** - `can_copy`, `can_move`, `can_clone`, `can_clone_from_const`, `can_new`,
+**Capabilities** - `can_copy`, `can_move`, `can_clone`, `can_clone_from_const`, `has_user_clone`, `can_new`,
 `can_delete`, `can_delete_ptr`, `can_be_placed_in_container`, `need_delete`, `need_inscope`,
 `has_nontrivial_ctor`, `has_nontrivial_dtor`, `has_nontrivial_copy`,
 `is_unsafe_when_uninitialized`, `is_safe_to_delete`, `is_pod_delete`, `needs_nontrivial_init`,
@@ -120,6 +120,9 @@ the stored hash differs from the hash of the type it loads into
 `struct_has_annotation<ann>`, `struct_safe_has_annotation<ann>`,
 `struct_has_annotation_argument<ann; arg>`, `struct_safe_has_annotation_argument<ann; arg>`,
 `struct_get_annotation_argument<ann; arg>`, `variant_index<name>`, `safe_variant_index<name>`
+
+`has_user_clone` is true when the type, a part, an array element or a table value has an `operator :=`
+of the program. Ask it before a `memcpy` in place of `:=`.
 
 `is_unsafe_when_uninitialized` tells a generic whether a bare `var x : TT` is legal for the bound
 type: `static_if (typeinfo is_unsafe_when_uninitialized(type<TT>)) { unsafe { ... } }`. The

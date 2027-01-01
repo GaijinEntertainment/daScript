@@ -277,6 +277,8 @@
 - **A stranded `lpipe()` reports instead of crashing the compiler** (#4521)
 - **A global `fixed_array` of struct literals that name a property initializes** (#4535) - it crashed before `main`
 - **One module file reached under two path spellings is one module** (#4543) - it failed with error 20605
+- **`:=` runs the `operator :=` of a part of a copyable value too** - a clone of a struct, tuple, variant or fixed array that `=` can copy was one raw copy, so the operator of a field did not run, though one array field beside it made it run; a clone of an array of plain elements was a `memcpy`. Each part is cloned by its operator now. So a clone is error 30341 when the operator of a part does not take the source, and needs `unsafe` when that operator is `[unsafe_operation]`.
+- **`typeinfo has_user_clone(expr)`** - true if the type, a part, an array element or a table value has an `operator :=` of the program.
 - **A promoted module is found by any spelling of its path** - a later compile that reached the file by another path compiled and promoted it a second time, and a macro could then call a function of the instance that was not in its program.
 - **ABI: `Module` gains `promotedFile`, `Module::requireEx` a parameter** - `DAS_ABI_VERSION` is 28; a shared module built against earlier headers is rebuilt.
 - **`keys` / `values` over a temporary, and a const pointer into a generic `var`** (#4612) - the stack allocator keeps the slots under a `keys` / `values` loop source for the whole loop, and a const pointer no longer matches a generic `var` parameter

@@ -3,7 +3,7 @@
 //! nor does a clone or a container function that runs such an
 //! operator for a part
 options gen2
-expect 31013:42
+expect 31013:44
 
 require daslib/static_let
 
@@ -304,6 +304,16 @@ def initialized_simple_type(key : Key; fixed : NamedParts[2]) {
     var copy : NamedParts[2]
     copy := fixed
     print("{*made} {copy[0].one.id}\n")
+}
+
+struct HandleHolder {
+    handle : Handle
+}
+
+def cloned_with_copyable_parts(from : HandleHolder; list : array<Handle>) {
+    let holder := from
+    let handles := list
+    print("{holder.handle.id} {length(handles)}\n")
 }
 
 [export]

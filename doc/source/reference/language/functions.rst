@@ -724,7 +724,8 @@ itself. The raw forms are listed under :ref:`Original Operator Access <expressio
 raw form has no fallback: a non-copyable type (a struct holding a container, an array, a
 table) is cloned by a function the language provides - a generated field-wise clone, or a
 generic of the builtin module - and an ``operator :=`` on that exact pair takes its place, so
-``dst !:= src`` inside such an operator is a compile error - clone the fields instead.
+``dst !:= src`` inside such an operator is a compile error - clone the fields instead. A
+copyable type is copied whole there, and no ``operator :=`` of a part runs.
 
 ---------------------------------------------
 Compound assignment operators
