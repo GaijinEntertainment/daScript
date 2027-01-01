@@ -80,3 +80,20 @@ def test_policy_off_old_behavior(t : T?) {
         t |> success(typeinfo needs_nontrivial_init(type<Foo>), "pure trait does not")
     }
 }
+
+struct WithDefault {
+    id : int = 5
+    text : string
+}
+
+[test(description = "with default_init_containers off, a clone of an array of structs with field defaults needs no unsafe, though its resize does")]
+def test_clone_of_an_array_with_an_unsafe_resize(t : T?) {
+    var from : array<WithDefault>
+    unsafe(resize(from, 1))
+    from[0] = WithDefault(id = 7, text = "a")
+    let made := from
+    var copy : array<WithDefault>
+    copy := from
+    t |> equal(made[0].id, 7)
+    t |> equal(copy[0].text, "a")
+}

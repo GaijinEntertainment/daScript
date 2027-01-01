@@ -3,6 +3,7 @@ require dastest/testing_boost public
 require _assign_operator_late
 require _assign_operator_mod
 require _assign_operator_scalars
+require daslib/static_let
 
 typedef distinct SoundHandle = uint
 
@@ -976,6 +977,216 @@ def clone_of_temporary(source : OpenLeaf#) : OpenLeaf {
     var made : OpenLeaf
     made := source
     return made
+}
+
+struct UnsafeHandle {
+    id : int
+}
+
+[unsafe_operation]
+def operator :=(var dst : UnsafeHandle&; src : UnsafeHandle) {
+    dst.id = src.id + 1
+}
+
+struct LongUnsafeHandle : UnsafeHandle {
+    tail : int
+}
+
+def add_id(base : int; handle : UnsafeHandle) : int => base + handle.id
+
+[test(description = "a := initialization runs an unsafe operator := inside unsafe for a local, a derived struct, a tuple field and a named argument, and an unsafe operator = for a copyable struct with no operator := of its own")]
+def test_unsafe_operator_at_a_clone_initialization(t : T?) {
+    let from = UnsafeHandle(id = 1)
+    let long = LongUnsafeHandle(id = 1, tail = 5)
+    let root : UnsafeRoot
+    unsafe {
+        let local := from
+        t |> equal(local.id, 2)
+        let derived := long
+        t |> equal(derived.id, 2)
+        t |> equal(derived.tail, 5)
+        let pair = (number = 1, handle := from)
+        t |> equal(pair.handle.id, 2)
+        t |> equal(add_id([base = 10, handle := from]), 12)
+        let through_copy := root
+        t |> equal(through_copy.id, 1)
+    }
+}
+
+struct UnsafeSlot {
+    id : int
+}
+
+[unsafe_operation]
+def operator =(var dst : UnsafeSlot&; src : UnsafeSlot) {
+    dst.id = src.id + 1
+}
+
+struct NamedHandle {
+    id : int
+    name : string
+}
+
+[unsafe_operation]
+def operator :=(var dst : NamedHandle&; src : NamedHandle | #) {
+    dst.id = src.id + 1
+    dst.name := src.name
+}
+
+struct HandleParts {
+    one : NamedHandle
+    pair : NamedHandle[2]
+    list : array<NamedHandle>
+    by_id : table<int; NamedHandle>
+    name : string
+}
+
+struct NamedHandleLeaf : NamedHandle {
+    tail : string
+}
+
+struct HandleRoot {
+    id : int
+}
+
+def operator :=(var dst : HandleRoot&; src : HandleRoot | #) {
+    dst.id = src.id + 10
+}
+
+struct HandleLeaf : HandleRoot {
+    list : array<NamedHandle>
+}
+
+[test(description = "inside unsafe, a clone runs the unsafe operator := of an array element, a table value, a field of a temporary struct, a field that a derived struct adds and an ancestor of the element, and push_clone, push and clone_to_move run the operator of their value")]
+def test_unsafe_operator_of_a_part(t : T?) {
+    var from : HandleParts
+    from.one.id = 1
+    from.pair[1].id = 2
+    from.list |> push(NamedHandle(id = 3))
+    from.by_id |> insert(1, NamedHandle(id = 4))
+    var leaf : HandleLeaf
+    leaf.id = 5
+    leaf.list |> push(NamedHandle(id = 6))
+    unsafe {
+        var list : array<NamedHandle>
+        list := from.list
+        t |> equal(list[0].id, 4)
+        list |> push_clone(from.one)
+        t |> equal(list[1].id, 2)
+        let made := from.list
+        t |> equal(made[0].id, 4)
+        let made_by_call <- clone_to_move(from.list)
+        t |> equal(made_by_call[0].id, 4)
+        var parts : HandleParts
+        parts := reinterpret<HandleParts#>(from)
+        t |> equal(parts.one.id, 2)
+        t |> equal(parts.pair[1].id, 3)
+        t |> equal(parts.list[0].id, 4)
+        for (value in values(parts.by_id)) {
+            t |> equal(value.id, 5)
+        }
+        var leaf_copy : HandleLeaf
+        leaf_copy := leaf
+        t |> equal(leaf_copy.id, 15)
+        t |> equal(leaf_copy.list[0].id, 7)
+        var leaves : array<NamedHandleLeaf>
+        leaves |> push_clone(NamedHandleLeaf(id = 7, tail = "end"))
+        var leaves_copy : array<NamedHandleLeaf>
+        leaves_copy := leaves
+        t |> equal(leaves_copy[0].id, 9)
+        t |> equal(leaves_copy[0].tail, "end")
+        var slots : array<UnsafeSlot>
+        slots |> push(UnsafeSlot(id = 1))
+        t |> equal(slots[0].id, 2)
+    }
+}
+
+def id_of_a_clone(x : auto(TT)) : int {
+    let made := x
+    return made.id
+}
+
+def id_through_another_generic(x : auto(TT)) : int => id_of_a_clone(x)
+
+def id_of_a_clone_in_its_own_unsafe(x : auto(TT)) : int {
+    unsafe {
+        let made := x
+        return made.id
+    }
+}
+
+struct UnsafeQueue {
+    id : int
+    items : array<int>
+}
+
+[unsafe_operation]
+def operator :=(var dst : UnsafeQueue&; src : UnsafeQueue) {
+    dst.id = src.id + 1
+}
+
+let g_handle_source = UnsafeHandle(id = 1)
+let g_queue_source = UnsafeQueue(id = 1)
+var g_handle_copy = unsafe(clone(g_handle_source))
+var g_queue_copy <- unsafe(clone(g_queue_source))
+
+def id_kept_by_static_let() : int {
+    static_let() {
+        var kept = unsafe(clone(g_handle_source))
+    }
+    return kept.id
+}
+
+[test(description = "a global and a static_let variable are cloned through an unsafe operator := with unsafe(clone(x)), by copy and by move")]
+def test_unsafe_clone_of_a_global(t : T?) {
+    t |> equal(g_handle_copy.id, 2)
+    t |> equal(g_queue_copy.id, 2, "a type that can't be copied")
+    t |> equal(id_kept_by_static_let(), 2)
+}
+
+[test(description = "unsafe around the call is enough when a generic function, swap or a comprehension runs the unsafe operator, and a generic function with an unsafe block of its own needs none")]
+def test_unsafe_operator_in_a_generic(t : T?) {
+    let from = NamedHandle(id = 1)
+    t |> equal(unsafe(id_of_a_clone(from)), 2)
+    t |> equal(unsafe(id_through_another_generic(from)), 2)
+    t |> equal(id_of_a_clone_in_its_own_unsafe(from), 2)
+    var left, right : UnsafeSlot
+    left.id = 10
+    right.id = 20
+    unsafe(swap(left, right))
+    t |> equal(left.id, 21)
+    t |> equal(right.id, 12)
+    var slots : array<UnsafeSlot>
+    slots |> resize(1)
+    let picked <- unsafe([for (slot in slots); slot])
+    t |> equal(picked[0].id, 1)
+    let by_id <- unsafe({for (slot in slots); 5 => slot})
+    t |> success(key_exists(by_id, 5))
+}
+
+struct TiedSlot {
+    id : int
+}
+
+[unsafe_operation]
+def operator =(var dst : TiedSlot&; src : TiedSlot) {
+    dst.id = src.id + 1
+}
+
+[unsafe_operation]
+def operator =(var dst : TiedSlot&; src : TiedSlot implicit) {
+    dst.id = src.id + 2
+}
+
+[test(description = "two unsafe operators = that fit equally well select none, so a := initialization copies and needs no unsafe, as an assignment does")]
+def test_tied_operators_at_a_clone_initialization(t : T?) {
+    var from : TiedSlot
+    from.id = 5
+    let made := from
+    t |> equal(made.id, 5)
+    var assigned : TiedSlot
+    assigned := from  // nolint:STYLE011 - the assignment is under test
+    t |> equal(assigned.id, 5)
 }
 
 [test(description = "an ancestor's unsafe operator = runs for a derived struct inside unsafe, an ancestor's operator := that takes a temporary value runs for a temporary value of the derived struct, and the struct's own one for a temporary destination wins")]

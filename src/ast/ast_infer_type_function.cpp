@@ -1495,6 +1495,26 @@ namespace das {
         }
         return result;
     }
+    static const char *operatorRunBy(const string &name) {
+        if (name == "clone" || name == "clone`derived" || name == "clone_dim") return ":=";
+        if (name == "=" || name == "copy`derived") return "=";
+        if (name == "<-" || name == "move`derived") return "<-";
+        return initHelperOperator(name);
+    }
+    static bool isGeneratedAssign(const Function *fn) {
+        return fn->generated && !fn->getOrigin() && operatorRunBy(fn->name);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-clone
+    static bool takesUnsafeMark(const Function *fn) {
+        if (fn->lambda || fn->generator || fn->localFunction) return false;
+        const auto origin = fn->getOrigin();
+        return isGeneratedAssign(fn) || (origin && !origin->unsafeOperation);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-clone
+    static bool ownUnsafeAnswers(const Function *fn) {
+        const auto origin = fn->getOrigin();
+        return !isGeneratedAssign(fn) && !(origin && origin->module->name == "builtin");
+    }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#assign-chain
     ExpressionPtr InferTypes::chainAssignToAncestor(const string &opName, ExprOp2 *expr) {
         const auto &left = expr->left->type;
@@ -1504,7 +1524,8 @@ namespace das {
         const auto found = findAncestorAssign(opName, left, right);
         if (reportedPending(pendingMark, opName, expr->at)) return expr;
         if (!found.function) return nullptr;
-        const auto check = verifyDerivedFields(opName, found, right, expr->at, safeExpression(expr));
+        const bool callerAnswers = func && takesUnsafeMark(func);
+        const auto check = verifyDerivedFields(opName, found, right, expr->at, callerAnswers || safeExpression(expr));
         if (check == AssignCheck::refused) return expr;
         const string name = (opName == "=" ? "copy" : opName == "<-" ? "move" : "clone") + string("`derived");
         auto to = expr->left;
@@ -1513,7 +1534,7 @@ namespace das {
         toType->temporary = left->temporary;
         if (left->structType != found.shared) to = new ExprCast(expr->at, to, toType);
         auto fn = generateDerivedAssign(name, opName, toType, right);
-        fn->unsafeOperation = check == AssignCheck::needsUnsafe;
+        fn->unsafeOperation = fn->inheritedUnsafe = check == AssignCheck::needsUnsafe;
         if (!program->findFunction(fn->getMangledName())) program->addFunction(fn);
         reportAstChanged();
         auto call = new ExprCall(expr->at, "_::" + name);
@@ -1556,6 +1577,35 @@ namespace das {
         from->temporary = source->temporary;
         return fn;
     }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-clone
+    bool InferTypes::markCallerUnsafe(ExprCall *expr) {
+        if (!func || !takesUnsafeMark(func) || (ownUnsafeAnswers(func) && safeExpression(expr))) return false;
+        const auto callee = expr->func;
+        const auto &name = callee->getWrittenName();
+        const bool assigns = (name == "clone" && expr->arguments.size() == 2) || name == "=" || name == "<-";
+        if (!assigns && !callee->inheritedUnsafe) return false;
+        if (!func->inheritedUnsafe) {
+            func->unsafeOperation = func->inheritedUnsafe = true;
+            for (auto &fn : thisModule->functions.each()) fn->notInferred();
+            forgetInferredDeclarations(program);
+            reportAstChanged();
+        }
+        return true;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-clone
+    void InferTypes::reportUnsafeCall(ExprCall *expr) {
+        const auto callee = expr->func;
+        const auto name = callee->fromGeneric ? callee->getWrittenName() : expr->name;
+        string what = "unsafe call '" + name + "'", why;
+        if (callee->inheritedUnsafe) {
+            why = "it runs an assignment operator of the type, or of a part of it, that is marked [unsafe_operation]";
+            const bool isAssign = name != "clone" || expr->arguments.size() == 2;
+            const char *assignOperator = isAssign ? operatorRunBy(callee->getWrittenName()) : nullptr;
+            if (assignOperator) what = "unsafe 'operator " + string(assignOperator) + "'";
+            else if (expr->generated) what = "unsafe assignment operator";
+        }
+        error(what + " must be inside the 'unsafe' block", why, "", expr->at, CompilationError::unsafe_function_call);
+    }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool InferTypes::initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at) {
         const string opName = viaMove ? "<-" : "=";
@@ -1590,8 +1640,9 @@ namespace das {
             generics = {winner};
         }
         const FunctionPtr &chosen = fns.empty() ? generics.front() : fns.front();
-        if ( !verifyUnsafeAssign(opName, chosen, at, unsafeDepth!=0) ) return init;
-        if ( inherited.function && verifyDerivedFields(opName, inherited, init->type, at, unsafeDepth!=0)==AssignCheck::refused ) return init;
+        const bool isSafe = unsafeDepth || (func && takesUnsafeMark(func));
+        if ( !verifyUnsafeAssign(opName, chosen, at, isSafe) ) return init;
+        if ( inherited.function && verifyDerivedFields(opName, inherited, init->type, at, isSafe)==AssignCheck::refused ) return init;
         reportAstChanged();
         const char * helper = opName == "<-"
             ? (init->type->ref ? "_::move_to_move_ref" : "_::move_to_move")

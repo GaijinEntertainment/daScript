@@ -98,6 +98,36 @@ themselves, because `keys` and `values` drop the mark.
 An operator that takes the temporary sees temporary parts in its own body, so `:=` copies the strings
 there, and `=` of one is an error.
 
+## An unsafe operator inside a clone (`ast_infer_type_function.cpp`) {#unsafe-clone}
+
+An assignment often runs a function the user did not write: a generated `clone` or `` clone`derived ``,
+a `` copy`derived `` or `` move`derived ``, or a generic of `daslib/builtin.das`: `clone` of an array or
+a table, or `clone_to_move` for an initialization. When such a generated function
+(`isGeneratedAssign`), or an instance of any generic that is not `[unsafe_operation]` itself
+(`takesUnsafeMark`), calls an `operator :=`, `=` or `<-` marked `[unsafe_operation]`, it gets the mark
+too, and `inheritedUnsafe` beside it (`markCallerUnsafe`). So the error stands where the user wrote the
+assignment or the call, and an `unsafe` block there is enough.
+
+- Only a mark with `inheritedUnsafe` goes further up. `resize` of elements that can't stay uninitialized
+  is unsafe for its own reason, and the `unsafe` block of the array clone that calls it answers for it.
+- The mark follows the call that inference resolved. No second lookup guesses which operator runs, so an
+  inherited operator, one whose signature resolves late and two that fit equally well all behave as in
+  an assignment. An initialization through `=` or `<-` becomes a call of a builtin helper, and the
+  helper's mark goes up the same way.
+- An operator inherited from an ancestor is checked at once (`#assign-chain`). In these functions
+  `chainAssignToAncestor` takes the need for `unsafe` as answered and marks the generated function, and
+  the mark goes up from there.
+- A caller may be finished by the time the mark appears, so setting it sends every function, global and
+  structure of the module through inference again.
+- An `unsafe` block inside a builtin generic does not answer for the operator. It is there for the
+  generic's own reasons, an uninitialized local for example. A generic of any other module is ordinary
+  code, and its `unsafe` block answers for what is in it (`ownUnsafeAnswers`).
+- A lambda, a generator and a local function of a generic take no mark, because no call by name reaches
+  them. The error stands at the assignment inside, and so does the `unsafe` block.
+- A `:=` in the initializer of a global, a field default, a default argument of a plain function or a
+  `static_let` variable stands outside any `unsafe` block, so there it is always an error.
+  `= unsafe(clone(x))` is the way out.
+
 ## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
 
 A function generated for the fields of a struct handles the storage of each, so it reads the field raw

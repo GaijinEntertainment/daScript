@@ -141,6 +141,7 @@ namespace das {
         pPush->generated = true;
         pPush->at = expr->at;
         pPush->name = expr->subexpr->type->canCopy() ? "push" : "emplace";
+        pPush->alwaysSafe = expr->alwaysSafe;
         pPush->arguments.push_back(pPushVal);
         pPush->arguments.push_back(expr->subexpr);
         // for ...
@@ -174,6 +175,7 @@ namespace das {
         if ( tableSyntax ) {
             auto ttM = new ExprCall(expr->at, "to_table_move");
             ttM->arguments.push_back(pVal);
+            ttM->alwaysSafe = expr->alwaysSafe;
             pRet->subexpr = ttM;
         } else {
             pRet->subexpr = pVal;

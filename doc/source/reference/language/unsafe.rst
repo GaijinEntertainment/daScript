@@ -189,6 +189,15 @@ Certain functions and operators are inherently unsafe or marked unsafe via the [
                                                 // for it does not capture
     }
 
+An ``operator =``, ``operator <-`` or ``operator :=`` marked ``[unsafe_operation]`` needs an ``unsafe``
+block at an assignment and at an initialization: ``let a = b``, ``let a <- b``, ``let a := b``, a field of a
+named tuple ``(x := b)`` and a named argument ``[x := b]`` alike. So does a clone that runs an unsafe
+``operator :=`` for a field, an element or a table value, and a call of ``push``, ``push_clone``, ``to_array``,
+``swap`` or another generic function that runs such an operator on its argument, unless the function has an
+``unsafe`` block of its own around it. A ``:=`` can't stand in such a block when it initializes a global or
+a ``static_let`` variable. Write ``= unsafe(clone(x))`` there, or ``<- unsafe(clone(x))`` for a type that
+can't be copied.
+
 A move statement whose source is a smart pointer **value** requires unsafe, unless that value
 comes from the ``new`` operator. Moving from a smart pointer **reference** stays safe.
 ``TestObjectSmart`` below is a C++ smart pointer type, so this block has no standalone context:
