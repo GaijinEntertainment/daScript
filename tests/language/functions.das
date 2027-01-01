@@ -315,6 +315,64 @@ def test_named_move_clone(t : T?) {
     t |> equal(length(s3), 0)
 }
 
+struct Envelope {
+    text : string
+}
+
+def read_envelope(number : int; envelope : Envelope) : string => "{number} {envelope.text}"
+
+def seal_envelope(var envelope : Envelope) : string {
+    envelope.text = "sealed"
+    return clone_string(envelope.text)
+}
+
+def address_envelope(var envelope : Envelope?) : string {
+    envelope.text = "addressed"
+    return clone_string(envelope.text)
+}
+
+def read_text(text : string) : string => "text {text}"
+
+def read_constant(number : int ==const) : string => "constant {number}"
+
+def read_through_block(envelope : Envelope; blk : block<(text : string) : string>) : string =>
+    invoke(blk, envelope.text)
+
+def read_temporary(envelope : Envelope#; text : string#) : array<string> {
+    return <- [
+        read_envelope(1, [envelope := envelope]),
+        read_envelope([number = 2, envelope := envelope]),
+        read_text([text := text]),
+        seal_envelope([envelope := envelope]),
+        read_through_block([envelope := envelope]) $(inner) => "block {inner}"
+    ]
+}
+
+[test(description = "a named argument with := takes the type of the clone: the source can be temporary, or constant for a var parameter, and a pointer stays a pointer to writable memory")]
+def test_named_argument_clones_its_source(t : T?) {
+    let envelope = Envelope(text = "letter")
+    t |> equal(seal_envelope([envelope := envelope]), "sealed", "a constant source")
+    t |> equal(envelope.text, "letter", "the source stays")
+    var number = 7
+    t |> equal(read_constant([number := number]), "constant 7", "a number, as from a function")
+    number++
+    var posted = new Envelope(text = "letter")
+    t |> equal(address_envelope([envelope := posted]), "addressed", "a pointer")
+    t |> equal(posted.text, "addressed", "the clone of a pointer is the same pointer")
+    unsafe {
+        delete posted
+    }
+    let expected = ["1 letter", "2 letter", "text note", "sealed", "block letter"]
+    unsafe {
+        let read <- read_temporary(reinterpret<Envelope#>(envelope), reinterpret<string#>("note"))
+        t |> equal(length(read), length(expected))
+        for (text, wanted in read, expected) {
+            t |> equal(text, wanted, "a temporary source")
+        }
+    }
+    t |> equal(envelope.text, "letter", "the temporary source stays")
+}
+
 [test(description = "the named argument's name and type pick between overloads")]
 def test_overload_by_named(t : T?) {
     t |> equal(over(1, kind = "hi"), "1:S:hi")
