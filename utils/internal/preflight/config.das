@@ -83,6 +83,18 @@ def public gate_reached(named : bool; changed, reach : array<string>) : bool =>
 def public runs_in_child(tier : string; serial : bool) : bool =>
     tier == "lane" && !serial
 
+//! a gate whose own build step relinks binaries other gates run
+def public relinks_test_hosts(gate : string) : bool =>
+    gate == "tests-aot" || gate == "utils-tests"
+
+//! a gate whose own build step rewrites the standalone das-fmt and
+//! das-lint, which the C++ tests start
+def public rewrites_standalone_tools(gate : string) : bool =>
+    gate == "utils-tests"
+
+def public held_by_failed_build(tier : string; hosts_failed : bool) : bool =>
+    hosts_failed && tier == "lane"
+
 //! `--serial`: the child runs its lane in process and starts no child
 def public lane_child_head(daslang, name : string) : array<string> =>
     <- [daslang, "utils/internal/preflight/main.das", "--", "--only", name, "--serial"]

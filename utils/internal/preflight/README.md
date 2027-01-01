@@ -116,6 +116,19 @@ configures that race can leave the generated module lists written twice. So when
 build re-ran cmake, `run_build` configures once more and builds a second time, while it still
 has its turn.
 
+## The binaries the gates run are built first {#build-first}
+
+The `tests-aot` and `utils-tests` lanes build targets that relink binaries the other gates run:
+`daslang`, its libraries, the shared modules, `daslang-live`, `watchdog`. The CMake target
+`das_test_hosts` names them all. When one of the two lanes is going to run, preflight builds that
+target before its first gate and reports the step as `build`. When `utils-tests` is going to run,
+the step also builds `check_standalone_exes`: that lane rewrites the standalone `das-fmt` and
+`das-lint` in `bin/`, and the C++ tests start them. The lane's own build then finds them
+up to date, so no file is replaced under a running test, and every gate tests the same binary. A
+failed `build` stops every lane, in a child or in process; the fast tier still runs. A `build`
+that is skipped - the target is not in this build config, or a Windows host pins its own
+libraries - leaves each lane to its own build. A lane child does not build them: its parent did.
+
 ## The docs lane beside the fast tier {#docs-early}
 
 On Windows the docs lane starts with the fast tier, not after it. It reads
