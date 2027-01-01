@@ -98,6 +98,18 @@ def test_fmt(t : T?) { // nolint:STYLE038 — flat one-run-per-numeric-type list
 }
 
 
+def fmt_result_not_used(value : int) {
+    let _text = fmt(":q", value)
+}
+
+[test(description = "a fmt call with a bad format throws also where nothing reads its result")]
+def test_fmt_throws_with_unused_result(t : T?) {
+    let why = panic_text() {
+        fmt_result_not_used(13)
+    }
+    t |> success(!empty(why), "the call is kept and throws")
+}
+
 [test(description = "safe_unescape decodes the standard escape sequences, keeps invalid escapes and das-only escapes undecoded and handles empty input")]
 def test_safe_unescape(t : T?) {
     t |> run("basic unescape") @@(t : T?) {

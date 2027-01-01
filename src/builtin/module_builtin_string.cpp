@@ -1186,25 +1186,25 @@ namespace das
                 SideEffects::modifyExternal, "builtin_view_write_string_range")->args({"writer","bytes","start","end","context","at"});
             // fmt
             addExtern<DAS_BIND_FUN(fmt_and_write_i8),SimNode_ExtFuncCallRef> (*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_i8")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_i8")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_u8),SimNode_ExtFuncCallRef>(*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_u8")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_u8")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_i16),SimNode_ExtFuncCallRef> (*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_i16")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_i16")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_u16),SimNode_ExtFuncCallRef>(*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_u16")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_u16")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_i32),SimNode_ExtFuncCallRef> (*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_i32")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_i32")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_u32),SimNode_ExtFuncCallRef>(*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_u32")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_u32")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_i64),SimNode_ExtFuncCallRef> (*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_i64")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_i64")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_u64),SimNode_ExtFuncCallRef>(*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_u64")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_u64")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_f),SimNode_ExtFuncCallRef>   (*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_f")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_f")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             addExtern<DAS_BIND_FUN(fmt_and_write_d),SimNode_ExtFuncCallRef>  (*this, lib, "fmt",
-                SideEffects::modifyExternal, "fmt_and_write_d")->args({"writer","format","value","context","lineinfo"});
+                SideEffects::modifyExternal, "fmt_and_write_d")->args({"writer","format","value","context","lineinfo"})->setMayRaise();
             // format (deprecated)
             addExtern<DAS_BIND_FUN(format_and_write<int32_t>),SimNode_ExtFuncCallRef> (*this, lib, "format",
                 SideEffects::modifyExternal, "format_and_write<int32_t>")->args({"writer","format","value","context","at"})->setMayRaise()->setDeprecated("use fmt() instead");
