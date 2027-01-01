@@ -613,6 +613,7 @@ def genStandaloneSrc(var program : ProgramPtr;
                      var coll : BlockVariableCollector?; globals : array<Variable?>) {
     var initFunctions : string;
     var type_defs = "";
+    var undefined_macros : array<string>
     var shard_shared = ""
     var shard_bodies : array<string>
     let ctx_generated = build_string() $(tw) {
@@ -622,6 +623,7 @@ def genStandaloneSrc(var program : ProgramPtr;
                 cpp_aot.adapter := aot_adapter
                 dumpDependencies(program, cpp_aot, true);
             }
+            undefined_macros |> push_from(cpp_aot.undefined_macros)
             unsafe {
                 delete cpp_aot
             }
@@ -674,6 +676,7 @@ def genStandaloneSrc(var program : ProgramPtr;
     write(source, "{ctx_generated}");
     write(source, "\} // namespace {program.thisNamespace}\n");
     return <- (init_functions = initFunctions, type_defs = type_defs,
+        undefined_macros <- undefined_macros,
         shard_shared = shard_shared, shard_bodies <- shard_bodies)
 }
 
@@ -840,6 +843,12 @@ def private writeDasBindings(var exports : array<CExport>; names : CNames;
     return emit_das_bindings(exports, names, b, by, cfg.das_bindings_path)
 }
 
+//! a macro restore is left out: the bodies after the copy
+//! still use those names
+def private left_out_of_inlined_copy(line : string; source_includes : table<string>) : bool =>
+    (line == "#pragma once" || (line |> starts_with("#pragma pop_macro("))
+        || ((line |> starts_with("#include")) && (source_includes |> key_exists(line))))
+
 def private inlined_header(header, already : string) : string {
     var seen : table<string>
     for (line in already |> split("\n")) {
@@ -849,9 +858,7 @@ def private inlined_header(header, already : string) : string {
     }
     return build_string() $(w) {
         for (line in header |> split("\n")) {
-            if (line == "#pragma once" || ((line |> starts_with("#include")) && (seen |> key_exists(line)))) {
-                continue
-            }
+            continue if (left_out_of_inlined_copy(line, seen))
             write(w, "{line}\n")
         }
     }
@@ -901,12 +908,14 @@ def public runStandaloneVisitor(var program : ProgramPtr, modules : array<string
         to_log(LOG_ERROR, "{r.message}\n")
     }
     var type_defs = ""
+    var undefined_macros : array<string>
     var shard_shared = ""
     var shard_bodies : array<string>
     let bodies = build_string() $(source) {
         write(source, "namespace das \{\n");
             var gen <- genStandaloneSrc(program, source, cfg, coll, globals);
             type_defs = gen.type_defs
+            undefined_macros |> push_from(gen.undefined_macros)
             shard_shared = gen.shard_shared
             shard_bodies |> push_from(gen.shard_bodies)
             writeRegistration(source, gen.init_functions, program, cfg, registrations, globals, context);
@@ -928,7 +937,8 @@ def public runStandaloneVisitor(var program : ProgramPtr, modules : array<string
         writeStandaloneContextMethods(program, decl, "", true, cfg)
     }
     let cpp_api = CppApi(class_name = cfg.class_name, namespace_name = cfg.context_name,
-        includes = cpp_includes, type_defs = type_defs, class_decl = class_decl,
+        includes = cpp_includes, type_defs = type_defs,
+        undefined_macros <- undefined_macros, class_decl = class_decl,
         registers_modules = cfg.registers_modules)
     let header_content = build_standalone_header(selected.exports, names, cpp_api,
         "daslang utils/aot/main.das -- -ctx {cur_mod}.das {cfg.cpp_output_dir}",

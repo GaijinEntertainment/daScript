@@ -913,6 +913,7 @@ struct public CppApi {
     namespace_name : string
     includes : string
     type_defs : string
+    undefined_macros : array<string>    //! saved before `type_defs`, restored after the class
     class_decl : string
     registers_modules : bool
 }
@@ -921,6 +922,9 @@ struct public CppApi {
 def private write_cpp_section(var writer : StringBuilderWriter; cpp : CppApi) {
     write(writer, "\n#ifdef __cplusplus\n\n")
     write(writer, cpp.includes)
+    for (name in cpp.undefined_macros) {
+        write(writer, "#pragma push_macro(\"{name}\")\n")
+    }
     write(writer, "namespace das \{\n")
     write(writer, cpp.type_defs)
     write(writer, "namespace {cpp.namespace_name} \{\n\n")
@@ -928,7 +932,11 @@ def private write_cpp_section(var writer : StringBuilderWriter; cpp : CppApi) {
     write(writer, "class {cpp.class_name} : {bases} \{\npublic:\n    {cpp.class_name}();\n")
     write(writer, cpp.class_decl)
     write(writer, "\};\n\n")
-    write(writer, "\} // namespace {cpp.namespace_name}\n\} // namespace das\n\n#endif // __cplusplus\n")
+    write(writer, "\} // namespace {cpp.namespace_name}\n\} // namespace das\n")
+    for (name in cpp.undefined_macros) {
+        write(writer, "#pragma pop_macro(\"{name}\")\n")
+    }
+    write(writer, "\n#endif // __cplusplus\n")
 }
 
 

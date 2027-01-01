@@ -196,7 +196,7 @@ def private row_is_wide(row : string) : string {
     return length(fields) < 2 ? "" : fields[length(fields) - 2]
 }
 
-[test(description = "The standalone AOT emitter produces one translation unit with the right init, module, hint, table and signature text for each case")]
+[test(description = "The standalone AOT emitter writes the expected declarations, macro handling, debug info, tables and constructor code into the header and source of each fixture program")]
 def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subcases
     var tmp_err : string
     let out_dir = create_temp_directory("standalone_emit", tmp_err)
@@ -376,6 +376,17 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         t |> success(find(files.source, "offsetof(Pair,") < 0, "no unqualified offsetof survives")
         t |> success(find(files.source, "TypeSize<Pair>") < 0, "no unqualified struct TypeSize survives")
         t |> equal(brace_balance(files.source), 0, "unbalanced braces in the generated C++")
+    }
+
+    t |> run("the header restores the macros it undefines, the source does not") @(t : T?) {
+        let files = generate_standalone_files(t, "_standalone_macro_names_fixture", out_dir)
+        let push = find(files.header, "#pragma push_macro(\"M_PI\")")
+        let undef = find(files.header, "#undef M_PI")
+        let pop = find(files.header, "#pragma pop_macro(\"M_PI\")")
+        t |> success(push >= 0 && push < undef, "the header saves M_PI before it undefines it")
+        let declarations_end = find(files.header, "} // namespace das")
+        t |> success(pop > declarations_end, "and restores it after its declarations")
+        t |> success(find(files.source, "pop_macro") < 0, "the inlined copy does not restore it")
     }
 
     t |> run("a compile-time macro stays out of the standalone context") @(t : T?) {

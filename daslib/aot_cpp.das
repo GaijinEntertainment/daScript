@@ -1492,6 +1492,7 @@ class public CppAot : AstVisitor {
     ss : StringBuilderWriter ?;
     inlineFunctions : bool = true   //! false when other translation units call the bodies
     declarations : string
+    undefined_macros : array<string>    //! macros `dumpDependencies` undefines
     type_info : array<string>;
     aot_prefixes : array<string>;
     lastNewLine : uint64 = -1ul;
@@ -4427,33 +4428,36 @@ def private aotEmitStructsHeldBy(held : TypeDeclPtr;
 }
 
 def private writeUndef(var writer : StringBuilderWriter; var written : table<string>;
-                       name : string) {
+                       var names : array<string>; name : string) {
     return if (empty(name) || is_reserved_cpp_name(name) || starts_with(name, "DAS_")
         || starts_with(name, "das_") || written |> key_exists(name))
     written |> insert(name)
+    names |> push(name)
     write(writer, "#undef {name}\n")
 }
 
 def private writeUndefs(var writer : StringBuilderWriter; program : ProgramPtr;
-                        kept : table<Module?>; prune_to_used : bool) {
+                        kept : table<Module?>; prune_to_used : bool) : array<string> {
     var written : table<string>
+    var names : array<string>
     program.get_ptr() |> for_each_module_no_order($(pm) {
         return if (pm.moduleFlags.fromExtraDependency
             || (prune_to_used && pm.name != "" && !(kept |> key_exists(pm))))
-        writer |> writeUndef(written, aotModuleName(pm))
+        writer |> writeUndef(written, names, aotModuleName(pm))
         pm |> for_each_structure($(ps) {
-            writer |> writeUndef(written, aotStructName(ps))
+            writer |> writeUndef(written, names, aotStructName(ps))
             for (fld in ps.fields) {
-                writer |> writeUndef(written, aotFieldName(ps, string(fld.name)))
+                writer |> writeUndef(written, names, aotFieldName(ps, string(fld.name)))
             }
         })
         pm |> for_each_enumeration($(penum) {
-            writer |> writeUndef(written, aotEnumName(penum))
+            writer |> writeUndef(written, names, aotEnumName(penum))
             for (value in penum.list) {
-                writer |> writeUndef(written, aotEnumValueName(value.name))
+                writer |> writeUndef(written, names, aotEnumValueName(value.name))
             }
         })
     })
+    return <- names
 }
 
 def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prune_to_used : bool = false) {
@@ -4478,7 +4482,7 @@ def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prun
     })
     let remUS = program._options  |> find_arg("remove_unused_symbols") ?as tBool ?? true;
     let kept <- prune_to_used ? collectUsedModules(program) : table<Module?>()
-    writeUndefs(*aotVisitor.ss, program, kept, prune_to_used)
+    aotVisitor.undefined_macros <- writeUndefs(*aotVisitor.ss, program, kept, prune_to_used)
     program.get_ptr() |> for_each_module_no_order($(pm) {
         if (pm.moduleFlags.fromExtraDependency ||
             (prune_to_used && pm.name != "" && !(kept |> key_exists(pm)))) return ;

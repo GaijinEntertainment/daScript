@@ -287,7 +287,7 @@ Companion to `ARCHITECTURE.md` in this folder.
   list; a context with none dereferences a null environment.
 - **Type definitions live in the header, once** - struct/enum definitions (the
   dependency dump plus the entry module's own `declarations` capture) are emitted into
-  the `.das.h`, which the `.das.cpp` includes; the source never redefines them. They sit
+  the `.das.h`, which the `.das.cpp` inlines; the source never redefines them. They sit
   in module-named namespaces directly under `das`, NOT under the per-program
   `_anon_<hash>` namespace - that hash changes with the program, so it can never be a
   public name. The entry module is promoted with an empty name, which would put its
