@@ -611,10 +611,21 @@ namespace das {
             return false;
         }
 
-        static int64_t enumKey(EnumInfo * info, const string & key) {
-            int64_t value = 0;
-            if (info && findEnumValue(info, key, value)) return value;
-            return key[0] == '-' ? atoll(key.c_str()) : int64_t(strtoull(key.c_str(), nullptr, 10));
+        bool readKeyInt64(const string & keyStr, int64_t & out, bool isUnsigned) {
+            JsonScanner keyScan(keyStr.c_str(), uint32_t(keyStr.size()), ctx, at);
+            if (!keyScan.readInt64(out, isUnsigned)) return false;
+            keyScan.skipWS();
+            return keyScan.cur == keyScan.end;
+        }
+
+        bool readEnumKey(EnumInfo * info, const string & keyStr, int64_t & value) {
+            value = 0;
+            if (info && findEnumValue(info, keyStr, value)) return true;
+            const char first = keyStr.empty() ? 0 : keyStr[0];
+            const bool startsLikeName = first == '_' || (first >= 'a' && first <= 'z')
+                || (first >= 'A' && first <= 'Z');
+            if (startsLikeName) return true;
+            return readKeyInt64(keyStr, value, info && (info->flags & EnumInfo::flag_unsigned) != 0);
         }
 
         bool scanEnum(char * dst, TypeInfo * ti) {
@@ -738,6 +749,18 @@ namespace das {
             return thh.reserve(*tab, key, hfn, at);
         }
 
+        template <typename KeyT>
+        bool scanIntKeyAndReserve(Table * tab, const string & keyStr, TypeInfo * keyTi,
+                                  uint32_t valueTypeSize, int64_t & index) {
+            const bool isEnum = keyTi->type == Type::tEnumeration || keyTi->type == Type::tEnumeration8
+                || keyTi->type == Type::tEnumeration16 || keyTi->type == Type::tEnumeration64;
+            const bool isUnsigned = keyTi->type == Type::tUInt64 || keyTi->type == Type::tBitfield64;
+            int64_t v;
+            if (!(isEnum ? readEnumKey(keyTi->enumType, keyStr, v) : readKeyInt64(keyStr, v, isUnsigned))) return false;
+            index = tableReserve<KeyT>(tab, KeyT(v), valueTypeSize);
+            return true;
+        }
+
         // Parse key from string and reserve in table (for compound key types)
         template <typename KeyT>
         bool scanKeyAndReserve(Table * tab, const string & keyStr, TypeInfo * keyTi,
@@ -782,58 +805,38 @@ namespace das {
                         index = tableReserve<bool>(tab, key, valueTypeSize);
                         break;
                     }
-                    case Type::tInt8: {
-                        int8_t key = int8_t(atoll(keyStr.c_str()));
-                        index = tableReserve<int8_t>(tab, key, valueTypeSize);
+                    case Type::tInt8:
+                    case Type::tEnumeration8:
+                        if (!scanIntKeyAndReserve<int8_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
-                    case Type::tUInt8: {
-                        uint8_t key = uint8_t(strtoull(keyStr.c_str(), nullptr, 10));
-                        index = tableReserve<uint8_t>(tab, key, valueTypeSize);
+                    case Type::tUInt8:
+                    case Type::tBitfield8:
+                        if (!scanIntKeyAndReserve<uint8_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
-                    case Type::tInt16: {
-                        int16_t key = int16_t(atoll(keyStr.c_str()));
-                        index = tableReserve<int16_t>(tab, key, valueTypeSize);
+                    case Type::tInt16:
+                    case Type::tEnumeration16:
+                        if (!scanIntKeyAndReserve<int16_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
-                    case Type::tUInt16: {
-                        uint16_t key = uint16_t(strtoull(keyStr.c_str(), nullptr, 10));
-                        index = tableReserve<uint16_t>(tab, key, valueTypeSize);
+                    case Type::tUInt16:
+                    case Type::tBitfield16:
+                        if (!scanIntKeyAndReserve<uint16_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
-                    case Type::tInt: {
-                        int32_t key = int32_t(atoll(keyStr.c_str()));
-                        index = tableReserve<int32_t>(tab, key, valueTypeSize);
+                    case Type::tInt:
+                    case Type::tEnumeration:
+                        if (!scanIntKeyAndReserve<int32_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
                     case Type::tUInt:
-                    case Type::tBitfield: {
-                        uint32_t key = uint32_t(strtoull(keyStr.c_str(), nullptr, 10));
-                        index = tableReserve<uint32_t>(tab, key, valueTypeSize);
+                    case Type::tBitfield:
+                        if (!scanIntKeyAndReserve<uint32_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
-                    case Type::tInt64: {
-                        int64_t key = atoll(keyStr.c_str());
-                        index = tableReserve<int64_t>(tab, key, valueTypeSize);
+                    case Type::tInt64:
+                    case Type::tEnumeration64:
+                        if (!scanIntKeyAndReserve<int64_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
                     case Type::tUInt64:
-                    case Type::tBitfield64: {
-                        uint64_t key = strtoull(keyStr.c_str(), nullptr, 10);
-                        index = tableReserve<uint64_t>(tab, key, valueTypeSize);
+                    case Type::tBitfield64:
+                        if (!scanIntKeyAndReserve<uint64_t>(tab, keyStr, ti->firstType, valueTypeSize, index)) return false;
                         break;
-                    }
-                    case Type::tBitfield8: {
-                        uint8_t key = uint8_t(strtoull(keyStr.c_str(), nullptr, 10));
-                        index = tableReserve<uint8_t>(tab, key, valueTypeSize);
-                        break;
-                    }
-                    case Type::tBitfield16: {
-                        uint16_t key = uint16_t(strtoull(keyStr.c_str(), nullptr, 10));
-                        index = tableReserve<uint16_t>(tab, key, valueTypeSize);
-                        break;
-                    }
                     case Type::tFloat: {
                         float key = float(strtod(keyStr.c_str(), nullptr));
                         index = tableReserve<float>(tab, key, valueTypeSize);
@@ -842,26 +845,6 @@ namespace das {
                     case Type::tDouble: {
                         double key = strtod(keyStr.c_str(), nullptr);
                         index = tableReserve<double>(tab, key, valueTypeSize);
-                        break;
-                    }
-                    case Type::tEnumeration: {
-                        int32_t key = int32_t(enumKey(ti->firstType->enumType, keyStr));
-                        index = tableReserve<int32_t>(tab, key, valueTypeSize);
-                        break;
-                    }
-                    case Type::tEnumeration8: {
-                        int8_t key = int8_t(enumKey(ti->firstType->enumType, keyStr));
-                        index = tableReserve<int8_t>(tab, key, valueTypeSize);
-                        break;
-                    }
-                    case Type::tEnumeration16: {
-                        int16_t key = int16_t(enumKey(ti->firstType->enumType, keyStr));
-                        index = tableReserve<int16_t>(tab, key, valueTypeSize);
-                        break;
-                    }
-                    case Type::tEnumeration64: {
-                        int64_t key = enumKey(ti->firstType->enumType, keyStr);
-                        index = tableReserve<int64_t>(tab, key, valueTypeSize);
                         break;
                     }
                     // vector key types — parse "[x,y,...]" from string
