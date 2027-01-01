@@ -256,12 +256,18 @@ def public lint_unwritten_arg(call : ExprCall?; k : int) : bool {
             || (arg.at.line == at.line && arg.at.column <= at.column))
 }
 
-//! Whether the module of ``fn`` sees module ``name`` - itself, a
-//! require, or a public re-export of one.
-def public lint_module_visible(fn : Function?; name : string) : bool {
-    if (fn == null || fn._module == null) return false
-    let m = find_module(compiling_program(), name)
-    return m != null && is_visible_directly(fn._module, m)
+def public lint_visible_modules(prog : ProgramPtr) : table<string> {
+    //! The names of the modules the module of ``prog`` sees - itself, a
+    //! require, or a public re-export of one.
+    var names : table<string>
+    let from = prog.getThisModule
+    if (from == null) return <- names
+    program_for_each_module(prog) $(m) {
+        if (is_visible_directly(from, m)) {
+            names |> insert(string(m.name))
+        }
+    }
+    return <- names
 }
 
 //! The literal that spells the int ``value``, written ``digits`` in

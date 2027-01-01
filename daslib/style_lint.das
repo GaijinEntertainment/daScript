@@ -846,11 +846,11 @@ def private st048_pays(chain : St048Chain; rows : array<St048Row>) : bool {
     return guarded * 2 <= arms && (arms >= 3 || (arms >= 2 && (chain.flattened || has_variant)))
 }
 
-def private has_clone_operator(t : TypeDecl?) : bool {
+def private has_clone_operator(t : TypeDecl?; modules : array<Module?>) : bool {
     //! The answer of ``typeinfo has_user_clone`` for a type of the
-    //! compiling program.
+    //! program whose modules are ``modules``.
     var inscope seen : table<uint64>
-    return has_clone_operator(t, seen)
+    return has_clone_operator(t, modules, seen)
 }
 
 def private takes_two_arguments(fn : FunctionPtr) : bool {
@@ -862,11 +862,12 @@ def private takes_two_arguments(fn : FunctionPtr) : bool {
     return true
 }
 
-def private is_cloned_by_operator(t : TypeDecl?) : bool {
-    //! An `operator :=` of the compiling program takes `t` itself.
+def private is_cloned_by_operator(t : TypeDecl?; modules : array<Module?>) : bool {
+    //! An `operator :=` of one of ``modules`` takes `t` itself.
     var found = false
-    program_for_each_module(compiling_program()) $(m) {
-        return if (found || m.name == "$" || m.name == "builtin")
+    for (m in modules) {
+        break if (found)
+        continue if (m.name == "$" || m.name == "builtin")
         let takes_type <- $(var fn : FunctionPtr) {
             return if (fn.flags.generated || !takes_two_arguments(fn))
             var into = fn.arguments[0]._type
@@ -884,36 +885,26 @@ def private is_cloned_by_operator(t : TypeDecl?) : bool {
     return found
 }
 
-def private has_clone_operator(t : TypeDecl?; var seen : table<uint64>) : bool {
+def private has_clone_operator(t : TypeDecl?; modules : array<Module?>;
+                               var seen : table<uint64>) : bool {
     return false if (t == null)
-    return true if (is_cloned_by_operator(t))
+    return true if (is_cloned_by_operator(t, modules))
     if (t.baseType == Type.tStructure) {
         let key = intptr(t.structType)
         return false if (key_exists(seen, key))
         seen |> insert(key)
         for (field in t.structType.fields) {
-            return true if (!field.flags.classMethod && has_clone_operator(field._type, seen))
+            continue if (field.flags.classMethod)
+            return true if (has_clone_operator(field._type, modules, seen))
         }
         return false
     }
     for (arg in t.argTypes) {
-        return true if (has_clone_operator(arg, seen))
+        return true if (has_clone_operator(arg, modules, seen))
     }
-    return (has_clone_operator(t.secondType, seen)
+    return (has_clone_operator(t.secondType, modules, seen)
         || (t.baseType != Type.tPointer && t.baseType != Type.tTable
-            && has_clone_operator(t.firstType, seen)))
-}
-
-def private st048_requires_match(prog : ProgramPtr; mod : Module?) : bool {
-    //! STYLE048 suggests ``match`` only to a module that already requires
-    //! ``daslib/match`` itself.
-    var seen = false
-    if (mod != null) {
-        program_for_each_module(prog) $(m) {
-            seen ||= m.name == "match" && is_visible_directly(mod, m)
-        }
-    }
-    return seen
+            && has_clone_operator(t.firstType, modules, seen)))
 }
 
 def private st048_coverage(chain : St048Chain; rows : array<St048Row>;
@@ -1084,11 +1075,12 @@ class StyleLintVisitor : AstVisitor {
     max_function_length : int = STYLE038_DEFAULT_MAX_LINES
     analyze_requires : bool = false
     @do_not_delete this_module : Module?
+    sees_modules : table<string>   //! ``lint_visible_modules`` of the program under lint
+    @do_not_delete modules : array<Module?>   //! every module of the program under lint
     used_modules : table<string>
     unresolved_names : table<string>
     @do_not_delete st041_candidates : table<Variable?; St041Candidate>
     st048_seen : table<uint64>
-    st048_sees_match : bool
     st047_sites : array<St047Site>
 
     //! STYLE047 - a block literal comparing two elements key by key.
@@ -1189,13 +1181,10 @@ class StyleLintVisitor : AstVisitor {
 
     //! STYLE047 - reports the findings; the first fix of a module that
     //! does not see ``daslib/cmp`` also adds its ``require``.
-    def st047_report(prog : ProgramPtr) : void {
+    def st047_report() : void {
         if (empty(st047_sites)) return
         sort(st047_sites) <| cmp_by(int(_.node != null ? _.node.at.line : _.fn.at.line))
-        var need_require = this_module != null
-        program_for_each_module(prog) $(m) {
-            need_require &&= !(m.name == "cmp" && is_visible_directly(this_module, m))
-        }
+        var need_require = this_module != null && !key_exists(sees_modules, "cmp")
         var saved = current_function
         for (site in st047_sites) {
             current_function = site.fn
@@ -1372,7 +1361,7 @@ class StyleLintVisitor : AstVisitor {
         let call = peel_ref2value_const(left_is_call ? expr.left : expr.right)
         let named = peel_ref2value_const(left_is_call ? expr.right : expr.left)
         if (!lint_fix_site_ok(expr, current_function, false) || !(named is ExprConstString)
-            || !lint_module_visible(current_function, "ast_boost")) return LintFix()
+            || !key_exists(sees_modules, "ast_boost")) return LintFix()
         let name = string((named as ExprConstString).value)
         if (find_annotation("ast_core", name) == null
             || lint_expr_text(named) != "\"{name}\"") return LintFix()
@@ -1910,7 +1899,7 @@ class StyleLintVisitor : AstVisitor {
     def st032_fix(var blk : ExprBlock?; idx, count : int; v : Variable?) : LintFix {
         if (!fix_run_ok(blk, idx, count + 1) || !fix_declares_only(blk.list[idx], v)
             || v.init != null
-            || (count > 1 && !lint_module_visible(current_function, "linq"))) return LintFix()
+            || (count > 1 && !key_exists(sees_modules, "linq"))) return LintFix()
         var sources : array<string>
         sources |> reserve(count)
         for (k in range(count)) {
@@ -3080,7 +3069,7 @@ class StyleLintVisitor : AstVisitor {
     }
 
     def check_style048(ifte : ExprIfThenElse?) : void {
-        return if (!st048_sees_match || key_exists(st048_seen, intptr(ifte)))
+        return if (!key_exists(sees_modules, "match") || key_exists(st048_seen, intptr(ifte)))
         let chain <- st048_collect(ifte, st048_seen)
         let folded <- [for (arm in chain.arms); [for (alt in arm.alts); st048_fold(alt)]]
         let subjects <- st048_subjects(chain, folded)
@@ -4015,7 +4004,7 @@ class StyleLintVisitor : AstVisitor {
             let kindLabel = isArray ? "array<T>" : "table<K;V>"
             let pushesClones = isArray && is_named_target_call(leaf as ExprCall, v, 2, "push_clone")
             let clonesUncopyable = pushesClones && !v._type.firstType.canCopy
-            let clonesByOperator = pushesClones && has_clone_operator(v._type.firstType)
+            let clonesByOperator = pushesClones && has_clone_operator(v._type.firstType, modules)
             let clones = clonesUncopyable || clonesByOperator
             let item = clones ? "clone_to_move(EXPR)" : "EXPR"
             let rewriteForm = (isArray
@@ -4173,9 +4162,9 @@ class StyleLintVisitor : AstVisitor {
              && !is_named_target_call(call, target, 2, "push_clone_from"))
             || length(call.arguments) != 2) return false
         return (bulk_src_matches_dest(call.arguments[1], target)
-            && !is_cloned_by_operator(target._type)
+            && !is_cloned_by_operator(target._type, modules)
             && (call.func.fromGeneric.name != "push_from"
-                || !has_clone_operator(target._type.firstType)))
+                || !has_clone_operator(target._type.firstType, modules)))
     }
 
     def bulk_from_call_target(stmt : Expression?; var fname : string&) : Variable? {
@@ -5525,7 +5514,11 @@ def private run_style_walk(var astVisitor : StyleLintVisitor?; prog : ProgramPtr
     astVisitor.strict_smart_pointers = policy_option_for(prog, "strict_smart_pointers")
     astVisitor.with_module_is_unsafe = policy_option_for(prog, "with_module_is_unsafe", false)
     astVisitor.this_module = prog.getThisModule
-    astVisitor.st048_sees_match = st048_requires_match(prog, astVisitor.this_module)
+    astVisitor.sees_modules <- lint_visible_modules(prog)
+    astVisitor.modules |> clear()
+    program_for_each_module(prog) $(var mod) {
+        astVisitor.modules |> push(mod)
+    }
     astVisitor.no_unsafe_uninitialized_structures = policy_option_for(prog,
         "no_unsafe_uninitialized_structures")
     astVisitor.analyze_requires = astVisitor.this_module != null && require_analysis_enabled(disabled_codes, enabled_codes)
@@ -5537,7 +5530,7 @@ def private run_style_walk(var astVisitor : StyleLintVisitor?; prog : ProgramPtr
     }
     astVisitor->st029_check_requires(prog)
     astVisitor->st040_check_duplicates(prog)
-    astVisitor->st047_report(prog)
+    astVisitor->st047_report()
     if (!empty(astVisitor.unsafe_stack)) {
         panic("style_lint internal: unsafe_stack not balanced after walk (size={length(astVisitor.unsafe_stack)})")
     }

@@ -727,6 +727,8 @@ class PerfLintVisitor : AstVisitor {
     reserved_paths : array<string>
     if_depth_stack : array<int>
     @do_not_delete current_function : Function?
+    sees_modules : table<string>   //! ``lint_visible_modules`` of the program under lint
+    @do_not_delete modules : array<Module?>
     in_template : bool = false
     @do_not_delete hot_roots : array<Function?>
     @do_not_delete fn_values_by_type : table<string; array<Function?>>   //! every `@@fn` the program stores, by its function type's key
@@ -1086,8 +1088,8 @@ class PerfLintVisitor : AstVisitor {
             return perf019_enum_or_yes |> has_value(key) if (perf019_enum_or_probed[idx] == key)
         }
         var found = false
-        program_for_each_module(compiling_program()) $(mod) {
-            return if (found)
+        for (mod in modules) {
+            break if (found)
             for_each_function(mod, "|") $(var fn) {
                 if (length(fn.arguments) == 2
                     && fn.arguments[0]._type != null && fn.arguments[1]._type != null
@@ -1192,6 +1194,14 @@ class PerfLintVisitor : AstVisitor {
             ex = (ex as ExprRef2Value.subexpr)
         }
         return ex
+    }
+
+    def override preVisitProgram(prog : ProgramPtr) : void {
+        sees_modules <- lint_visible_modules(prog)
+        modules |> clear()
+        program_for_each_module(prog) $(var mod) {
+            modules |> push(mod)
+        }
     }
 
     def override preVisitFunction(var fn : FunctionPtr) : void {
@@ -2339,7 +2349,7 @@ class PerfLintVisitor : AstVisitor {
     def perf014_fix(expr : ExprOp2?; v : Expression? const; call : string) : LintFix {
         if (v == null || v._type == null || v._type.baseType != Type.tInt
             || !fix_site_ok(expr, false)
-            || !lint_module_visible(current_function, "strings")) return LintFix()
+            || !key_exists(sees_modules, "strings")) return LintFix()
         return lint_call_fix(expr, call, [lint_expr_text(v)])
     }
 
@@ -2503,7 +2513,7 @@ class PerfLintVisitor : AstVisitor {
     def math_fix_ok(expr : ExprOp3?; operand : Expression? const; signed_only : bool) : bool {
         if (operand == null || !is_workhorse_numeric_scalar(operand._type)
             || !fix_site_ok(expr, false)
-            || !lint_module_visible(current_function, "math")) return false
+            || !key_exists(sees_modules, "math")) return false
         let bt = operand._type.baseType
         return !signed_only || (bt != Type.tUInt && bt != Type.tUInt64)
     }
@@ -2678,7 +2688,7 @@ class PerfLintVisitor : AstVisitor {
 
     def perf003_fix(expr : ExprCall?) : LintFix {
         if (!fix_site_ok(expr, false)
-            || !lint_module_visible(current_function, "strings")) return LintFix()
+            || !key_exists(sees_modules, "strings")) return LintFix()
         return lint_call_fix(expr, "first_character", [lint_expr_text(expr.arguments[0])])
     }
 
