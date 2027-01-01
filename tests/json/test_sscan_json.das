@@ -1163,6 +1163,25 @@ def test_float_spelling_into_64_bits(t : T?) {
     }
 }
 
+[test(description = "an integer past 64 bits fails the scan instead of reading as the nearest 64-bit value, and a negative number still goes into a uint64 with its bits kept")]
+def test_integer_spelling_past_64_bits(t : T?) {
+    var unsigned_target : WideNumbers
+    t |> success(sscan_json("\{\"u\":18446744073709551615\}", unsigned_target))
+    t |> equal(unsigned_target.u, 18446744073709551615ul)
+    t |> success(sscan_json("\{\"u\":-16\}", unsigned_target))
+    t |> equal(unsigned_target.u, 18446744073709551600ul)
+    for (json in ["\{\"u\":18446744073709551616\}", "\{\"u\":30000000000000000000\}",
+                  "\{\"u\":-9223372036854775809\}"]) {
+        t |> success(!sscan_json(json, unsigned_target), json)
+    }
+    var signed_target : SignedNumber
+    t |> success(sscan_json("\{\"i\":-9223372036854775808\}", signed_target))
+    t |> equal(signed_target.i, LONG_MIN)
+    for (json in ["\{\"i\":9223372036854775808\}", "\{\"i\":-9223372036854775809\}"]) {
+        t |> success(!sscan_json(json, signed_target), json)
+    }
+}
+
 enum private KeyColor {
     red
     green
