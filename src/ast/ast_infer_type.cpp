@@ -787,19 +787,11 @@ namespace das {
             }
         } else {
             if (var->init_via_clone) {
-                if (var->init->type->isString() && (var->init->type->isTemp() || multiContext)) {
-                    return promoteStringInitToClone(var);
-                } else if (var->init->type->isWorkhorseType()) {
-                    var->init_via_clone = false;
-                    var->init_via_move = false;
-                    reportAstChanged();
-                } else {
-                    return promoteToCloneToMove(var);
-                }
+                if (auto promoted = promoteCloneInit(var)) return promoted;
             }
         }
         }
-        if (var->init->rtti_isVar()) { // this folds specifically global a = b, where b is const
+        if (!var->init_via_clone && var->init->rtti_isVar()) { // this folds specifically global a = b, where b is const
             auto ivar = static_cast<ExprVar*>(var->init);
             if (ivar->isGlobalVariable() && ivar->variable->init && ivar->variable->init->rtti_isConstant()) {
                 reportAstChanged();
@@ -6271,15 +6263,7 @@ namespace das {
             }
         } else {
             if (var->init_via_clone) {
-                if (var->init->type->isString() && (var->init->type->isTemp() || multiContext)) {
-                    return promoteStringInitToClone(var);
-                } else if (var->init->type->isWorkhorseType()) {
-                    var->init_via_clone = false;
-                    var->init_via_move = false;
-                    reportAstChanged();
-                } else {
-                    return promoteToCloneToMove(var);
-                }
+                if (auto promoted = promoteCloneInit(var)) return promoted;
             }
         }
         }

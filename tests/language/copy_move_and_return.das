@@ -1569,6 +1569,143 @@ def test_constant_expression_private_helper(t : T?) {
     t |> equal(scale_by_helper(2, x), 6 + FIRST_OFFSET)
 }
 
+typedef distinct Ticket = int
+typedef distinct Caption = string
+
+enum Stage {
+    first
+    second
+}
+
+def operator :=(var into : Ticket&; from : Ticket) {
+    into = Ticket(*from + 10)
+}
+
+def operator :=(var into : Caption&; _from : Caption) {
+    into = Caption("by operator")
+}
+
+def operator :=(var into : Stage&; _from : Stage) {
+    into = Stage.second
+}
+
+typedef distinct Coin = int
+
+variant Money {
+    coin : Coin
+    none : int
+}
+
+def take_coin(number : int; coin : Coin) : int => number + *coin
+
+[test(description = "an operator := that writes its source reaches the variable given to a tuple field, a variant field and a named argument, also when the source type of the operator is an alias declared below it")]
+def test_clone_of_a_field_writes_its_source(t : T?) {
+    var one, two, three = Coin(5)
+    let pair = (number = 1, coin := one)
+    t |> equal(*pair.coin, 5)
+    t |> equal(*one, 0, "a tuple field")
+    let money = Money(coin := two)
+    t |> equal(*(money as coin), 5)
+    t |> equal(*two, 0, "a variant field")
+    t |> equal(take_coin([number = 10, coin := three]), 15)
+    t |> equal(*three, 0, "a named argument")
+}
+
+def operator :=(var into : Coin&; var from : WrittenCoin& ==const) {
+    into = from
+    from = Coin(0)
+}
+
+typedef WrittenCoin = Coin
+
+var g_ticket := Ticket(1)
+
+enum Seat {
+    empty
+    booked
+    taken
+}
+
+def operator :=(var into : Seat&; var _from : Seat&) {
+    into = Seat.booked
+    _from = Seat.taken
+}
+
+var g_seat = Seat.empty
+var g_booked := g_seat
+
+typedef distinct Voucher = string
+typedef distinct Stamp = int
+
+def operator :=(var into : Voucher&; var _from : Voucher&#) {
+    *into = "cloned"
+    *_from = "spent"
+}
+
+def operator :=(var into : Stamp&; var _from : Stamp&#) {
+    *into = 10
+    *_from = 0
+}
+
+def spend_voucher(var voucher : Voucher&#) : string {
+    let taken := voucher
+    return clone_string(*taken)
+}
+
+def spend_stamp(var stamp : Stamp&#) : int {
+    let taken := stamp
+    return *taken
+}
+
+[test(description = "an initialization with := runs the user's operator of a distinct type and of an enumeration, as an assignment does, and an operator that writes its source reaches the variable it is given")]
+def test_clone_init_runs_the_operator_of_a_simple_type(t : T?) {
+    let ticket = Ticket(2)
+    let cloned := ticket
+    let typed : Ticket := ticket
+    t |> equal(*cloned, 12, "let")
+    t |> equal(*typed, 12, "a declared type")
+    t |> equal(*g_ticket, 11, "a global")
+    t |> equal(g_booked, Seat.booked, "a global cloned from a global")
+    t |> equal(g_seat, Seat.taken, "the global the operator has written")
+    let title := Caption("source")
+    t |> equal(*title, "by operator", "a distinct string")
+    let stage := Stage.first
+    t |> equal(stage, Stage.second, "an enumeration")
+    var coin = Coin(5)
+    let taken := coin
+    t |> equal(*taken, 5, "the operator that writes its source")
+    t |> equal(*coin, 0, "the source it has written")
+    var voucher = Voucher("fresh")
+    var stamp = Stamp(5)
+    unsafe {
+        t |> equal(spend_voucher(reinterpret<Voucher&#>(voucher)), "cloned", "a temporary string")
+        t |> equal(spend_stamp(reinterpret<Stamp&#>(stamp)), 10, "a temporary number")
+    }
+    t |> equal(*voucher, "spent", "the temporary string it has written")
+    t |> equal(*stamp, 0, "the temporary number it has written")
+}
+
+[test(description = "a clone of a table, temporary or not, keeps its string keys, also in a module with its own operators := and = for a string")]
+def test_clone_of_a_table_keeps_string_keys(t : T?) {
+    t |> equal(clone_text("source"), "by operator")
+    t |> equal(copy_text("source"), "by assignment")
+    let by_name <- { "one" => 1, "two" => 2 }
+    let names <- { "three", "four" }
+    let copy <- clone_string_keys(by_name, names)
+    t |> equal(length(copy.by_name), 2)
+    t |> success(copy.by_name |> key_exists("one"))
+    t |> equal(length(copy.names), 2)
+    t |> success(copy.names |> key_exists("three"))
+    unsafe {
+        let brief <- clone_string_keys(reinterpret<table<string; int>#>(by_name),
+            reinterpret<table<string>#>(names))
+        t |> equal(length(brief.by_name), 2, "a temporary table")
+        t |> success(brief.by_name |> key_exists("one"), "a temporary table")
+        t |> equal(length(brief.names), 2, "a temporary table without values")
+        t |> success(brief.names |> key_exists("three"), "a temporary table without values")
+    }
+}
+
 struct Shared {
     text : string
 }

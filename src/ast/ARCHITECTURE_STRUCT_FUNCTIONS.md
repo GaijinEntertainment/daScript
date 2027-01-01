@@ -73,6 +73,16 @@ When no operator takes the source and the type has one for a regular value (`has
 an ancestor's, `:=` becomes an ordinary call of `clone`, which reports what does not match. The built-in
 copy would pass the operator by.
 
+## `:=` as an initializer (`ast_infer_type_helper.cpp`, `ast_infer_type_function.cpp`) {#clone-init}
+
+An initializer with `:=` becomes a call of `clone_to_move`, which assigns with `:=` inside. For a variable
+of a simple type - a number, a string, an enumeration, a distinct type - that call is made only when the
+assignment would reach a user's operator or report that none matches (`promoteCloneInit`,
+`userCloneDecides`). Otherwise the value is copied, and a string that `:=` copies goes through
+`clone_string`. `clone_to_move` takes a simple value by value, so a writable source goes to
+`clone_to_move_ref`: an operator that writes its source then writes the caller's variable. That call is
+right with no operator too, so it is also made while the signature of one is pending.
+
 ## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
 
 A function generated for the fields of a struct handles the storage of each, so it reads the field raw

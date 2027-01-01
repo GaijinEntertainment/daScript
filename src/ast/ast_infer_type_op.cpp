@@ -1215,7 +1215,7 @@ namespace das {
         // lets infer clone call (and instance generic if need be)
         bool rawCloneOfCopyable = false;
         if (expr->no_promotion && expr->left->type && expr->right->type && userCloneReplacesBuiltin(expr)) {
-            rawCloneOfCopyable = expr->left->type->canCopy(expr->right->type->isTemp() || multiContext);
+            rawCloneOfCopyable = clonesString(expr->right->type) || expr->left->type->canCopy(expr->right->type->isTemp() || multiContext);
             if (!rawCloneOfCopyable) {
                 error("raw clone !:= of " + describeType(expr->left->type) + ": an operator := on this pair replaces its built-in clone, and nothing else can clone it; clone the fields instead", "", "",
                       expr->at, CompilationError::cant_clone);
@@ -1265,11 +1265,10 @@ namespace das {
             if (cloneType->isHandle()) {
                 setPlainType(expr->type, Type::tVoid, LineInfo()); // we return nothing
                 return Visitor::visit(expr);
-            } else if (cloneType->isString() && (expr->right->type->isTemp() || multiContext)) {
+            } else if (clonesString(expr->right->type) && (expr->no_promotion || !cloneType->isDistinct() || !hasUserClone(cloneType, expr->right->type))) {
+                if (reportedPending(pendingMark, "clone", expr->at)) return Visitor::visit(expr);
                 reportAstChanged();
-                auto cloneFn = new ExprCall(expr->at, "clone_string");
-                cloneFn->arguments.push_back(expr->right->clone());
-                auto eCopy = new ExprCopy(expr->at, expr->left->clone(), cloneFn);
+                auto eCopy = new ExprCopy(expr->at, expr->left->clone(), cloneStringValue(expr->at, expr->right));
                 eCopy->no_promotion = expr->no_promotion;
                 eCopy->fromClone = true;
                 eCopy->generated = expr->generated;

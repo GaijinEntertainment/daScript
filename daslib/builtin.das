@@ -1306,6 +1306,16 @@ def clone_to_move(var clone_src : auto(TT) ==const | #) : TT -const -# {
     }
 }
 
+def clone_to_move_ref(var clone_src : auto(TT)& ==const | #) : TT -const -# -& {
+    //! The `clone_to_move` for a mutable variable, so an `operator :=`
+    //! taking `var src` writes the caller's variable.
+    unsafe {   // nolint:STYLE025 var-decl of TT -# is sometimes unsafe
+        var clone_dest : TT -# -&
+        clone_dest := clone_src
+        return <- clone_dest
+    }
+}
+
 [inline]
 def copy_to_move(copy_src : auto(SS) ==const | #; _t : type<auto(TT)>) : TT -const -# {
     //! A fresh `TT` assigned from `copy_src` through `operator =`, returned by move: what `var x : TT = copy_src` lowers to when an `operator =` takes the pair.
@@ -1460,7 +1470,12 @@ def clone(var a : table<auto(KT)>; b : table<KT> | #) {
 def clone(var a : table<string>; b : table<string> | #) {
     clear(a)
     for (k in keys(b)) {
-        let kk := k
+        var kk : string
+        static_if (typeinfo is_temp(b)) {
+            kk !== clone_string(k)
+        } else {
+            kk !:= k
+        }
         __builtin_table_set_insert(a, kk)
     }
 }
@@ -1482,7 +1497,12 @@ def clone(var a : table<auto(KT); auto(VT)>; var b : table<KT; VT> ==const | #) 
 def clone(var a : table<string; auto(VT)>; b : table<string; VT> ==const | #) {
     clear(a)
     for (k, v in keys(b), values(b)) {
-        let kk := k
+        var kk : string
+        static_if (typeinfo is_temp(b)) {
+            kk !== clone_string(k)
+        } else {
+            kk !:= k
+        }
         unsafe(a[kk]) := v
     }
 }
@@ -1490,7 +1510,12 @@ def clone(var a : table<string; auto(VT)>; b : table<string; VT> ==const | #) {
 def clone(var a : table<string; auto(VT)>; var b : table<string; VT> ==const | #) {
     clear(a)
     for (k, v in keys(b), values(b)) {
-        let kk := k
+        var kk : string
+        static_if (typeinfo is_temp(b)) {
+            kk !== clone_string(k)
+        } else {
+            kk !:= k
+        }
         unsafe(a[kk]) := v
     }
 }
