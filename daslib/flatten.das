@@ -2,6 +2,7 @@ options gen2
 options indenting = 4
 options strict_smart_pointers = true
 options _comment_hygiene = true
+options stack = 1_048_576
 
 module flatten shared private
 

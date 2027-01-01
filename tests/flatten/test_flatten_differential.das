@@ -2503,3 +2503,17 @@ def test_flatten_own_function_named_like_a_builtin(t : T?) {
         t |> equal(casts_and_constructor_flat(x), casts_and_constructor(x), "casts at {x}")
     }
 }
+
+[flatten]
+def sums_forty_terms(x : int) : int {
+    return (x * 1 + x * 2 + x * 3 + x * 4 + x * 5 + x * 6 + x * 7 + x * 8 + x * 9 + x * 10 +
+        x * 11 + x * 12 + x * 13 + x * 14 + x * 15 + x * 16 + x * 17 + x * 18 + x * 19 +
+        x * 20 + x * 21 + x * 22 + x * 23 + x * 24 + x * 25 + x * 26 + x * 27 + x * 28 +
+        x * 29 + x * 30 + x * 31 + x * 32 + x * 33 + x * 34 + x * 35 + x * 36 + x * 37 +
+        x * 38 + x * 39 + x * 40)
+}
+
+[test(description = "a sum of forty terms does not overflow the stack of the macro, and its twin gives the right sum")]
+def test_flatten_long_sum(t : T?) {
+    t |> equal(sums_forty_terms_flat(3), 2460)
+}
