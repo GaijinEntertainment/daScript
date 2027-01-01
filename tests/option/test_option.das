@@ -332,3 +332,21 @@ def option_generic_argument_fold(t : T?) {
 }
 
 typedef OptionPickAlias = int
+
+def is_some_int_or_float(o : $Option<int | float>) : bool => is_some(o)
+
+[test(description = "an Option parameter declared over int | float accepts an Option of either type")]
+def test_template_argument_with_type_alternatives(t : T?) {
+    t |> success(is_some_int_or_float(some(1)))
+    t |> success(is_some_int_or_float(some(2.0)))
+    t |> success(!is_some_int_or_float(none(type<int>)))
+}
+
+def option_pick_bound(_o : $Option<float | auto(PickT)>; _v : PickT) : int => 1
+
+def option_pick_bound(_o : auto; _v : auto) : int => 2
+
+[test(description = "a type variable bound inside the type alternatives of an Option parameter is known to the next argument")]
+def test_type_variable_inside_type_alternatives(t : T?) {
+    t |> equal(option_pick_bound(some(1), 2), 1)
+}
