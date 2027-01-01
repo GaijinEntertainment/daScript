@@ -603,6 +603,20 @@ def piped_late_pick(_a : int; _b : float = 1.0; _blk : auto) : int => 2
 
 typedef PipedLateBlock = block<(v : int) : int>
 
+[test(description = "a call with named arguments waits for an overload whose signature names a later typedef, and its piped block does not land across a default on another overload")]
+def test_named_call_ahead_of_unresolved_signature(t : T?) {
+    let across_a_default = named_late_pick([_a = 1]) $(v : int) {
+        return v
+    }
+    t |> equal(across_a_default, 1)
+}
+
+def named_late_pick(_a : int; _b : float = 1.0; _blk : NamedLateBlock) : int => 1
+
+def named_late_pick(_a : int; _b : int = 2; _blk : auto) : int => 2
+
+typedef NamedLateBlock = block<(v : int) : int>
+
 struct TypedOverVoidTarget {
     x : int
 }
