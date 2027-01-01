@@ -164,7 +164,7 @@ def slow_git_status(t : T?; hook_dir : string; wait_sec : int) {
     t |> success(fwrite(hook, "#!/bin/sh\nsleep {wait_sec}\nexit 1\n"))
     set_env_variable("GIT_CONFIG_COUNT", "1")
     set_env_variable("GIT_CONFIG_KEY_0", "core.fsmonitor")
-    set_env_variable("GIT_CONFIG_VALUE_0", "sh {hook}")
+    set_env_variable("GIT_CONFIG_VALUE_0", "sh '{hook}'")
 }
 
 def restore_git_status() {
