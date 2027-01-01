@@ -7,6 +7,7 @@ require daslib/strings_boost
 require daslib/md_boost
 require daslib/fio
 require daslib/random
+require daslib/jobque_boost
 
 // temp-string reclaim: [temp_string_result] calls consumed directly by a non-capturing call
 // are wrapped in _temp_string_result and ride the 1-slot dispose queue (persistent heap only).
@@ -811,5 +812,121 @@ def test_temp_string_number_print(t : T?) {
         t |> equal(length(string(length(to_lower(g_word)))), 1)
         t |> success(string_heap_bytes_allocated() != before,
             "the text of the cast replaces the parked temporary")
+    }
+}
+
+struct Mail {
+    id : int
+    text : string
+}
+
+struct Letters {
+    texts : array<string>
+}
+
+var g_mail_number = 7       // a variable, so no text below folds into a constant
+var g_any_mail : void?
+var g_mail_lines : iterator<int>
+
+[never_inline]
+def churn_strings(n : int) : int {
+    var total = 0
+    for (i in range(64)) {
+        total += length("another text that takes the memory of a freed one {n + i}")
+    }
+    return total
+}
+
+[never_inline]
+def send_clone(channel : Channel?; body : string implicit) {
+    channel |> push_clone(Mail(id = 1, text = body))
+}
+
+[never_inline]
+def send_through_another(channel : Channel?; body : string implicit) {
+    send_clone(channel, body)
+}
+
+[never_inline]
+def send_field(channel : Channel?; body : string implicit) {
+    var mail = new Mail
+    mail.text = body
+    channel |> push(mail)
+}
+
+[never_inline]
+def send_new(channel : Channel?; body : string implicit) {
+    var mail = new Mail(id = 1, text = body)
+    channel |> push(mail)
+}
+
+[never_inline]
+def send_through_reference(channel : Channel?; body : string implicit) {
+    var mail = new Mail
+    var text & = unsafe(mail.text)
+    text = body
+    channel |> push(mail)
+}
+
+[never_inline]
+def send_moved_list(channel : Channel?; body : string implicit) {
+    var letters = new Letters
+    var texts : array<string>
+    texts |> resize(1)
+    texts[0] = body
+    letters.texts <- texts
+    channel |> push(letters)
+}
+
+[never_inline]
+def keep_untyped(body : string implicit) {
+    var mail = new Mail
+    mail.text = body
+    g_any_mail = unsafe(reinterpret<void?>(mail))
+}
+
+[never_inline]
+def keep_in_generator(body : string) {
+    g_mail_lines <- generator<int> {
+        yield length(body) + (body |> ends_with("heap 7") ? 1000 : 0)
+        return false
+    }
+}
+
+[test(description = "a string temporary is not reclaimed when the callee stores it in memory made by new that leaves through a channel, an untyped pointer or a generator, directly, through a reference, in a moved array or in a function it calls")]
+def test_temp_string_stored_in_new_memory(t : T?) {
+    with_channel(1) $(channel) {
+        let n = g_mail_number
+        let expected = "a text kept on the string heap {n}"
+        var got : array<string>
+        send_clone(channel, "a text kept on the string heap {n}")
+        send_through_another(channel, "a text kept on the string heap {n}")
+        send_field(channel, "a text kept on the string heap {n}")
+        send_new(channel, "a text kept on the string heap {n}")
+        send_through_reference(channel, "a text kept on the string heap {n}")
+        let churned = churn_strings(n)
+        t |> success(churned > 0)
+        for (_ in range(5)) {
+            channel |> try_pop() $(mail : Mail#) {
+                got |> push_clone(mail.text)
+            }
+        }
+        let ways = ["push_clone", "a function it calls", "a field", "new", "a reference"]
+        for (text, how in got, ways) {
+            t |> equal(text, expected, how)
+        }
+        t |> equal(length(got), 5)
+        send_moved_list(channel, "a text kept on the string heap {n}")
+        keep_untyped("a text kept on the string heap {n}")
+        keep_in_generator("a text kept on the string heap {n}")
+        t |> success(churn_strings(n) > 0)
+        channel |> try_pop() $(letters : Letters#) {
+            t |> equal(clone_string(letters.texts[0]), expected, "a moved array")
+        }
+        t |> equal(unsafe(reinterpret<Mail?>(g_any_mail)).text, expected, "an untyped pointer")
+        for (line in g_mail_lines) {
+            t |> equal(line, length(expected) + 1000, "a generator")
+        }
+        channel |> notify
     }
 }
