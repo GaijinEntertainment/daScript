@@ -81,7 +81,8 @@ barrier-synchronized pool is a silent regression that reads as ordinary slowness
 ## On darwin, thread placement is a QoS class
 
 macOS publishes no thread-to-CPU pin, so `SetCurrentThreadAffinityCpu` sets a QoS class there
-and ignores its cpu argument: the hard mode takes the top class, the hint mode the one below. On
+and ignores its cpu argument: the hard mode takes the top class, the hint mode the one below, and
+the call returns true when the class is set. On
 a heterogeneous Mac, `jobque_apply_affinity_slot` gives the top class to the fast-tier slots only
 - slot 0 is the dispatch caller, slots 1..perf-1 the first workers; under the default worker-limit
 order those are exactly the active set, while `DAS_JOBQUE_LIMIT_ORDER=spread` ranks the active set

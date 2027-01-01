@@ -1216,8 +1216,8 @@ namespace das {
         return GetCurrentProcessorIndex();
     }
 
-    void jobque_set_thread_affinity ( int32_t cpu, bool hard, Context *, LineInfoArg * ) {
-        SetCurrentThreadAffinityCpu(cpu, hard);
+    bool jobque_set_thread_affinity ( int32_t cpu, bool hard, Context *, LineInfoArg * ) {
+        return SetCurrentThreadAffinityCpu(cpu, hard);
     }
 
 

@@ -1503,10 +1503,10 @@ namespace das {
         pthread_set_qos_class_self_np(qos, 0);
     }
 
-    void SetCurrentThreadAffinityCpu ( int, bool hard ) {
+    bool SetCurrentThreadAffinityCpu ( int, bool hard ) {
         // no public pin API on macOS — the platform lever is the QoS class, a P-core BIAS the
         // scheduler honors across blocks; the hint mode biases, the hard mode takes the top class
-        pthread_set_qos_class_self_np(hard ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0);
+        return pthread_set_qos_class_self_np(hard ? QOS_CLASS_USER_INTERACTIVE : QOS_CLASS_USER_INITIATED, 0) == 0;
     }
 
     int GetCurrentProcessorIndex () {
@@ -1558,10 +1558,10 @@ namespace das {
         SetThreadPriority(GetCurrentThread(), winPriority);
     }
 
-    void SetCurrentThreadAffinityCpu ( int cpu, bool hard ) {
-        if ( cpu < 0 || cpu >= 64 ) return;   // single-group boxes only; >64-CPU groups need PROCESSOR_NUMBER plumbing
-        if ( hard ) SetThreadAffinityMask(GetCurrentThread(), 1ull << cpu);
-        else SetThreadIdealProcessor(GetCurrentThread(), DWORD(cpu));
+    bool SetCurrentThreadAffinityCpu ( int cpu, bool hard ) {
+        if ( cpu < 0 || cpu >= 64 ) return false;   // single-group boxes only; >64-CPU groups need PROCESSOR_NUMBER plumbing
+        if ( hard ) return SetThreadAffinityMask(GetCurrentThread(), 1ull << cpu) != 0;
+        return SetThreadIdealProcessor(GetCurrentThread(), DWORD(cpu)) != DWORD(-1);
     }
 
     int GetCurrentProcessorIndex () {
@@ -1592,16 +1592,16 @@ namespace das
     }
 
 #if defined(__HAIKU__)
-    void SetCurrentThreadAffinityCpu ( int, bool ) {}
+    bool SetCurrentThreadAffinityCpu ( int, bool ) { return false; }
 #else
-    void SetCurrentThreadAffinityCpu ( int cpu, bool hard ) {
-        if ( !hard || cpu < 0 || cpu >= int(CPU_SETSIZE) ) return;   // linux has no soft "ideal CPU" hint - only the hard-mask mode pins; a negative cpu is GetCurrentProcessorIndex's unsupported value, and CPU_SET past CPU_SETSIZE writes off the set
+    bool SetCurrentThreadAffinityCpu ( int cpu, bool hard ) {
+        if ( !hard || cpu < 0 || cpu >= int(CPU_SETSIZE) ) return false;   // linux has no soft "ideal CPU" hint - only the hard-mask mode pins; a negative cpu is GetCurrentProcessorIndex's unsupported value, and CPU_SET past CPU_SETSIZE writes off the set
         cpu_set_t cs;
         CPU_ZERO(&cs);
         CPU_SET(cpu, &cs);
         // pid 0 means the calling thread, same as pthread_setaffinity_np(pthread_self(), ...),
         // which bionic does not declare
-        sched_setaffinity(0, sizeof(cs), &cs);
+        return sched_setaffinity(0, sizeof(cs), &cs) == 0;
     }
 #endif
 
@@ -1618,7 +1618,7 @@ namespace das
 {
     static void SetCurrentThreadName ( const string & ) {}
     void SetCurrentThreadPriority ( JobPriority ) {}
-    void SetCurrentThreadAffinityCpu ( int, bool ) {}
+    bool SetCurrentThreadAffinityCpu ( int, bool ) { return false; }
     int GetCurrentProcessorIndex () { return -1; }
 }
 
