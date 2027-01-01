@@ -441,6 +441,17 @@ namespace das
     }
 
     template <typename TT>
+    fast_float::from_chars_result int_from_chars ( const char * b, const char * e, TT & value, bool hex ) {
+        auto res = fast_float::from_chars(b, e, value, hex ? 16 : 10);
+        if ( res.ec==std::errc() && !hex && std::is_same<TT,uint64_t>::value ) {
+            const char * digits = b;
+            while ( digits!=res.ptr && *digits=='0' ) digits++;
+            if ( res.ptr-digits==20 && *digits>='2' ) res.ec = std::errc::result_out_of_range;
+        }
+        return res;
+    }
+
+    template <typename TT>
     TT string_to_int_number ( const char *str, Context * context, LineInfoArg * at ) {
         TT result = 0;
         while ( is_white_space(*str) ) str++;
@@ -449,7 +460,7 @@ namespace das
             hex = true;
             str += 2;
         }
-        auto res = fast_float::from_chars(str, str+strlen(str), result, hex ? 16 : 10);
+        auto res = int_from_chars(str, str+strlen(str), result, hex);
         if (res.ec != std::errc()) context->throw_error_at(at, "failed to convert '%s' to number", str);
         return result;
     }
@@ -542,7 +553,7 @@ namespace das
         TT result = 0;
         while ( is_white_space(*str) ) str++;
         if ( hex && str[0]=='0' && (str[1]=='x' || str[1]=='X') ) str += 2;
-        auto res = fast_float::from_chars(str, str+strlen(str), result, hex ? 16 : 10);
+        auto res = int_from_chars(str, str+strlen(str), result, hex);
         return (res.ec == std::errc()) ? result : 0;
     }
 
@@ -1020,7 +1031,7 @@ namespace das
         while ( b!=e && is_white_space(*b) ) b++;
         if ( hex && (e-b)>=2 && b[0]=='0' && (b[1]=='x' || b[1]=='X') ) b += 2;
         TT value = 0;
-        auto res = fast_float::from_chars(b, e, value, hex ? 16 : 10);
+        auto res = int_from_chars(b, e, value, hex);
         if (res.ec != std::errc()) {
             result = ConversionResult(res.ec);
             return TT();

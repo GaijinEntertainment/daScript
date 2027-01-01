@@ -159,6 +159,11 @@ def test_integers_out_of_range_become_numbers(t : T?) {
         t |> equal(js is _number, true)
         t |> success(js as _number > 9.9e25lf, "magnitude and sign are preserved")
     }
+    t |> run("twenty digits that wrap a uint64") @(t : T?) {
+        var js = parse(t, "30000000000000000000")
+        t |> equal(js is _number, true)
+        t |> success(js as _number > 2.8e19lf, "magnitude and sign are preserved")
+    }
     t |> run("out of range inside a document") @(t : T?) {
         var js = parse(t, "\{ \"id\" : 18446744073709551616 \}")
         t |> equal(js?["id"] is _number, true)
