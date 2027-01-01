@@ -70,6 +70,10 @@ def good_comparators(var players : array<Player>; var order : array<int>) {
         print("{a.name}\n")
         return a.score < b.score
     }
+    sort(players) $(a, b) {
+        return a.name < b.name if (a.score == b.score)
+        return a.score < b.score
+    }
 }
 
 [ordered(score = greater)]
