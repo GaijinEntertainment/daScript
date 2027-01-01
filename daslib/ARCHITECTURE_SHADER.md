@@ -27,6 +27,17 @@ Companion to `ARCHITECTURE.md` in this folder.
   (`qualify_globals`) - the lowering renames and moves locals by name, and two spellings of one
   global are two variables to the optimizer. A global that keeps its name takes it from the
   locals: `find_names` puts it in `takenNames`, so `free_name` gives it to none.
+- **An expression is pure: a write is a statement of its own.** The lowering makes a
+  predicated store of a statement and lifts the calls inside a value ahead of it, so a write
+  inside a value would run at another point than in the original, whose order of operands the
+  language leaves open besides. `lift_expr` refuses `++` and `--` in a value and a read of a
+  table element, which may add a key; `referred_place` refuses a reference to one and
+  `inline_call` one passed by reference. `inline_value` refuses a call whose lowered steps
+  write a variable they do not declare (`written_outside`): a global, or a variable of the
+  caller through a reference argument. The same call made as a statement goes through
+  `inline_call` alone and writes under the predicate of the statement. An element of an array
+  literal that no copy of the loop reads is lifted all the same (`refuse_writing_elements`). A
+  panic of the original is not kept either: a value nobody reads is dropped.
 - **The twin never computes a skipped value that can panic** (`may_panic`): an index that is not a
   literal in bounds, or an integer division by anything but a literal with no lane of 0 or -1.
   `guard_panicking` holds such a value as `live ? value : 0`, and a skipped store takes index 0

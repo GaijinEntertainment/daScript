@@ -1713,14 +1713,8 @@ def test_flatten_calls_in_condition_and_namesake(t : T?) {
     }
 }
 
-def raised(var a : float&) : float {
+def raise(var a : float&) {
     a += 2.0
-    return a
-}
-
-def next_index(var i : int&) : int {
-    i ++
-    return i - 1
 }
 
 def exchange(var a, b : float&) {
@@ -1747,35 +1741,22 @@ def writes_a_variable(x : float) : float {
 [flatten]
 def writes_a_field(h : Half) : float {
     var own = h
-    let r = raised(own.v)
-    return r * 100.0 + own.v
+    raise(own.v)
+    return own.v
 }
 
 [flatten]
 def writes_a_lane(x : float3) : float {
     var own = x
-    let r = raised(own.y)
-    return r * 100.0 + own.x + own.y + own.z
+    raise(own.y)
+    return own.x + own.y * 10.0 + own.z
 }
 
 [flatten]
 def writes_an_element(i : int) : float {
     var a = fixed_array(1.0, 2.0, 3.0)
-    var at = i
-    let r = raised(a[next_index(at)])
-    return r * 1000.0 + a[0] * 100.0 + a[1] * 10.0 + a[2] + (at == i + 1 ? 10000.0 : 0.0)
-}
-
-def raise_and_read(var a : float&; b : float&) : float {
-    a += 2.0
-    return b
-}
-
-[flatten]
-def reads_what_it_wrote(x : float) : float {
-    var a = x
-    let r = raise_and_read(a, a)
-    return r * 100.0 + a
+    raise(a[i])
+    return a[0] * 100.0 + a[1] * 10.0 + a[2]
 }
 
 struct Row {
@@ -1786,34 +1767,21 @@ struct Row {
 [flatten]
 def writes_inside_an_element(i : int) : float {
     var a = fixed_array(Row(v = 1.0), Row(v = 2.0), Row(v = 3.0))
-    var at = i
-    let r = raised(a[next_index(at)].v)
-    at = i
-    let s = raised(a[next_index(at)].lanes.y)
-    return r * 1000.0 + a[0].v * 100.0 + a[1].v * 10.0 + a[2].v + s * a[i].lanes.y
+    raise(a[i].v)
+    raise(a[i].lanes.y)
+    return a[0].v * 100.0 + a[1].v * 10.0 + a[2].v + a[i].lanes.y * 1000.0
 }
 
-def grow_and_read(var a : Half; b : Half) : float {
-    a.v += 2.0
-    return b.v
-}
-
-[flatten]
-def reads_the_struct_it_wrote(x : float) : float {
-    var a = Half(v = x)
-    return grow_and_read(a, a)
-}
-
-def raise_twice(var a : float&) : float {
-    raised(a)
-    return raised(a)
+def raise_twice(var a : float&) {
+    raise(a)
+    raise(a)
 }
 
 [flatten]
 def passes_an_element_on(i : int) : float {
     var a = fixed_array(1.0, 2.0, 3.0)
-    let r = raise_twice(a[i])
-    return r * 1000.0 + a[0] * 100.0 + a[1] * 10.0 + a[2]
+    raise_twice(a[i])
+    return a[0] * 100.0 + a[1] * 10.0 + a[2]
 }
 
 def value_of(h : Half) : float => h.v
@@ -1823,19 +1791,6 @@ def twice_the_value(h : Half) : float => value_of(h) * 2.0
 def reads_an_element_passed_on(i : int) : float {
     let a = fixed_array(Half(v = 1.0), Half(v = 3.0), Half(v = 7.0))
     return twice_the_value(a[i])
-}
-
-[flatten]
-def writes_a_table_value(var tab : table<string; float>; key : string) : float
-    => raise_twice(unsafe(tab[key]))
-
-[flatten]
-def writes_through_two_indices(i : int) : float {
-    var g = fixed_array(fixed_array(1.0, 2.0, 3.0), fixed_array(3.0, 4.0, 5.0),
-        fixed_array(6.0, 7.0, 8.0))
-    var at = i
-    let r = raised(g[next_index(at)][next_index(at)])
-    return r * 1000.0 + g[0][1] * 100.0 + g[1][2] * 10.0 + g[1][0] + g[0][0] * 0.5
 }
 
 def raise_a_copy(var a : float) : float {
@@ -1853,7 +1808,7 @@ def keeps_a_copied_argument(x : float) : float {
 [flatten]
 def writes_a_new_value(x : float) : bool => grown_past_six(Half(v = x))
 
-[test(description = "a call that writes through a reference argument changes the caller's variable, field, lane or element, seen through a second reference too, passes a reference on, and may be given a new value; a by-value argument stays the callee's own")]
+[test(description = "a call made as a statement writes through a reference argument to the caller's variable, field, lane or element, and passes the reference on; a by-value argument and a new value stay the callee's own")]
 def test_flatten_writes_through_reference(t : T?) {
     for (v in [-3.0, 0.0, 3.0]) {
         t |> equal(writes_a_variable_flat(v), writes_a_variable(v), "variable at {v}")
@@ -1861,8 +1816,6 @@ def test_flatten_writes_through_reference(t : T?) {
         let x = float3(v, v + 1.0, v + 2.0)
         t |> equal(writes_a_lane_flat(x), writes_a_lane(x), "lane at {v}")
         t |> equal(writes_a_new_value_flat(v), writes_a_new_value(v), "new value at {v}")
-        t |> equal(reads_what_it_wrote_flat(v), reads_what_it_wrote(v), "one variable twice at {v}")
-        t |> equal(reads_the_struct_it_wrote_flat(v), v + 2.0, "one struct twice at {v}")
         t |> equal(keeps_a_copied_argument_flat(v), keeps_a_copied_argument(v), "a copy at {v}")
     }
     for (i in range(3)) {
@@ -1870,103 +1823,6 @@ def test_flatten_writes_through_reference(t : T?) {
         t |> equal(writes_inside_an_element_flat(i), writes_inside_an_element(i), "inside {i}")
         t |> equal(passes_an_element_on_flat(i), passes_an_element_on(i), "passed on {i}")
         t |> equal(reads_an_element_passed_on_flat(i), reads_an_element_passed_on(i), "read {i}")
-    }
-    t |> equal(writes_through_two_indices_flat(0), 4453.5, "g[0][1]")
-    t |> equal(writes_through_two_indices_flat(1), 7273.5, "g[1][2]")
-    var tab <- { "a" => 1.0, "b" => 2.0 }
-    t |> equal(writes_a_table_value_flat(tab, "b"), 6.0, "a table value")
-    t |> equal(tab?["b"] ?? 0.0, 6.0, "is written in the table")
-}
-
-struct TwoFloats {
-    v : float
-    w : float
-}
-
-var private g_level : float
-
-def raise_level() : float {
-    g_level += 2.0
-    return g_level
-}
-
-[flatten]
-def reads_round_a_write(x : float) : float4 {
-    var a = x
-    let left = a + raised(a)
-    let right = raised(a) + a
-    let pair = (a, raised(a))
-    let built = TwoFloats(v = a, w = raised(a))
-    return float4(left, right, pair._0 * 10.0 + pair._1, built.v * 10.0 + built.w)
-}
-
-def raise_the_field(var h : Half) : float {
-    h.v += 2.0
-    return h.v
-}
-
-[flatten]
-def skips_held_elements(i : int) : float3 {
-    var a = fixed_array(1.0, 2.0, 3.0)
-    var h = fixed_array(Half(v = 1.0), Half(v = 2.0), Half(v = 3.0))
-    var x = 0.0
-    var y = 0.0
-    var z = 0.0
-    if (i < 3) {
-        let number = (a[i], raised(a[i]))
-        let flag = (a[i] > 3.5, raised(a[i]))
-        let whole = (h[i], raise_the_field(h[i]))
-        x = number._0 * 10.0 + number._1
-        y = (flag._0 ? 100.0 : 200.0) + flag._1
-        z = whole._0.v * 10.0 + whole._1
-    }
-    return float3(x, y, z)
-}
-
-def own_copy_read_and_raised(var a : float) : float => a + raised(a)
-
-[flatten]
-def holds_a_parameter(x : float) : float => own_copy_read_and_raised(x)
-
-[flatten]
-def reads_twice_before_a_write(x : float) : float4 {
-    var a = x
-    let both = (a, a * 10.0, raised(a))
-    let list = fixed_array(a, raised(a))
-    return float4(both._0, both._1, list[0], list[1])
-}
-
-[flatten]
-def reads_a_global(x : float) : float {
-    g_level = x
-    return g_level * 10.0 + raise_level()
-}
-
-[flatten]
-def indexes_round_a_write(i : int) : float {
-    let grid = fixed_array(fixed_array(1.0, 2.0), fixed_array(3.0, 4.0))
-    var at = i
-    let picked = grid[at][next_index(at)]
-    return at == i + 1 ? picked : -1.0
-}
-
-//! the values are written out: C++ leaves the order of operands open,
-//! so an AOT build of the original may answer otherwise
-[test(description = "in a twin, an operand to the left of a call that writes it has the value from before the call")]
-def test_flatten_reads_round_a_write(t : T?) {
-    t |> equal(skips_held_elements_flat(0), float3(13.0, 205.0, 13.0), "elements at 0")
-    t |> equal(skips_held_elements_flat(2), float3(35.0, 107.0, 35.0), "elements at 2")
-    t |> equal(skips_held_elements_flat(3), float3(0.0), "past the end, skipped")
-    for (v in [-3.0, 0.0, 3.0]) {
-        t |> equal(reads_round_a_write_flat(v),
-            float4(2.0 * v + 2.0, 2.0 * v + 8.0, 11.0 * v + 46.0, 11.0 * v + 68.0), "at {v}")
-        t |> equal(reads_twice_before_a_write_flat(v), float4(v, v * 10.0, v + 2.0, v + 4.0),
-            "two operands at {v}")
-        t |> equal(reads_a_global_flat(v), 11.0 * v + 2.0, "global at {v}")
-        t |> equal(holds_a_parameter_flat(v), 2.0 * v + 2.0, "a parameter at {v}")
-    }
-    for (i in range(2)) {
-        t |> equal(indexes_round_a_write_flat(i), i == 0 ? 1.0 : 4.0, "index {i}")
     }
 }
 
@@ -1991,29 +1847,12 @@ def test_flatten_body_writes_its_copy(t : T?) {
 }
 
 [flatten]
-def guarded_or(x : float) : float {
-    var h = Half(v = x)
-    let small = x < 0.0 || grown_past_six(h)
-    return small ? h.v : h.v + 1000.0
-}
-
-[flatten]
-def guarded_and(x : float) : float {
-    var h = Half(v = x)
-    if (x > 0.0 && grown_past_six(h)) {
-        h.v += 100.0
-    }
-    return h.v
-}
-
-[flatten]
 def guarded_element(i : int) : float {
     var a = fixed_array(1.0, 2.0, 3.0)
     if (i >= 0 && i < 3) {
-        raised(a[i])
+        raise(a[i])
     }
-    let c = i < 3 && raised(a[i + 1 - 1]) > 0.0
-    return a[0] * 100.0 + a[1] * 10.0 + a[2] + (c ? 1000.0 : 0.0)
+    return a[0] * 100.0 + a[1] * 10.0 + a[2]
 }
 
 [flatten]
@@ -2022,8 +1861,8 @@ def element_after_a_return(i : int) : float {
     if (i >= 3) {
         return -1.0
     }
-    let r = raised(a[i])
-    return r + a[0]
+    raise(a[i])
+    return a[i] + a[0]
 }
 
 def divides(x : int) : bool => 10 / x > 0
@@ -2055,26 +1894,13 @@ def call_on_the_left(x : int) : bool => divides(x) && x < 5
 def guarded_uint_element(i : uint) : float {
     var a = fixed_array(1.0, 2.0, 3.0)
     if (i < 3u) {
-        raised(a[i])
+        raise(a[i])
     }
     return a[0] * 100.0 + a[1] * 10.0 + a[2]
 }
 
-[flatten]
-def guarded_arms(x : float) : float {
-    var a = x
-    var b = 1.0
-    let r = x > 0.0 ? raised(a) : raised(b)
-    return a * 100.0 + b * 10.0 + r
-}
-
-[test(description = "a call on the right of && or ||, or in an arm of ?:, writes in the twin only when the original runs it, and a skipped one may name an element past the end")]
+[test(description = "a call the original skips, in a branch, after a return or on the right of && or of ?:, neither writes nor divides in the twin, and may name an element past the end")]
 def test_flatten_guarded_calls(t : T?) {
-    for (v in [-3.0, 0.0, 3.0]) {
-        t |> equal(guarded_and_flat(v), guarded_and(v), "&& at {v}")
-        t |> equal(guarded_or_flat(v), guarded_or(v), "|| at {v}")
-        t |> equal(guarded_arms_flat(v), guarded_arms(v), "arms at {v}")
-    }
     for (i in range(5)) {
         t |> equal(guarded_element_flat(i), guarded_element(i), "element {i}")
         t |> equal(element_after_a_return_flat(i), element_after_a_return(i), "return at {i}")

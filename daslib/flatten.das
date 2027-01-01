@@ -23,6 +23,7 @@ require daslib/ast_boost
 require daslib/templates_boost
 require daslib/macro_boost
 require daslib/rtti
+require strings
 require daslib/flatten_opt
 require daslib/try_exits
 
@@ -270,6 +271,23 @@ def private guard_panicking(var ctx : FlatCtx?; var value : ExpressionPtr;
     return qmacro($i(heldN))
 }
 
+def private refuse_effect(var ctx : FlatCtx?; writer : string) {
+    //! An expression of a flattened function is pure.
+    if (!ctx.ok) return
+    ctx.ok = false
+    ctx.err = ("flatten: {writer} where a value is computed; an expression of a " +
+        "[flatten] function is pure - make the write a statement of its own")
+}
+
+def private adds_a_key(at : ExprAt?) : bool =>
+    at.subexpr._type != null && at.subexpr._type.isGoodTableType
+
+def private table_element(var place : ExpressionPtr) : ExpressionPtr {
+    if (place == null) return null
+    if (place is ExprAt && adds_a_key(place as ExprAt)) return place
+    return table_element(place_owner(place))
+}
+
 def private is_global_ref(expr : ExprVar?) : bool {
     let flags = expr.varFlags
     return expr.variable != null && !flags.local && !flags.argument && !flags._block
@@ -361,6 +379,10 @@ def private inline_call(var ctx : FlatCtx?; call : ExprCall?; structPred : Expre
     for (p, ai in callee.arguments, count()) {
         if ((p._type.flags.ref || p._type.isRefType) && store_base(call.arguments[ai]) != null) {
             var place = clone_expression(call.arguments[ai])
+            let keyed = table_element(place)
+            if (keyed != null) {
+                refuse_effect(ctx, "'{describe(keyed)}', passed to '{callee.name}', may add a key")
+            }
             bind_indices(ctx, place, structPred, out)
             subst |> replaceVariable(string(p.name), place)
             continue
@@ -447,42 +469,57 @@ def private store_place(var ctx : FlatCtx?; target, structPred : ExpressionPtr;
     return place
 }
 
-def private lift_operand(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr;
-                         var earlier, out : array<ExpressionPtr>) {
-    var steps : array<ExpressionPtr>
-    var value = lift_expr(ctx, e, structPred, steps)
-    if (!empty(steps)) {
-        var stepsBlock = new ExprBlock(at = e.at)
+def private written_outside(steps : array<ExpressionPtr>) : string {
+    //! A variable `steps` write and do not declare, "" when none.
+    var stores = new MutCollect()
+    var locals = new LetNameScan()
+    make_visitor(*stores) $(adapter) {
         for (step in steps) {
-            stepsBlock.list |> push(step)
+            visit(step, adapter)
         }
-        let written <- collect_mutable(stepsBlock)
-        for (operand in earlier) {
-            continue if (!reads_mutable(operand, written))
-            let heldN = fresh(ctx, "__flat_held")
-            hold_operand(ctx, heldN, operand, structPred, out)
-            operand = qmacro($i(heldN))
-        }
-        out |> push_from(steps)
     }
-    earlier |> push(value)
+    make_visitor(*locals) $(adapter) {
+        for (step in steps) {
+            visit(step, adapter)
+        }
+    }
+    let own <- {for (name in locals.names); name}
+    var outside = ""
+    for (name in keys(stores.names)) {
+        if (!key_exists(own, name)) {
+            outside = name
+            break
+        }
+    }
+    unsafe {
+        delete stores
+        delete locals
+    }
+    return outside
+}
+
+def private inline_value(var ctx : FlatCtx?; call : ExprCall?; structPred : ExpressionPtr;
+                         var out : array<ExpressionPtr>) : ExpressionPtr {
+    var steps : array<ExpressionPtr>
+    var value = inline_call(ctx, call, structPred, steps)
+    let outside = ctx.ok ? written_outside(steps) : ""
+    if (outside != "") {
+        let target = outside |> starts_with("__flat_") ? "a local of its caller" : "'{outside}'"
+        refuse_effect(ctx, "'{call.func.name}' writes {target}")
+    }
+    out |> push_from(steps)
+    return value
 }
 
 def private lift_operands(var ctx : FlatCtx?; operands : array<ExpressionPtr>;
                           structPred : ExpressionPtr;
-                          var out : array<ExpressionPtr>) : array<ExpressionPtr> {
-    var lifted : array<ExpressionPtr>
-    lifted |> reserve(length(operands))
-    for (operand in operands) {
-        lift_operand(ctx, operand, structPred, lifted, out)
-    }
-    return <- lifted
-}
+                          var out : array<ExpressionPtr>) : array<ExpressionPtr> =>
+    [for (operand in operands); lift_expr(ctx, operand, structPred, out)]
 
 def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : ExpressionPtr; var out : array<ExpressionPtr>) : ExpressionPtr {   // nolint:STYLE037,STYLE038 - exact-type `is` ladder, one arm per expression kind
     if (e == null) return null
     if (inlined_callee(ctx, e) != null) {
-        return inline_call(ctx, as_user_call(e), structPred, out)
+        return inline_value(ctx, as_user_call(e), structPred, out)
     }
     if (e is ExprCall) {
         let c = e as ExprCall
@@ -533,17 +570,17 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
             }
             return n
         }
-        var sides : array<ExpressionPtr>
-        lift_operand(ctx, oe.left, structPred, sides, out)
-        lift_operand(ctx, oe.right, structPred, sides, out)
-        o.left = sides[0]
-        o.right = sides[1]
+        o.left = lift_expr(ctx, oe.left, structPred, out)
+        o.right = lift_expr(ctx, oe.right, structPred, out)
         return n
     }
     if (e is ExprOp1) {
         var n = clone_expression(e)
         var o = n as ExprOp1
         let oe = e as ExprOp1
+        if (is_step_op(oe.op)) {
+            refuse_effect(ctx, "'{describe(e)}' writes")
+        }
         o.subexpr = lift_expr(ctx, oe.subexpr, structPred, out)
         return n
     }
@@ -586,13 +623,11 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
         var n = clone_expression(e)
         var o = n as ExprAt
         let oe = e as ExprAt
-        o.subexpr = lift_expr(ctx, oe.subexpr, structPred, out)
-        var steps : array<ExpressionPtr>
-        o.index = lift_expr(ctx, oe.index, structPred, steps)
-        if (!empty(steps)) {
-            bind_indices(ctx, o.subexpr, structPred, out)
-            out |> push_from(steps)
+        if (adds_a_key(oe)) {
+            refuse_effect(ctx, "'{describe(e)}' may add a key")
         }
+        o.subexpr = lift_expr(ctx, oe.subexpr, structPred, out)
+        o.index = lift_expr(ctx, oe.index, structPred, out)
         if (may_be_skipped(ctx, structPred) && is_constant_out_of_bounds(oe)) {
             let fallback = zero_const_of(oe.index._type, oe.at)
             o.index = bound_index(ctx, o.index, fallback, structPred, out)
@@ -602,16 +637,9 @@ def private lift_expr(var ctx : FlatCtx?; e : ExpressionPtr; structPred : Expres
     if (e is ExprMakeStruct) {
         var n = clone_expression(e)
         var o = n as ExprMakeStruct
-        var values : array<ExpressionPtr>
         for (si in range(length(o.structs))) {
             for (fld in *(o.structs[si])) {
-                lift_operand(ctx, fld.value, structPred, values, out)
-            }
-        }
-        var nextValue = 0
-        for (si in range(length(o.structs))) {
-            for (fld in *(o.structs[si])) {
-                fld.value = values[nextValue++]
+                fld.value = lift_expr(ctx, fld.value, structPred, out)
             }
         }
         return n
@@ -712,6 +740,10 @@ def private referred_place(var ctx : FlatCtx?; stmt, structPred : ExpressionPtr;
     var place = clone_expression(local.init)
     if (store_base(place) == null) {
         refuse_statement(ctx, "'{local.name}', a reference to something other than a variable,")
+    }
+    let keyed = table_element(place)
+    if (keyed != null) {
+        refuse_effect(ctx, "'{local.name}', a reference to '{describe(keyed)}', may add a key")
     }
     if (ctx.ok && may_panic(place)) {
         bind_indices(ctx, place, structPred, out)
@@ -968,6 +1000,15 @@ def private hold_changing_elements(var ctx : FlatCtx?; var elements : array<Expr
     }
 }
 
+def private refuse_writing_elements(var ctx : FlatCtx?; elements : array<ExpressionPtr>;
+                                    structPred : ExpressionPtr) {
+    //! An element that no copy of the loop reads is still a value.
+    var unread : array<ExpressionPtr>
+    for (element in elements) {
+        lift_expr(ctx, clone_expression(element), structPred, unread)
+    }
+}
+
 def private lower_for(var ctx : FlatCtx?; efor : ExprFor?; structPred : ExpressionPtr; var out : array<ExpressionPtr>) {
     let nIter = length(efor.iterators)
     if (nIter == 0 || length(efor.sources) != nIter) {
@@ -984,6 +1025,7 @@ def private lower_for(var ctx : FlatCtx?; efor : ExprFor?; structPred : Expressi
         if (!ctx.ok) {
             return
         }
+        refuse_writing_elements(ctx, s, structPred)
         hold_changing_elements(ctx, s, written, structPred, out)
         if (count >= 0 && length(s) != count) {
             ctx.ok = false

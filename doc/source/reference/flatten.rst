@@ -413,7 +413,14 @@ Boundaries (loud errors)
 ========================
 
 Everything outside the supported subset is rejected with a specific
-``flatten:`` error rather than emitting wrong output:
+``flatten:`` error rather than emitting wrong output.
+
+``[flatten]`` takes shader-like code, and an expression of such code is pure: it
+reads and never writes. A write is a statement of its own: an assignment, ``+=``,
+``++``, or a call made as a statement, which may write through its reference
+arguments and to globals. The twin gives the value of the original wherever the
+original gives one. It does not promise the panic of the original: a value that
+nobody reads is not computed, and the checks are left out.
 
 .. list-table::
    :header-rows: 1
@@ -431,6 +438,8 @@ Everything outside the supported subset is rejected with a specific
      - predication is copy-only; a move/clone cannot be predicated
    * - ``try`` / ``recover``, ``goto``, a ``finally`` section, ``invoke``
      - no branchless form
+   * - a write where a value is computed
+     - ``a[i] = n++``, ``let k = bump()`` where ``bump`` writes a global or a variable of its caller through a reference argument, a read of a table element, a local reference to one or one passed by reference (it may add a key) — an expression is pure; make the write a statement of its own
    * - a whitelisted call that returns nothing
      - a call a backend's list keeps cannot be skipped, and it has no value to select
    * - a store that may be skipped, into an ``array<T>`` or a table
