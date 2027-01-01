@@ -1200,6 +1200,65 @@ def test_enumeration_table_keys(t : T?) {
     }
 }
 
+[test(description = "an integer table key follows the rules of an integer value: a key past 64 bits or not a number fails the scan, and a key too wide for its type is cut")]
+def test_integer_table_key_range(t : T?) {
+    var inscope unsigned_keys : table<uint64; int>
+    t |> success(sscan_json("\{\"18446744073709551615\":1\}", unsigned_keys))
+    t |> equal(unsigned_keys?[18446744073709551615ul] ?? 0, 1)
+    for (json in ["\{\"18446744073709551616\":1\}", "\{\"12abc\":1\}",
+                  "\{\"\":1\}", "\{\"blue\":1\}"]) {
+        var inscope refused : table<uint64; int>
+        t |> success(!sscan_json(json, refused), json)
+    }
+    var inscope signed_keys : table<int64; int>
+    t |> success(sscan_json("\{\"-9223372036854775808\":1\}", signed_keys))
+    t |> equal(signed_keys?[LONG_MIN] ?? 0, 1)
+    for (json in ["\{\"9223372036854775808\":1\}", "\{\"-9223372036854775809\":1\}",
+                  "\{\"12abc\":1\}"]) {
+        var inscope refused : table<int64; int>
+        t |> success(!sscan_json(json, refused), json)
+    }
+    var inscope narrow_keys : table<int8; int>
+    t |> success(sscan_json("\{\"300\":1\}", narrow_keys))
+    t |> equal(narrow_keys?[int8(44)] ?? 0, 1)
+}
+
+enum private WideKeyColor : uint64 {
+    low
+    top = 0x8000000000000000ul
+}
+
+bitfield private WideKeyBits : uint64 {
+    first
+    second
+}
+
+[test(description = "an enumeration table key that is not a name of the enumeration and does not start like a name is read as a number: text after the number, a plus sign, an empty key and a number past the 64-bit range of the enumeration fail the scan, and a name the enumeration does not have reads as its zero value")]
+def test_enumeration_table_key_range(t : T?) {
+    for (json in ["\{\"18446744073709551616\":1\}", "\{\"12abc\":1\}", "\{\"+1\":1\}",
+                  "\{\"-9223372036854775809\":1\}", "\{\"9223372036854775808\":1\}",
+                  "\{\"\":1\}"]) {
+        var inscope refused : table<KeyColor; int>
+        t |> success(!sscan_json(json, refused), json)
+    }
+    var inscope spaced : table<KeyColor; int>
+    t |> success(sscan_json("\{\" 1\":1\}", spaced))
+    t |> equal(spaced?[KeyColor.green] ?? 0, 1)
+    var inscope unknown_name : table<KeyColor; int>
+    t |> success(sscan_json("\{\"blue\":1\}", unknown_name))
+    t |> equal(unknown_name?[KeyColor.red] ?? 0, 1)
+}
+
+[test(description = "a table key of a uint64 enumeration or a 64-bit bitfield takes a number above the signed 64-bit range")]
+def test_unsigned_64_bit_table_keys(t : T?) {
+    var inscope colors : table<WideKeyColor; int>
+    t |> success(sscan_json("\{\"9223372036854775808\":1\}", colors))
+    t |> equal(colors?[WideKeyColor.top] ?? 0, 1)
+    var inscope bits : table<WideKeyBits; int>
+    t |> success(sscan_json("\{\"9223372036854775808\":1\}", bits))
+    t |> equal(length(bits), 1)
+}
+
 struct private OptionalArrays {
     @optional positions : int[3]
     @optional flags : bool[2]
