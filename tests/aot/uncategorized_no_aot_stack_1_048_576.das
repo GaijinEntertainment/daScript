@@ -587,6 +587,8 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
             "a field of a cpp_layout struct keeps its name")
         t |> success(find(source, "::Marker,_f_Marker)") >= 0,
             "a field named like a type is prefixed in the program's own struct")
+        t |> success(find(source, "::Stepper,Marker)>") >= 0,
+            "a method of a cpp_layout class keeps its name in the invoke offset")
     }
 
     t |> run("the function table has one row per emitted function, numbered from zero") @(t : T?) {
