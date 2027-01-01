@@ -34,14 +34,14 @@ namespace das {
         return false;
     }
 
-    bool InferTypes::hasExtraCloneFor(const TypeDeclPtr & cloneType, bool srcConst) const {
+    bool InferTypes::hasExtraCloneFor(const TypeDeclPtr & cloneType, const TypeDeclPtr & source) const {
         for (auto & ef : extraFunctions) {
             if (ef->name != "clone") continue;
             if (ef->arguments.size() != 2) continue;
             auto & destT = ef->arguments[0]->type;
             if (!destT->isSameType(*cloneType, RefMatters::no, ConstMatters::no, TemporaryMatters::no, AllowSubstitute::no, true, true)) continue;
             auto & srcT = ef->arguments[1]->type;
-            if (srcT->constant != srcConst) continue;
+            if (srcT->constant != source->constant) continue;
             return true;
         }
         return false;
@@ -1253,7 +1253,15 @@ namespace das {
             reportCantCloneFromConst("type can't be cloned from const type", CompilationError::cant_copy,
                                      expr->right->type, expr->at);
         } else {
+            const auto pendingMark = pendingCandidateCount;
             auto cloneType = expr->left->type;
+            const auto callClone = [&](const char *name) {
+                reportAstChanged();
+                auto call = new ExprCall(expr->at, name);
+                call->arguments.push_back(expr->left->clone());
+                call->arguments.push_back(expr->right->clone());
+                return call;
+            };
             if (cloneType->isHandle()) {
                 setPlainType(expr->type, Type::tVoid, LineInfo()); // we return nothing
                 return Visitor::visit(expr);
@@ -1284,15 +1292,15 @@ namespace das {
                 }
                 auto fnClone = makeCloneSmartPtr(expr->at, cloneType, expr->right->type);
                 if (program->addFunction(fnClone)) {
-                    reportAstChanged();
-                    auto cloneFn = new ExprCall(expr->at, "_::clone");
-                    cloneFn->arguments.push_back(expr->left->clone());
-                    cloneFn->arguments.push_back(expr->right->clone());
-                    return cloneFn;
+                    return callClone("_::clone");
                 } else {
                     reportMissingFinalizer("smart pointer clone mismatch ", expr->at, cloneType);
                     return Visitor::visit(expr);
                 }
+            } else if (!expr->no_promotion && hasUserClone(cloneType, expr->right->type)) {
+                return callClone("_::clone");
+            } else if (reportedPending(pendingMark, "clone", expr->at)) {
+                return Visitor::visit(expr);
             } else if (cloneType->canCopy(expr->right->type->isTemp() || multiContext)) {
                 reportAstChanged();
                 auto eCopy = new ExprCopy(expr->at, expr->left->clone(), expr->right->clone());
@@ -1302,73 +1310,19 @@ namespace das {
                 eCopy->generated = expr->generated;
                 return eCopy;
             } else if (cloneType->isGoodArrayType() || cloneType->isGoodTableType()) {
-                reportAstChanged();
-                auto cloneFn = new ExprCall(expr->at, "_::clone");
-                cloneFn->arguments.push_back(expr->left->clone());
-                cloneFn->arguments.push_back(expr->right->clone());
-                return cloneFn;
-            } else if (cloneType->isStructure()) {
-                reportAstChanged();
-                auto stt = cloneType->structType;
-                auto fnList = getCloneFunc(cloneType, cloneType);
-                if (verifyCloneFunc(fnList, expr->at)) {
-                    if (fnList.size() == 0) {
-                        auto clf = makeClone(stt);
-                        if (relaxedPointerConst) {
-                            clf->arguments[1]->type->constant = true; // we clone from const, regardless
-                        }
-                        clf->privateFunction = true;
-                        extraFunctions.push_back(clf);
-                    }
-                    auto cloneFn = new ExprCall(expr->at, "_::clone");
-                    cloneFn->arguments.push_back(expr->left->clone());
-                    cloneFn->arguments.push_back(expr->right->clone());
-                    return cloneFn;
-                } else {
-                    return Visitor::visit(expr);
-                }
-            } else if (cloneType->isTuple()) {
+                return callClone("_::clone");
+            } else if (cloneType->isStructure() || cloneType->isTuple() || cloneType->isVariant()) {
                 reportAstChanged();
                 auto rhsType = new TypeDecl(*cloneType);
                 rhsType->constant = expr->right->type->constant;
                 auto fnList = getCloneFunc(cloneType, rhsType);
-                if (verifyCloneFunc(fnList, expr->at)) {
-                    if (fnList.size() == 0 && !hasExtraCloneFor(cloneType, expr->right->type->constant)) {
-                        auto clf = makeCloneTuple(expr->at, cloneType, expr->right->type->constant);
-                        clf->privateFunction = true;
-                        extraFunctions.push_back(clf);
-                    }
-                    auto cloneFn = new ExprCall(expr->at, "_::clone");
-                    cloneFn->arguments.push_back(expr->left->clone());
-                    cloneFn->arguments.push_back(expr->right->clone());
-                    return cloneFn;
-                } else {
-                    return Visitor::visit(expr);
+                if (!verifyCloneFunc(fnList, expr->at)) return Visitor::visit(expr);
+                if (fnList.empty() && !hasExtraCloneFor(cloneType, rhsType)) {
+                    extraFunctions.push_back(makeFieldwiseClone(cloneType, rhsType, expr->at));
                 }
-            } else if (cloneType->isVariant()) {
-                reportAstChanged();
-                auto rhsType = new TypeDecl(*cloneType);
-                rhsType->constant = expr->right->type->constant;
-                auto fnList = getCloneFunc(cloneType, rhsType);
-                if (verifyCloneFunc(fnList, expr->at)) {
-                    if (fnList.size() == 0 && !hasExtraCloneFor(cloneType, expr->right->type->constant)) {
-                        auto clf = makeCloneVariant(expr->at, cloneType, expr->right->type->constant);
-                        clf->privateFunction = true;
-                        extraFunctions.push_back(clf);
-                    }
-                    auto cloneFn = new ExprCall(expr->at, "_::clone");
-                    cloneFn->arguments.push_back(expr->left->clone());
-                    cloneFn->arguments.push_back(expr->right->clone());
-                    return cloneFn;
-                } else {
-                    return Visitor::visit(expr);
-                }
+                return callClone("_::clone");
             } else if (cloneType->baseType==Type::tFixedArray) {
-                reportAstChanged();
-                auto cloneFn = new ExprCall(expr->at, "clone_dim");
-                cloneFn->arguments.push_back(expr->left->clone());
-                cloneFn->arguments.push_back(expr->right->clone());
-                return cloneFn;
+                return callClone("clone_dim");
             } else {
                 reportCantClone("this type can't be cloned " + describeType(cloneType),
                                 cloneType, expr->at);

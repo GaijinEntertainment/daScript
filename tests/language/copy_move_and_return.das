@@ -1568,3 +1568,70 @@ def test_constant_expression_private_helper(t : T?) {
     let x = 3
     t |> equal(scale_by_helper(2, x), 6 + FIRST_OFFSET)
 }
+
+struct Shared {
+    text : string
+}
+
+def operator :=(var into : Shared&; _from : Shared ==const) {
+    into.text = "constant"
+}
+
+def operator :=(var into : Shared&; var _from : Shared ==const) {
+    into.text = "writable"
+}
+
+struct SharedParts {
+    one : Shared
+    list : array<Shared>
+    pair : tuple<array<int>; Shared>
+}
+
+def clone_shared(from : SharedParts) {
+    var copy : SharedParts
+    copy := from
+    return <- copy
+}
+
+def clone_writable_shared(var from : SharedParts) {
+    var copy : SharedParts
+    copy := from
+    return <- copy
+}
+
+def check_shared(t : T?; copy : SharedParts; expected : string) {
+    t |> equal(copy.one.text, expected, "a field")
+    t |> equal(copy.list[0].text, expected, "an array element")
+    t |> equal(copy.pair._1.text, expected, "a tuple element")
+}
+
+[test(description = "the := of a part of a struct is picked by the constness of the struct it is cloned from")]
+def test_clone_of_a_struct_keeps_the_constness_of_its_source(t : T?) {
+    var source : SharedParts
+    source.list |> resize(1)
+    t |> check_shared(clone_shared(source), "constant")
+    t |> check_shared(clone_writable_shared(source), "writable")
+}
+
+struct Labeled {
+    text : string
+    numbers : array<int>
+}
+
+def operator :=(var into : Labeled&; _from : Labeled ==const) {
+    into.text = "constant"
+}
+
+def operator :=(var into : Labeled&; var _from : Labeled ==const) {
+    into.text = "writable"
+}
+
+[test(description = "the := of an element of a fixed array is picked by the constness of the array")]
+def test_clone_of_a_fixed_array_keeps_the_constness_of_its_source(t : T?) {
+    var source, copy : Labeled[2]
+    copy := source
+    t |> equal(copy[1].text, "writable")
+    let constant <- source
+    copy := constant
+    t |> equal(copy[1].text, "constant")
+}
