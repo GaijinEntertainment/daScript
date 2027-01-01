@@ -415,6 +415,13 @@ namespace das {
         }
         return true;
     }
+    TypeDeclPtr InferTypes::namedArgType(MakeFieldDecl *arg) {
+        if (!arg->cloneSemantics) return arg->value->type;
+        const auto cloned = new TypeDecl(*arg->value->type);
+        cloned->temporary = cloned->ref = false;
+        cloned->constant = cloned->isWorkhorseType() && !cloned->isPointer();
+        return cloned;
+    }
     bool InferTypes::isFunctionCompatible(Function *pFn, const vector<TypeDeclPtr> &nonNamedTypes, const vector<MakeFieldDeclPtr> &arguments, bool inferAuto, bool inferBlock) const {
         if ((pFn->arguments.size() < arguments.size()) || (pFn->arguments.size() < nonNamedTypes.size())) {
             return false;
@@ -441,7 +448,7 @@ namespace das {
                 }
                 fnArgIndex++;
             }
-            if (!isMatchingArgument(pFn, pFn->arguments[fnArgIndex]->type, arg->value->type, inferAuto, inferBlock)) {
+            if (!isMatchingArgument(pFn, pFn->arguments[fnArgIndex]->type, namedArgType(arg), inferAuto, inferBlock)) {
                 return false;
             }
             fnArgIndex++;
@@ -796,7 +803,7 @@ namespace das {
                 }
                 fnArgIndex++;
             }
-            if (!isMatchingArgument(pFn, pFn->arguments[fnArgIndex]->type, arg->value->type, inferAuto, true)) {
+            if (!isMatchingArgument(pFn, pFn->arguments[fnArgIndex]->type, namedArgType(arg), inferAuto, true)) {
                 return false;
             }
             filled[fnArgIndex] = true;

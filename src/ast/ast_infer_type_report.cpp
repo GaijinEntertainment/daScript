@@ -182,7 +182,7 @@ namespace das {
                 }
                 fnArgIndex++;
             }
-            auto &passType = arg->value->type;
+            const auto passType = namedArgType(arg);
             auto &argType = pFn->arguments[fnArgIndex]->type;
             if (!isMatchingArgument(pFn, argType, passType, inferAuto, inferBlock)) {
                 rank += 1000;
@@ -250,7 +250,7 @@ namespace das {
                 }
                 fnArgIndex++;
             }
-            auto &passType = arg->value->type;
+            const auto passType = namedArgType(arg);
             auto &argType = pFn->arguments[fnArgIndex]->type;
             if (!isMatchingArgument(pFn, argType, passType, inferAuto, inferBlock)) {
                 ss << describeMismatchingArgument(arg->name, passType, argType, (int)ai);

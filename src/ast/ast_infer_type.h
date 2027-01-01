@@ -595,6 +595,7 @@ namespace das {
         ExpressionPtr expandDefaultArgument(Function *fn, size_t index, const LineInfo &at);
         bool expandDefaultArguments(Function *fn, size_t from, size_t to, const LineInfo &at, vector<ExpressionPtr> &arguments);
         vector<ExpressionPtr> demotePipedNamedCallArguments(ExprNamedCall *expr, const FunctionPtr &pFn, int blockParam);
+        static TypeDeclPtr namedArgType(MakeFieldDecl *arg);
         ExpressionPtr demoteNamedArgValue(MakeFieldDecl *arg) const;
 
         // piped padding for a genuine class method: self at nonNamedArguments[0] and fullNonNamedTypes[0]
