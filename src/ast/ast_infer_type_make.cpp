@@ -1418,6 +1418,7 @@ namespace das {
                 }
                 valT->ref = false;
                 valT->constant = false;
+                if (!valT->isTempType()) valT->temporary = false;
                 mkt->argTypes.push_back(valT);
             }
             if (expr->recordNames.size()) {

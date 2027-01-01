@@ -121,6 +121,7 @@ namespace das {
         pVar->type->firstType->at = expr->at;
         pVar->type->firstType->ref = false;
         pVar->type->firstType->constant = false;
+        if ( !pVar->type->firstType->isTempType() ) pVar->type->firstType->temporary = false;
         if ( expr->subexpr->type->isPointer() && expr->subexpr->type->constant ) {
             if ( pVar->type->firstType->firstType ) {
                 pVar->type->firstType->firstType->constant = true;
