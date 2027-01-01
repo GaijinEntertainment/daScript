@@ -470,6 +470,20 @@ namespace das {
                 propagateWrite(((ExprUnsafe *) expr)->body, viaCopyOrMove);
             }
         }
+        static bool staysInLocal ( Expression * expr ) {
+            if ( expr->rtti_isVar() ) {
+                const auto & var = static_cast<ExprVar *>(expr)->variable;
+                return !var->global && !var->type->ref && !var->loop_source;
+            }
+            if ( expr->type && expr->type->isPointer() ) return false;
+            if ( expr->rtti_isField() || expr->rtti_isAsVariant() ) return staysInLocal(static_cast<ExprField *>(expr)->value);
+            if ( expr->rtti_isAt() ) return staysInLocal(static_cast<ExprAt *>(expr)->subexpr);
+            return false;
+        }
+        // src/ast/ARCHITECTURE_TEMP_STRINGS.md#string-capture
+        void markStringWrite ( Expression * to ) {
+            if ( func && to->type && to->type->hasStringData() && !staysInLocal(to) ) func->callCaptureString = true;
+        }
         // informational: argument appeared in a mutable-ref slot. peels the same shapes as
         // propagateWrite, but stamps the root variable directly (no expression-level flag)
         void propagatePassMutable ( Expression * expr ) {
@@ -766,6 +780,7 @@ namespace das {
             Visitor::preVisit(expr);
             propagateWrite(expr->left, true);
             propagateWrite(expr->right);
+            markStringWrite(expr->left);
         }
     // ExprCopy
         virtual void preVisit ( ExprCopy * expr ) override {
@@ -773,6 +788,7 @@ namespace das {
             propagateWrite(expr->left, true);
             propagateRead(expr->right);
             markPassMutablePointerSink(expr->left->type, expr->right);
+            markStringWrite(expr->left);
         }
     // ExprClone
         virtual void preVisit ( ExprClone * expr ) override {
@@ -780,6 +796,7 @@ namespace das {
             propagateWrite(expr->left);
             propagateRead(expr->right);
             markPassMutablePointerSink(expr->left->type, expr->right);
+            markStringWrite(expr->left);
         }
     // Op1
         virtual void preVisit ( ExprOp1 * expr ) override {
@@ -846,6 +863,11 @@ namespace das {
                 propagateRead(expr->subexpr);
                 if ( func ) markPassMutablePointerSink(func->result, expr->subexpr);
             }
+        }
+    // Ascend
+        virtual void preVisit ( ExprAscend * expr ) override {
+            Visitor::preVisit(expr);
+            if ( func && expr->subexpr->type && expr->subexpr->type->hasStringData() ) func->callCaptureString = true;
         }
     // New
         virtual void preVisit ( ExprNew * expr ) override {
