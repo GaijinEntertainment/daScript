@@ -77,6 +77,9 @@ Companion to `ARCHITECTURE.md` in this folder. The rest of the lint family - per
   condition, `isLambda` included though a lambda's structure has no field initializers;
   `is_initializer_helper` <-> the names of `initHelperOperator` (`src/ast/ast_generate.cpp`);
   `is_pointer_step` <-> the names pointer arithmetic lowers to (`src/ast/ast_infer_type_op.cpp`);
+  `binds_another_pointer_type` <-> `InferTypes::verifyPointerArgument`, and
+  `call_binds_another_pointer_type` <-> its call in `InferTypes::visit(ExprCall *)`, which exempts a
+  builtin and a `@move_out` parameter;
   `policy_option_for`'s `fallback` at each call <-> that option's default in `CodeOfPolicies`
   (`include/daScript/simulate/code_of_policies.h`); `style036_inert_contract` <-> infer's
   contract clearing. Nothing fails when one side moves alone.

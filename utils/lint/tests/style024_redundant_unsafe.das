@@ -35,6 +35,7 @@ options _nolint = "STYLE042"
 //   a class or of a value that needs inscope, and a non-inscope local
 //   whose type needs inscope. If nothing matches, the wrap is redundant.
 // An initializer through an operator marked unsafe counts too.
+// So does a pointer passed to a `var p : T?&` of another type.
 //
 // Note: the parser-flag form (`unsafe(expr)`) only survives compile-time
 // folding when `no_optimizations + no_infer_time_folding` is set; the
@@ -42,7 +43,7 @@ options _nolint = "STYLE042"
 // only trip STYLE024 under `utils/lint/main.das`. The block form fires
 // under regular compile too.
 
-expect 31209:7
+expect 31209:11
 
 require daslib/style_lint
 require daslib/rtti
@@ -276,5 +277,115 @@ def bad_inscope_with_a_written_finalize() : void {
         print("before\n")
         var inscope owner : FinalizedOwner
         print("{owner.held == null}\n")
+    }
+}
+
+// --- Regression: a pointer to `var p : T?&` of another type ---
+// The callee could store any `Base?` there, so the call requires
+// unsafe (InferTypes::verifyPointerArgument).
+
+struct private Base {
+    a : int
+}
+
+struct private Derived : Base {
+    b : int
+}
+
+def private forget(var p : Base?&) : void {
+    p = null
+}
+
+def private finalize(var self : Base?&) : void {
+    self = null
+}
+
+def good_derived_pointer_by_reference() : void {
+    var one = new Derived()
+    var two = new Derived()
+    unsafe {
+        forget(one)
+        forget(two)
+    }
+}
+
+def good_derived_pointer_to_a_block(blk : block<(var p : Base?&) : void>) : void {
+    var one = new Derived()
+    var two = new Derived()
+    unsafe {
+        blk(one)
+        blk(two)
+    }
+}
+
+def private operator ^(var p : Base?&; tag : string) : int {
+    forget(p)
+    return length(tag)
+}
+
+def good_derived_pointer_to_an_operator(var one, two : Derived?&) : int {
+    var total = 0
+    unsafe {
+        total += one ^ "a"
+        total += two ^ "b"
+    }
+    return total
+}
+
+def private operator ^(tag : string; var p : Base?&) : int => p ^ tag
+
+def good_derived_pointer_on_the_right(var one, two : Derived?&) : int {
+    var total = 0
+    unsafe {
+        total += "a" ^ one
+        total += "b" ^ two
+    }
+    return total
+}
+
+def good_delete_through_the_base_finalize(var one, two : Derived?&) : void {
+    unsafe {
+        delete one
+        delete two
+    }
+}
+
+def bad_same_pointer_type_by_reference(var one, two : Base?&) : void {
+    unsafe {                                          // STYLE024 - the types are the same
+        forget(one)
+        forget(two)
+    }
+}
+
+def look(var p : Base const?&) : bool => p == null
+
+def by_value(p : Base?) : bool => p == null
+
+def bad_derived_pointer_by_value(one, two : Derived?) : bool {
+    var none = false
+    unsafe {                                          // STYLE024 - the callee gets a copy
+        none = by_value(one) || none
+        none = by_value(two) || none
+    }
+    return none
+}
+
+def take_out(@move_out var p : Base?&) : void {
+    p = null
+}
+
+def bad_pointer_to_a_constant_parameter(var one, two : Base?&) : bool {
+    var none = false
+    unsafe {                                          // STYLE024 - only the constness differs
+        none = look(one) || none
+        none = look(two) || none
+    }
+    return none
+}
+
+def bad_pointer_moved_out(var one, two : Derived?&) : void {
+    unsafe {                                          // STYLE024 - @move_out leaves null
+        take_out(one)
+        take_out(two)
     }
 }

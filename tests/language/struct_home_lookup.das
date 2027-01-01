@@ -215,7 +215,7 @@ def test_finalize_of_a_pointer(t : T?) {
     delete box.pinned
     t |> success(box.pinned == null)
     t |> equal(kept.id, 1)
-    unsafe { // nolint:STYLE024 - LongPinned?& to Pinned?& needs it
+    unsafe {
         delete box.long_pinned
     }
     t |> success(box.long_pinned == null)
