@@ -23,8 +23,8 @@ test - so the record here is what keeps the two together.
   `_ref` variant for a reference, the plain one for a value), overload resolution then picks
   the const or `var` overload by the source's constness,
   and `isPromotedInitCall` (`src/ast/ast_generate.cpp`, repo root) recognizes these names,
-  `clone_to_move` and `clone_string`, so an initializer already promoted is not promoted again
-  on the next inference pass.
+  `clone_to_move`, `clone_to_move_ref` and `clone_string`, so an initializer already promoted is
+  not promoted again on the next inference pass.
 
 ## A tuple element written with `<-`
 

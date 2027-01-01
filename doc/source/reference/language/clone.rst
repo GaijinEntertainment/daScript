@@ -141,7 +141,7 @@ This expands to:
     def builtin`clone ( var a:table<string;Foo aka VT> explicit; var b:table<string;Foo aka VT> ==const ) {
         clear(a)
         for ( k,v in keys(b),values(b) ) {
-            let kk := k     // the string-key overload clones the key as well
+            kk !:= k        // the string-key overload clones the key as well, never through an operator
             a[kk] := v
         }
     }

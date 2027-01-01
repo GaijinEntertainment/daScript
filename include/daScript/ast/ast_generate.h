@@ -113,6 +113,7 @@ namespace das {
     ExpressionPtr makeMutable ( const LineInfo & at, ExpressionPtr value, const TypeDeclPtr & type );
     FunctionPtr generateDerivedAssign ( const string & name, const string & opName, const TypeDeclPtr & left, const TypeDeclPtr & right );
     bool isPromotedInitCall ( Expression * init );
+    const char * initHelperOperator ( const string & name );
 
     /*
      def clone(var a:tuple<...>; var b:tuple<...>)

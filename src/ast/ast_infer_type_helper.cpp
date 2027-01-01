@@ -1634,20 +1634,39 @@ namespace das {
         reportAstChanged();
         var->init_via_clone = false;
         var->init_via_move = true;
-        auto c2m = new ExprCall(var->at, "clone_to_move");
-        c2m->generated = true;
-        c2m->arguments.push_back(var->init);
-        return c2m;
+        return cloneToMove(var->at, var->init);
     }
 
-    ExpressionPtr InferTypes::promoteStringInitToClone(const VariablePtr &var) {
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#clone-init
+    ExpressionPtr InferTypes::promoteCloneInit(const VariablePtr &var) {
+        const auto &source = var->init->type;
+        const bool isString = clonesString(source);
+        if (!isString && !source->isWorkhorseType()) return promoteToCloneToMove(var);
+        const auto pendingMark = pendingCandidateCount;
+        const bool viaOperator = userCloneDecides(var->type, source);
+        if (reportedPending(pendingMark, "clone", var->at)) return nullptr;
         reportAstChanged();
         var->init_via_clone = false;
         var->init_via_move = false;
-        auto cloneString = new ExprCall(var->at, "clone_string");
-        cloneString->generated = true;
-        cloneString->arguments.push_back(var->init);
-        return cloneString;
+        if (viaOperator) return cloneToMove(var->at, var->init);
+        return isString ? cloneStringValue(var->at, var->init) : nullptr;
+    }
+    bool InferTypes::clonesString(const TypeDeclPtr &source) const {
+        return (source->isDistinct() ? source->firstType : source)->isString() && (source->temporary || multiContext);
+    }
+    ExpressionPtr InferTypes::cloneStringValue(const LineInfo &at, const ExpressionPtr &source) const {
+        const auto call = new ExprCall(at, "clone_string");
+        call->generated = true;
+        if (!source->type->isDistinct()) {
+            call->arguments.push_back(source);
+            return call;
+        }
+        call->arguments.push_back(new ExprPtr2Ref(at, source));
+        const auto valueType = new TypeDecl(*source->type);
+        valueType->ref = valueType->constant = valueType->temporary = false;
+        const auto cast = new ExprCast(at, call, valueType);
+        cast->reinterpret = cast->alwaysSafe = cast->generated = true;
+        return cast;
     }
     bool InferTypes::canRelaxAssign(Expression *init) const {
         return relaxedAssign && isMovableTemporary(init);
@@ -1663,6 +1682,16 @@ namespace das {
     }
     bool InferTypes::isNamedSource(Expression *source) const {
         return (source->type->ref || source->type->isRefType()) && !isTemporaryElement(source);
+    }
+    ExprCall *InferTypes::cloneToMove(const LineInfo &at, const ExpressionPtr &source) const {
+        const auto &type = source->type;
+        const auto pendingMark = pendingCandidateCount;
+        const bool byReference = type && type->ref && !type->constant && !type->isRefType()
+            && (userCloneDecides(type, type) || pendingSince(pendingMark));
+        auto call = new ExprCall(at, byReference ? "builtin::clone_to_move_ref" : "builtin::clone_to_move");
+        call->generated = true;
+        call->arguments.push_back(source);
+        return call;
     }
     ExpressionPtr InferTypes::moveToLocal(Expression *source) {
         auto moveExpr = new ExprCall(source->at, "builtin::move_to_local");

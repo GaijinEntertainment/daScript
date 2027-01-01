@@ -892,9 +892,7 @@ namespace das {
             moveExpr->arguments.push_back(arg->value->clone());
             return moveExpr;
         } else if (arg->cloneSemantics) {
-            auto cloneExpr = new ExprCall(arg->at, "builtin::clone_to_move");
-            cloneExpr->arguments.push_back(arg->value->clone());
-            return cloneExpr;
+            return cloneToMove(arg->at, arg->value->clone());
         }
         return arg->value->clone();
     }
@@ -1540,6 +1538,12 @@ namespace das {
         MatchingFunctions generics;
         const auto functions = getAssignFunc("clone", to, from, generics);
         return any_of(functions.begin(), functions.end(), isUserFunction) || any_of(generics.begin(), generics.end(), isUserFunction);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#clone-init
+    bool InferTypes::userCloneDecides(const TypeDeclPtr &to, const TypeDeclPtr &from) const {
+        const auto target = new TypeDecl(*to);
+        target->temporary = false;
+        return userCloneTakes(target, from) || hasUserClone(target, from);
     }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#fieldwise-clone
     FunctionPtr InferTypes::makeFieldwiseClone(const TypeDeclPtr &type, const TypeDeclPtr &source, const LineInfo &at) const {

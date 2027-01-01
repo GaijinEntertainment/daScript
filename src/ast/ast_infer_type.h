@@ -688,6 +688,7 @@ namespace das {
         ExpressionPtr inferAssignOperator(const string &opName, ExprOp2 *expr, bool isRaw = false);
         bool hasUserClone(const TypeDeclPtr &type, const TypeDeclPtr &source) const;
         bool userCloneTakes(const TypeDeclPtr &to, const TypeDeclPtr &from) const;
+        bool userCloneDecides(const TypeDeclPtr &to, const TypeDeclPtr &from) const;
         FunctionPtr makeFieldwiseClone(const TypeDeclPtr &type, const TypeDeclPtr &source, const LineInfo &at) const;
 
         struct AncestorAssign {
@@ -1075,13 +1076,16 @@ namespace das {
         virtual void preVisitLetInit(ExprLet *expr, const VariablePtr &var, Expression *init) override;
         bool isEmptyInit(const VariablePtr &var) const;
         virtual VariablePtr visitLet(ExprLet *expr, const VariablePtr &var, bool last) override;
-        ExpressionPtr promoteStringInitToClone(const VariablePtr &var);
+        ExpressionPtr promoteCloneInit(const VariablePtr &var);
+        bool clonesString(const TypeDeclPtr &source) const;
+        ExpressionPtr cloneStringValue(const LineInfo &at, const ExpressionPtr &source) const;
         ExpressionPtr promoteToCloneToMove(const VariablePtr &var);
         bool canRelaxAssign(Expression *init) const;
         bool needsExplicitMove(const TypeDeclPtr &elemType, Expression *init);
         bool isUnresolvedCall(Expression *source) const;
         bool isNamedSource(Expression *source) const;
         ExpressionPtr moveToLocal(Expression *source);
+        ExprCall *cloneToMove(const LineInfo &at, const ExpressionPtr &source) const;
         ExpressionPtr moveCopyableElement(Expression *init);
         ExpressionPtr moveCopyableReturn(ExprReturn *expr, const TypeDeclPtr &resType, bool inBlock);
         virtual ExpressionPtr visitLetInit(ExprLet *expr, const VariablePtr &var, Expression *init) override;

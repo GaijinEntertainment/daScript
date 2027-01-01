@@ -20,6 +20,14 @@ namespace das {
     }
 
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
+    const char * initHelperOperator ( const string & name ) {
+        if ( name == "clone_to_move" || name == "clone_to_move_ref" ) return ":=";
+        if ( name == "copy_to_move" || name == "copy_to_move_ref" ) return "=";
+        if ( name == "move_to_move" || name == "move_to_move_ref" ) return "<-";
+        return nullptr;
+    }
+
+    // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool isPromotedInitCall ( Expression * init ) {
         if ( !init || !init->rtti_isCall() ) return false;
         auto call = static_cast<ExprCall *>(init);
@@ -27,8 +35,7 @@ namespace das {
             : call->func->fromGeneric ? call->func->getOrigin()->name : call->func->name;
         auto qualifiedAt = name.rfind("::");
         if ( qualifiedAt != string::npos ) name = name.substr(qualifiedAt + 2);
-        return name == "copy_to_move" || name == "move_to_move" || name == "copy_to_move_ref" || name == "move_to_move_ref"
-            || name == "clone_to_move" || name == "clone_string";
+        return name == "clone_string" || initHelperOperator(name);
     }
 
     bool isExpressionVariable(ExpressionPtr expr, const string & name) {

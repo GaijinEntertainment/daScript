@@ -653,9 +653,7 @@ namespace das {
                 return;
             }
         }
-        auto cloneCall = new ExprCall(decl->at, "builtin::clone_to_move");
-        cloneCall->arguments.push_back(decl->value);
-        decl->value = cloneCall;
+        decl->value = cloneToMove(decl->at, decl->value);
         decl->cloneSemantics = false;
         decl->moveSemantics = !(fieldType && fieldType->canCopy());
         reportAstChanged();
@@ -1333,10 +1331,8 @@ namespace das {
         }
         if (init->userSaidClone) {
             init->userSaidClone = false;
-            auto cloneExpr = new ExprCall(init->at, "builtin::clone_to_move");
-            cloneExpr->arguments.push_back(init);
             reportAstChanged();
-            return cloneExpr;
+            return cloneToMove(init->at, init);
         }
         if (!init->type->canCopy() && init->type->canMove() && init->type->isConst()) {
             error("can't move from a constant value " + describeType(init->type), "", "",
