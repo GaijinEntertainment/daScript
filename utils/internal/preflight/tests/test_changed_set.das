@@ -4,6 +4,7 @@ options indenting = 4
 require dastest/testing_boost public
 require daslib/fio
 require daslib/strings_boost
+require daslib/command_line
 
 require ../config.das
 
@@ -124,6 +125,21 @@ def test_runs_in_child(t : T?) {
     t |> equal(head,
         ["das.exe", "utils/internal/preflight/main.das", "--", "--only", "tests-jit", "--serial"],
         "the child is this tool for one gate, serial")
+}
+
+[test(description = "the two lanes whose build relinks binaries the tests run are the ones that make preflight build those first")]
+def test_relinks_test_hosts(t : T?) {
+    t |> success(relinks_test_hosts("tests-aot"))
+    t |> success(relinks_test_hosts("utils-tests"))
+    t |> success(!relinks_test_hosts("tests-cpp"))
+    t |> success(!relinks_test_hosts("tests-interp"))
+}
+
+[test(description = "a failed build of the binaries holds every lane back and no gate of the fast tier")]
+def test_held_by_failed_build(t : T?) {
+    t |> success(held_by_failed_build("lane", true))
+    t |> success(!held_by_failed_build("fast", true))
+    t |> success(!held_by_failed_build("lane", false))
 }
 
 [test(description = "the sweep excludes listed trees by whole path segment, each with a reason, and excludes a module-gated tree exactly when the box lacks its module")]
@@ -288,4 +304,77 @@ def test_regenerated_mid_build(t : T?) {
     let compile_error = "error C2065: 'x': undeclared identifier\n"
     t |> success(!regenerated_mid_build(compile_error), "a compile error does not")
     t |> success(!regenerated_mid_build(""), "no output, no regenerate")
+}
+
+//! preflight's `gate` over this checkout, with a `cmake` that records
+//! each call, builds the target `builds`, and for any other prints
+//! `cmake_output` and fails
+def private preflight_over_failing_cmake(name, gate, builds, cmake_output : string;
+                                         extra : array<string>) {
+    let dir = path_join(test_temp_dir(), name)
+    let build_dir = path_join(dir, "build")
+    mkdir_rec(build_dir)
+    fwrite(path_join(build_dir, "CMakeCache.txt"), "")
+    let calls = path_join(dir, "calls")
+    fwrite(path_join(dir, "cmake"),
+        "#!/bin/sh\necho \"$*\" >> \"$STUB_CALLS\"\n" +
+        "case \"$*\" in *\"--target {builds} \"*) exit 0;; esac\n" +
+        "echo \"{cmake_output}\"\nexit 1\n")
+    var out : string
+    run_and_capture(["chmod", "+x", path_join(dir, "cmake")], out, 60.0)
+    var argv <- [get_das_exe(), "-dasroot", get_das_root(),
+        "{get_das_root()}/utils/internal/preflight/main.das", "--",
+        "--base", "HEAD", "--only", gate, "--build-dir", build_dir]
+    argv |> push_from(extra)
+    let env <- ["PATH={dir}:{get_env_variable("PATH")}", "STUB_CALLS={calls}"]
+    let rc = run_and_capture(argv, get_das_root(), env, out, 600.0)
+    return (rc = rc, out = out, calls = fread(calls))
+}
+
+[test(description = "a failed build of the binaries stops a lane before its own build, in a child or in process, and every gate under --fail-fast; a build with no such target leaves the lane to its own", timeout = 1200)]
+def test_first_build_holds_the_lanes(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the cmake this test plants is a shell script")
+        return
+    }
+    for (name, flag in ["held_in_a_child", "held_in_process"], ["--verbose", "--serial"]) {
+        let held = preflight_over_failing_cmake(name, "tests-aot", "nothing", "boom", [flag])
+        t |> equal(held.rc, 1, held.out)
+        t |> success(find(held.out, "das_test_hosts did not build") >= 0, held.out)
+        t |> success(find(held.out, "not run: build failed") >= 0, held.out)
+        t |> success(find(held.calls, "--target das_test_hosts") >= 0, held.calls)
+        t |> success(find(held.calls, "--target test_aot") < 0,
+            "the lane built nothing\n{held.calls}")
+    }
+    let fast = preflight_over_failing_cmake("fast_gate_runs", "untracked,tests-aot", "nothing",
+        "boom", ["--verbose"])
+    t |> success(find(fast.out, "] untracked") >= 0, "a fast gate still runs\n{fast.out}")
+    let stopped = preflight_over_failing_cmake("fail_fast", "untracked,tests-aot", "nothing",
+        "boom", ["--verbose", "--fail-fast"])
+    t |> equal(stopped.rc, 1, stopped.out)
+    t |> success(find(stopped.out, "] untracked") < 0, "no gate runs\n{stopped.out}")
+    let left = preflight_over_failing_cmake("left_to_the_lane", "tests-aot", "nothing",
+        "ninja: error: unknown target", ["--verbose"])
+    t |> success(find(left.out, "das_test_hosts is not in this build config") >= 0, left.out)
+    t |> success(find(left.calls, "--target test_aot") >= 0,
+        "the lane runs its own build\n{left.calls}")
+}
+
+[test(description = "the standalone tools are built first only when the utils tests are going to run, and their failed build holds that lane", timeout = 1200)]
+def test_first_build_takes_the_standalone_tools(t : T?) {
+    if (get_platform_name() == "windows") {
+        t |> skip("the cmake this test plants is a shell script")
+        return
+    }
+    let utils = preflight_over_failing_cmake("tools_for_utils", "utils-tests", "das_test_hosts",
+        "boom", ["--verbose"])
+    t |> success(find(utils.calls, "--target check_standalone_exes") >= 0, utils.calls)
+    t |> success(find(utils.out, "the standalone das-fmt and das-lint did not build") >= 0,
+        utils.out)
+    t |> success(find(utils.calls, "--target run_utils_tests_products") < 0,
+        "the lane built nothing\n{utils.calls}")
+    let aot = preflight_over_failing_cmake("no_tools_for_aot", "tests-aot", "das_test_hosts",
+        "boom", ["--verbose"])
+    t |> success(find(aot.calls, "--target check_standalone_exes") < 0, aot.calls)
+    t |> success(find(aot.calls, "--target test_aot") >= 0, aot.calls)
 }

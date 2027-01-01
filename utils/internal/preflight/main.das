@@ -1326,17 +1326,10 @@ def gate_utils_tests(ctx : PreflightCtx) : GateResult {
         return GateResult(name = "utils-tests", status = GateStatus.Skip, seconds = seconds_since(t0),
             detail = "no configured build dir — cmake -B build first")
     }
-    let b = run_build(ctx, ["cmake", "--build", ctx.build_dir, "--config", ctx.config,
-        "--target", "run_utils_tests_products", "--parallel", cmake_jobs(ctx)])
-    if (b.rc != 0) {
-        if (unknown_target(b.out)) {
-            return GateResult(name = "utils-tests", status = GateStatus.Skip,
-                seconds = seconds_since(t0), output = b.out,
-                detail = "run_utils_tests is not in this build config (it needs dasLLVM)")
-        }
-        return classify_build_fail("utils-tests", "run_utils_tests_products did not build",
-            b, ctx.daslang, t0)
-    }
+    let built = build_gate_target(ctx, "utils-tests", "run_utils_tests_products",
+        "run_utils_tests is not in this build config (it needs dasLLVM)",
+        "run_utils_tests_products did not build", t0)
+    if (built.status != GateStatus.Pass) return built
     let build_s = seconds_since(t0)
     let list_file = path_join(ctx.build_dir, "run_utils_tests.txt")
     let suites <- utils_suites(fread(list_file))
@@ -1442,6 +1435,22 @@ def classify_build_fail(gate, base : string; r : tuple<rc : int; out : string>; 
     return GateResult(name = gate, status = status, seconds = seconds_since(t0), detail = detail, output = r.out)
 }
 
+//! Builds `target` for `gate`: Pass when it built, Skip with `absent`
+//! when this build has no such target, else what `failed` came to.
+def private build_gate_target(ctx : PreflightCtx; gate, target, absent, failed : string;
+                              t0 : int64) : GateResult {
+    let b = run_build(ctx, ["cmake", "--build", ctx.build_dir, "--config", ctx.config,
+        "--target", target, "--parallel", cmake_jobs(ctx)])
+    if (b.rc == 0) {
+        return GateResult(name = gate, status = GateStatus.Pass, seconds = seconds_since(t0))
+    }
+    if (unknown_target(b.out)) {
+        return GateResult(name = gate, status = GateStatus.Skip, seconds = seconds_since(t0),
+            output = b.out, detail = absent)
+    }
+    return classify_build_fail(gate, failed, b, ctx.daslang, t0)
+}
+
 def gate_tests_interp(ctx : PreflightCtx) : GateResult {
     let workers = default_isolated_threads(get_total_hw_threads())
     // 2x CI's per-file cap: the chained run executes suites while other gates load the
@@ -1544,18 +1553,11 @@ def gate_tests_aot(ctx : PreflightCtx) : GateResult {
         return GateResult(name = "tests-aot", status = GateStatus.Skip, seconds = seconds_since(t0),
             detail = "no configured build dir — cmake -B build first")
     }
-    let b = run_build(ctx, ["cmake", "--build", ctx.build_dir, "--config", ctx.config,
-        "--target", "test_aot", "--parallel", cmake_jobs(ctx)])
-    if (b.rc != 0) {
-        // root CMakeLists gates tests/aot out on DAS_AOT_EXAMPLES_DISABLED and
-        // 32-bit Windows — an absent target is a config choice, not a failure.
-        if (unknown_target(b.out)) {
-            return GateResult(name = "tests-aot", status = GateStatus.Skip, seconds = seconds_since(t0),
-                detail = "test_aot target not in this build config (DAS_AOT_EXAMPLES_DISABLED, or 32-bit Windows) — the AOT suite runs on 64-bit CI lanes", output = b.out)
-        }
-        return classify_build_fail("tests-aot",
-            "test_aot build failed (new test dirs need tests/aot/CMakeLists.txt registration)", b, ctx.daslang, t0)
-    }
+    let absent = ("test_aot target not in this build config (DAS_AOT_EXAMPLES_DISABLED, " +
+        "or 32-bit Windows) — the AOT suite runs on 64-bit CI lanes")
+    let built = build_gate_target(ctx, "tests-aot", "test_aot", absent,
+        "test_aot build failed (new test dirs need tests/aot/CMakeLists.txt registration)", t0)
+    if (built.status != GateStatus.Pass) return built
     var test_aot = path_join(dir_name(ctx.daslang), "test_aot")
     if (!fexist(test_aot) && fexist("{test_aot}.exe")) {
         test_aot = "{test_aot}.exe"
@@ -1837,15 +1839,55 @@ def private run_lanes(ctx : PreflightCtx; cfg : Config; names : array<string>;
     return <- results
 }
 
+def private gate_will_run(ctx : PreflightCtx; cfg : Config; info : GateInfo) : bool =>
+    want_gate(cfg, info) && gate_reached(!empty(cfg.only), ctx.changed_all, info.reach)
+
+def private skip_gate(var results : array<GateResult>; name : string; verbose : bool;
+                      why : string) {
+    var r = GateResult(name = name, status = GateStatus.Skip, detail = why)
+    report_gate(r, verbose)
+    results |> emplace(r)
+}
+
 [arch(at="README.md#docs-early")]
 def private docs_starts_early(ctx : PreflightCtx; cfg : Config) : bool {
     return false if (get_platform_name() != "windows")
     for (info in gate_table()) {
         continue if (info.name != "docs")
-        return (want_gate(cfg, info) && runs_in_child(info.tier, cfg.serial)
-            && gate_reached(!empty(cfg.only), ctx.changed_all, info.reach))
+        return gate_will_run(ctx, cfg, info) && runs_in_child(info.tier, cfg.serial)
     }
     return false
+}
+
+[arch(at="README.md#build-first")]
+def private builds_test_hosts_first(ctx : PreflightCtx; cfg : Config) : bool {
+    return false if (empty(ctx.build_dir) || !empty(cfg.build_lock))
+    for (info in gate_table()) {
+        if (relinks_test_hosts(info.name) && gate_will_run(ctx, cfg, info)) return true
+    }
+    return false
+}
+
+def private builds_standalone_tools_first(ctx : PreflightCtx; cfg : Config) : bool {
+    for (info in gate_table()) {
+        if (rewrites_standalone_tools(info.name) && gate_will_run(ctx, cfg, info)) return true
+    }
+    return false
+}
+
+def private build_test_hosts(ctx : PreflightCtx; standalone_tools : bool) : GateResult {
+    let t0 = ref_time_ticks()
+    var built = build_gate_target(ctx, "build", "das_test_hosts",
+        "das_test_hosts is not in this build config", "das_test_hosts did not build", t0)
+    if (built.status != GateStatus.Pass) return built
+    if (standalone_tools) {
+        let tools = build_gate_target(ctx, "build", "check_standalone_exes", "",
+            "the standalone das-fmt and das-lint did not build", t0)
+        if (tools.status == GateStatus.Fail) return tools
+    }
+    built.seconds = seconds_since(t0)
+    built.detail = "the binaries the gates run are up to date"
+    return built
 }
 
 def status_tag(s : GateStatus) : string {
@@ -1971,21 +2013,32 @@ def main() : int { // nolint:STYLE037,STYLE038 — the gate loop + CLI surface; 
     let t_all = ref_time_ticks()
     var lanes : array<string>
     let lanes_build_lock = unique_temp_path("preflight_build", ".lock")
+    var hosts_failed = false
+    if (builds_test_hosts_first(ctx, cfg)) {
+        to_log(LOG_INFO, "[RUN ] build\n")
+        var built <- build_test_hosts(ctx, builds_standalone_tools_first(ctx, cfg))
+        hosts_failed = built.status == GateStatus.Fail
+        report_gate(built, cfg.verbose)
+        results |> emplace(built)
+    }
     var early_docs : process
     var early_docs_out : array<string>
-    if (docs_starts_early(ctx, cfg)) {
+    if (!hosts_failed && docs_starts_early(ctx, cfg)) {
         to_log(LOG_INFO, "[RUN ] docs, beside the fast tier\n")
         let noenv : array<string>
         let docs_argv <- lane_child_argv(ctx, cfg, "docs", lanes_build_lock)
         early_docs = unsafe(spawn_process(docs_argv, "", noenv))
     }
     for (info in gate_table()) {
+        break if (cfg.fail_fast && hosts_failed)
         continue if (!want_gate(cfg, info))
         if (!gate_reached(!empty(cfg.only), ctx.changed_all, info.reach)) {
-            var r = GateResult(name = info.name, status = GateStatus.Skip,
-                detail = "nothing under {join(info.reach, ", ")} or the core changed vs {cfg.base}")
-            report_gate(r, cfg.verbose)
-            results |> emplace(r)
+            results |> skip_gate(info.name, cfg.verbose,
+                "nothing under {join(info.reach, ", ")} or the core changed vs {cfg.base}")
+            continue
+        }
+        if (held_by_failed_build(info.tier, hosts_failed)) {
+            results |> skip_gate(info.name, cfg.verbose, "not run: build failed")
             continue
         }
         if (runs_in_child(info.tier, cfg.serial)) {
@@ -2081,10 +2134,7 @@ def main() : int { // nolint:STYLE037,STYLE038 — the gate loop + CLI surface; 
                 lanes |> push("docs")
             }
             for (name in lanes) {
-                var r = GateResult(name = name, status = GateStatus.Skip,
-                    detail = "not run: {join(red, ", ")} failed")
-                report_gate(r, cfg.verbose)
-                results |> emplace(r)
+                results |> skip_gate(name, cfg.verbose, "not run: {join(red, ", ")} failed")
             }
         } else {
             if (!empty(lanes)) {

@@ -44,6 +44,8 @@ if(NOT DAS_TOOLS_DISABLED)
             list(APPEND _DAS_TEST_HOSTS ${_host})
         endif()
     endforeach()
+    add_custom_target(das_test_hosts)
+    add_dependencies(das_test_hosts ${_DAS_TEST_HOSTS})
 
     # A sweep of tests/ and its isolated retry, <name> and <name>_isolated; ARGN goes to daslang
     # ahead of dastest's own arguments.

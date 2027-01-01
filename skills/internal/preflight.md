@@ -9,8 +9,9 @@ and the modules' examples and utils, compile-only, in parallel - the per-PR form
 of CI's examples and tutorial runs), serially, and a red stops the run. `-- --full`
 then runs the **lanes** at once - docs, tests-cpp, tests-interp, tests-jit,
 watchdog-interp, watchdog-jit, tests-aot, utils-tests - so the wall is the longest lane
-(`--serial` for diagnosis). What takes turns among them, and when the docs lane starts, are
-`utils/internal/preflight/README.md#build-turn` and `#docs-early`. The two watchdog lanes
+(`--serial` for diagnosis). What takes turns among them, which binaries are built before the
+first gate, and when the docs lane starts, are `utils/internal/preflight/README.md#build-turn`,
+`#build-first` and `#docs-early`. The two watchdog lanes
 run `tests/watchdog`, which no sweep of `tests/` runs (`tests/.das_test` skips the folder):
 its tests wait on supervised children for minutes. **Module gates** never run from a tier: `--only imgui`, `--only
 sequence`, `--only dasllama-model-free` when the module is the work. A gate
