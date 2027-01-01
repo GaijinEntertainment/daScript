@@ -2226,10 +2226,11 @@ class StyleLintVisitor : AstVisitor {
         }
         if (expr.genFlags.generated) {
             if (generated_call_needs_unsafe(expr)) mark_unsafe_in_stack()
+            if (delete_binds_another_pointer_type(expr)) mark_unsafe_in_stack()
             return
         }
         if (call_func_needs_unsafe(expr.func, expr.flags.isForLoopSource)
-                || call_binds_typed_pointer_to_void_ref(expr)) {
+                || call_binds_another_pointer_type(expr)) {
             mark_unsafe_in_stack()
             return
         }
@@ -2302,6 +2303,23 @@ class StyleLintVisitor : AstVisitor {
     def override preVisitExprInvoke(var expr : ExprInvoke?) : void {
         check_block_pipe(expr.at, expr.arguments)
         check_style028_self_arrow(expr)
+    }
+
+    //! preVisitExprInvoke runs before the invoke has a frame of its own
+    def override preVisitExprLooksLikeCall(var expr : ExprLooksLikeCall?) : void {
+        if (!expr.genFlags.generated && expr is ExprInvoke
+                && invoke_binds_another_pointer_type(unsafe(reinterpret<ExprInvoke?>(expr)))) {
+            mark_unsafe_in_stack()
+        }
+    }
+
+    def invoke_binds_another_pointer_type(expr : ExprInvoke?) : bool {
+        return false if (empty(expr.arguments) || expr.arguments[0]._type == null)
+        let wanted & = unsafe(expr.arguments[0]._type.argTypes)
+        for (i in range(1, min(length(expr.arguments), length(wanted) + 1))) {
+            return true if (binds_another_pointer_type(expr.arguments[i]._type, wanted[i - 1]))
+        }
+        return false
     }
 
     def check_style028_self_arrow(expr : ExprInvoke?) : void {
@@ -2589,7 +2607,8 @@ class StyleLintVisitor : AstVisitor {
     def override preVisitExprOp2(expr : ExprOp2?) : void {
         st029_record_func(expr.func)
         if (!expr.genFlags.generated
-                && call_func_needs_unsafe(expr.func, expr.flags.isForLoopSource)) {
+                && (call_func_needs_unsafe(expr.func, expr.flags.isForLoopSource)
+                    || operator_binds_another_pointer_type(expr))) {
             mark_unsafe_in_stack()
         }
         if (expr.op == "==") {
@@ -5018,20 +5037,44 @@ class StyleLintVisitor : AstVisitor {
         return name == "push" || name == "emplace" || is_assignment_operator(name)
     }
 
+    //! `delete` of a pointer with a written `finalize(var p : T?&)` is a call
+    //! of it, with a pointer to a derived struct too.
+    def delete_binds_another_pointer_type(expr : ExprCall?) : bool =>
+        (expr.func != null && root_generic(expr.func).name == "finalize"
+            && call_binds_another_pointer_type(expr))
+
     def is_initializer_helper(name : string) : bool =>
         (name == "clone_to_move" || name == "clone_to_move_ref"
             || name == "copy_to_move" || name == "copy_to_move_ref"
             || name == "move_to_move" || name == "move_to_move_ref")
 
-    //! infer wants `unsafe` at a call binding a typed pointer to a non-builtin `var p : void?&`
-    def call_binds_typed_pointer_to_void_ref(expr : ExprCall?) : bool {
+    def binds_another_pointer_type(passed, wanted : TypeDeclPtr) : bool {
+        return false if (passed == null || wanted == null || !passed.isPointer
+            || !wanted.isPointer || passed.isVoidPointer || !wanted.flags.ref
+            || wanted.flags.constant)
+        return true if (wanted.isVoidPointer)
+        if (wanted.firstType.flags.constant && wanted.flags.smartPtr == passed.flags.smartPtr) {
+            return !is_same_type(wanted.firstType, passed.firstType, RefMatters.yes,
+                ConstMatters.no, TemporaryMatters.yes)
+        }
+        return !is_same_type(wanted, passed, RefMatters.no, ConstMatters.no, TemporaryMatters.no)
+    }
+
+    def operator_binds_another_pointer_type(expr : ExprOp2?) : bool {
+        return false if (expr.func == null || expr.func.flags.builtIn
+            || length(expr.func.arguments) != 2)
+        return (binds_another_pointer_type(expr.left._type, expr.func.arguments[0]._type)
+            || binds_another_pointer_type(expr.right._type, expr.func.arguments[1]._type))
+    }
+
+    //! infer wants `unsafe` at a call binding a typed pointer to `var p : T?&` of another type,
+    //! a pointer to a derived struct included, unless the callee is a builtin or the parameter
+    //! is marked @move_out
+    def call_binds_another_pointer_type(expr : ExprCall?) : bool {
         return false if (expr.func == null || expr.func.flags.builtIn)
         for (arg, param in expr.arguments, expr.func.arguments) {
-            let passed = arg._type
-            let wanted = param._type
-            if (passed == null || wanted == null) continue
-            return true if (wanted.flags.ref && !wanted.flags.constant
-                && wanted.isVoidPointer && passed.isPointer && !passed.isVoidPointer)
+            continue if (param.annotation |> find_arg("move_out") ?as tBool ?? false)
+            return true if (binds_another_pointer_type(arg._type, param._type))
         }
         return false
     }
@@ -5053,6 +5096,7 @@ class StyleLintVisitor : AstVisitor {
         let call = op as ExprCall
         let name = "{root_generic(call.func).name}"
         return (lowered_unsafe_delete(call) || is_lowered_unsafe_clone(call)
+            || (call.genFlags.generated && name == "finalize")
             || is_assignment_operator(name)
             || (call.genFlags.generated && is_initializer_helper(name))
             || is_pointer_step(name))

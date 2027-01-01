@@ -32,7 +32,7 @@ options auto_inline_functions = false   // lint fixtures assert SOURCE shapes; s
 //   unsafe(my_unsafe_fn(plain_arg))
 //   my_plain_op(plain_arg)
 
-expect 31209:4
+expect 31209:6
 
 require daslib/style_lint
 require daslib/rtti
@@ -401,6 +401,52 @@ def good_assignment_in_a_generic(x : auto(TT)) : int {
         made = x
     }
     return made.id
+}
+
+// --- Regression: a pointer to a derived struct by reference ---
+
+struct NarrowBase {
+    a : int
+}
+
+struct NarrowDerived : NarrowBase {
+    b : int
+}
+
+def forget_base(var p : NarrowBase?&) : void {
+    p = null
+}
+
+def finalize(var self : NarrowBase?&) : void {
+    self = null
+}
+
+def bad_one_derived_pointer(var one : NarrowDerived?&) : void {
+    unsafe {                                          // STYLE025 - unsafe(forget_base(one))
+        print("before\n")
+        forget_base(one)
+    }
+}
+
+def good_delete_of_a_derived_pointer(var one : NarrowDerived?&) : void {
+    unsafe {
+        print("before\n")
+        delete one
+    }
+}
+
+def bad_one_call_of_a_block(var one : NarrowDerived?&;
+                            blk : block<(var p : NarrowBase?&) : void>) : void {
+    unsafe {                                          // STYLE025 - unsafe(blk(one))
+        print("before\n")
+        blk(one)
+    }
+}
+
+def good_narrowed_calls(var one, two : NarrowDerived?&;
+                        blk : block<(var p : NarrowBase?&) : void>) : void {
+    unsafe(forget_base(one))
+    unsafe(blk(two))
 }
 
 struct NarrowSlot {
