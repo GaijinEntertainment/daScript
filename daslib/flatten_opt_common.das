@@ -680,6 +680,9 @@ def public is_skippable(parent, child : ExpressionPtr) : bool {
     return (o.op == "&&" || o.op == "||") && child == o.right
 }
 
+def public is_step_op(op : das_string) : bool =>
+    op == "++" || op == "--" || op == "+++" || op == "---"
+
 class public MutCollect : AstVisitor {
     names : table<string>
     def note_store(lhs : Expression const?) : void {
@@ -699,7 +702,7 @@ class public MutCollect : AstVisitor {
         note_store(expr.left)
     }
     def override preVisitExprOp1(expr : ExprOp1?) : void {
-        if (expr.op == "++" || expr.op == "--" || expr.op == "+++" || expr.op == "---") {
+        if (is_step_op(expr.op)) {
             note_store(expr.subexpr)
         }
     }

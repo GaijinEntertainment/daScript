@@ -100,3 +100,16 @@ def test_flatten_refused_values(t : T?) {
         t |> success(refusal >= 0, issues)
     }
 }
+
+[test(description = "a write where a value is computed fails to compile: an increment, a call that writes a global or a variable of its caller, the condition of a verify, a read of a table element, a reference to one and one passed by reference, an element of an array literal that no iteration reads")]
+def test_flatten_pure_expressions(t : T?) {
+    let issues = compile_issues("{get_das_root()}/tests/flatten/_err_effect.das").issues
+    for (writer in ["'i++' writes", "'g_counter++' writes", "'next' writes 'i'",
+            "'bump' writes 'g_counter'", "'next' writes a local of its caller",
+            "'counts' writes 'g_checks'", "'g_slots[key]' may add a key",
+            "'slot', a reference to 'g_slots[key]', may add a key",
+            "'g_slots[key]', passed to 'size_after', may add a key", "'turn++' writes"]) {
+        let refusal = find(issues, "flatten: {writer} where a value is computed")
+        t |> success(refusal >= 0, "{writer}: {issues}")
+    }
+}
