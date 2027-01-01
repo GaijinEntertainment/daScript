@@ -355,6 +355,7 @@ class StandaloneContextGen : CppAot {
         solidContext = program.policies.solid_context || (program._options |> find_arg("solid_context") ?as tBool ?? false);
         fixedGlobalOffsets = solidContext;
         helper.cross_platform = cp;
+        helper.emit_defaults = explicit_rtti(program_.get_ptr())
         brackets = new_bracket_levels()
         make_visitor(*brackets) $(brackets_adapter) {
             visit(program_, brackets_adapter)

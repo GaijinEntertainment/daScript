@@ -565,6 +565,8 @@ def test_standalone_emit(t : T?) {   // nolint:STYLE038 - flat list of emit subc
         let forced = generate_standalone_source(t, "_standalone_rtti_fixture", out_dir)
         t |> success(find(forced, ", &__gvar_info_") >= 0,
             "options rtti keeps the globals' debug info")
+        t |> success(find(forced, "const uint32_t bits[] = \{ 7u,") >= 0,
+            "and the declared default of a field, so omit_defaults can skip it")
     }
 
     t |> run("cross-platform field offsets name the members of the C++ struct") @(t : T?) {
