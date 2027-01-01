@@ -14,9 +14,10 @@ Companion to `ARCHITECTURE.md` in this folder.
   CSE and alias elimination mutually enable each other; every run of the extraction or
   the CSE re-seeds its `_preshader_`/`_cse_` counter from the surviving suffixes (per-call
   numbering re-mints a live name).
-- **A CSE/regroup tally counts exactly the regions its rewrite can change** - a duplicate
+- **A CSE/regroup tally counts only regions its rewrite can change** - a duplicate
   counted where the rewrite cannot reach never drops below 2 and runs the fixpoint to its
-  iteration cap.
+  iteration cap. The rewrite reaches further: a value that can panic in a skippable operand is
+  not counted, and is replaced once two that always run are.
 - **`__flat_ret` carries `safeWhenUninitialized` only while every write is a
   self-referential select** - a lowering change that makes the bare-decl read observable
   turns the flag into a real uninitialized read.
@@ -24,6 +25,15 @@ Companion to `ARCHITECTURE.md` in this folder.
   (`qualify_globals`) - the lowering renames and moves locals by name, and two spellings of one
   global are two variables to the optimizer. A global that keeps its name takes it from the
   locals: `find_names` puts it in `takenNames`, so `free_name` gives it to none.
+- **The twin never computes a skipped value that can panic** (`may_panic`): an index that is not a
+  literal in bounds, or an integer division by anything but a literal with no lane of 0 or -1.
+  `guard_panicking` holds such a value as `live ? value : 0`, and a skipped store takes index 0
+  (`bind_indices`). An `array<T>` or a table may have no element 0, so `store_place` refuses a
+  store there that may be skipped. A constant index out of bounds is a compile error even
+  where it is skipped, and unrolling makes one of a counter, so `lift_expr` binds it the same
+  way (`is_constant_out_of_bounds`). The preshader and the CSE move such a value out of a
+  `?:`, `&&` or `||` only from an operand that always runs (`is_skippable`; the CSE keeps a
+  depth, `CseTally.skippableDepth`).
 - **A constant condition is the fold's, never the select-chain fusion's**
   (`build_select_chain`). Inference folds a guard on the loop counter alone to a literal, so
   two skipped iterations share the condition `false`. If they fuse, the first one's true arm
@@ -41,7 +51,8 @@ Companion to `ARCHITECTURE.md` in this folder.
   lane in double and narrows the result. A float vector division in a fast-math host goes
   through a reciprocal estimate, so `1 / 8` folds to `0.12499999f` there and the flattened
   source differs by build.
-- **CSE is local value numbering over one converged basic block, and it is complete** -
+- **CSE is local value numbering over one converged basic block, and it is complete** but for
+  a skipped value that can panic -
   pure subtrees keyed by `describe()`; value-stability = reads no reassigned name; a store
   through index/field/swizzle destabilizes its base; an unrecognized node fails closed as
   mutable-reading. Uniform duplicates route to the preshader.

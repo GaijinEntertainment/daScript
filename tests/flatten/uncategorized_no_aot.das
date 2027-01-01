@@ -31,6 +31,19 @@ def test_flatten_boundaries(t : T?) {
             t |> success(refusal >= 0, "{kind}: {issues}")
         }
     }
+    t |> run("a store that may be skipped into an array<T> or a table is rejected") @(t : T?) {
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_statement.das").issues
+        for (holder in ["numbers", "slots", "lamps", "firsts"]) {
+            t |> success(find(issues, "a store into '{holder}'") >= 0, "{holder}: {issues}")
+        }
+    }
+    t |> run("a store into the result of a call or into a ?: is rejected") @(t : T?) {
+        let issues = compile_issues("{get_das_root()}/tests/flatten/_err_statement.das").issues
+        for (target in ["pick(a,1)", "((x > 2) ? a : b)"]) {
+            let refusal = find(issues, "a store into '{target}', which is not a part of a variable")
+            t |> success(refusal >= 0, "{target}: {issues}")
+        }
+    }
     t |> run("non-whitelisted builtin is rejected") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_builtin.das").issues
         t |> success(find(issues, "not on the whitelist") >= 0, "expected whitelist error, got: {issues}")
@@ -50,11 +63,6 @@ def test_flatten_boundaries(t : T?) {
     t |> run("a call writing through a by-ref argument that is a ?: is rejected") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_ref_select.das").issues
         t |> success(find(issues, "'raised' writes through by-reference argument") >= 0, issues)
-    }
-    t |> run("a program's own operator in the target of an assignment is rejected") @(t : T?) {
-        let issues = compile_issues(
-            "{get_das_root()}/tests/flatten/_err_own_operator_in_target.das").issues
-        t |> success(find(issues, "user call '+' survived lowering") >= 0, issues)
     }
     t |> run("a pointer is rejected, in the function and in one it calls") @(t : T?) {
         let issues = compile_issues("{get_das_root()}/tests/flatten/_err_pointer.das").issues

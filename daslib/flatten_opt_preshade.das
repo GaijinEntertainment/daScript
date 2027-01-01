@@ -132,14 +132,16 @@ def private pex_hoist_name(var pe : PEX; var e : ExpressionPtr) : string {
     return nm
 }
 
-def private pex_extract(var pe : PEX; barriers : table<string>; var e : ExpressionPtr) : ExpressionPtr {
+def private pex_extract(var pe : PEX; barriers : table<string>; var e : ExpressionPtr;
+                        skippable : bool = false) : ExpressionPtr {
     if (e == null) return null
-    if (psh_has_compute(e) && pex_eligible(pe, barriers, e)) {
+    let stays = skippable && may_panic(e)
+    if (!stays && psh_has_compute(e) && pex_eligible(pe, barriers, e)) {
         let nm = pex_hoist_name(pe, e)
         pe.changed = true
         return hoisted_ref(nm, e)
     }
-    if (e is ExprOp2 && !pe.noFastMath && is_rcp_candidate(pe, barriers, e as ExprOp2)) {
+    if (!stays && e is ExprOp2 && !pe.noFastMath && is_rcp_candidate(pe, barriers, e as ExprOp2)) {
         var o = e as ExprOp2
         var one = new ExprConstFloat(at = o.at, value = 1.0)
         var recip = new ExprOp2(at = o.at, op := "/", left = one, right = o.right)
@@ -149,7 +151,9 @@ def private pex_extract(var pe : PEX; barriers : table<string>; var e : Expressi
             left = pex_extract(pe, barriers, o.left),
             right = hoisted_ref(nm, o.right))
     }
-    rewrite_children(e) $(var c : ExpressionPtr) { return pex_extract(pe, barriers, c) }
+    rewrite_children(e) $(var c : ExpressionPtr) {
+        return pex_extract(pe, barriers, c, skippable || is_skippable(e, c))
+    }
     return e
 }
 
@@ -255,8 +259,27 @@ class private CseTally : AstVisitor {
     sampleKey : string
     sample : ExpressionPtr
     mutableVars : table<string>
+    skippableDepth : int
+    def override preVisitExprOp2Right(expr : ExprOp2?; right : ExpressionPtr) : void {
+        if (is_skippable(expr, right)) {
+            skippableDepth ++
+        }
+    }
+    def override visitExprOp2(var expr : ExprOp2?) : ExpressionPtr {
+        if (is_skippable(expr, expr.right)) {
+            skippableDepth --
+        }
+        return expr
+    }
+    def override preVisitExprOp3Left(expr : ExprOp3?; left : ExpressionPtr) : void {
+        skippableDepth ++
+    }
+    def override visitExprOp3(var expr : ExprOp3?) : ExpressionPtr {
+        skippableDepth --
+        return expr
+    }
     def override preVisitExpression(expr : ExpressionPtr) : void {
-        if (expr is ExprRef2Value) {
+        if (expr is ExprRef2Value || (skippableDepth > 0 && may_panic(expr))) {
             return
         }
         if (psh_has_compute(expr) && !reads_mutable(expr, mutableVars)) {
@@ -386,8 +409,8 @@ def private cse_body(var blk : ExprBlock?; var counter : int&) : bool {   // nol
         unsafe {
             delete finder
         }
-        for (s in blk.list) {
-            cse_replace_stmt(s, bestKey, nm)
+        for (i in range(fi, length(blk.list))) {
+            cse_replace_stmt(blk.list[i], bestKey, nm)
         }
         var theLet = qmacro_expr(${ let $i(nm) = $e(src); })
         var newlist : array<ExpressionPtr>
@@ -592,17 +615,22 @@ def private eliminate_aliases(var blk : ExprBlock?) : bool {
     return changed
 }
 
-def private pex_residual_expr(pe : PEX; barriers : table<string>; e : ExpressionPtr) : bool {
+def private residual_expr(e : ExpressionPtr; is_residual : block<(e : ExpressionPtr) : bool>;
+                          skippable : bool = false) : bool {
     if (e == null) return false
-    if (psh_has_compute(e) && pex_eligible(pe, barriers, e)) return true
-    return fold_children_or(e) $(c) => pex_residual_expr(pe, barriers, c)
+    let stays = skippable && may_panic(e)
+    if (!stays && invoke(is_residual, e)) return true
+    return fold_children_or(e) $(c) {
+        return residual_expr(c, is_residual, skippable || is_skippable(e, c))
+    }
 }
 
-def private rcp_residual_expr(pe : PEX; barriers : table<string>; e : ExpressionPtr) : bool {
-    if (e == null) return false
-    if (e is ExprOp2 && is_rcp_candidate(pe, barriers, e as ExprOp2)) return true
-    return fold_children_or(e) $(c) => rcp_residual_expr(pe, barriers, c)
-}
+def private pex_residual_expr(pe : PEX; barriers : table<string>; e : ExpressionPtr) : bool =>
+    residual_expr(e) $(part) => psh_has_compute(part) && pex_eligible(pe, barriers, part)
+
+def private rcp_residual_expr(pe : PEX; barriers : table<string>; e : ExpressionPtr) : bool =>
+    residual_expr(e) $(part) =>
+        part is ExprOp2 && is_rcp_candidate(pe, barriers, part as ExprOp2)
 
 def public opt_residuals(var func : FunctionPtr; barriers : table<string>;   // nolint:STYLE037,STYLE038 - one arm per residual peephole; the ladder IS the optimizer
                          no_fast_math : bool = false; hadd_min_width : int = 3) : array<string> {

@@ -554,7 +554,7 @@ def private select_arm_eval_safe(e : ExpressionPtr) : bool {   // nolint:STYLE03
     if (e is ExprOp1) return select_arm_eval_safe((e as ExprOp1).subexpr)
     if (e is ExprOp2) {
         let o = e as ExprOp2
-        if ((o.op == "/" || o.op == "%") && !is_float_valued(e)) return false
+        if (division_may_panic(o)) return false
         return select_arm_eval_safe(o.left) && select_arm_eval_safe(o.right)
     }
     if (e is ExprOp3) {
