@@ -6830,6 +6830,7 @@ namespace das {
                     reportAstChanged();
                     auto varExpr = new ExprVar(expr->at, var->name);
                     auto invokeExpr = new ExprInvoke(expr->at, expr->name);
+                    invokeExpr->genFlags = expr->genFlags;
                     invokeExpr->arguments.push_back(varExpr);
                     for (auto &arg : expr->arguments) {
                         invokeExpr->arguments.push_back(arg->clone());
@@ -6856,6 +6857,7 @@ namespace das {
                                 return pInvoke;
                             } else {
                                 auto invokeExpr = new ExprInvoke(expr->at, expr->name);
+                                invokeExpr->genFlags = expr->genFlags;
                                 auto self = new ExprVar(expr->at, "self");
                                 auto that = new ExprField(expr->at, self, expr->name);
                                 invokeExpr->arguments.push_back(that);
