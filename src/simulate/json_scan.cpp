@@ -3,6 +3,7 @@
 #include "daScript/simulate/debug_print.h"
 #include "daScript/simulate/debug_info.h"
 #include "daScript/simulate/aot_builtin.h"
+#include "daScript/simulate/aot_builtin_string.h"
 #include "daScript/misc/arraytype.h"
 #include "daScript/simulate/runtime_table.h"
 
@@ -215,7 +216,15 @@ namespace das {
                 return true;
             }
             string numStr(start, cur);
-            out = isUnsigned && *start != '-' ? int64_t(strtoull(numStr.c_str(), nullptr, 10)) : atoll(numStr.c_str());
+            ConversionResult conversion;
+            int32_t consumed;
+            out = isUnsigned && *start != '-'
+                ? int64_t(convert_from_string_uint64(numStr.c_str(), conversion, consumed, false))
+                : convert_from_string_int64(numStr.c_str(), conversion, consumed, false);
+            if ( conversion != ConversionResult::ok ) {
+                cur = start;
+                return false;
+            }
             return true;
         }
 
