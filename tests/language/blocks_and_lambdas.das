@@ -755,3 +755,36 @@ def test_argument_hides_outer_name(t : T?) {
         }
     }
 }
+
+struct PointedBase {
+    a : int
+}
+
+struct PointedDerived : PointedBase {
+    b : int
+}
+
+def drop_through(var one : PointedDerived?&; blk : block<(var p : PointedBase?&) : void>) {
+    unsafe(blk(one))
+}
+
+[test(description = "unsafe(f(x)) is enough for a block, a lambda and a function value called by name, when the argument binds a pointer to a derived struct to a base one")]
+def test_unsafe_expression_around_a_call_by_name(t : T?) {
+    var one = new PointedDerived()
+    var two = one
+    var three = one
+    drop_through(one) $(var p : PointedBase?&) {
+        p = null
+    }
+    t |> success(one == null, "a block")
+    let lam <- @(var p : PointedBase?&) : void {
+        p = null
+    }
+    unsafe(lam(two))
+    t |> success(two == null, "a lambda")
+    let fn = @@(var p : PointedBase?&) : void {
+        p = null
+    }
+    unsafe(fn(three))
+    t |> success(three == null, "a function")
+}
