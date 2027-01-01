@@ -42,6 +42,7 @@ namespace das {
             if (!destT->isSameType(*cloneType, RefMatters::no, ConstMatters::no, TemporaryMatters::no, AllowSubstitute::no, true, true)) continue;
             auto & srcT = ef->arguments[1]->type;
             if (srcT->constant != source->constant) continue;
+            if (srcT->temporary != source->temporary) continue;
             return true;
         }
         return false;
@@ -1314,6 +1315,8 @@ namespace das {
                 reportAstChanged();
                 auto rhsType = new TypeDecl(*cloneType);
                 rhsType->constant = expr->right->type->constant;
+                // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#clone-from-temporary
+                rhsType->temporary = expr->right->type->temporary;
                 auto fnList = getCloneFunc(cloneType, rhsType);
                 if (!verifyCloneFunc(fnList, expr->at)) return Visitor::visit(expr);
                 if (fnList.empty() && !hasExtraCloneFor(cloneType, rhsType)) {

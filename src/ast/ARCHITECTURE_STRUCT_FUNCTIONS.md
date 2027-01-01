@@ -73,6 +73,9 @@ When no operator takes the source and the type has one for a regular value (`has
 an ancestor's, `:=` becomes an ordinary call of `clone`, which reports what does not match. The built-in
 copy would pass the operator by.
 
+For a temporary source an operator for temporaries counts too. A type that has only such operators leaves
+a regular source to the built-in clone.
+
 ## `:=` as an initializer (`ast_infer_type_helper.cpp`, `ast_infer_type_function.cpp`) {#clone-init}
 
 An initializer with `:=` becomes a call of `clone_to_move`, which assigns with `:=` inside. For a variable
@@ -82,6 +85,18 @@ assignment would reach a user's operator or report that none matches (`promoteCl
 `clone_string`. `clone_to_move` takes a simple value by value, so a writable source goes to
 `clone_to_move_ref`: an operator that writes its source then writes the caller's variable. That call is
 right with no operator too, so it is also made while the signature of one is pending.
+
+## A clone of a temporary (`ast_infer_type_function.cpp`) {#clone-from-temporary}
+
+A parameter `T` does not take a `T#`. So a temporary source gets a generated `clone` of its own, with the
+same body and the source as `T#`, which makes every part of it temporary in turn: strings are copied, and
+the operator of a part is picked for a temporary (`makeFieldwiseClone`). No generated `clone` takes its
+source as `implicit`: it would take a temporary too, compete with an operator written for `T#`, and hide
+from the parts that they are temporary. The table generics of `daslib/builtin.das` mark the entries
+themselves, because `keys` and `values` drop the mark.
+
+An operator that takes the temporary sees temporary parts in its own body, so `:=` copies the strings
+there, and `=` of one is an error.
 
 ## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
 

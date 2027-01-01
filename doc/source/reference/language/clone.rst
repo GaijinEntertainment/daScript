@@ -67,6 +67,23 @@ in it, at an assignment and at an initialization alike. One that takes ``var src
 whole, without the operators of its parts, except a temporary one that holds a string.
 
 Cloning is permitted across the regular/temporary boundary: a temporary value can be cloned into a regular one and vice versa (see :ref:`Temporary types <temporary>`).
+A clone of a temporary value copies every string in it, however deep; a pointer is copied as a pointer. A clone of a regular
+value copies the string pointers, unless ``options multiple_contexts`` is on.
+
+An ``operator :=`` that takes ``T`` does not take a temporary ``T#``. Declare the source as ``T | #`` to take both, or write a
+second operator for ``T#``:
+
+.. code-block:: das
+
+    struct Part {
+        text : string
+    }
+
+    def operator := ( var dst : Part&; src : Part | # ) {
+        dst.text := src.text    // copies the string of a temporary source
+    }
+
+A type whose only ``operator :=`` takes ``T#`` keeps the built-in clone for a regular source.
 
 POD types are copied instead of cloned:
 
@@ -160,13 +177,14 @@ This expands to:
 .. das-doc: skip
 .. code-block:: das
 
-    def clone ( var a:Foo explicit; b:Foo const implicit ) {
+    def clone ( var a:Foo explicit; b:Foo const ==const ) {
         a.a := b.a
         a.b = b.b   // note copy instead of clone
     }
 
 A second one with ``var b`` is generated for a source that is not constant, so that an ``operator :=`` of a field
 gets the source as it is. The same goes for tuples and variants.
+A temporary source gets a clone of its own, with ``b:Foo#``.
 
 For tuples, each individual element is cloned:
 
@@ -180,7 +198,7 @@ This expands to:
 .. das-doc: skip
 .. code-block:: das
 
-    def clone ( var dest:tuple<int;array<int>;string> -const; var src:tuple<int;array<int>;string> implicit ==const -const ) {
+    def clone ( var dest:tuple<int;array<int>;string> -const; var src:tuple<int;array<int>;string> ==const -const ) {
         dest._0 = src._0
         dest._1 := src._1
         dest._2 = src._2
@@ -198,7 +216,7 @@ This expands to:
 .. das-doc: skip
 .. code-block:: das
 
-    def clone ( var dest:variant<i:int;a:array<int>;s:string> -const; var src:variant<i:int;a:array<int>;s:string> implicit ==const -const ) {
+    def clone ( var dest:variant<i:int;a:array<int>;s:string> -const; var src:variant<i:int;a:array<int>;s:string> ==const -const ) {
         if ( src is i ) {
             set_variant_index(dest,0)
             dest.i = src.i

@@ -54,7 +54,7 @@ no parameter is a compile error.
 | Type | `=` | `<-` | `:=` |
 |---|---|---|---|
 | POD scalars (`int`, `float`, vectors, ...) | yes | yes | yes (becomes copy) |
-| `string` | yes (pointer copy) | yes | yes (new allocation) |
+| `string` | yes (pointer copy) | yes | yes (pointer copy, except from a `#` - see Strings) |
 | `array<T>` / `table<K;V>` | **no** | yes | yes |
 | struct, all-POD fields | yes | yes | yes (becomes copy) |
 | struct with array/table fields | **no** | yes | yes |
@@ -246,9 +246,12 @@ with_job_que() {
 ### Strings
 
 `string` is a pointer into the context's string heap; `var b = a` copies the pointer. `var c := a`
-clones only when the source is a temporary (`#`) string or `options multiple_contexts` is set -
+clones only when the source is a temporary (`#`) string, alone or anywhere inside a temporary struct,
+tuple, variant, array or table that is cloned, or `options multiple_contexts` is set -
 otherwise it is the same pointer copy as `=`; the reliable cross-context copy is `clone_string(a)`,
-which allocates in the *current* context's heap. A `var s : string` parameter is a writable local
+which allocates in the *current* context's heap. An `operator :=` is picked as
+a function is: one that takes `T` does not take a `T#`, neither as a whole value nor as a part of one, and
+the clone does not compile. Declare the source as `T | #`. A `var s : string` parameter is a writable local
 copy that does not propagate; `var s : string&` writes through to the caller. Interpolation
 (`"x = {x}"`) compiles to writes into one temporary string; an all-constant one folds at compile
 time.
