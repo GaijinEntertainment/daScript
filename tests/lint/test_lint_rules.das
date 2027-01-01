@@ -502,15 +502,18 @@ def test_style048_needs_match_required(t : T?) {
     t |> equal(length(found), 0, what)
 }
 
-[test(description = "STYLE027 names clone_to_move only for a push_clone loop over elements that cannot be copied: a loop over copyable elements and a loop whose push moves get the plain item", timeout = 1200)]
+[test(description = "STYLE027 names clone_to_move only for a push_clone loop over elements that cannot be copied or whose part has an operator :=: a loop over plain elements or pointers and a loop that calls push get the plain item", timeout = 1200)]
 def test_style027_clone_loop(t : T?) {
     let found <- style_findings(t, "_fixture_style027_clone.das", "STYLE027")
-    t |> equal(length(found), 3, "one finding per loop of the fixture")
+    t |> equal(length(found), 6, "one finding per loop of the fixture")
     for (f in found) {
         let names_clone = find(f.message, "clone_to_move(EXPR)") >= 0
         let says_moves = find(f.message, "moves them out of SRC") >= 0
+        let runs_operator = find(f.message, "runs no `operator :=`") >= 0
         let over_rows = find(f.message, "'rows'") >= 0
-        t |> equal(names_clone, over_rows, "only the uncopyable clone loop clones: {f.message}")
+        let over_counted = find(f.message, "'counted'") >= 0
+        t |> equal(names_clone, over_rows || over_counted, "only these two clone: {f.message}")
+        t |> equal(runs_operator, over_counted, "only the plain elements with an operator say so")
         t |> equal(says_moves, over_rows, "only that finding says what a bare item does")
     }
 }
