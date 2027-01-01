@@ -9,6 +9,7 @@ require daslib/sort_boost
 require daslib/cmp
 require daslib/coroutines
 require dastest/testing_boost public
+require _string_clone_init_helper
 
 [sideeffects]
 def make_test_array(var a : array<int>; extra : int = 0) {
@@ -555,6 +556,34 @@ def test_to_array(t : T?) {
         for (x, y in a, to_array(unsafe(each(a)))) {
             t |> equal(x, y)
         }
+    }
+}
+
+struct NumberedName {
+    id : int
+    name : string
+}
+
+[test(description = "a comprehension over a temporary array makes a regular array or table of its numbers, as they are, in a tuple, in k => v or read from a struct, and to_array copies strings and structs")]
+def test_regular_array_of_a_temporary_one(t : T?) {
+    let numbers <- [1, 3]
+    let names <- [NumberedName(id = 4, name = "four {length(numbers)}")]
+    lock(numbers) $(temporary_numbers) {
+        let same : array<int> <- [for (x in temporary_numbers); x; where x > 1]
+        t |> equal(same[0], 3)
+        let pairs : array<tuple<int; int>> <- [for (x in temporary_numbers); (x, x + 1)]
+        t |> equal(pairs[1]._0, 3)
+        let squares : table<int; int> <- { for (x in temporary_numbers); x => x * x }
+        t |> equal(squares?[3] ?? 0, 9)
+        let copied : array<int> <- to_array(unsafe(each(temporary_numbers)))
+        t |> equal(copied[1], 3)
+    }
+    lock(names) $(temporary_names) {
+        let ids : array<int> <- [for (x in temporary_names); x.id]
+        t |> equal(ids[0], 4)
+        let copied : array<NumberedName> <- to_array(unsafe(each(temporary_names)))
+        t |> equal(copied[0].name, names[0].name)
+        t |> success(!same_string_storage(copied[0].name, names[0].name), "the string is copied")
     }
 }
 
