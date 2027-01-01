@@ -4985,14 +4985,7 @@ def public log_aot_emit_errors(program : ProgramPtr) : bool {
         return false
     }
     for (err in program.errors) {
-        var msg = "{describe(err.at)}: error[{int(err.cerr)}]: {err.what}"
-        if (!empty(err.extra)) {
-            msg += " -- {err.extra}"
-        }
-        if (!empty(err.fixme)) {
-            msg += " -- {err.fixme}"
-        }
-        to_log(LOG_ERROR, "{msg}\n")
+        to_log(LOG_ERROR, "{describe(err)}\n")
     }
     return true
 }

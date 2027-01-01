@@ -513,6 +513,42 @@ def style_findings(t : T?; fixture, code : string) : array<LintIssue> {
     return <- found
 }
 
+class PanicOnReturn : AstVisitor {
+    def override preVisitExprReturn(expr : ExprReturn?) : void {
+        panic("no rule for this return")
+    }
+}
+
+[test(description = "a panic of a lint rule is recorded on the program it checked, and a program whose rules all ran has none", timeout = 1200)]
+def test_lint_rule_panics(t : T?) {
+    var inscope access <- make_file_access("")
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.export_all = true
+            compile_file("{get_das_root()}/tests/lint/_fixture_lint_span.das", access,
+                         unsafe(addr(mg)), cop) $(ok; program; issues) {
+                if (!ok) {
+                    t |> failure("the fixture failed to compile: {issues}")
+                    return
+                }
+                let nothing : table<string>
+                var found : array<LintIssue>
+                style_lint_collect_issues(program, found, nothing, nothing)
+                t |> equal(lint_rule_panics(program), "")
+                var rule = new PanicOnReturn()
+                make_visitor(*rule) $(adapter) {
+                    visit(program, adapter)
+                }
+                unsafe {
+                    delete rule
+                }
+                let report = lint_rule_panics(program)
+                t |> success(find(report, "no rule for this return") >= 0, report)
+            }
+        }
+    }
+}
+
 [test(description = "STYLE048 reports every if/elif chain over constants with its exact match rewrite and dead-arm text, and none from the quiet functions", timeout = 1200)]
 def test_style048_hints(t : T?) {
     let found <- style_findings(t, "_fixture_style048_hints.das", "STYLE048")

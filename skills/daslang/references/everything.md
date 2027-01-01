@@ -6948,6 +6948,7 @@ The lint_config module loads `{get_das_root()}/.lint_config` (a TOML file with a
 
 ### Structured findings
 
+- `lint_rule_panics` - The panics of the lint rules run over a program that compiled, a line each; empty when every rule ran to its end.
 - `make_lint_issue`
 
 ### Fixes

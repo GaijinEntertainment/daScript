@@ -660,6 +660,14 @@ struct public LintIssue {
     fix : LintFix           //!< the edit that resolves the finding; line 0 when the rule offers none
 }
 
+def public lint_rule_panics(prog : ProgramPtr) : string {
+    //! The panics of the lint rules run over a program that compiled, a
+    //! line each; empty when every rule ran to its end. A rule that
+    //! panics drops the findings it still owed.
+    if (!prog.flags.macroException) return ""
+    return join([for (e in prog.errors); describe(e)], "\n")
+}
+
 def public applied_lint_fix_spans(text : string; fixes : array<LintFix>) : array<int3> {
     var line_start : array<int>
     line_start |> push(0)

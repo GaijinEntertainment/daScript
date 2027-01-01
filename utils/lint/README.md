@@ -26,7 +26,8 @@ so the folder never outgrows the tree and a lint running beside this one never r
 The entry opens with the version of the lint that wrote it and the `DAS_LINT_CONFIG_PATH` in force,
 then lists the content hash of every module source the file's compile read and of every
 `.lint_config` that can steer it. A run that finds all of it unchanged prints `CACHED` for the file
-and does not compile it. A file with findings, or one that fails to compile, is never recorded. The
+and does not compile it. A file with findings, one that fails to compile, or one a rule panics on is
+never recorded; such a panic fails the file like a compile error. The
 folder is versioned by the semantic hash of the runner's `[lint_tool_entry]` `main`, every function
 it reaches included: the `lint_tool_hash` simulate macro (`daslib/lint_config.das`) compares it with
 `lint_hash.txt` while the runner compiles and empties the folder when it differs, so a changed rule
