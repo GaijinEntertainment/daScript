@@ -344,6 +344,69 @@ def test_unsafe_block_scope(t : T?) {
     }
 }
 
+def unsafe_initializer_source() : string {
+    return [
+        /*  1 */ "options gen2",
+        /*  2 */ "",
+        /*  3 */ "struct Slot \{",
+        /*  4 */ "    id : int",
+        /*  5 */ "\}",
+        /*  6 */ "",
+        /*  7 */ "[unsafe_operation]",
+        /*  8 */ "def operator =(var dst : Slot&; src : Slot) \{",
+        /*  9 */ "    dst.id = src.id + 1",
+        /* 10 */ "\}",
+        /* 11 */ "",
+        /* 12 */ "struct Plain \{",
+        /* 13 */ "    id : int",
+        /* 14 */ "\}",
+        /* 15 */ "",
+        /* 16 */ "def operator =(var dst : Plain&; src : Plain) \{",
+        /* 17 */ "    dst.id = src.id + 1",
+        /* 18 */ "\}",
+        /* 19 */ "",
+        /* 20 */ "[export]",
+        /* 21 */ "def initialized(slot : Slot; plain : Plain) : int \{",
+        /* 22 */ "    var id = 0",
+        /* 23 */ "    unsafe \{",
+        /* 24 */ "        let made = slot",
+        /* 25 */ "        id = made.id",
+        /* 26 */ "    \}",
+        /* 27 */ "    unsafe \{",
+        /* 28 */ "        let made = plain",
+        /* 29 */ "        id += made.id",
+        /* 30 */ "    \}",
+        /* 31 */ "    return id",
+        /* 32 */ "\}"
+    ] |> join("\n")
+}
+
+[test(description = "with the initializer helper inlined, as the lint tool compiles, STYLE024 keeps the unsafe block around an initializer through an unsafe operator = and reports the block around a safe one")]
+def test_style024_inlined_initializer(t : T?) {
+    var inscope access <- make_file_access("")
+    let path = "{get_das_root()}/tests/lint/_style024_initializer_fixture.das"
+    set_file_source(access, path, unsafe_initializer_source())
+    using() $(var mg : ModuleGroup) {
+        using() $(var cop : CodeOfPolicies) {
+            cop.export_all = true
+            cop.lint_check = true
+            cop.no_optimizations = true
+            cop.no_fold_unsafe = true
+            compile_file(path, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
+                if (!ok) {
+                    t |> failure("fixture failed to compile: {issues}")
+                    return
+                }
+                let empty_set : table<string>
+                var found : array<LintIssue>
+                style_lint_collect_issues(program, found, empty_set, empty_set)
+                let lines <- [for (issue in found); issue.line; where issue.code == "STYLE024"]
+                t |> equal(lines, [27])
+            }
+        }
+    }
+}
+
 let DEAD_ARM = ("STYLE048: this if/elif arm can never run; " +
                 "the arms before it already take every value it tests")
 

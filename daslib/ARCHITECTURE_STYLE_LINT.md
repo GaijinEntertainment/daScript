@@ -75,6 +75,8 @@ Companion to `ARCHITECTURE.md` in this folder. The rest of the lint family - per
   `st024_needs_unsafe_uninitialized` <-> the `unsafe_structure_uninitialized` test in
   `InferTypes::preVisit(ExprMakeStruct *)` (`src/ast/ast_infer_type_make.cpp`), condition for
   condition, `isLambda` included though a lambda's structure has no field initializers;
+  `is_initializer_helper` <-> the names of `initHelperOperator` (`src/ast/ast_generate.cpp`);
+  `is_pointer_step` <-> the names pointer arithmetic lowers to (`src/ast/ast_infer_type_op.cpp`);
   `policy_option_for`'s `fallback` at each call <-> that option's default in `CodeOfPolicies`
   (`include/daScript/simulate/code_of_policies.h`); `style036_inert_contract` <-> infer's
   contract clearing. Nothing fails when one side moves alone.

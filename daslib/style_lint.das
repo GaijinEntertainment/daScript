@@ -2224,7 +2224,10 @@ class StyleLintVisitor : AstVisitor {
             mark_unsafe_in_stack()
             return
         }
-        if (expr.genFlags.generated) return
+        if (expr.genFlags.generated) {
+            if (generated_call_needs_unsafe(expr)) mark_unsafe_in_stack()
+            return
+        }
         if (call_func_needs_unsafe(expr.func, expr.flags.isForLoopSource)
                 || call_binds_typed_pointer_to_void_ref(expr)) {
             mark_unsafe_in_stack()
@@ -4980,6 +4983,10 @@ class StyleLintVisitor : AstVisitor {
         if (expr.genFlags.generated) return
         if (declaration_owns_unsafe(expr)) mark_unsafe_in_stack()
         for (v in expr.variables) {
+            if (v.init != null && v.init._type == null) {
+                mark_non_local_let_ref_in_stack()
+                return
+            }
             continue if (
                 v._type == null ||
                 !v._type.flags.ref ||
@@ -4999,6 +5006,22 @@ class StyleLintVisitor : AstVisitor {
             || func.moreFlags.unsafeWhenNotCloneArray
             || (func.moreFlags.unsafeOutsideOfFor && !is_for_loop_src))
     }
+
+    //! An initializer through an operator is a generated call of a helper of
+    //! daslib/builtin.das, or of the operator itself where the helper inlines.
+    //! A comprehension fills its array with a generated `push` or `emplace`.
+    def generated_call_needs_unsafe(expr : ExprCall?) : bool {
+        return false if (expr.func == null)
+        return true if (expr.func.moreFlags2.inheritedUnsafe)
+        return false if (!expr.func.flags.unsafeOperation)
+        let name = "{root_generic(expr.func).name}"
+        return name == "push" || name == "emplace" || is_assignment_operator(name)
+    }
+
+    def is_initializer_helper(name : string) : bool =>
+        (name == "clone_to_move" || name == "clone_to_move_ref"
+            || name == "copy_to_move" || name == "copy_to_move_ref"
+            || name == "move_to_move" || name == "move_to_move_ref")
 
     //! infer wants `unsafe` at a call binding a typed pointer to a non-builtin `var p : void?&`
     def call_binds_typed_pointer_to_void_ref(expr : ExprCall?) : bool {
@@ -5021,15 +5044,23 @@ class StyleLintVisitor : AstVisitor {
     }
 
     //! `unsafe(...)` wraps an expression: a delete, a move, a clone or an assignment inside it does
-    //! not parse, and the delete a `var inscope` adds has no text at all.
+    //! not parse, and the delete a `var inscope` adds has no text at all. The operator of an
+    //! initializer runs outside the parentheses.
     def has_no_expression_form(op : Expression?) : bool {
         return true if (op is ExprDelete || op is ExprMove || op is ExprClone || op is ExprCopy)
         return is_assignment_operator("{(op as ExprOp2).op}") if (op is ExprOp2)
         return false if (!(op is ExprCall) || (op as ExprCall).func == null)
         let call = op as ExprCall
+        let name = "{root_generic(call.func).name}"
         return (lowered_unsafe_delete(call) || is_lowered_unsafe_clone(call)
-            || is_assignment_operator("{root_generic(call.func).name}"))
+            || is_assignment_operator(name)
+            || (call.genFlags.generated && is_initializer_helper(name))
+            || is_pointer_step(name))
     }
+
+    //! `p += n` and `p -= n` on a pointer
+    def is_pointer_step(name : string) : bool =>
+        name == "i_das_ptr_set_add" || name == "i_das_ptr_set_sub"
 
     //! An operator on a property or an index ends with the operator's own
     //! name; for a derived struct `=` calls copy`derived, and so on.
@@ -5094,7 +5125,18 @@ class StyleLintVisitor : AstVisitor {
         st029_record_func(expr.func)
         if (!expr.genFlags.generated) mark_unsafe_in_stack()
     }
-    def override preVisitExprCopy(expr : ExprCopy?) : void { st029_record_func(expr.func) }
+    //! In a generic the operands have no type yet, and an instance
+    //! may run an unsafe operator.
+    def mark_untyped_assignment(expr : ExprOp2?) : void {
+        if (!expr.genFlags.generated && (expr.left._type == null || expr.right._type == null)) {
+            mark_unsafe_in_stack()
+        }
+    }
+
+    def override preVisitExprCopy(expr : ExprCopy?) : void {
+        st029_record_func(expr.func)
+        mark_untyped_assignment(expr)
+    }
     //! Mirrors infer's move rules: a class moves only under unsafe, and so does a value that needs
     //! inscope under strict_smart_pointers (a smart pointer moved by value when the option is off);
     //! an untyped operand counts too, so a needed wrap is never reported as redundant.
@@ -5110,7 +5152,10 @@ class StyleLintVisitor : AstVisitor {
             mark_unsafe_in_stack()
         }
     }
-    def override preVisitExprClone(expr : ExprClone?) : void { st029_record_func(expr.func) }
+    def override preVisitExprClone(expr : ExprClone?) : void {
+        st029_record_func(expr.func)
+        mark_untyped_assignment(expr)
+    }
     def override preVisitExprVar(expr : ExprVar?) : void {
         if (expr.variable != null) st029_record_mod(expr.variable._module)
         else st029_record_unresolved_name("{expr.name}")

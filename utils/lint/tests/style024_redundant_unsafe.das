@@ -34,6 +34,7 @@ options _nolint = "STYLE042"
 //   unsafeOutsideOfFor outside a for-loop source) is set, an ExprMove of
 //   a class or of a value that needs inscope, and a non-inscope local
 //   whose type needs inscope. If nothing matches, the wrap is redundant.
+// An initializer through an operator marked unsafe counts too.
 //
 // Note: the parser-flag form (`unsafe(expr)`) only survives compile-time
 // folding when `no_optimizations + no_infer_time_folding` is set; the
