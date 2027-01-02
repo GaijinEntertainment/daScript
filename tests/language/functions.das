@@ -850,6 +850,38 @@ class UnsafeMethodHolder {
     def reset(var x : int&) {
         x = 1
     }
+    def reset_and_lock(var x : int&) {
+        unsafe(reset(x))
+        unsafe {
+            reset(x)
+            lock(x)
+            x += 10
+        }
+    }
+    [unsafe_operation]
+    def sealed lock(var x : int &) {
+        x = 2
+    }
+    [unsafe_operation]
+    def scaled(x : int; scale : int = 2) : int => x * scale
+    def scaled_by_four(x : int) : int => unsafe(scaled([x = x, scale = 4]))
+    [unsafe_operation]
+    def scaled_block(tag : int; scale : int = 2; blk : block<() : int>) : int =>
+        tag + scale * invoke(blk)
+}
+
+class QuietMethodHolder : UnsafeMethodHolder {
+    def override reset(var x : int&) {
+        x = 3
+    }
+}
+
+class LoudMethodHolder : QuietMethodHolder {
+    [unsafe_operation]
+    def override reset(var x : int&) {
+        unsafe(super.reset(x))
+        x += 20
+    }
 }
 
 [test(description = "`@@` of an [unsafe_operation] function compiles inside `unsafe(...)` and inside an `unsafe` block, and calls it; a class whose method has the mark builds its method table without one")]
@@ -868,9 +900,45 @@ def test_address_of_unsafe_function(t : T?) {
     t |> equal(a, 0)
     t |> equal(b, 0)
     var holder = new UnsafeMethodHolder()
-    holder->reset(a)
+    unsafe(holder->reset(a))
     t |> equal(a, 1)
     unsafe {
         delete holder
+    }
+}
+
+[test(description = "a call of a class method marked [unsafe_operation] compiles inside `unsafe(...)` and inside an `unsafe` block: through the object, from another method, of a sealed method, of an override that does not repeat the mark, through its own class and through the base, and of that override through `super`; an override may repeat the mark; the method read as a value compiles inside `unsafe(...)`, and so does a call with named arguments, with a piped block too")]
+def test_call_of_unsafe_method(t : T?) {
+    var a = 5
+    var holder = new UnsafeMethodHolder()
+    holder->reset_and_lock(a)
+    t |> equal(a, 12)
+    unsafe(holder->lock(a))
+    t |> equal(a, 2)
+    var quiet = new QuietMethodHolder()
+    unsafe(quiet->reset(a))
+    t |> equal(a, 3)
+    a = 0
+    var base : UnsafeMethodHolder? = quiet
+    unsafe(base->reset(a))
+    t |> equal(a, 3)
+    var loud = new LoudMethodHolder()
+    unsafe(loud->reset(a))
+    t |> equal(a, 23)
+    let reset_value = unsafe(holder.reset)
+    invoke(reset_value, *holder, a)
+    t |> equal(a, 1)
+    invoke(unsafe(loud.reset), *loud, a)
+    t |> equal(a, 23)
+    t |> equal(unsafe(holder->scaled([x = 3, scale = 5])), 15)
+    t |> equal(holder->scaled_by_four(3), 12)
+    let piped = unsafe(holder->scaled_block(1, scale = 3) $ {
+        return 4
+    })
+    t |> equal(piped, 13)
+    unsafe {
+        delete holder
+        delete quiet
+        delete loud
     }
 }

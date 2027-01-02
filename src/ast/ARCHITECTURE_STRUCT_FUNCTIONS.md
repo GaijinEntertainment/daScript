@@ -158,8 +158,20 @@ assignment or the call, and an `unsafe` block there is enough.
 `@@` of a function marked `[unsafe_operation]`, by hand or by `#unsafe-clone`, asks for `unsafe` where the
 address is taken (`reportUnsafeAddr`): the type of a function pointer does not carry the mark, so no call
 through it can ask. A class method is a function-pointer field, and the parser writes the `@@` that fills
-it. The user has no place to put `unsafe` there, so that address is `alwaysSafe`, and a call through the
-field, `obj->method()`, asks for nothing.
+it. The user has no place to put `unsafe` there, so that address is `alwaysSafe`.
+
+## A call of an unsafe method (`ast_infer_type_function.cpp`) {#unsafe-method-call}
+
+A method call is an invoke of the method field, and the type of that field carries no mark. So the invoke
+looks at the function the field holds in the class the call names: `obj->method()` asks for `unsafe` when
+that function is marked `[unsafe_operation]` (`reportUnsafeMethodCall`). A read of the field as a value,
+`obj.method` or `obj?.method`, asks for the same reason `@@` does (`reportUnsafeMethodField`).
+
+A call through a base class names the base's function and runs the override. So the function of an
+override of a marked method is marked by inference, written there or not (`markUnsafeOverride`), and a
+direct call of it, `super.method()` and `@@` of it ask as for any marked function. An override that adds
+the mark to a method whose base has none, an abstract one included, is an error: a call through the base
+would ask for nothing.
 
 ## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
 

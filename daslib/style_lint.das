@@ -2353,10 +2353,31 @@ class StyleLintVisitor : AstVisitor {
 
     //! preVisitExprInvoke runs before the invoke has a frame of its own
     def override preVisitExprLooksLikeCall(var expr : ExprLooksLikeCall?) : void {
-        if (!expr.genFlags.generated && expr is ExprInvoke
-                && invoke_binds_another_pointer_type(unsafe(reinterpret<ExprInvoke?>(expr)))) {
+        return if (expr.genFlags.generated || !(expr is ExprInvoke))
+        let invoke = unsafe(reinterpret<ExprInvoke?>(expr))
+        if (invoke_binds_another_pointer_type(invoke) || invoke_calls_untyped_method(invoke)) {
             mark_unsafe_in_stack()
         }
+    }
+
+    //! A method call names its class by type; a read of the method
+    //! as a value, `obj.method`, names the object.
+    def reads_unsafe_method(methodField : ExprField?) : bool {
+        let named = (methodField.value is ExprTypeDecl
+            ? (methodField.value as ExprTypeDecl).typeexpr : methodField.value._type)
+        return false if (named == null)
+        let classType = named.baseType == Type.tPointer ? named.firstType : named
+        return false if (classType == null || classType.baseType != Type.tStructure)
+        let method = find_method_function(classType.structType, string(methodField.name))
+        return method != null && method.flags.unsafeOperation
+    }
+
+    //! In a generic the object has no class yet, and an instance may
+    //! call a method marked [unsafe_operation].
+    def invoke_calls_untyped_method(expr : ExprInvoke?) : bool {
+        return false if (!expr.isInvokeMethod || empty(expr.arguments))
+        let callee = expr.arguments[0]
+        return callee is ExprField && (callee as ExprField).value._type == null
     }
 
     def invoke_binds_another_pointer_type(expr : ExprInvoke?) : bool {
@@ -5289,9 +5310,15 @@ class StyleLintVisitor : AstVisitor {
     }
 
     def override preVisitExprField(expr : ExprField?) : void {
-        if (!expr.genFlags.generated && expr.value != null
-                && expr.value._type != null
-                && expr.value._type.baseType == Type.tVariant) {
+        return if (expr.genFlags.generated || expr.value == null)
+        let from = expr.value._type
+        if ((from != null && from.baseType == Type.tVariant) || reads_unsafe_method(expr)) {
+            mark_unsafe_in_stack()
+        }
+    }
+
+    def override preVisitExprSafeField(expr : ExprSafeField?) : void {
+        if (!expr.genFlags.generated && expr.value != null && reads_unsafe_method(expr)) {
             mark_unsafe_in_stack()
         }
     }

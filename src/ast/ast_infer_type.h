@@ -713,6 +713,9 @@ namespace das {
         bool markCallerUnsafe(ExprCall *expr);
         void reportUnsafeAddr(ExprAddr *expr);
         void reportUnsafeCall(ExprCall *expr);
+        void reportUnsafeMethodCall(ExprInvoke *expr);
+        void reportUnsafeMethodField(ExprField *expr);
+        void markUnsafeOverride(Structure *cls, const Structure::FieldDeclaration &decl);
         bool initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at);
         ExpressionPtr promoteInitToAssign(const string &opName, const TypeDeclPtr &varType, const ExpressionPtr &init, const LineInfo &at);
 

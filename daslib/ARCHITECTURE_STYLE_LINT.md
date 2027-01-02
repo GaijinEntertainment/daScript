@@ -80,6 +80,8 @@ Companion to `ARCHITECTURE.md` in this folder. The rest of the lint family - per
   `binds_another_pointer_type` <-> `InferTypes::verifyPointerArgument`, and
   `call_binds_another_pointer_type` <-> its call in `InferTypes::visit(ExprCall *)`, which exempts a
   builtin and a `@move_out` parameter;
+  `reads_unsafe_method` <-> `InferTypes::reportUnsafeMethodCall` and `reportUnsafeMethodField`
+  (`src/ast/ast_infer_type_function.cpp`), a method call and a read of the method as a value;
   `policy_option_for`'s `fallback` at each call <-> that option's default in `CodeOfPolicies`
   (`include/daScript/simulate/code_of_policies.h`); `style036_inert_contract` <-> infer's
   contract clearing. Nothing fails when one side moves alone.
