@@ -1,60 +1,63 @@
 include_guard(GLOBAL)
-include(ExternalProject)
 
 	IF(WIN32 AND MSVC)
-		# MSVC: build OpenSSL from sources via `perl Configure VC-WIN64A` + nmake.
-		# Both are MSVC-only — perl invokes OpenSSL's MSVC-flavored config and
-		# nmake is the MSVC make tool. clang-mingw / gcc-mingw take the ELSE
-		# branch below and pick up the system OpenSSL from the mingw sysroot.
-		# OPENSSL_ROOT_DIR defaults to a build-dir-local openssl/, but honors an
-		# override (env DASLANG_OPENSSL_DIR, or -DOPENSSL_ROOT_DIR) so OpenSSL can
-		# be built once into a shared per-machine cache and reused across build
-		# dirs / worktrees instead of rebuilt per build dir. CI sets neither, so
-		# its per-build-dir path (and the build-clangcl/openssl cache) is unchanged.
-		if(NOT OPENSSL_ROOT_DIR AND DEFINED ENV{DASLANG_OPENSSL_DIR})
-			set(OPENSSL_ROOT_DIR "$ENV{DASLANG_OPENSSL_DIR}")
-		endif()
-		if(NOT OPENSSL_ROOT_DIR)
-			set(OPENSSL_ROOT_DIR "${CMAKE_BINARY_DIR}/openssl")
-		endif()
-		find_package(OpenSSL QUIET PATHS "${OPENSSL_ROOT_DIR}")
+		set(_OSSL_CACHE "${OPENSSL_ROOT_DIR}")
+		find_package(OpenSSL QUIET)
 		IF(NOT OpenSSL_FOUND)
-			MESSAGE(STATUS "OpenSSL: OpenSSL not found at ${OPENSSL_ROOT_DIR} - building 3.5.1 from source (one-time per OPENSSL_ROOT_DIR)")
-			# Build openssl from sources
+			include("${CMAKE_CURRENT_LIST_DIR}/openssl_build.cmake")
+			if(NOT _OSSL_CACHE)
+				set(_OSSL_CACHE "$ENV{DASLANG_OPENSSL_DIR}")
+			endif()
+			if(NOT _OSSL_CACHE)
+				set(_OSSL_CACHE "${CMAKE_BINARY_DIR}/openssl")
+			endif()
 			if(${CMAKE_SIZEOF_VOID_P} EQUAL 8)
 				set(OPENSSL_ARCH "VC-WIN64A")
 			else()
 				set(OPENSSL_ARCH "VC-WIN32")
 			endif()
+			set(_OSSL_COMPILER "${CMAKE_C_COMPILER}")
+			if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+				unset(_OSSL_COMPILER)
+				find_program(_OSSL_COMPILER NAMES cl REQUIRED
+					NO_CACHE)
+			endif()
+			file(SHA256 "${_OSSL_COMPILER}" _OSSL_COMPILER_HASH)
+			file(SHA256 "${CMAKE_CURRENT_LIST_DIR}/openssl_build.cmake"
+				_OSSL_RECIPE_HASH)
+			set(_OSSL_IDENTITY "${_OSSL_RECIPE_HASH}|${OPENSSL_ARCH}|")
+			string(APPEND _OSSL_IDENTITY
+				"${_OSSL_COMPILER}|${_OSSL_COMPILER_HASH}|")
+			foreach(_tool IN ITEMS lib.exe link.exe nasm.exe perl.exe)
+				unset(_OSSL_TOOL)
+				find_program(_OSSL_TOOL NAMES "${_tool}" NO_CACHE)
+				if(_OSSL_TOOL)
+					file(SHA256 "${_OSSL_TOOL}" _OSSL_TOOL_HASH)
+					string(APPEND _OSSL_IDENTITY
+						"${_OSSL_TOOL}|${_OSSL_TOOL_HASH}|")
+				endif()
+			endforeach()
+			foreach(_name IN ITEMS INCLUDE LIB CL _CL_ LINK _LINK_
+				CFLAGS CPPFLAGS LDFLAGS ASFLAGS ARFLAGS
+				VCToolsVersion WindowsSDKVersion UCRTVersion
+				WindowsSdkDir UniversalCRTSdkDir)
+				string(APPEND _OSSL_IDENTITY "${_name}=$ENV{${_name}}|")
+			endforeach()
+			string(SHA256 _OSSL_KEY "${_OSSL_IDENTITY}")
+			set(OPENSSL_ROOT_DIR "${_OSSL_CACHE}/${_OSSL_KEY}")
 			set(OPENSSL_INCLUDE_DIR ${OPENSSL_ROOT_DIR}/include)
 			set(OPENSSL_LIBRARIES ${OPENSSL_ROOT_DIR}/lib)
 			set(OPENSSL_LIBRARIES_FILES ${OPENSSL_ROOT_DIR}/lib/libcrypto.lib ${OPENSSL_ROOT_DIR}/lib/libssl.lib)
-
-			# clang-cl also satisfies MSVC, but the VS ClangCL toolset puts clang's
-			# resource include (whose <stdint.h>/<vadefs.h> use #include_next) on
-			# INCLUDE; OpenSSL builds with plain cl, which rejects #include_next (C1021).
-			# Run nmake through a wrapper that strips the clang resource dir from INCLUDE
-			# so cl falls back to MSVC's stdint.h. (The strip propagates via env to
-			# nmake's recursive cl children; a `nmake CC=clang-cl` override does not.)
-			IF(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-				SET(_OSSL_BUILD_CMD ${CMAKE_COMMAND} -P ${PROJECT_SOURCE_DIR}/cmake/scrub_openssl_include.cmake -- nmake)
-				SET(_OSSL_INSTALL_CMD ${CMAKE_COMMAND} -P ${PROJECT_SOURCE_DIR}/cmake/scrub_openssl_include.cmake -- nmake install_sw)
-			ELSE()
-				SET(_OSSL_BUILD_CMD nmake)
-				SET(_OSSL_INSTALL_CMD nmake install_sw)
-			ENDIF()
-			# Note that under Ninja it should be run from VS developer code Prompt to setup all variables (or call vcvarsall.bat)
-			ExternalProject_Add(openssl_build
-				URL "https://www.openssl.org/source/openssl-3.5.1.tar.gz"
-				URL_HASH SHA256=529043b15cffa5f36077a4d0af83f3de399807181d607441d734196d889b641f
-				DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-				INACTIVITY_TIMEOUT 60
-				PREFIX ${OPENSSL_ROOT_DIR}
-				CONFIGURE_COMMAND perl Configure ${OPENSSL_ARCH} no-shared --prefix=${OPENSSL_ROOT_DIR} --openssldir=${OPENSSL_ROOT_DIR}
-				BUILD_COMMAND ${_OSSL_BUILD_CMD}
-				INSTALL_COMMAND ${_OSSL_INSTALL_CMD}
-				BUILD_IN_SOURCE 1
-				BUILD_BYPRODUCTS ${OPENSSL_LIBRARIES_FILES}
+			message(STATUS "OpenSSL: source cache ${OPENSSL_ROOT_DIR}")
+			add_custom_target(openssl_build
+				COMMAND "${CMAKE_COMMAND}"
+					"-DOPENSSL_ROOT_DIR=${OPENSSL_ROOT_DIR}"
+					"-DOPENSSL_ARCH=${OPENSSL_ARCH}"
+					"-DOPENSSL_COMPILER=${_OSSL_COMPILER}"
+					"-DOPENSSL_WORK=${CMAKE_BINARY_DIR}/openssl-work"
+					-P "${CMAKE_CURRENT_LIST_DIR}/openssl_build.cmake"
+				BYPRODUCTS ${OPENSSL_LIBRARIES_FILES}
+				VERBATIM
 			)
 			list(APPEND OPENSSL_LIBRARIES_FILES Crypt32.lib)
 			SET(OPENSSL_FROM_SOURCES TRUE)

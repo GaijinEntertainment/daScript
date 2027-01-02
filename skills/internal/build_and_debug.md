@@ -31,15 +31,15 @@ This skill uses `bin/Release/daslang.exe` in examples below (the dominant local-
 - **Do not assume build failure** from lack of output - MSVC and most generators are silent during compilation and only print when there are warnings/errors or when it finishes
 - For incremental builds after editing a single `.cpp` file, expect ~2-5 minutes. For changes touching headers, expect longer
 
-### Shared OpenSSL cache (Windows/MSVC) - the big first-build lever
+### Shared OpenSSL cache (Windows/MSVC)
 
-On **Windows/MSVC**, the dominant cost of a *fresh* build dir is **dasHV building OpenSSL 3.5.1 from source** (~15 min of the clean build): `modules/dasHV/CMakeLists.txt` defaults `OPENSSL_ROOT_DIR` to `${CMAKE_BINARY_DIR}/openssl` (per build dir), so every new `build*/` and every worktree rebuilds it. The configure prints which path it took - `dasHV: ... building 3.5.1 from source` vs `dasHV: using prebuilt OpenSSL <version> (include: <dir>) - skipping source build`.
+`cmake/DasOpenSSL.cmake` first discovers toolchain-provided OpenSSL. Otherwise it builds pinned OpenSSL 3.5.1 with JOM, downloading verified JOM when absent. It runs one worker per logical core; `CMAKE_BUILD_PARALLEL_LEVEL` in the build environment sets another number. The parent build's `-j` or `--parallel` flag does not reach it.
 
-To build OpenSSL **once and reuse it everywhere**, point it at a shared cache (it's an `IF(NOT OpenSSL_FOUND)` gate - first build populates the dir, all later builds `find_package` -> skip):
+To reuse the source-built dependency across build directories, choose a shared cache:
 - **Env (covers CLI + VS Code):** set `DASLANG_OPENSSL_DIR=%LOCALAPPDATA%/daslang/openssl` once in your environment.
 - **Per-configure:** `cmake ... -DOPENSSL_ROOT_DIR=<shared-dir>`.
 
-The default (no env, no flag) stays per-build-dir, so **CI is unchanged** - its lanes use vcpkg (`vcpkg install openssl` + the vcpkg toolchain) or a cached from-source `build-clangcl/openssl` for the same effect. Linux/macOS use the system OpenSSL (brew/apt/mingw sysroot), so this is MSVC-only.
+The default is `${CMAKE_BINARY_DIR}/openssl`. Source installs occupy identity subdirectories keyed by the recipe, architecture, compiler and build-tool hashes, SDK and flags. Every build verifies the installed headers and libraries under the cache lock and rebuilds an incomplete or changed install. A populated `OPENSSL_ROOT_DIR` can still select a prebuilt package. Linux/macOS and mingw use system OpenSSL.
 
 ## Build failures by symptom
 
