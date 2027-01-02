@@ -2,6 +2,7 @@
 #include "daScript/misc/platform.h"
 
 #include "module_builtin.h"
+#include "module_builtin_fio_temp.h"
 
 #include "daScript/daScriptModule.h"
 
@@ -317,6 +318,13 @@ namespace das {
     char * builtin_fs_temp_directory ( char * & error, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     char * builtin_fs_create_temp_file ( const char * prefix, const char * ext, char * & error, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     char * builtin_fs_create_temp_directory ( const char * prefix, char * & error, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
+    std::filesystem::path create_temp_path (
+        const char *, const char *, bool,
+        std::mt19937 &, std::error_code & ec
+    ) {
+        ec = std::make_error_code(std::errc::operation_not_supported);
+        return {};
+    }
     int builtin_popen_argv ( const Array & args_arr, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     int builtin_popen_argv_in ( const Array & args_arr, const char * cwd, const Array & env, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     int builtin_popen_argv_pipe ( const Array & args_arr, const TBlock<void,const FILE *,const FILE *> & blk, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
@@ -440,8 +448,6 @@ namespace das {
 #endif
 
 #include <filesystem>
-#include <fstream>
-#include <random>
 #include <cerrno>            // errno for non-blocking process_drain
 
 namespace das {
@@ -3457,47 +3463,61 @@ namespace das {
         return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
-    static std::filesystem::path generate_unique_temp_path ( const char * prefix, const char * ext, std::error_code & ec ) {
+    std::filesystem::path create_temp_path (
+        const char * prefix, const char * ext, bool directory,
+        std::mt19937 & gen, std::error_code & ec
+    ) {
         auto tmp = std::filesystem::temp_directory_path(ec);
         if ( ec ) return {};
-        std::random_device rd;
-        std::mt19937 gen(rd());
         std::uniform_int_distribution<uint32_t> dis;
         for ( int i = 0; i < 100; ++i ) {
+            ec.clear();
             auto name = string(prefix ? prefix : "tmp") + "_" + das::to_string(dis(gen))
                 + (ext ? ext : "");
             // In order to support EASTL do not mix strings.
             auto p = tmp / das_to_path(name.c_str());
-            if ( !std::filesystem::exists(p, ec) && !ec ) return p;
+            if ( directory ) {
+                if ( std::filesystem::create_directory(p, ec) ) return p;
+                if ( !ec ) ec = std::make_error_code(std::errc::file_exists);
+            } else {
+                auto path = path_to_das(p);
+                auto file = das_fopen_utf8(path.c_str(), "wbx");
+                if ( file ) {
+                    fclose(file);
+                    return p;
+                }
+                ec = std::error_code(errno, std::generic_category());
+            }
+            if ( ec != std::errc::file_exists ) return {};
         }
         return {};
     }
 
-    char * builtin_fs_create_temp_file ( const char * prefix, const char * ext, char * & error, Context * ctx, LineInfoArg * at ) {
+    static char * create_temp (
+        const char * prefix, const char * ext, bool directory,
+        char * & error, Context * ctx, LineInfoArg * at
+    ) {
         error = nullptr;
+        std::random_device rd;
+        std::mt19937 gen(rd());
         std::error_code ec;
-        auto p = generate_unique_temp_path(prefix, ext, ec);
+        auto p = create_temp_path(prefix, ext, directory, gen, ec);
         if ( ec ) { error = ec_to_string(ec, ctx, at); return nullptr; }
-        if ( p.empty() ) return nullptr;
-        std::ofstream ofs(p, std::ios::binary);
-        if ( !ofs ) return nullptr;
-        ofs.close();
         auto s = path_to_das(p);
         return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
-    char * builtin_fs_create_temp_directory ( const char * prefix, char * & error, Context * ctx, LineInfoArg * at ) {
-        error = nullptr;
-        std::error_code ec;
-        auto p = generate_unique_temp_path(prefix, "", ec);
-        if ( ec ) { error = ec_to_string(ec, ctx, at); return nullptr; }
-        if ( p.empty() ) return nullptr;
-        if ( !std::filesystem::create_directory(p, ec) || ec ) {
-            if ( ec ) error = ec_to_string(ec, ctx, at);
-            return nullptr;
-        }
-        auto s = path_to_das(p);
-        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
+    char * builtin_fs_create_temp_file (
+        const char * prefix, const char * ext, char * & error,
+        Context * ctx, LineInfoArg * at
+    ) {
+        return create_temp(prefix, ext, false, error, ctx, at);
+    }
+
+    char * builtin_fs_create_temp_directory (
+        const char * prefix, char * & error, Context * ctx, LineInfoArg * at
+    ) {
+        return create_temp(prefix, "", true, error, ctx, at);
     }
 
     bool builtin_fs_disk_space ( const char * path, DiskSpaceInfo & info, char * & error, Context * ctx, LineInfoArg * at ) {
