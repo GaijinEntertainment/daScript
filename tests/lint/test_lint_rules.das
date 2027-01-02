@@ -230,6 +230,28 @@ def test_lint035_sites(t : T?) {
     }
 }
 
+[test(description = "a LINT038 shape is reported on its marked line with the advice for its call")]
+def test_lint038_sites(t : T?) {
+    t |> run("each line marked LINT038 gets one finding, the rest get none") @@(t : T?) {
+        check_marked_sites(t, "_fixture_lint038_own_element_push.das", "LINT038", 12)
+    }
+    t |> run("the finding names the array, and emplace is told to move") @@(t : T?) {
+        let path = lint031_fixture_path("_fixture_lint038_own_element_push.das")
+        compile_and_collect(t, path) $(issues; count) {
+            let text = join(issues, "; ")
+            t |> success(find(text, "`push_clone` makes room in `net.layers`") >= 0, text)
+            t |> success(find(text, "copy the element to a local first and push the local") >= 0,
+                         text)
+            t |> success(find(text, "move the element to a local first and emplace the local") >= 0,
+                         text)
+            t |> equal(find(text, "copy the element to a local first and emplace"), -1, text)
+            t |> success(find(text, "`resize_and_init` makes room in `cells`") >= 0, text)
+            t |> success(find(text, "copy the element to a local first and pass the local") >= 0,
+                         text)
+        }
+    }
+}
+
 // PERF030 false positive: a `delete v` releases the old contents, so
 // a following `v <- ...` leaks nothing. One release covers one move -
 // the second move in the fixture is reported, because the first one

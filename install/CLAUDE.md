@@ -136,6 +136,14 @@ diagnostic in any tier.
   fresh clone per registration, not the same variable passed twice.
 - **`new WithCtor(field = v)` skips the user constructor** - it is plain field-init, so
   inherited fields stay zero. Write `new WithCtor(args)` when the constructor must run.
+- **Pushing an array's own element into it reads freed memory or the wrong element.** `push`,
+  `push_clone` and `emplace` make room in the array first and read the value after, and an
+  element passed by reference (a struct, a tuple, a variant, an array, a table) is a reference
+  into the memory that changes: `a |> push_clone(a[0])` reads freed memory on the push that
+  finds the array full, and `a |> push(a[1], 0)` reads the shifted element on every call.
+  `resize_and_init` with the array's own element as the value does the same. Copy the element
+  to a local first (move it, for `emplace`). LINT038 reports the direct spelling; an element
+  reached through a reference local or a parameter is not traced.
 
 ### Code style - prefer idiomatic forms
 
