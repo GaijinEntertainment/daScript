@@ -1515,6 +1515,76 @@ def test_numbers_of_a_temporary_table(t : T?) {
     t |> equal(writable?[5] ?? 0, 12, "written through the value")
 }
 
+struct NamedRow {
+    name : string
+    cells : array<int>
+}
+
+def regular_length_of(lengths : table<string; int>; name : string) : int => lengths?[name] ?? -1
+def regular_set_has(names : table<string>; name : string) : bool => key_exists(names, name)
+def regular_cell_count(cells : table<string; array<int>>) : int {
+    var count = 0
+    for (row_cells in values(cells)) {
+        count += length(row_cells)
+    }
+    return count
+}
+
+def regular_first_row_name(rows : table<int; NamedRow>) : string {
+    for (row in values(rows)) {
+        return row.name
+    }
+    return ""
+}
+
+def regular_paired_name(paired : table<int; tuple<string; int>>; count : int) : string {
+    var name = ""
+    paired |> get(count) $(pair) {
+        name = pair._0
+    }
+    return name
+}
+
+def titles_to_keys(titles : table<string; string>#) : table<string; string> {
+    return <- {for (key, title in keys(titles), values(titles)); title => key}
+}
+
+[test(description = "a table comprehension over a temporary array or table clones a temporary key or value into a regular table or set, a value that cannot be copied or sits in a nested tuple included, and the source keeps its elements")]
+def test_regular_table_of_a_temporary_array(t : T?) {
+    let names <- ["one {1}", "three {3}"]
+    lock(names) $(temporary_names) {
+        let lengths <- {for (name in temporary_names); name => length(name)}
+        t |> equal(regular_length_of(lengths, "three 3"), 7)
+        for (key in keys(lengths)) {
+            t |> success(!same_string_storage(key, names[0]) && !same_string_storage(key, names[1]),
+                "the key is copied")
+        }
+        let unique <- {for (name in temporary_names); name}
+        t |> success(regular_set_has(unique, "one 1"))
+        let longer <- {for (name in temporary_names); name => 1; where length(name) > 5}
+        t |> equal(length(longer), 1)
+        let paired <- {for (name in temporary_names); length(name) => (name, 2)}
+        t |> equal(regular_paired_name(paired, 5), "one 1")
+    }
+    let rows <- [NamedRow(name = "row {1}", cells <- [1, 2, 3])]
+    lock(rows) $(temporary_rows) {
+        let cells <- {for (row in temporary_rows); row.name => row.cells}
+        t |> equal(regular_cell_count(cells), 3)
+        let by_count <- {for (row in temporary_rows); length(row.cells) => row}
+        t |> equal(regular_first_row_name(by_count), "row 1")
+    }
+    t |> equal(length(rows[0].cells), 3, "the source keeps its cells")
+    let titles <- { "key {1}" => "title {1}" }
+    let by_title <- titles_to_keys(unsafe(reinterpret<table<string; string>#>(titles)))
+    t |> equal(by_title?["title 1"] ?? "", "key 1")
+    for (title, key in keys(by_title), values(by_title)) {
+        for (from_key, from_title in keys(titles), values(titles)) {
+            t |> success(!same_string_storage(title, from_title), "a value is copied into a key")
+            t |> success(!same_string_storage(key, from_key), "a key is copied into a value")
+        }
+    }
+}
+
 def sum_implicit(tab : table<int; int> implicit) : int {
     var sum = 0
     for (key, value in keys(tab), values(tab)) {

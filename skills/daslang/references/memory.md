@@ -233,7 +233,7 @@ globals; `new Foo()` allocates on the *current* one.
 - **Channel payloads arrive as temporary references** (`T#`) - clone or copy what you need before
   the callback returns. `var copy := payload` declares a regular variable, and an array
   comprehension over a temporary array (`[for (x in payload.items); x]`) clones its strings and
-  structures. A temporary pointer stays temporary in both.
+  structures; a table comprehension clones its keys and values. A temporary pointer stays temporary.
 
 ```das
 require daslib/jobque_boost
