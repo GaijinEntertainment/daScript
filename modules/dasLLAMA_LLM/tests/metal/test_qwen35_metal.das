@@ -10,6 +10,7 @@ require ../_made_tower.das
 require ../_qwen35_chats.das
 require ../_qwen35_drafts.das
 require ../../../dasLLAMA/tests/_metal_boxes.das
+require _metal_few_rows
 require dasllama/dasllama_common   // apply_box_profile_runtime
 require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat
@@ -34,6 +35,7 @@ require math
 class private OnMetal : Qwen35Home {
     def override const name : string => "metal"
     def override const away : string => ""
+    def override const near_tie(in_4_bits : bool) : float => in_4_bits ? NEAR_TIE_WIDE : 0.0
     def override const refuses(path : string; how : LlmSettings) : string => refuses_qwen35_metal(path, how)
     def override const image_name(path : string; how : LlmSettings) : string => qwen35_metal_image(path, how)
     def override const image_ready(path : string; how : LlmSettings) : bool => qwen35_metal_image_ready(path, how)
@@ -278,30 +280,6 @@ def test_eight_streams(t : T?) {
 [test(description = "a file in Q4_K_M says what each of eight streams says alone, whatever the windows", timeout = 120)]
 def test_another_format(t : T?) {
     eight_of_q4_k(t)
-}
-
-//! out of two Macs' records in `modules/dasLLAMA/performance/records`, some of the races each crowned: an M4 Pro's, and an M1 Max's, where the walks over
-//! half floats won. The records are older than the attention's race: its loss is put in here
-let private OTHER_MACS = fixed_array("mulmm_bf16,kq_mvb2_k4_r2,kq_rows_k6,kq_rows_iq4xs,kq_rows_iq4nl,kq_rows_q40,-attn_flash_f16_256",
-    "hmm_tall,attn_dev,kq_mvb2_k4_r2,kq_rows_iq4xs,kq_rows_half_k4,kq_rows_half_k6,-attn_flash_f16_256")
-
-//! `blk` on a box whose races of three to eight rows a window's tile won in every format; the other races of a step's rows ended as they did, or `alone` =
-//! one tile lost them all
-def private few_in_window_tiles(alone : bool; blk : block<void>) {
-    apply_box_profile_runtime()
-    with_pins(get_metal_tensor_crowns()) {
-        for (f in metal_formats()) {
-            for (rows in range64(3l, METAL_STEP_ROWS + 1l)) {
-                if (alone) {
-                    hold_metal_tensor_race(step_tile_crown(f, rows), false)
-                }
-                if (rows <= ROWS_A_PASS) {
-                    hold_metal_tensor_race(step_tile_crown(f, StepRace(rows = rows, window = true)), true)
-                }
-            }
-        }
-        invoke(blk)
-    }
 }
 
 //! eight rows go in a window's tile, and a step has room for the thirty-two it writes
@@ -563,6 +541,7 @@ def test_one_slot_drafts(t : T?) {
 [test(description = "rounds past eight thousand tokens say what steps say, near ties aside, in each format of the cache", timeout = 240)]
 def test_far_rounds(t : T?) {
     far_rounds(t)
+    far_rounds_in_blocks(t)
 }
 
 [test(description = "behind a picture the head's rounds say what steps say, and their drafts stand", timeout = 120)]

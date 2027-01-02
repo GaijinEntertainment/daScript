@@ -27,6 +27,7 @@ let MODEL_K = path_join(MODELS, "Qwen3.5-0.8B-Q4_K_M.gguf")
 //! the model with routed experts: the whole of it, in the smallest format it is published in
 let MODEL_ROUTED = path_join(MODELS, "Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf")
 //! ... and with a drafting head in the file, which that format is not published with
+let DRAFTING_ROUTED = path_join(MODELS, "Qwen3.6-35B-A3B-MTP-IQ4_XS-pure.gguf")
 let TOWER = path_join(MODELS, "mmproj-Qwen3.5-0.8B-F16.gguf")
 let TOWER_ROUTED = path_join(MODELS, "mmproj-Qwen3.6-35B-A3B-F16.gguf")
 
