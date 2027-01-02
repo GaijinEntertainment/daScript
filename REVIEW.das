@@ -77,7 +77,12 @@ def private check_shared_module_names {
             let colon = rfind(s, ":")
             let others = join([for (o in decls); o; where o != s], ", ")
             gate_finding(slice(s, 0, colon), to_int(slice(s, colon + 1)),
-                "shared module `{name}` is also declared by {others} - the first file a process compiles that declares it becomes that process's module, and every later file declaring or requiring the name gets that module; rename one, or list every file that may share the name in TOLERATED_SHARED_TWINS with why no process compiles two of them by accident")
+                "shared module `{name}` is also declared by {others} - once a process " +
+                "loads one of them as a shared module, a `require` spelled like the one " +
+                "that loaded it but resolving to another of them is a compile error; " +
+                "rename one, or list every file that may share the name in " +
+                "TOLERATED_SHARED_TWINS with why no process compiles two of them by " +
+                "accident")
         }
     }
 }

@@ -36,8 +36,9 @@ what a check walks, or rewording a finding so it no longer names what failed.**
 
 **A diff that adds or changes a `TOLERATED_SHARED_TWINS` row of `REVIEW.das` (beside this file)
 names in its `why` the test compiling the files under its name together, or what keeps other
-processes from compiling two of them.** Two files declaring one `shared` module name compiled
-together share the first's module.
+processes from compiling two of them.** Once a process loads one of these files as
+a shared module, a `require` spelled like the one that loaded it but resolving to another of them
+is a compile error.
 
 **A diff that makes one process compile two files `TOLERATED_SHARED_TWINS` in `REVIEW.das` (beside
 this file) lists under one name - by adding a `require`, direct or through other modules, or a

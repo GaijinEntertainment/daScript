@@ -48,6 +48,9 @@ file that requires it, read off the sources' `require` lines (a require names a 
 name): a module promoted before its own compile would collide with it. A parallel run shares inside
 each worker, over the chunk it holds. The result cache's entries hash the same module sources either
 way. `--no-shared-modules` compiles every file's modules in its own group, as the runner did before.
+A file that requires a module of its own under a name a shared module of the run already holds
+stops on the compiler's "several modules with the same name" error; the runner lints it again
+without sharing, so sharing changes no file's status.
 A file whose code keys on `builtin_module_exists` of a `shared` module - a `static_if` over the
 guard - compiles differently once the run promoted that module, as it does under dastest, so a
 `nolint` that one mode needs lists `LINT019` for the other, or the file suppresses the rule for

@@ -325,6 +325,27 @@ def test_lint_shared_modules(t : T?) {
     }
 }
 
+[test(description = "a file that requires its own module under a name a shared module of the run holds lints as it does without sharing, cold cache and warm: the runner lints it again without sharing", timeout = 1200)]
+def test_lint_sharing_keeps_a_twin_module(t : T?) {
+    let root = build_shared_tree("shared_name")
+    let twin = path_join(root, "twin")
+    mkdir_rec(twin)
+    plant(twin, "b.das", "options gen2\n\nmodule b public\n\n" +
+        "def public thrice(x : int) : int => x * 3\n")
+    plant(twin, "f.das", "options gen2\n\nrequire b\n\n[export]\ndef main \{\n" +
+        "    print(\"\{thrice(2)\}\\n\")\n\}\n")
+    let pooled = run_lint(root, ["--no-cache"])
+    t |> equal(status_of(pooled, root, "twin/f.das"), "PASS", "its own b, not the run's\n{pooled}")
+    t |> success(promoted_of(pooled, root, "a.das") > 0, "the run shares b\n{pooled}")
+    t |> equal(promoted_of(pooled, root, "twin/f.das"), 0, "linted without sharing\n{pooled}")
+    t |> success(find(pooled, "several modules with the same name") < 0, pooled)
+    let stored = run_lint(root, ["--no-shared-modules"])
+    t |> equal(status_of(stored, root, "twin/f.das"), "PASS", "the entry lands\n{stored}")
+    let warm = run_lint(root, [])
+    t |> equal(status_of(warm, root, "c.das"), "WARN", "c.das compiles and shares b\n{warm}")
+    t |> equal(status_of(warm, root, "twin/f.das"), "CACHED", "the entry stands\n{warm}")
+}
+
 def match_rules(x : int; blk : block<(r : int) : void>) {
     invoke(blk, x)
 }
