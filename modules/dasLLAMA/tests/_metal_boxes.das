@@ -61,3 +61,8 @@ def with_crowns(crowns : string; blk : block<void>) {
         invoke(blk)
     }
 }
+
+//! out of two Macs' records in `modules/dasLLAMA/performance/records`, some of the races each crowned: an M4 Pro's, and an M1 Max's, where the walks over
+//! half floats won. The records are older than the attention's race: its loss is put in here
+let OTHER_MACS = fixed_array("mulmm_bf16,kq_mvb2_k4_r2,kq_rows_k6,kq_rows_iq4xs,kq_rows_iq4nl,kq_rows_q40,-attn_flash_f16_256",
+    "hmm_tall,attn_dev,kq_mvb2_k4_r2,kq_rows_iq4xs,kq_rows_half_k4,kq_rows_half_k6,-attn_flash_f16_256")

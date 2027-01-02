@@ -386,11 +386,18 @@ def is_dflash(path : string) : bool => !empty(path) && weights_arch(path) == "df
 
 //! The file with its drafting head, its own or one beside it, for a driver that drafts; `why` = what `refuse` says of it, "" = nothing.
 //! A head the driver cannot run keeps the file from being served only where it is asked for
-def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse : block<(f : Qwen35File) : string>) : Qwen35File {
-    var f <- open_qwen35(path, words, true, head_beside(path, how), split)
+def open_to_draft(path : string; how : LlmSettings; words, split : bool; refuse : block<(f : Qwen35File) : string>) : Qwen35File =>
+    open_drafting(path, how, words, split, ARCH_DENSE, refuse)
+
+//! ... of a model with routed experts
+def open_routed_to_draft(path : string; how : LlmSettings; words : bool; refuse : block<(f : Qwen35File) : string>) : Qwen35File =>
+    open_drafting(path, how, words, false, ARCH_ROUTED, refuse)
+
+def private open_drafting(path : string; how : LlmSettings; words, split : bool; arch : string; refuse : block<(f : Qwen35File) : string>) : Qwen35File {
+    var f <- open_qwen35(path, words, true, head_beside(path, how), split, arch)
     f.why = empty(f.why) ? invoke(refuse, f) : f.why
     if (empty(f.why) || how.must_draft || (how.drafts != 0l && !empty(how.drafter))) return <- f
-    var plain <- open_qwen35(path, words, false, "", split)
+    var plain <- open_qwen35(path, words, false, "", split, arch)
     plain.shape.drafts = false
     plain.why = empty(plain.why) ? invoke(refuse, plain) : plain.why
     plain.headless = how.drafts == 0l ? "" : clone_string(f.why)

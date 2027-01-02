@@ -77,6 +77,8 @@ struct BlockAsk {
     pos : int64
     n : int64                           //! the drafts wanted
     to : MetalSpan                      //! where they land: the token fed, then they
+    kept : MetalSpan                    //! where a count lands: the token fed and the drafts worth reading behind it; no buffer = it is not asked
+    sure : uint                         //! how many words past `to` the drafts' confidences land then
 }
 
 //! the scratch of the blocks that go through the layers together, one behind another
@@ -137,6 +139,7 @@ class Qwen35DflashMetal {
     before : MetalPlane
     after : MetalPlane
     likely : int64                      //! the lowest token ids a draft is picked from
+    least : float                       //! `walk`'s: how sure of its drafts the drafter is to be
     seen : array<DflashSeen>            //! a stream's each, then one for each state of the extra cache
     @scratch cos_rows : array<float>    //! `rope_into`'s
     @scratch sin_rows : array<float>
@@ -474,6 +477,8 @@ class Qwen35DflashMetal {
         walk(enc, asks, first, n)
     }
 
+    //! The draft of each row behind the one picked ahead of it. Where a block's `kept` is asked, its drafts are worth reading for as long as the product of
+    //! their confidences is `least` at the least, the first always
     def walk(enc : MetalComputeEncoder?; asks : array<BlockAsk>; first, n : int64) {
         var row = 0l
         for (nth in range64(first, first + n)) {
@@ -491,11 +496,23 @@ class Qwen35DflashMetal {
         for (nth in range64(first, first + n)) {
             let lists = uint64(row * shape.top) * 4ul
             use_kernel(enc, *k, "metal_dflash_chase")
-            bind(enc, 0, (block_of(b.tok, nth, 1l), b.ids + lists, b.best + lists, b.confidence + lists, asks[nth].to, DflashChaseArgs(nd = uint(asks[nth].n), k = uint(shape.top))))
+            bind(enc, 0, (block_of(b.tok, nth, 1l), b.ids + lists, b.best + lists, b.confidence + lists, asks[nth].to,
+                DflashChaseArgs(nd = uint(asks[nth].n), k = uint(shape.top), cbase = asks[nth].sure, conf = asks[nth].kept.buf == null ? 0u : 1u)))
             go(enc, 32l, 1l, 1l)
             row += asks[nth].n
         }
         fence(enc)
+        var counted = false
+        for (nth in range64(first, first + n)) {
+            continue if (asks[nth].kept.buf == null)
+            counted = true
+            use_kernel(enc, *k, "metal_dflash_depth")
+            bind(enc, 0, (asks[nth].to, asks[nth].kept, DflashDepthArgs(nd = uint(asks[nth].n), cbase = asks[nth].sure, cut = least)))
+            go(enc, 32l, 1l, 1l)
+        }
+        if (counted) {
+            fence(enc)
+        }
     }
 
     //! `x_free` = the norm ahead writes what the multiplies read
@@ -712,6 +729,7 @@ def add_dflash_kernels(var k : MetalKit; f : DflashFile) {
     race_stems(kit_add, k, metal_dflash_topk_merge_msl)
     race_stems(kit_add, k, metal_dflash_walk_split_msl)
     race_stems(kit_add, k, metal_dflash_chase_msl)
+    race_stems(kit_add, k, metal_dflash_depth_msl)
     race_stems(kit_add, k, metal_dflash_take_msl)
     race_stems(kit_add, k, metal_dflash_take_half_msl)
 }

@@ -68,12 +68,33 @@ def made_tensors(gates : int = GGML_TYPE_Q8_0; last : string = "ssm_beta") : arr
 //! the same layers with routed experts behind the feed-forward, whose planes are the shared expert's
 def made_routed(kind : int = GGML_TYPE_Q8_0; experts : int64 = MADE_EXPERTS) : array<MadeTensor> {
     var all <- made_tensors()
+    add_experts(all, [0, 1], kind, experts)
+    return <- all
+}
+
+//! a drafting head behind two layers: a layer like the file's `like`, and what joins a token to the row before it
+def made_head(like : string = "blk.1.") : array<MadeTensor> {
+    var head <- [for (x in made_tensors()); clone_to_move(x); where x.name |> starts_with(like)]
+    for (x in head) {
+        x.name = "blk.2.{x.name |> slice(6)}"
+    }
+    head |> reserve(length(head) + 4)
+    for (name in ["enorm", "hnorm", "shared_head_norm"]) {
+        head |> emplace(MadeTensor(name = "blk.2.nextn.{name}.weight", dims <- [DIM], kind = GGML_TYPE_F32))
+    }
+    head |> emplace(MadeTensor(name = "blk.2.nextn.eh_proj.weight", dims <- [2l * DIM, DIM], kind = GGML_TYPE_Q8_0))
+    place(head)
+    return <- head
+}
+
+//! routed experts behind the feed-forward of `layers`, whose own planes become the shared expert's
+def add_experts(var all : array<MadeTensor>; layers : array<int>; kind : int = GGML_TYPE_Q8_0; experts : int64 = MADE_EXPERTS) {
     for (x in all) {
-        x.name = find(x.name, ".ffn_") >= 0 ? x.name |> replace(".weight", "_shexp.weight") : x.name
+        x.name = find(x.name, ".ffn_") >= 0 && find(x.name, "ffn_norm") < 0 ? x.name |> replace(".weight", "_shexp.weight") : x.name
     }
     let f32 = GGML_TYPE_F32
-    all |> reserve(length(all) + 10)
-    for (l in range(2)) {
+    all |> reserve(length(all) + 5 * length(layers))
+    for (l in layers) {
         for (name, n, d, k in ["ffn_gate_inp", "ffn_gate_inp_shexp", "ffn_gate_exps", "ffn_up_exps", "ffn_down_exps"], [DIM, DIM, DIM, DIM, MADE_EXPERT_FFN],
                 [experts, 1l, MADE_EXPERT_FFN, MADE_EXPERT_FFN, DIM], [f32, f32, kind, kind, kind]) {
             let flat = d == 1l && l == 0           // one dimension, as published files have it; two in the other layers: the reader takes both
@@ -81,7 +102,6 @@ def made_routed(kind : int = GGML_TYPE_Q8_0; experts : int64 = MADE_EXPERTS) : a
         }
     }
     place(all)
-    return <- all
 }
 
 def private bytes_of(x : MadeTensor) : int64 {

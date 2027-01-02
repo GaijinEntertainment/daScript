@@ -49,21 +49,6 @@ def test_qwen35_file_reads(t : T?) {
     }
 }
 
-//! a drafting head behind two layers: a layer like the file's `like`, and what joins a token to the row before it
-def private made_head(like : string = "blk.1.") : array<MadeTensor> {
-    var head <- [for (x in made_tensors()); clone_to_move(x); where x.name |> starts_with(like)]
-    for (x in head) {
-        x.name = "blk.2.{x.name |> slice(6)}"
-    }
-    head |> reserve(length(head) + 4)
-    for (name in ["enorm", "hnorm", "shared_head_norm"]) {
-        head |> emplace(MadeTensor(name = "blk.2.nextn.{name}.weight", dims <- [DIM], kind = GGML_TYPE_F32))
-    }
-    head |> emplace(MadeTensor(name = "blk.2.nextn.eh_proj.weight", dims <- [2l * DIM, DIM], kind = GGML_TYPE_Q8_0))
-    place(head)
-    return <- head
-}
-
 [test(description = "a drafting head reads the same from the model's own file and from one beside it, and is refused where a part of it is missing, where its layer is a deltanet and where the file beside has none")]
 def test_qwen35_file_heads(t : T?) {
     with_a_made_path(t) $(path) {
@@ -815,6 +800,19 @@ def test_qwen35_file_routed(t : T?) {
         t |> equal(drafts.why, "")
         t |> equal([drafts.shape.layers, long_length(drafts.layers)], [2l, 2l], "the layer of the drafting head is none of the model's")
         unmap(drafts.weights)
+        var inscope head <- made_head()
+        add_experts(head, [2])
+        all |> push_clone_from(head)
+        place(all)
+        write_made(t, path, all, [drafts = 1l, arch = ARCH_ROUTED])
+        var inscope headed <- open_routed_to_draft(path, LlmSettings(), false) $(_f) => ""
+        t |> equal(headed.why, "")
+        t |> success(headed.shape.drafts && headed.weights.planes[headed.drafter.layer.router].floats >= 0, "a head with experts of its own: '{headed.headless}'")
+        write_made(t, path_join(dir_name(path), "mtp-{base_name(path)}"), head, 0l, 1l)
+        var inscope own <- open_routed_to_draft(path, LlmSettings(), false) $(_f) => ""
+        t |> success(own.shape.drafts && empty(own.beside), "... is the one that drafts, whatever lies beside the file: '{own.headless}'")
+        unmap(own.weights)
+        unmap(headed.weights)
     }
 }
 

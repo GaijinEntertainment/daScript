@@ -147,6 +147,16 @@ below know no family; they stand beside the families, not in the platform, while
   feed-forward is its experts, which the platform picks and multiplies, and one that all rows share. That one takes three rounds of
   the job threads even in one stream's step: of its 512 values a superblock format has two blocks to quantize, too few for the one
   round the dense model's takes; in Q8_0 the two ways take the same time.
+- **`qwen35/qwen35moe_metal.das`** - Qwen3.5 with routed experts on Metal, driven as the dense model is there, by the same head or
+  block drafter. The platform takes the rows through the experts (`dasllama_metal_routed`): a window's in expert order, by tiles,
+  and the few of a step or a round as they lie, by kernels that look up each row's experts. Of a stream that a block drafter
+  drafts for alone, the drafts it is not sure of go through no experts where a kernel can leave them out. A router is kept as
+  half floats, so every file of this model is served from an image. A last bit that rounds the other way can have a row go through another
+  expert, so a reply can part where two tokens all but tie, from the one with other windows as from the one with no drafts.
+  Kernels that take a row's norm, its multiply and the sum behind it in one launch wait less and compute more, and which of
+  the two weighs more goes by the GPU and by the model: on an M5 Max they win for Qwen3.5-0.8B in MLX's 4 bits and lose for it in
+  Q4_K_M, and on an M1 Max they lose for a step of one row, and with experts for one of two rows too. So at a model's first load on
+  a box both Metal drivers time their own step both ways, at one row and, where the format has such kernels, at two (`settle_fused`).
 - **`qwen35/qwen35.das`** - the family the server finds by name, or by the file where a start names none and serves that model alone:
   an automatic plan takes the memory there is, so a second model finds none. Each call goes to the driver of the home the settings name.
 - **`tests/<home>/`** - the tests that serve a model, a file for each family: `cpu`, `cuda`, `vulkan` or `metal`. A file compiles its home's

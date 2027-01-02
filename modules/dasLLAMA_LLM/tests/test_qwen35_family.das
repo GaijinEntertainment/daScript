@@ -71,7 +71,7 @@ def test_unread_draft_rows(t : T?) {
     }
 }
 
-[test(description = "a file with routed experts is no model the family takes unasked, and it is the CPU's: there it has an image of its own name, is baked and loads, and every other home refuses it, to bake and to load too, with the reason")]
+[test(description = "a file with routed experts is no model the family takes unasked, and it is the CPU's and Metal's: the CPU bakes it into an image of its own name and loads it, Metal's driver says what it lacks for so small a one, and every other home refuses it, to bake and to load too, with the reason")]
 def test_routed_by_home(t : T?) {
     var family = find_llm_family("qwen35")
     with_a_made_path(t) $(path) {
@@ -80,10 +80,10 @@ def test_routed_by_home(t : T?) {
         var inscope all <- homes()
         for (home in keys(all)) {
             let how = LlmSettings(home = home)
+            t |> equal(find(family->image_name(path, how), "qwen35moe-cpu") >= 0, home == "cpu", "{home}: '{family->image_name(path, how)}'")
+            t |> success(!family->image_ready(path, how), "{home}: before the bake")
             if (home == "cpu") {
                 t |> equal(family->refuses(path, how), "", home)
-                t |> success(find(family->image_name(path, how), "qwen35moe-cpu") >= 0, "'{family->image_name(path, how)}'")
-                t |> success(!family->image_ready(path, how), "before the bake")
                 with_dasllama_jobque() {
                     t |> equal(family->bake(path, how), "")
                     t |> success(family->image_ready(path, how), "after the bake")
@@ -100,11 +100,22 @@ def test_routed_by_home(t : T?) {
             var why = ""
             t |> success(family->load(path, how, why) == null, home)
             for (said in [why, family->refuses(path, how), family->bake(path, how)]) {
-                t |> success(find(said, "routed experts on the CPU alone, not on '{home}'") >= 0, "{home}: '{said}'")
+                t |> success(find(said, home == "metal" ? "a head of 32 values: 256 is served" : "routed experts on the CPU and on Metal, not on '{home}'") >= 0, "{home}: '{said}'")
             }
-            t |> equal(family->image_name(path, how), "", home)
-            t |> success(!family->image_ready(path, how), home)
         }
+    }
+}
+
+[test(description = "the image of a model with routed experts has a name of its own on each home that serves one, beside the dense models'")]
+def test_routed_names(t : T?) {
+    if (!stat(MODEL_ROUTED).is_valid) {
+        t |> not_run("needs {MODEL_ROUTED}")
+        return
+    }
+    var inscope all <- homes()
+    for (home in keys(all)) {
+        let name = find_llm_family("qwen35")->image_name(MODEL_ROUTED, LlmSettings(home = home))
+        t |> equal(find(name, ".qwen35moe-{home}") >= 0, home == "cpu" || home == "metal", "{home}: '{name}'")
     }
 }
 
