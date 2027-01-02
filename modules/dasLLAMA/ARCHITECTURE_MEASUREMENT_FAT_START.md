@@ -119,6 +119,12 @@ written; under pinned crowns; and under `DASLLAMA_METAL_TENSOR=0`, where the sam
 plain tiles. A file that another process changes meanwhile is left as it is, and the next load runs the races
 again.
 
+**A Qwen3.5 model on Metal also races its own step there**, of one row and of each further count the fused kernels take
+(`settle_fused`): once by them, once by separate ones. What fusing saves is the fences between a layer's parts, so the race
+sends the driver's own passes on the loaded model. The race's name holds the model's formats, width and layers and the settings that
+change either side, and its result is kept as a format's is. A race whose step fails has no result: the load serves the
+side that ran, and the next one races again.
+
 Routed experts' tiles whose race the file does not name run at a load too (`settle_expert_races`).
 
 ### A mint of the GPU knees alone {#gpu-knees-mint}

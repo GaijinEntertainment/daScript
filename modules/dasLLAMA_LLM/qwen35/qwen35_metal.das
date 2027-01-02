@@ -53,6 +53,7 @@ let private WORTH = 0.15                //! a draft that stands less often than 
 let private BLOCK_WORTH = 0.02          //! ... where a block of them costs the same however many are asked for
 let private ROUND_ROWS = 2l * ROWS_A_PASS //! the rows of a round of three streams or four that a block drafter drafts for: the head's drafts come one pass each, and more of them give nothing
 let private OPENER = 16l               //! the last tokens of a prompt its next turn may write otherwise: the reply's opener
+let private RACED_KEYS = 256l           //! the keys a raced step's rows read
 
 //! one stream's rows in a prefill pass
 struct private Segment {
@@ -453,7 +454,8 @@ class Qwen35Metal : LlmModel {
     layers : array<LayerSpans>
     kinds : array<LayerFormats>
     halves : bool                               //! two rows are multiplied as halves, where their format has the kernel
-    fused : bool                                //! a single row's step runs on the fused kernels: every format of the file has them
+    fused : uint                                //! the counts of rows at which a pass of the trunk runs on the fused kernels, a bit each (`settle_fused`)
+    head_fused : uint                           //! ... and a draft
     table_in : MetalPlane                       //! the token table, and the head: one plane where the file ties them
     table_out : MetalPlane
     out_norm : MetalSpan
@@ -1089,6 +1091,11 @@ class Qwen35Metal : LlmModel {
             multiply_f32(y.v.w, gate_rows(shape), x.f32, gates, rows, decode)
         } else {
             sites |> push(mul_site(y.v, gate_rows(shape), gates, gate_rows(shape)))
+            if (decode && metal_rows_apart(y.q.fmt, rows) && all(sites) $(o) => o.w.fmt == y.q.fmt) {
+                rows_apart(enc, k, x.f32, shape.dim, sites, rows)
+                fence(enc)
+                return
+            }
         }
         multiply(plans.qkv, sites, shape.dim, x)
     }
@@ -1321,10 +1328,10 @@ class Qwen35Metal : LlmModel {
         }
         return if (rows == 0l)
         fence(enc)
-        if (rows > 1l || !fused) {
+        if (!fuses(rows)) {
             step_norm(out_norm, rows)
         }
-        step_head(rows, out_norm, shape.vocab)
+        step_head(rows, out_norm, shape.vocab, fuses(rows))
     }
 
     //! The drafting head's K/V rows for a window, each from a token and the trunk's row before it: the first of a segment's from
@@ -1394,13 +1401,13 @@ class Qwen35Metal : LlmModel {
         bind(enc, 0, (d.att.f32, d.z, uint(rows * q_dim(shape))))
         go(enc, 64l, rows * q_dim(shape), 64l)
         fence(enc)
-        if (rows == 1l && fused) {
-            step_rest_one(l)
+        if (fuses(rows)) {
+            step_rest_fused(l, rows)
         } else {
             var inscope plans <- pass_plans(rows, true, false)
             step_rest(l, rows, plans[layers[l].kind])
         }
-        step_head(rows, out_norm, shape.vocab)
+        step_head(rows, out_norm, shape.vocab, fuses(rows))
     }
 
     // ===== decode =====
@@ -1561,7 +1568,7 @@ class Qwen35Metal : LlmModel {
                 norm_rows(row_of(d.x, int64(r)), out_norm, carry_at(slot, live[slot] ^ past ^ 1l), 1l)
             }
         }
-        step_head(rows, out_norm, shape.vocab)
+        step_head(rows, out_norm, shape.vocab, fuses(rows))
         if (draws.best) {
             step_pick(rows, shape.vocab)
         }
@@ -1596,18 +1603,56 @@ class Qwen35Metal : LlmModel {
     //! row `r` of rows as wide as the model
     def const row_of(rows : MetalSpan; r : int64) : MetalSpan => rows + uint64(r * shape.dim) * 4ul
 
+    //! so many rows of a pass go by the fused kernels
+    def const fuses(rows : int64) : bool => (fused & row_bit(rows)) != 0u
+
+    //! the rows of a raced step, a stream's each or, where there are fewer streams, one stream's in a round: over `RACED_KEYS` keys. No stream has a
+    //! conversation yet, and one that begins puts away what they leave
+    def lay_raced(rows : int64) {
+        seat = desks[0]
+        let keys = min(RACED_KEYS, plan.ctx)
+        for (r in range64(rows)) {
+            unsafe {
+                reinterpret<uint?>(host_at(seat.tok))[r] = uint((r + 1l) * 1000l % shape.vocab)
+            }
+            let slot = round_streams == 0l ? r : 0l
+            let at = round_streams == 0l ? keys - 1l : keys - rows + r
+            rope_into(seat.cosines, seat.sines, r, slot, at, 1l)
+            route_into(seat.route, r, slot, at + 1l)
+            if (round_streams == 0l) {
+                group_into(seat.groups, r, r, 1l, slot, 0l, 1l)
+            }
+        }
+        if (round_streams != 0l) {
+            group_into(seat.groups, 0l, 0l, rows, 0l, 0l, 1l)
+            owes_into(h.owes, 0l, Owed(), 0l)
+        }
+    }
+
+    //! ... sent, by the fused kernels (`by_fused`) or separate ones
+    def raced_step(rows : int64; by_fused : bool) {
+        round_streams = rows > plan.streams ? 1l : 0l
+        lay_raced(rows)
+        enc = open_pass(gpu, k)
+        fused = by_fused ? row_bit(rows) : 0u
+        trunk(seat.tok, rows, min(RACED_KEYS, plan.ctx))
+        step_head(rows, out_norm, shape.vocab, by_fused)
+        send_pass(gpu)
+        round_streams = 0l
+    }
+
     //! the rows fed from `toks` through every layer, the longest of them over `keys` keys
     def trunk(toks : MetalSpan; rows, keys : int64) {
         encode_embed(toks, d.x, rows)
-        if (rows == 1l && fused) {
+        if (fuses(rows)) {
             for (l in range64(shape.layers)) {
                 if (layers[l].deltanet) {
-                    step_deltanet_one(l)
+                    step_deltanet_fused(l, rows)
                 } else {
-                    step_attention_one(l, keys)
+                    step_attention_fused(l, rows, keys)
                 }
-                step_rest_one(l)
-                step_take(l, 1l)
+                step_rest_fused(l, rows)
+                step_take(l, rows)
                 step_cut(l)
             }
             return
@@ -1633,12 +1678,12 @@ class Qwen35Metal : LlmModel {
         }
     }
 
-    //! a row's norm and up to three multiplies of it, a dispatch a format
-    def fat_norm(x, norm : MetalSpan; n : int64; sites : array<MulSite>) {
+    //! rows' norms and up to three multiplies of them, a dispatch a format
+    def fat_norm(x, norm : MetalSpan; n, rows : int64; sites : array<MulSite>) {
         for (f in metal_formats()) {
             var inscope mine <- [for (o in sites); mul_site(o.w, o.d, o.y, o.stride); where o.w.fmt == f]
             if (!empty(mine)) {
-                fused_norm(enc, k, x, norm, n, shape.eps, mine)
+                fused_norm(enc, k, x, norm, n, shape.eps, mine, rows)
             }
         }
         fence(enc)
@@ -1665,17 +1710,17 @@ class Qwen35Metal : LlmModel {
         fence(enc)
     }
 
-    def step_deltanet_one(l : int64) {
+    def step_deltanet_fused(l, rows : int64) {
         let y & = unsafe(layers[l])
         var inscope sites <- [mul_site(y.q, conv_dim(shape), d.qkv, conv_dim(shape)), mul_site(y.k, value_dim(shape), d.z, value_dim(shape))]
         if (kinds[y.kind].f32_gates) {
-            step_norm(y.attn_norm, 1l)
-            multiply_f32(y.v.w, gate_rows(shape), d.normed.f32, d.gates, 1l, true)
+            step_norm(y.attn_norm, rows)
+            multiply_f32(y.v.w, gate_rows(shape), d.normed.f32, d.gates, rows, true)
         } else {
             sites |> push(mul_site(y.v, gate_rows(shape), d.gates, gate_rows(shape)))
         }
-        fat_norm(d.x, y.attn_norm, shape.dim, sites)
-        step_state(l, 1l)
+        fat_norm(d.x, y.attn_norm, shape.dim, rows, sites)
+        step_state(l, rows)
     }
 
     def step_deltanet(l, rows : int64; plans : LayerPlans) {
@@ -1710,10 +1755,10 @@ class Qwen35Metal : LlmModel {
             mul_site(y.v, kvd, d.qkv + uint64(qd + kvd) * 4ul, row)]
     }
 
-    def step_attention_one(l, keys : int64) {
+    def step_attention_fused(l, rows, keys : int64) {
         var inscope sites <- qkv_sites(l)
-        fat_norm(d.x, layers[l].attn_norm, shape.dim, sites)
-        step_attend(l, 1l, keys)
+        fat_norm(d.x, layers[l].attn_norm, shape.dim, rows, sites)
+        step_attend(l, rows, keys)
     }
 
     def step_attention(l, rows, keys : int64; plans : LayerPlans) {
@@ -1838,13 +1883,19 @@ class Qwen35Metal : LlmModel {
         fence(enc)
     }
 
-    //! one row past its attention: the output multiply adds into x, the feed-forward's norm rides its gate and up
-    def step_rest_one(l : int64) {
+    //! rows past their attention: the output multiply adds into x, the feed-forward's norm rides its gate and up, and its last multiply adds into x
+    //! too, one row's where it is no wider than that kernel reads
+    def step_rest_fused(l, rows : int64) {
         let y & = unsafe(layers[l])
-        fused_add(enc, k, d.att.f32, d.x, out_width(shape, y.deltanet), mul_site(y.o, shape.dim, d.x, shape.dim))
+        fused_add(enc, k, d.att.f32, d.x, out_width(shape, y.deltanet), mul_site(y.o, shape.dim, d.x, shape.dim), rows)
         fence(enc)
-        fused_gate(enc, k, d.x, y.ffn_norm, d.normed.f32, shape.dim, shape.eps, y.gate, y.up, shape.ffn, d.gate.f32)
+        fused_gate(enc, k, d.x, y.ffn_norm, d.normed.f32, shape.dim, shape.eps, y.gate, y.up, shape.ffn, d.gate.f32, rows)
         fence(enc)
+        if (rows > 1l || shape.ffn <= KQ_FAT_MAX_N) {
+            fused_add(enc, k, d.gate.f32, d.x, shape.ffn, mul_site(y.down, shape.dim, d.x, shape.dim), rows)
+            fence(enc)
+            return
+        }
         var inscope down_plan <- [pick_mul(mul_ask(y.down.fmt, shape.dim, shape.ffn, 1l), box)]
         var inscope site <- [mul_site(y.down, shape.dim, d.out, shape.dim)]
         multiply(down_plan, site, shape.ffn, d.gate)
@@ -1879,9 +1930,22 @@ class Qwen35Metal : LlmModel {
         var inscope out_site <- [mul_site(y.o, shape.dim, d.out, shape.dim)]
         multiply(plans.out, out_site, out_width(shape, y.deltanet), d.att)
         step_add_norm(y.ffn_norm, rows)
+        step_gate(y, rows, plans.gate_up)
+        var inscope down_site <- [mul_site(y.down, shape.dim, d.out, shape.dim)]
+        multiply(plans.down, down_site, shape.ffn, d.gate)
+        step_add_norm(norm_after(l), rows)
+    }
+
+    //! the normed rows through gate and up, to silu(gate) x up in the forms the last multiply reads
+    def step_gate(y : LayerSpans; rows : int64; plans : array<MulPlan>) {
+        if (gates_at_once(y.gate.fmt, y.up.fmt, rows)) {
+            encode_gate_up(enc, k, y.gate, y.up, shape.ffn, shape.dim, d.normed.f32, d.gate.f32)
+            fence(enc)
+            return
+        }
         var inscope gate_sites <- [mul_site(y.gate, shape.ffn, d.gate.f32, shape.ffn),
             mul_site(y.up, shape.ffn, d.up, shape.ffn)]
-        multiply(plans.gate_up, gate_sites, shape.dim, d.normed)
+        multiply(plans, gate_sites, shape.dim, d.normed)
         use_kernel(enc, k, rows > 2l ? "MetalSwigluHXT_metal_ew2" : halves ? "MetalSwigluHX_metal_ew2" : "MetalSwiglu_metal_ew2")
         bind(enc, 0, (d.gate.f32, d.up, uint(rows * shape.ffn)))
         if (rows > 2l || halves) {
@@ -1892,16 +1956,13 @@ class Qwen35Metal : LlmModel {
         }
         go(enc, 64l, rows * shape.ffn, 64l)
         fence(enc)
-        var inscope down_site <- [mul_site(y.down, shape.dim, d.out, shape.dim)]
-        multiply(plans.down, down_site, shape.ffn, d.gate)
-        step_add_norm(norm_after(l), rows)
     }
 
-    //! the rows' logits, of the `ids` lowest token ids; they come normed under `norm` from their last layer, a fused row aside
-    def step_head(rows : int64; norm : MetalSpan; ids : int64) {
+    //! the rows' logits, of the `ids` lowest token ids; `by_fused` = it norms `d.x` under `norm` on the way, else the rows are in `d.normed`
+    def step_head(rows : int64; norm : MetalSpan; ids : int64; by_fused : bool) {
         var inscope site <- [mul_site(table_out, ids, seat.logits, ids)]
-        if (rows == 1l && fused) {
-            fat_norm(d.x, norm, shape.dim, site)
+        if (by_fused) {
+            fat_norm(d.x, norm, shape.dim, rows, site)
         } else {
             var inscope head_plan <- [pick_mul(mul_ask(table_out.fmt, ids, shape.dim, rows, true), box)]
             multiply(head_plan, site, shape.dim, d.normed)
@@ -2003,7 +2064,11 @@ class Qwen35Metal : LlmModel {
         round_streams = long_length(team)
         trunk(h.tok, rows, keys)
         round_streams = 0l
-        step_head(rows, out_norm, shape.vocab)
+        if (head >= 0l && fuses(rows)) {
+            norm_rows(d.x, out_norm, d.normed.f32, rows)        // the head reads them normed, and no kernel of the trunk left them so
+            fence(enc)
+        }
+        step_head(rows, out_norm, shape.vocab, fuses(rows))
         if (draws.best) {
             step_pick(rows, shape.vocab)
         }
@@ -2166,17 +2231,18 @@ class Qwen35Metal : LlmModel {
         for (i in range64(streams)) {
             keys = max(keys, team[i].at + nth)
         }
-        if (fused && streams == 1l) {
-            step_attention_one(head, keys)
-            step_rest_one(head)
-            norm_rows(d.x, head_norm, d.normed.f32, 1l)
+        let by_fused = (head_fused & row_bit(streams)) != 0u
+        if (by_fused) {
+            step_attention_fused(head, streams, keys)
+            step_rest_fused(head, streams)
+            norm_rows(d.x, head_norm, d.normed.f32, streams)
         } else {
             var inscope own <- layer_plans(shape, kinds[layers[head].kind], streams, true, !turned, box)
             step_norm(layers[head].attn_norm, streams)
             step_attention(head, streams, keys, own)
             step_rest(head, streams, own)
         }
-        step_head(streams, head_norm, likely)
+        step_head(streams, head_norm, likely, by_fused)
         step_pick(streams, likely)
     }
 
@@ -2500,9 +2566,21 @@ def private lay_weights(var m : Qwen35Metal) : string {
     }
     let formats <- formats_of(m.file.weights)
     m.halves = any(formats) $(f) => reads_halves(f, mul_has(f), m.box)
-    m.fused = metal_fuses(m.table_out.fmt) && widest(m.shape) <= KQ_FAT_MAX_N
-    m.fused &&= all(m.kinds) $(y) => y.gate == y.up && all(formats_of(y)) $(f) => metal_fuses(f)
     return ""
+}
+
+//! the most rows the fused kernels take through each of these layers and by the table of ids behind them
+def private fused_by(m : Qwen35Metal; layers : range64) : int64 {
+    return 0l if (widest(m.shape) > KQ_FAT_MAX_N)
+    var most = metal_fused_rows(m.table_out.fmt)
+    for (l in layers) {
+        let y & = unsafe(m.kinds[m.layers[l].kind])
+        return 0l if (y.gate != y.up)
+        for (f in formats_of(y)) {
+            most = min(most, metal_fused_rows(f))
+        }
+    }
+    return most
 }
 
 //! the formats a layer's multiplies read
@@ -2720,6 +2798,15 @@ def private slow_paths(m : Qwen35Metal) : array<string> {
     return <- out
 }
 
+//! which kernels the trunk's passes of a row or two go by, and the drafting head's with them: as this box raced them on the model itself
+def private settle_steps(var m : Qwen35Metal) {
+    let widest_pass = max(m.plan.streams, m.drafts + 1l)
+    let most = min(fused_by(m, range64(m.shape.layers)), widest_pass)
+    let model = "qwen35_{join(formats_of(m.file.weights), "_")}_{m.shape.dim}x{m.shape.layers}"
+    m.fused = settle_fused(m.gpu, model, most, $(rows; fused) => m->raced_step(rows, fused))
+    m.head_fused = m.head < 0l ? 0u : m.fused & (row_bit(fused_by(m, range64(m.head, m.head + 1l)) + 1l) - 1u)
+}
+
 //! the DFlash file the settings name, in place of the model's own drafting head; "" with none too
 def private open_block_drafter(var m : Qwen35Metal; how : LlmSettings) : string {
     var inscope f <- open_dflash_metal(how, m.shape)
@@ -2830,6 +2917,7 @@ def load_qwen35_metal(path : string; how : LlmSettings; var why : string&) : Qwe
     if (m.block_drafter != null) {
         m.block_drafter.seen |> resize(m.plan.streams + m.plan.extra_checkpoints)
     }
+    settle_steps(*m)
     return m
 }
 

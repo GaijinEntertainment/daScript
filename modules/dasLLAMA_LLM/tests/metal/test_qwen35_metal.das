@@ -484,6 +484,49 @@ def test_saved(t : T?) {
     saved_long_and_into_fewer(t)
 }
 
+//! the smallest model as MLX publishes it (`mlx-community`), whose format two rows have fused kernels in
+let private MODEL_MLX = path_join(MODELS, "Qwen3.5-0.8B-4bit")
+
+//! the race of a step of `DRAFTING`, one row by the fused kernels and by separate ones
+let private STEP_RACE = fused_race_name("qwen35_q8_1024x24", 1l)
+
+[test(description = "steps, rounds and steps of two streams say by the fused kernels what they say by separate ones, the drafting head's too, and the box goes by what it raced", timeout = 240)]
+def test_fused_rows(t : T?) {
+    with_model(t, DRAFTING, LlmSettings(ctx = 1024l, streams = 2l)) $(var m; words) {
+        var own = unsafe(reinterpret<Qwen35Metal?>(m))
+        t |> success(metal_tensor_raced(STEP_RACE), "{STEP_RACE} has been run")
+        t |> equal([own->fuses(1l), own.head_fused == 1u], [!metal_tensor_crowned(STEP_RACE), !metal_tensor_crowned(STEP_RACE)], "{STEP_RACE} is gone by, by the head too")
+        for (by_fused in [true, false]) {
+            own->raced_step(1l, by_fused)
+            t |> equal(own->fuses(1l), by_fused, "a raced step goes the way it is told")
+            land(own.gpu.sent)
+        }
+        by_each_side(t, m, [encode_(words, STORY), encode_(words, DAYS)], ["no row fused", "one row fused"]) $(nth) {
+            own.fused = [0u, 1u][nth]
+            own.head_fused = own.fused
+        }
+    }
+    with_made_drafter(t, MODEL_MLX, made_shape(1024l, 0l), MadeWrong(), 0l, false, LlmSettings(ctx = 1024l, streams = 2l, drafts = 1l)) $(var m; words; _drafter) {
+        var own = unsafe(reinterpret<Qwen35Metal?>(m))
+        by_each_side(t, m, [encode_(words, OVER_AND_OVER), encode_(words, STORY)], ["no row fused", "one row fused", "two rows fused"]) $(nth) {
+            own.fused = [0u, 1u, 3u][nth]
+        }
+    }
+}
+
+[test(description = "a model steps by the fused kernels where the box's race of its step went for them and by separate ones where it went against them", timeout = 60)]
+def test_fused_race_obeyed(t : T?) {
+    apply_box_profile_runtime()
+    for (apart_won in [false, true]) {
+        with_crowns(get_metal_tensor_crowns()) {
+            hold_metal_tensor_race(STEP_RACE, apart_won)
+            with_model(t, DRAFTING, LlmSettings(ctx = 1024l, streams = 1l)) $(var m; _words) {
+                t |> equal(unsafe(reinterpret<Qwen35Metal?>(m))->fuses(1l), !apart_won)
+            }
+        }
+    }
+}
+
 [test(description = "two streams that draft say what steps say, near ties aside, beside a neighbour, up to a stop token and from the checkpoints one window leaves", timeout = 240)]
 def test_two_draft(t : T?) {
     two_draft(t)

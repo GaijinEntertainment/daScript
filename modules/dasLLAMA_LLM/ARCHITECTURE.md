@@ -155,7 +155,8 @@ below know no family; they stand beside the families, not in the platform, while
   of its own, without the device modules it has no use for. One that passed and has not changed is not run again; `--rerun` runs it.
   Metal's batch of Qwen3.5 runs its driver's file twice: as the GPU is, and as one whose races and probes all went against the
   matrix unit (`DASLLAMA_METAL_TENSOR=0`, `DASLLAMA_METAL_ROWS_MT=0`, `DASLLAMA_METAL_ATTN_ALL=0`).
-  An image a test bakes of a model stands beside that model, as the server's does, so two runs of one file do not share a box.
+  An image a test bakes of a model stands beside that model, as the server's does, and what its load races goes into the box's
+  tune file as any load's does, so two runs of one file do not share a box.
   A home's file takes `persistent_heap` and the large stack for all its tests, those that load no model among them.
 - **`tests/_qwen35_rig.das`**, **`_qwen35_chats.das`**, **`_qwen35_drafts.das`** - what Qwen3.5's homes are all asked: a model
   loaded once for each settings, and each check a sub-test of that load. `Qwen35Home` is what a home's file answers for its driver.
