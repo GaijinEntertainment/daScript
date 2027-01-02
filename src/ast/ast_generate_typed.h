@@ -11,6 +11,8 @@ namespace das {
     ExprOp1 * makeTypedOp1 ( const LineInfo & at, const char * op, Function * func, Expression * sub, TypeDecl * type );
     ExprVar * makeLocalRead ( const LineInfo & at, Variable * var );
     bool isStringOrDistinctString ( const TypeDecl * type );
+    bool isPointerOrDistinctPointer ( const TypeDecl * type );
+    bool comprehensionClonesElement ( const ExprArrayComprehension * expr );
     TypeDecl * inferLetInitType ( TypeDecl * autoT, TypeDecl * initT, bool viaClone, bool relaxedPointerConst );
     bool markSafeTableLookupInit ( Expression * init );
     Expression * makeTypeWitnessZero ( const LineInfo & at, TypeDecl * witnessT );

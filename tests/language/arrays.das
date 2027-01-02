@@ -587,6 +587,114 @@ def test_regular_array_of_a_temporary_one(t : T?) {
     }
 }
 
+def regular_text_count(texts : array<string>) : int => length(texts)
+def regular_name_count(names : array<NumberedName>) : int => length(names)
+
+def keys_of_temporary(entries : table<string; int>#) : array<string> =>
+    <- [for (k in keys(entries)); k]
+
+def values_of_temporary(names : table<int; string>#) : array<string> =>
+    <- [for (v in values(names)); v]
+
+[test(description = "a comprehension over a temporary array or the keys of a temporary table clones its strings and structs into a regular array; numbers go in as before")]
+def test_regular_array_of_temporary_strings_and_structs(t : T?) {
+    let texts <- ["one {1}", "two {2}"]
+    lock(texts) $(temporary_texts) {
+        let kept <- [for (x in temporary_texts); x; where x != texts[0]]
+        t |> equal(regular_text_count(kept), 1)
+        t |> equal(kept[0], texts[1])
+        t |> success(!same_string_storage(kept[0], texts[1]), "the string is copied")
+    }
+    let names <- [NumberedName(id = 4, name = "four {length(texts)}")]
+    lock(names) $(temporary_names) {
+        let whole <- [for (x in temporary_names); x]
+        t |> equal(regular_name_count(whole), 1)
+        t |> success(!same_string_storage(whole[0].name, names[0].name), "the field is copied")
+        let fields <- [for (x in temporary_names); x.name]
+        t |> equal(regular_text_count(fields), 1)
+        t |> success(!same_string_storage(fields[0], names[0].name), "the string is copied")
+    }
+    let entries <- { "key {1}" => 1 }
+    let entry_keys <- keys_of_temporary(unsafe(reinterpret<table<string; int>#>(entries)))
+    t |> equal(regular_text_count(entry_keys), 1)
+    for (key in keys(entries)) {
+        t |> equal(entry_keys[0], key)
+        t |> success(!same_string_storage(entry_keys[0], key), "the key is copied")
+    }
+    let names_by_id <- { 7 => "seven {7}" }
+    let entry_values <- values_of_temporary(unsafe(reinterpret<table<int; string>#>(names_by_id)))
+    t |> equal(regular_text_count(entry_values), 1)
+    t |> equal(entry_values[0], "seven 7")
+    let numbers <- [1, 3]
+    lock(numbers) $(temporary_numbers) {
+        let pairs <- [for (x in temporary_numbers); (x, "n{x}")]
+        t |> equal(pairs[1]._1, "n3")
+    }
+}
+
+struct HookedName {
+    name : string
+}
+
+struct HookedRow {
+    cells : array<int>
+}
+
+var hooked_calls = 0
+
+def push(var _dest : array<HookedName>; _value : HookedName) {
+    hooked_calls++
+}
+
+def push_clone(var _dest : array<HookedName>; _value : HookedName#) {
+    hooked_calls++
+}
+
+def emplace(var _dest : array<HookedRow>; var _value : HookedRow) {
+    hooked_calls++
+}
+
+[test(description = "a comprehension fills its array with the built-in push, emplace and push_clone, whatever overloads of those names the program defines")]
+def test_comprehension_ignores_user_push_overloads(t : T?) {
+    let names <- [for (i in range(2)); HookedName(name = "n{i}")]
+    t |> equal(length(names), 2)
+    let rows <- [for (i in range(2)); HookedRow(cells <- [i])]
+    t |> equal(length(rows), 2)
+    lock(names) $(temporary_names) {
+        let copy <- [for (x in temporary_names); x]
+        t |> equal(length(copy), 2)
+        t |> equal(copy[1].name, "n1")
+    }
+    t |> equal(hooked_calls, 0)
+}
+
+def regular_row_count(rows : array<array<string>>) : int => length(rows)
+
+struct NumberedRow {
+    id : int
+    cells : array<int>
+}
+
+[test(description = "a comprehension over a temporary array clones an element that cannot be copied, an array or a struct that holds one, and the source keeps its elements")]
+def test_regular_array_of_temporary_arrays(t : T?) {
+    let rows <- [["one {1}", "two"], ["three"]]
+    lock(rows) $(temporary_rows) {
+        let copy <- [for (row in temporary_rows); row]
+        t |> equal(regular_row_count(copy), 2)
+        t |> equal(length(copy[0]), 2)
+        t |> success(!same_string_storage(copy[0][0], rows[0][0]), "the string is copied")
+    }
+    t |> equal(length(rows[0]), 2, "the source keeps its rows")
+    let numbered <- [NumberedRow(id = 1, cells <- [1, 2, 3])]
+    lock(numbered) $(temporary_numbered) {
+        let whole <- [for (row in temporary_numbered); row]
+        t |> equal(length(whole[0].cells), 3)
+        let fields <- [for (row in temporary_numbered); row.cells]
+        t |> equal(fields[0][2], 3)
+    }
+    t |> equal(length(numbered[0].cells), 3, "the source keeps its cells")
+}
+
 [test(description = "lock and lock_data expose the array's own elements for reading and writing, and an element address taken under lock writes through to the array")]
 def test_lock_array(t : T?) {
     let arr <- [for (x in range(10)); x]

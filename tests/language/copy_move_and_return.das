@@ -425,6 +425,29 @@ struct Titled {
     names : table<Title>
 }
 
+def regular_finding_count(rows : array<Finding>) : int => length(rows)
+def regular_name_count(by_name : table<string; Finding>) : int => length(by_name)
+def regular_finding_index(finding : Finding) : int => finding.index
+
+[test(description = "`:=` into a variable with no type written declares the regular type the typed declaration has, from a temporary struct, array, table or element, and copies its strings")]
+def test_untyped_clone_of_temporary_is_regular(t : T?) {
+    var source <- make_report()
+    invoke($(from : Report#) {
+        let typed : Report := from
+        let whole := from
+        t |> equal(typeinfo typename(whole), typeinfo typename(typed))
+        t |> copied_string("a struct field", whole.first.text, from.first.text)
+        let rows := from.rows
+        t |> equal(regular_finding_count(rows), regular_finding_count(typed.rows))
+        t |> copied_string("an array element", rows[1].text, from.rows[1].text)
+        let by_name := from.by_name
+        t |> equal(regular_name_count(by_name), regular_name_count(typed.by_name))
+        let row := from.rows[1]
+        t |> equal(regular_finding_index(row), typed.rows[1].index)
+        t |> copied_string("an element", row.text, from.rows[1].text)
+    }, unsafe(reinterpret<Report#>(source)))
+}
+
 [test(description = "a clone of a temporary distinct string copies the string, alone, as a part of a struct, tuple, array or table, and as a table key")]
 def test_clone_temp_copies_distinct_strings(t : T?) {
     var source = Titled(title = Title(text_of(1)), pair = (Title(text_of(2)), 2))

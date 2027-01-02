@@ -9,7 +9,18 @@ An array, fixed-array or tuple literal builds each element in place, and so does
 empties its source. A table literal is an array literal of key-value tuples, so its values follow
 the tuple rule.
 
-`needsExplicitMove` reports such an element unless it is a temporary. A variable, a field, an
+An array comprehension whose element is a temporary string, structure or container that can be cloned
+builds an array of the regular element type, and the element goes in with `push_clone`
+(`generateComprehension`). Every other element goes in as before: a number has no `#` to lose, a
+temporary pointer stays a temporary element because its clone copies the address, and a lambda cannot
+be cloned. An element written `<- x` is not cloned either: the move is what was asked, and out of a
+temporary it is refused. A table comprehension keeps `push` and `emplace`: its element is a tuple,
+and a tuple with a temporary member has no clone into a regular one. The lowering names
+`builtin::push`, `builtin::emplace` and `builtin::push_clone`, so an overload of those names in the
+program does not take the call.
+
+`needsExplicitMove` reports such an element unless it is a temporary; an element a comprehension
+clones is not asked (`comprehensionClonesElement`). A variable, a field, an
 index, a dereference and a call that returns a reference are all reported; so is a field or an
 index of a temporary. The element is an error at
 `visitMakeArrayIndex`, `visitMakeTupleIndex` and the `visit` of an array or table comprehension,

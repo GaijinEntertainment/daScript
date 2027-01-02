@@ -231,7 +231,9 @@ globals; `new Foo()` allocates on the *current* one.
 - **Threads run in separate contexts.** `new_thread` clones the context and the lambda; captured
   values arrive as copies.
 - **Channel payloads arrive as temporary references** (`T#`) - clone or copy what you need before
-  the callback returns.
+  the callback returns. `var copy := payload` declares a regular variable, and an array
+  comprehension over a temporary array (`[for (x in payload.items); x]`) clones its strings and
+  structures. A temporary pointer stays temporary in both.
 
 ```das
 require daslib/jobque_boost
