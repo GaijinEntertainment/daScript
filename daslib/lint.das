@@ -1722,9 +1722,7 @@ class LintVisitor : AstVisitor {
         //! InferTypes rewrites `var dst := string#_expr` through clone_string. The wrapper result is a regular string, so inspect its source argument to preserve the temporary-string exception.
         if (expr == null || !(expr is ExprCall)) return false
         let call = expr as ExprCall
-        let root = root_generic(call.func)
-        return (root != null && root.name == "clone_string"
-            && root._module != null && root._module.name == "builtin"
+        return (lint_generic_name(call.func, "builtin") == "clone_string"
             && call.at.line == init_at.line && call.at.column == init_at.column
             && !empty(call.arguments) && is_temporary_string_source(call.arguments[0]))
     }
@@ -1772,10 +1770,8 @@ class LintVisitor : AstVisitor {
     }
     def private check_string_push_clone(expr : ExprCall?) : void {
         if (expr == null || multiple_contexts || noLint || genericDepth > 0 || expr.genFlags.generated
-                || expr.func == null || length(expr.arguments) < 2) return
-        let root = root_generic(expr.func)
-        if (root == null || root.name != "push_clone"
-                || root._module == null || root._module.name != "builtin") return
+                || expr.func == null || length(expr.arguments) < 2
+                || lint_generic_name(expr.func, "builtin") != "push_clone") return
         let dst = expr.arguments[0]
         let value = expr.arguments[1]
         if (dst == null || value == null || dst._type == null || value._type == null

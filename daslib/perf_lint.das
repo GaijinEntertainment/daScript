@@ -1370,8 +1370,7 @@ class PerfLintVisitor : AstVisitor {
     //! a `temp_array(...)` initializer is a view over memory the loop does not own: nothing to free, and `inscope` would free the pointee
     def perf033_borrowed_view(init : ExpressionPtr) : bool {
         if (init == null || !(init is ExprCall)) return false
-        let root = root_generic((init as ExprCall).func)
-        return root != null && root.name == "temp_array" && root._module != null && root._module.name == "array_boost"
+        return lint_generic_name((init as ExprCall).func, "array_boost") == "temp_array"
     }
 
     def perf033_leaks(expr : ExprLet?; v : VariablePtr) : bool {

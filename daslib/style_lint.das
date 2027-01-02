@@ -2304,9 +2304,7 @@ class StyleLintVisitor : AstVisitor {
 
     def check_style020_from_jv(expr : ExprCall?) : void {
         if (expr.func == null || length(expr.arguments) < 2) return
-        let root = root_generic(expr.func)
-        let is_from_JV = (root != null && root.name == "from_JV"
-            && root._module != null && root._module.name == "json_boost")
+        let is_from_JV = lint_generic_name(expr.func, "json_boost") == "from_JV"
         if (!is_from_JV) return
         if (current_function != null) {
             let in_cf = (current_function._module != null
@@ -3641,21 +3639,6 @@ class StyleLintVisitor : AstVisitor {
         return is_pure_chain(recv) ? recv : null
     }
 
-    def peel_chain_adapter(e0 : Expression const?) : Expression const? {
-        //! Strips typer-synthesized value adapters (Ref2Value, Ptr2Ref) that wrap chain links on pointer auto-deref — invisible to the user, safe to peel.
-        var e : Expression const? = e0
-        while (e != null) {
-            if (e is ExprRef2Value) {
-                e = (e as ExprRef2Value).subexpr
-            } elif (e is ExprPtr2Ref) {
-                e = (e as ExprPtr2Ref).subexpr
-            } else {
-                break
-            }
-        }
-        return e
-    }
-
     def is_pure_chain(e0 : Expression const?) : bool {
         //! Chain grammar: ExprVar root, ExprField links, ExprAt links with a const-int/uint/string or simple-var index. Anything else (calls, ?., computed indexes) is impure — receiver identity across the run can't be guaranteed, so the run is not collapsible.
         let e = peel_chain_adapter(e0)
@@ -3678,48 +3661,6 @@ class StyleLintVisitor : AstVisitor {
         if (e is ExprField) return 1 + chain_link_count((e as ExprField).value)
         if (e is ExprAt) return 1 + chain_link_count((e as ExprAt).subexpr)
         return 0
-    }
-
-    def chain_equal(a0 : Expression const?; b0 : Expression const?) : bool {
-        let a = peel_chain_adapter(a0)
-        let b = peel_chain_adapter(b0)
-        if (a == null || b == null) return false
-        if (a is ExprVar) {
-            return false if (!(b is ExprVar))
-            return (a as ExprVar).variable == (b as ExprVar).variable
-        }
-        if (a is ExprField) {
-            return false if (!(b is ExprField))
-            let af = a as ExprField
-            let bf = b as ExprField
-            return af.name == bf.name && chain_equal(af.value, bf.value)
-        }
-        if (a is ExprAt) {
-            return false if (!(b is ExprAt))
-            let aa = a as ExprAt
-            let ba = b as ExprAt
-            return chain_index_equal(aa.index, ba.index) && chain_equal(aa.subexpr, ba.subexpr)
-        }
-        return false
-    }
-
-    def chain_index_equal(a0 : Expression const?; b0 : Expression const?) : bool {
-        let a = peel_chain_adapter(a0)
-        let b = peel_chain_adapter(b0)
-        if (a == null || b == null) return false
-        if (a is ExprVar && b is ExprVar) {
-            return (a as ExprVar).variable == (b as ExprVar).variable
-        }
-        if (a is ExprConstInt && b is ExprConstInt) {
-            return (a as ExprConstInt).value == (b as ExprConstInt).value
-        }
-        if (a is ExprConstUInt && b is ExprConstUInt) {
-            return (a as ExprConstUInt).value == (b as ExprConstUInt).value
-        }
-        if (a is ExprConstString && b is ExprConstString) {
-            return (a as ExprConstString).value == (b as ExprConstString).value
-        }
-        return false
     }
 
     def chain_describe(e0 : Expression const?) : string {

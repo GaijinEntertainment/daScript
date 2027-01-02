@@ -79,7 +79,7 @@ One section per module: what the module is for, then its public symbols grouped 
 - [linq_fold](#linq_fold) - The LINQ_FOLD module provides the `_fold` and `_old_fold` call macros that rewrite LINQ pipelines into optimized loop forms — `_fold` is the active fusion macro, `_old_fold` is a frozen pre-rewrite baseline kept for benchmark comparison as `_fold` evolves toward splice-mode fusion.
 - [lint](#lint) - The LINT module implements static analysis checks for daslang code.
 - [lint_config](#lint_config) - The lint_config module loads `{get_das_root()}/.lint_config` (a TOML file with a `[rules]` table of booleans) and folds it into a `disabled_codes` set consumed by the three lint pass-macros (`daslib/lint`, `daslib/perf_lint`, `daslib/style_lint`), by the standalone runner `utils/lint/main.das`, and by the MCP `lint` tool.
-- [lint_fixups](#lint_fixups) - The lint_fixups module holds the helpers the lint passes build their `--fix` edits from: the source text of a node or a range, the checks a rewrite must pass, and the shared `LintFix` constructors.
+- [lint_fixups](#lint_fixups) - The lint_fixups module holds what the lint passes share: the source text of a node or a range, the `--fix` edits with the checks a rewrite must pass, and the tests of an expression's shape.
 - [logger](#logger) - The logger module provides a structured, file-backed logging facility for daslang tools (MCP server, daslang-live, dastest, etc).
 - [lpipe](#lpipe) - The LPIPE module provides the `lpipe` macro for passing multiple block arguments to a single function call.
 - [macro_boost](#macro_boost) - The MACRO_BOOST module provides utility macros for macro authors, including pattern matching on AST nodes, code generation helpers, and common transformation patterns used when writing compile-time code.
@@ -6976,7 +6976,7 @@ The lint_config module loads `{get_das_root()}/.lint_config` (a TOML file with a
 
 ## lint_fixups
 
-The lint_fixups module holds the helpers the lint passes build their `--fix` edits from: the source text of a node or a range, the checks a rewrite must pass, and the shared `LintFix` constructors.
+The lint_fixups module holds what the lint passes share: the source text of a node or a range, the `--fix` edits with the checks a rewrite must pass, and the tests of an expression's shape.
 
 
 ### Fixes
@@ -7006,6 +7006,12 @@ The lint_fixups module holds the helpers the lint passes build their `--fix` edi
 ### Annotations
 
 - `lint_has_annotation` - true when the annotation list of a variable, a field or an argument carries `name`
+
+### Expression shapes
+
+- `chain_equal`
+- `lint_generic_name`
+- `peel_chain_adapter`
 
 ## toml
 
