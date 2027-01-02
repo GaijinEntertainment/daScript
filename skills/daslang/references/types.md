@@ -192,9 +192,9 @@ Flags read and write like `bool` fields: prefer `bf.flag` over `int(bf & T.flag)
 `bitfield8` / `bitfield16` / `bitfield64`). Two bitfields are the same type only when flag list
 **and** storage type match. Anonymous forms: `bitfield<one; two>`, `bitfield : uint8 <one; two>`.
 
-A single flag carries the named type, but the **OR of two infers as a bare `bitfield`**:
-`var t = Perms.read | Perms.write` then rejects `t.read` ("can't get bit field 'read' in
-bitfield"). Annotate the declaration or assign into an already-typed variable.
+The result of `|`, `&` or `^` carries the named type when both operands have the same flag list,
+or when one of them is a bare `bitfield(...)`: `var t = Perms.read | Perms.write` then reads
+`t.read`. Two operands with different flag lists give a bare `bitfield`, which has no named flags.
 
 ## Tuples
 

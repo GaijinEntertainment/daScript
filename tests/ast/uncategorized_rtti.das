@@ -179,3 +179,28 @@ def test_describe_shared_element_types(t : T?) {
         }
     }
 }
+
+bitfield private OpBits {
+    a
+    b
+}
+
+bitfield private OpShade {
+    red
+    green
+}
+
+[test(description = "the type of a |, & or ^ of two bitfields has the type name of the operand its flag names come from, and no type name when the two flag lists differ")]
+def test_bitfield_operator_type_name(t : T?) {
+    ast_gc_guard() {
+        let same = typeinfo ast_typedecl(OpBits.a | OpBits.b)
+        t |> equal(string(same.alias), "OpBits", "one type on both sides")
+        let named_right = typeinfo ast_typedecl(bitfield(0x1) & OpShade.red)
+        t |> equal(string(named_right.alias), "OpShade", "a nameless left side")
+        var mixed = typeinfo ast_typedecl(OpBits.a ^ OpShade.red)
+        t |> success(empty(mixed.alias) && empty(mixed.argNames), "two flag lists name no type")
+        var chained = typeinfo ast_typedecl((OpBits.a | OpShade.red) | OpShade.green)
+        t |> equal(string(chained.alias), "OpShade", "a chain is named after its flag names")
+        t |> equal(length(chained.argNames), 2, "a chain has the flag names of its last operand")
+    }
+}
