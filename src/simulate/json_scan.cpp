@@ -79,11 +79,15 @@ namespace das {
                 cur++;
                 while (cur < end && *cur >= '0' && *cur <= '9') cur++;
             }
-            if (cur < end && (*cur == 'e' || *cur == 'E')) {
-                cur++;
-                if (cur < end && (*cur == '+' || *cur == '-')) cur++;
-                while (cur < end && *cur >= '0' && *cur <= '9') cur++;
-            }
+            return skipExponent();
+        }
+
+        bool skipExponent() {
+            if (cur >= end || (*cur != 'e' && *cur != 'E')) return true;
+            cur++;
+            if (cur < end && (*cur == '+' || *cur == '-')) cur++;
+            if (cur >= end || *cur < '0' || *cur > '9') return false;
+            while (cur < end && *cur >= '0' && *cur <= '9') cur++;
             return true;
         }
 
@@ -250,10 +254,9 @@ namespace das {
                 cur++;
                 while (cur < end && *cur >= '0' && *cur <= '9') cur++;
             }
-            if (cur < end && (*cur == 'e' || *cur == 'E')) {
-                cur++;
-                if (cur < end && (*cur == '+' || *cur == '-')) cur++;
-                while (cur < end && *cur >= '0' && *cur <= '9') cur++;
+            if (!skipExponent()) {
+                cur = start;
+                return false;
             }
             string numStr(start, cur);
             out = atof(numStr.c_str());

@@ -1259,6 +1259,30 @@ def test_unsigned_64_bit_table_keys(t : T?) {
     t |> equal(length(bits), 1)
 }
 
+struct private ExponentTarget {
+    x : double
+    i : int
+}
+
+[test(description = "an exponent with no digits fails the scan as a real value, an integer value, a table key and a value under an unknown key; a complete exponent and a dot with no digits after it are read")]
+def test_exponent_with_no_digits(t : T?) {
+    for (number in ["12e", "12e+", "1.5E-"]) {
+        var target : ExponentTarget
+        t |> success(!sscan_json("\{\"x\":{number}\}", target), "a real value {number}")
+        t |> success(!sscan_json("\{\"i\":{number}\}", target), "an integer value {number}")
+        t |> success(!sscan_json("\{\"other\":{number}\}", target), "an unknown key {number}")
+        var inscope keys : table<int; int>
+        t |> success(!sscan_json("\{\"{number}\":1\}", keys), "a table key {number}")
+    }
+    var complete : ExponentTarget
+    t |> success(sscan_json("\{\"x\":12e2,\"i\":12.\}", complete))
+    t |> equal(complete.x, 1200.0lf)
+    t |> equal(complete.i, 12)
+    var inscope complete_keys : table<int; int>
+    t |> success(sscan_json("\{\"12e2\":1\}", complete_keys))
+    t |> equal(complete_keys?[1200] ?? 0, 1)
+}
+
 struct private OptionalArrays {
     @optional positions : int[3]
     @optional flags : bool[2]
