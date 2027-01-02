@@ -52,6 +52,9 @@ Iterator comprehension may produce a referenced iterator:
 
 Regular lambda capturing rules apply to iterator comprehensions (see :ref:`Lambdas <lambdas>`).
 
+An array comprehension over a temporary source clones each element into a regular array
+(see :ref:`Temporary types <temporary>`).
+
 Internally array comprehension produces an ``invoke`` of a local block and a for loop; whereas iterator comprehension produces a generator (lambda).
 Array comprehensions are typically faster, but iterator comprehensions have less of a memory footprint.
 

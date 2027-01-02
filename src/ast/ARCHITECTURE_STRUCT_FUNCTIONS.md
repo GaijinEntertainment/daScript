@@ -106,6 +106,10 @@ assignment would reach a user's operator or report that none matches (`promoteCl
 `clone_to_move_ref`: an operator that writes its source then writes the caller's variable. That call is
 right with no operator too, so it is also made while the signature of one is pending.
 
+A variable declared with `:=` and no type takes the type of its source without the `#`
+(`inferLetInitType`): the clone makes a regular value, as it does for a variable whose type is written.
+A pointer keeps its `#`: its clone copies the address, and what it points at lives no longer for it.
+
 ## A clone of a temporary (`ast_infer_type_function.cpp`) {#clone-from-temporary}
 
 A parameter `T` does not take a `T#`. So a temporary source gets a generated `clone` of its own, with the

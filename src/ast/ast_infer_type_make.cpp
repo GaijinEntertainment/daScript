@@ -2,6 +2,7 @@
 #include "daScript/ast/ast.h"
 #include "daScript/ast/ast_generate.h"
 #include "ast_infer_type.h"
+#include "ast_generate_typed.h"
 #include "daScript/ast/ast_visitor.h"
 
 namespace das {
@@ -1771,7 +1772,8 @@ namespace das {
             } else if (expr->subexpr->type->isAutoOrAlias()) {
                 error("comprehension element type is not resolved", "", "",
                   expr->at, CompilationError::not_resolved_yet_comprehension_type);
-            } else if (!expr->generatorSyntax && needsExplicitMove(expr->subexpr->type, expr->subexpr)) {
+            } else if (!expr->generatorSyntax && !comprehensionClonesElement(expr)
+                       && needsExplicitMove(expr->subexpr->type, expr->subexpr)) {
                 error("comprehension element can't be copied; " + describeType(expr->subexpr->type), "", "use <- instead",
                       expr->subexpr->at, CompilationError::invalid_comprehension_element_type);
             } else {

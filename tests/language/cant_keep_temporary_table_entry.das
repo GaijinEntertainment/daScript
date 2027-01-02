@@ -3,7 +3,7 @@
 //! or passed to an argument of the regular type; a number can. The
 //! helper that copies a key for the clone of a table is private
 options gen2
-expect 30915:7, 30341:4, 30343:1, 31025:1
+expect 30915:7, 30341:3
 
 struct Item {
     text : string
@@ -32,14 +32,13 @@ def keeps_entries(tab : table<string; Item>#) {
     }
 }
 
-def keeps_an_entry_beside_a_number(tab : table<int; string>#) : array<string> {
+def keeps_an_entry_beside_a_number(tab : table<int; string>#) {
     for (entry in each_kv(tab)) {
         g_text = entry.value
     }
     for (value in values(tab)) {
         g_pair = (1, value)
     }
-    return <- [for (value in values(tab)); value]
 }
 
 def keeps_from_a_set(names : table<string>#) {
@@ -62,7 +61,7 @@ def keeps_an_item(item : Item#) : Item {
 def main {
     unsafe {
         keeps_entries(reinterpret<table<string; Item>#>({ "a" => Item(text = "b") }))
-        print("{keeps_an_entry_beside_a_number(reinterpret<table<int; string>#>({ 1 => "a" }))}\n")
+        keeps_an_entry_beside_a_number(reinterpret<table<int; string>#>({ 1 => "a" }))
         keeps_from_a_set(reinterpret<table<string>#>({ "a" }))
         keeps_numbers(reinterpret<table<int; int>#>({ 1 => 2 }))
     }

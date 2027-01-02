@@ -1670,7 +1670,8 @@ namespace das {
             autoT->constant = isConst;
             autoT->removeConstant = !isConst;
             autoT->ref = isRef;
-            auto varT = inferLetInitType(autoT, init->type, moveFromConst, tempPolicies.relaxedPointerConst);
+            const bool dropsTemporary = moveFromConst && isStringOrDistinctString(init->type);
+            auto varT = inferLetInitType(autoT, init->type, dropsTemporary, tempPolicies.relaxedPointerConst);
             if ( !varT || varT->isVoid() ) return nullptr;
             var->type = varT;
             if ( !var->type->at.fileInfo ) var->type->at = at;

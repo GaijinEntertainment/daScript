@@ -3,6 +3,7 @@
 #include "daScript/ast/ast_generate.h"
 #include "daScript/ast/ast_expressions.h"
 #include "daScript/ast/ast_visitor.h"
+#include "ast_generate_typed.h"
 
 namespace das {
 
@@ -102,13 +103,26 @@ namespace das {
     //          if where ....
     //              push(temp, subexpr)
     //      return temp
+    // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
+    static bool isWrittenMove ( Expression * element ) {
+        if ( !element->rtti_isCall() ) return false;
+        auto func = static_cast<ExprCall *>(element)->func;
+        return func && func->isBuiltinGenericInstance("consume_argument");
+    }
+
+    bool comprehensionClonesElement ( const ExprArrayComprehension * expr ) {
+        const auto elementType = expr->subexpr->type;
+        return !expr->tableSyntax && !expr->generatorSyntax && !isWrittenMove(expr->subexpr)
+            && elementType->temporary && elementType->isTempType(false)
+            && !isPointerOrDistinctPointer(elementType) && elementType->canClone();
+    }
+
     ExpressionPtr generateComprehension ( ExprArrayComprehension * expr, bool tableSyntax ) {
         auto compName = "__acomp_" + to_string(expr->at.line) + "_" + to_string(expr->at.column);
         auto pClosure = new ExprBlock();
         pClosure->at = expr->subexpr->at;
         pClosure->returnType = new TypeDecl(Type::autoinfer, pClosure->at);
         pClosure->generated = true;
-        // temp : Array<expr->subexpr->type>
         auto pVar = new Variable();
         pVar->generated = true;
         pVar->can_shadow = true;
@@ -121,7 +135,8 @@ namespace das {
         pVar->type->firstType->at = expr->at;
         pVar->type->firstType->ref = false;
         pVar->type->firstType->constant = false;
-        if ( !pVar->type->firstType->isTempType() ) pVar->type->firstType->temporary = false;
+        const bool clonesTemporary = comprehensionClonesElement(expr);
+        if ( clonesTemporary || !pVar->type->firstType->isTempType() ) pVar->type->firstType->temporary = false;
         if ( expr->subexpr->type->isPointer() && expr->subexpr->type->constant ) {
             if ( pVar->type->firstType->firstType ) {
                 pVar->type->firstType->firstType->constant = true;
@@ -134,14 +149,14 @@ namespace das {
         pLet->visibility = static_cast<ExprFor*>(expr->exprFor)->visibility;
         pLet->variables.push_back(pVar);
         pClosure->list.push_back(pLet);
-        // push(temp, subexpr)
         auto pPushVal = new ExprVar();
         pPushVal->at = expr->at;
         pPushVal->name = compName;
         auto pPush = new ExprCall();
         pPush->generated = true;
         pPush->at = expr->at;
-        pPush->name = expr->subexpr->type->canCopy() ? "push" : "emplace";
+        pPush->name = clonesTemporary ? "builtin::push_clone"
+            : expr->subexpr->type->canCopy() ? "builtin::push" : "builtin::emplace";
         pPush->alwaysSafe = expr->alwaysSafe;
         pPush->arguments.push_back(pPushVal);
         pPush->arguments.push_back(expr->subexpr);

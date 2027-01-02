@@ -94,6 +94,11 @@ Temporary values can and are intended to be cloned:
         }
     }
 
+A variable declared by ``:=`` with no type written is regular too: ``var copy := temporary_array``
+declares an ``array<T>``, as the typed declaration does. An array comprehension over a temporary source
+clones its elements, so ``[for (x in temporary_array); x]`` is a regular array of strings or structures.
+A temporary pointer stays temporary in both: the address is copied, not what it points at.
+
 Returning a temporary value is an unsafe operation.
 
 A pointer to the temporary value can be received for the corresponding scope via the ``safe_addr`` macro:
