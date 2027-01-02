@@ -324,3 +324,36 @@ def test_ramp_counts_frames_not_samples(t : T?) {
         t |> equal(volume_mixer.volume, 0.0, "{channels} channels: at the target")
     }
 }
+
+[test(description = "An immediate gain survives a fade in the same mixer batch.")]
+def test_initial_volume_before_fade(t : T?) {
+    for (spatial in [false, true]) {
+        with_manual_mixer() $ {
+            set_hrtf_budget(0)
+            var pcm <- constant_pcm(0.4)
+            var sid = INVALID_SID
+            if (spatial) {
+                sid = play_3d_sound_from_pcm(float3(1., 0., 0.), default_attenuation(),
+                                              MA_SAMPLE_RATE, 1, pcm)
+            } else {
+                sid = play_sound_from_pcm(MA_SAMPLE_RATE, 1, pcm)
+            }
+            set_volume(sid, 0.02, 0.)
+            set_volume(sid, 0.02, 0.08)
+            let first = peak(render(BLOCK))
+            let settled = level_after(10)
+            t |> success(settled > 0.0001, "audible output for 3D={spatial}")
+            t |> near(first, settled, "initial gain for 3D={spatial}")
+
+            // A different target must still ramp from the jump.
+            set_volume(sid, 0., 0.)
+            set_volume(sid, 0.2, 0.08)
+            let start = level_after(1)
+            let middle = level_after(3)
+            let end = level_after(5)
+            t |> near(start, end / 8., "first 10 ms for 3D={spatial}")
+            t |> near(middle, end / 2., "halfway for 3D={spatial}")
+            t |> near(end, settled * 10., "new target for 3D={spatial}")
+        }
+    }
+}

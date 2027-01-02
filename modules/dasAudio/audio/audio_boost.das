@@ -1176,6 +1176,14 @@ def command_processor {  // nolint:STYLE038 - one arm per AudioCommand variant
             g_sid_2_channel |> get(vcmd.sid) $(var ch : AudioChannel?&) {
                 return if (ch.stop)
                 fade_to(ch.volume, vcmd.volume, vcmd.time)
+                // A later fade in this batch starts at the jump.
+                // Spatial voices get their gain in update_hrtf.
+                if (vcmd.time <= 0.) {
+                    ch.volume.value = vcmd.volume
+                    if (!ch.is3D) {
+                        apply_volume(ch)
+                    }
+                }
             }
         } elif (cmd is pan) {
             let vcmd = cmd as pan
