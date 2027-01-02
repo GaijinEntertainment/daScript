@@ -229,6 +229,7 @@
 
 ### Bug Fixes
 
+- **A constant call after one that fails to simulate no longer crashes the compiler** (#5439) - with two calls the folder runs at compile time, a failed simulation of the first left the second running on a context with no code: SIGSEGV instead of the error. Every call now asks whether the simulation failed.
 - **`orthonormal_inverse` of a `float3x3` and of a `float3x4` returns the inverse** - it returned a matrix with a zero row or with its columns shifted.
 - **`keep_alive` marks fewer functions as recursive** - a function that only reaches one callee by two paths no longer counts as one that can recurse, so a call of it no longer counts toward the host's hook.
 - **A cached LLVM JIT DLL served a stale type description after a structure gained a field** - the DLL's key now folds a key of the program's sources (`program_sources_key`, `rtti`) and a split partition object's key `module_sources_key`, beside the function hashes; any source edit keys a new DLL. A program with no sources key runs on the in-memory engine.
