@@ -1395,6 +1395,15 @@ def test_cmd_release_disable_module(t : T?) {
 
 let private UNSAFE_DISABLE_LINE = "    release_disable_module(\"dasSQLITE main.das\")\n"
 
+// Satisfy the archive presence check before testing early release
+// errors.
+def private unused_wasm_archive_dir(src : string) : string {
+    let dir = path_join(src, "wasm_lib")
+    mkdir(dir)
+    fwrite(path_join(dir, "liblibDaScript_runtime.a"), "never read")
+    return dir
+}
+
 [test(description = "a release_disable_module name that is not one bare word is refused by release and by release wasm before either builds", timeout = 1200)]
 def test_release_disable_module_unsafe_name(t : T?) {
     t |> run("release refuses the name before anything builds") @(t : T?) {
@@ -1405,9 +1414,7 @@ def test_release_disable_module_unsafe_name(t : T?) {
     }
     t |> run("release wasm refuses the name before it cross-compiles") @(t : T?) {
         with_disable_module_fixture(t, UNSAFE_DISABLE_LINE) $(src, out_dir) {
-            let wasm_lib = path_join(src, "wasm_lib")
-            mkdir(wasm_lib)
-            fwrite(path_join(wasm_lib, "liblibDaScript_runtime.a"), "never read")
+            let wasm_lib = unused_wasm_archive_dir(src)
             t |> equal(1, cmd_release_wasm(src, out_dir, wasm_lib), "the release is refused")
             t |> success(!fexist(path_join(out_dir, "disableapp")),
                 "the app's output directory was never made")
@@ -1449,4 +1456,47 @@ def test_release_external_module_argument_errors(t : T?) {
     let repeated = release_module_args(["daslang", "-load_module", "first", "-load-module", "second", "--", "-load_module", "ignored"])
     let expected = get_platform_name() == "windows" ? " -load_module \"first\" -load_module \"second\"" : " -load_module 'first' -load_module 'second'"
     t |> equal(repeated, expected)
+}
+
+[test(description = "release wasm passes the root package's compiler policies in declaration order", timeout = 1200)]
+def test_release_wasm_policies(t : T?) {
+    let lines = ("    release_wasm_policy(\"force_inscope_pod=false\")\n" +
+        "    release_wasm_policy(\"force_inscope_pod\")\n" +
+        "    release_wasm_policy(\"solid_context\")\n")
+    with_disable_module_fixture(t, lines) $(src, out_dir) {
+        var info : PackageReleaseInfo
+        t |> success(run_das_package_release(path_join(src, ".das_package"), info))
+        t |> equal(wasm_policy_args(info.wasm_policies),
+            " -policy force_inscope_pod=false -policy force_inscope_pod -policy solid_context")
+        let wasm_lib = get_env_variable("DASPKG_TEST_WASM_LIB_DIR")
+        if (!empty(wasm_lib)) {
+            fwrite(path_join(src, "dependency.das"),
+                "options gen2\nmodule dependency shared public\ndef check_policy() \{\n" +
+                "    static_assert(typeinfo needs_container_finalize(type<array<int>>), " +
+                "\"missing policy in dependency\")\n\}\n")
+            fwrite(path_join(src, "main.das"),
+                "options gen2\nrequire dependency\n[export]\ndef main() \{ check_policy() \}\n")
+            t |> equal(0, cmd_release_wasm(src, out_dir, wasm_lib))
+            t |> success(fexist(path_join(out_dir, "disableapp/disableapp.wasm")))
+        }
+    }
+    let empty_spec = PackageReleaseInfo()
+    t |> equal(wasm_policy_args(empty_spec.wasm_policies), "")
+}
+
+[test(description = "release wasm rejects malformed compiler policies before replacing the output")]
+def test_release_wasm_policy_validation(t : T?) {
+    for (invalid in ["", "=true", "stack=", "bad name", "stack=4 8", "stack=4=8",
+                     "stack=4;other"]) {
+        t |> success(!valid_wasm_policy(invalid), invalid)
+    }
+    with_disable_module_fixture(t, "    release_wasm_policy(\"stack=4 8\")\n") $(src, out_dir) {
+        let wasm_lib = unused_wasm_archive_dir(src)
+        let app = path_join(out_dir, "disableapp")
+        mkdir_rec(app)
+        let marker = path_join(app, "existing")
+        fwrite(marker, "keep")
+        t |> equal(1, cmd_release_wasm(src, out_dir, wasm_lib))
+        t |> equal(fread(marker), "keep")
+    }
 }

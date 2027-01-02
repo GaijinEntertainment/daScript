@@ -172,6 +172,7 @@ struct ReleaseSpec {
     embed_paths : array<string>         //!< "src@dst" embed pairs this module needs in the wasm MEMFS (e.g. a HUD font); gathered from every referenced module
     web_shell : string                  //!< optional emcc `--shell-file` HTML for `release wasm`; empty = daslang's minimal canvas shell
     disabled_modules : array<string>    //!< module folders left out of every build of a release
+    wasm_policies : array<string>       //!< ordered -policy settings for the `release wasm` compile
     wasm_disabled_modules : array<string> //!< host module folders (`dasvulkan`) kept unloaded on the `release wasm` cross-compile, so a guarded `require ?name` resolves as absent there
     wasm_build_command : string         //!< shell command that builds this EXTERNAL module's wasm archives (run with cwd = module dir); empty = in-tree module built by `daspkg build --wasm`
     wasm_archives : array<string>       //!< archives required by wasm link; build outputs are module-relative, SDK archives may be named from the staged wasm lib dir
@@ -287,6 +288,13 @@ def release_disable_module(name : string) {
     //! out of every build of a release: its guarded `require ?name`
     //! resolves as absent, and its shared module does not ship.
     _release_spec.disabled_modules |> push(name)
+}
+
+//! Set a compiler policy for the complete application compiled by
+//! `release wasm`. Repeat for multiple settings. Pass a bare boolean
+//! name or name=value.
+def release_wasm_policy(setting : string) {
+    _release_spec.wasm_policies |> push(setting)
 }
 
 //! Keep a host module (folder name, case-insensitive) out of the

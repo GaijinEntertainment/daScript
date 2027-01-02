@@ -3297,11 +3297,33 @@ def private ensure_external_wasm_archives(pkg_dir, wasm_lib_dir : string; var bu
     }
 }
 
+// Accept single-token settings. The compiler validates the policy
+// name and value.
+def valid_wasm_policy(setting : string) : bool {
+    let eq = find(setting, "=")
+    let name = eq < 0 ? setting : slice(setting, 0, eq)
+    if (empty(name)) return false
+    for (c in name) {
+        if (!(is_alpha(c) || is_number(c) || c == '_')) return false
+    }
+    return eq < 0 || is_safe_pkg_name(slice(setting, eq + 1))
+}
+
+def wasm_policy_args(settings : array<string>) : string {
+    return build_string() $(var writer) {
+        for (setting in settings) {
+            write(writer, " -policy {setting}")
+        }
+    }
+}
+
 // Build one app: cross-compile → discover modules → emcc-link → stage assets.
 [arch(at="README.md#wasm-link-defaults")]
 def private release_one_wasm_app(root, out_dir, app_name, main_script : string; // nolint:STYLE037,STYLE038 — flat per-app wasm release steps + their error arms
                                  wasm_lib_dir, runtime_archive, shell_path : string;
-                                 include_globs, exclude_globs, disabled_modules, app_emcc_args : array<string>; include_symbols : bool) : int {
+                                 include_globs, exclude_globs, disabled_modules : array<string>;
+                                 app_emcc_args, wasm_policies : array<string>;
+                                 include_symbols : bool) : int {
     if (!is_safe_pkg_name(app_name)) {
         to_log(LOG_ERROR, "release wasm: unsafe app name `{app_name}` (letters, digits, `_`, `-` and `.` only; not `.` or `..`)\n")
         return 1
@@ -3313,6 +3335,13 @@ def private release_one_wasm_app(root, out_dir, app_name, main_script : string; 
             "or release_wasm_disable_module (letters, digits, `_`, `-` and `.` only; " +
             "not `.` or `..`)\n")
         return 1
+    }
+    for (setting in wasm_policies) {
+        if (!valid_wasm_policy(setting)) {
+            to_log(LOG_ERROR, "release wasm: invalid release_wasm_policy setting `{setting}`, " +
+                "expected name or name=value\n")
+            return 1
+        }
     }
     let main_path = path_join(root, main_script)
     if (!fexist(main_path)) {
@@ -3344,7 +3373,7 @@ def private release_one_wasm_app(root, out_dir, app_name, main_script : string; 
     let disable_args = release_disable_args(disabled_modules)
     let debug_args = include_symbols ? " --jit-debug --jit-stack" : ""
     let module_args = release_module_args(get_command_line_arguments())
-    let xc_cmd = ("\"{daslang}\" -exe -output \"{obj_path}\" " +
+    let xc_cmd = ("\"{daslang}\"{wasm_policy_args(wasm_policies)} -exe -output \"{obj_path}\" " +
         "--list-shared-modules \"{deps_file}\" -project-root \"{root}\"" +
         "{disable_args}{module_args} \"{main_path}\" -- " +
         "--jit-target=wasm64-unknown-emscripten --jit-emit-object --jit-check-abi " +
@@ -3596,7 +3625,8 @@ def cmd_release_wasm(root : string; out_dir : string; wasm_lib_dir_override : st
     mkdir_rec(out_dir)
     let result = release_one_wasm_app(root, out_dir, bundle_name, main_script, wasm_lib_dir,
         runtime_archive, shell_path, spec.include_globs, spec.exclude_globs,
-        wasm_release_disabled_modules(spec), spec.emcc_args, spec.include_symbols)
+        wasm_release_disabled_modules(spec), spec.emcc_args, spec.wasm_policies,
+        spec.include_symbols)
     if (result != 0){return result}
     var inscope shipped : array<string>
     let app_out_dir = path_join(out_dir, bundle_name)

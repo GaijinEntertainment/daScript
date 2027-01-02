@@ -156,6 +156,14 @@ released package's own call counts.
 `release_wasm_disable_host_gpu_modules()` does that for dasVulkan, dasCUDA, dasMetal and
 dasAccelerate in one call: none has a wasm build.
 
+`release_wasm_policy("solid_context")` passes `-policy solid_context` to the WASM
+cross-compiler for the whole application, including imported modules. Only the root
+package contributes policies. Repeat the call to pass settings in declaration order.
+A setting is a bare boolean name or a single `name=value` token such as
+`"force_inscope_pod=false"`. Names use letters, digits and underscores. Values also
+allow hyphens and dots, excluding `.` and `..`. The compiler checks policy names and types.
+Native releases and the package runner keep their own policies.
+
 Use `release_include_if_missing` for editable deployment files. They are copied only when absent,
 excluded from `.daspkg_release.manifest`, and preserved even when upgrading from an older manifest
 that previously treated the same path as release-owned.
@@ -411,10 +419,11 @@ because `cmd` can expand them inside double quotes. They also reject double quot
 and line breaks. On other platforms, single-quoted arguments escape embedded single
 quotes so the shell passes each directory as one literal argument.
 
-To exercise the external-mount WebAssembly release fixture on an emsdk host with
-built wasm64 archives, set `DASPKG_TEST_WASM_LIB_DIR` to the archive directory when
-running the daspkg unit suite. This opt-in requires the release to produce its wasm
-artifact; the ordinary suite does not require emsdk.
+To exercise the external-mount and compiler-policy WebAssembly release fixtures
+on an emsdk host with built wasm64 archives, set `DASPKG_TEST_WASM_LIB_DIR` to the
+archive directory when running the daspkg unit suite. Both releases must produce
+their WASM artifacts. The policy fixture also checks the effective setting inside
+an imported module. The ordinary suite does not require emsdk.
 
 ## Requirements
 
