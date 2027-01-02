@@ -739,14 +739,14 @@ struct MulSite {
 def mul_site(p : MetalPlane; d : int64; y : MetalSpan; stride : int64) : MulSite =>
     MulSite(w = MetalPlane(fmt = p.fmt, w = p.w + 0ul, strips = p.strips + 0ul, tail = p.tail + 0ul), d = d, y = y + 0ul, stride = stride)
 
-//! the plane's spans from slot 0 on; the next free slot
-def bind_plane(enc : MetalComputeEncoder?; p : MetalPlane) : int {
+//! the plane's spans from slot `at` on; the next free slot
+def bind_plane(enc : MetalComputeEncoder?; p : MetalPlane; at : int = 0) : int {
     if (p.fmt == KqFmt.q8) {
-        bind(enc, 0, (p.w, p.w))
-        return 2
+        bind(enc, at, (p.w, p.w))
+        return at + 2
     }
-    bind(enc, 0, (p.tail, p.strips, p.w))
-    return 3
+    bind(enc, at, (p.tail, p.strips, p.w))
+    return at + 3
 }
 
 //! ... in the order the kernels of one to eight rows take it: a 32-block format's quants lead
@@ -797,7 +797,8 @@ def private row_role(f : KqFmt; d, n : int64) : KernelRole {
     if (kq_dense_b32(f)) {
         return b32_wide_fits(d) ? KernelRole.row_wide : b32_narrow(d, n, 1l) ? KernelRole.row_split : KernelRole.row
     }
-    if (has_kernel(f, KernelRole.row_short) && (n < 3072l || d <= 1024l)) return KernelRole.row_short
+    let short = f == KqFmt.q8 ? n <= GEMV_SG_MAX_N : n < 3072l || d <= 1024l
+    if (short && has_kernel(f, KernelRole.row_short)) return KernelRole.row_short
     if (has_kernel(f, KernelRole.row_slab) && metal_tensor_crowned("kq_gemv_{f}_f4")) return KernelRole.row_slab
     return KernelRole.row
 }
@@ -807,6 +808,20 @@ def private encode_row(enc : MetalComputeEncoder?; k : MetalKit; q : MulPart; s 
     let slot = bind_walk(enc, s.w)
     bind(enc, slot, (x.f32 + uint64(q.row0 * n) * 4ul, s.y + uint64(q.row0 * s.stride) * 4ul, uint(n), uint(s.d)))
     go(enc, c.threads, s.d, c.per)
+}
+
+//! one kernel takes so many rows through a gate and an up of these formats, to silu(gate) x up
+def gates_at_once(gate, up : KqFmt; rows : int64) : bool => rows == 1l && gate == up && has_kernel(gate, KernelRole.row_gate)
+
+//! ... `d` values of a row at `x` into `y`
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-layer-enc")]
+def encode_gate_up(enc : MetalComputeEncoder?; k : MetalKit; gate, up : MetalPlane; d, n : int64; x, y : MetalSpan) {
+    let c = use_cell(enc, k, gate.fmt, n <= GEMV_SG_MAX_N ? KernelRole.row_gate_short : KernelRole.row_gate)
+    bind_plane(enc, gate)
+    bind(enc, 2, (x, y, uint(n), uint(d)))
+    bind_plane(enc, up, 6)
+    bind_value(enc, 8, 0u)      // the act: silu
+    go(enc, c.threads, d, c.per)
 }
 
 def private walk_role(f : KqFmt; d, n, rows : int64; form : MulForm; half : bool) : KernelRole {

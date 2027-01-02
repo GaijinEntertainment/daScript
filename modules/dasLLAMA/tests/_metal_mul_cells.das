@@ -217,7 +217,10 @@ def run_q8_forms(t : T?) {
     with_kit(t, KqFmt.q8, true) $(k) {
         let f = KqFmt.q8
         let box = BoxPicks()
-        run_cell(t, k, f, 1l, 512l, 1024l, true, true, box, [MulForm.gemv])
+        for (n in [GEMV_SG_MAX_N, 2048l]) {     // the last width of the short form, and one past it
+            run_cell(t, k, f, 1l, 512l, n, true, true, box, [MulForm.gemv])
+            run_gate_up(t, k, 516l, n)
+        }
         run_cell(t, k, f, 2l, 512l, 1024l, true, true, box, [MulForm.rows2])
         run_cell(t, k, f, 3l, 512l, 1024l, true, true, box, [MulForm.rows8])
         run_cell(t, k, f, 8l, 576l, 768l, true, false, box, [MulForm.rows8])
@@ -240,6 +243,60 @@ def run_q8_forms(t : T?) {
         run_cell(t, k, f, 2049l, 256l, 512l, false, true, cut, [MulForm.unpack128, MulForm.gemv], 4l)
         run_cell(t, k, f, 2080l, 256l, 512l, false, true, cut, [MulForm.unpack128, MulForm.unpack_split], 4l)
     }
+}
+
+//! what rows of x are to be multiplied by for the largest sum two planes make of them to be 4, where a gate tells itself from a product
+def private to_size(a, b : Loaded; d, n : int64; x : array<float>; rows : int64) : float {
+    var most = 0.0
+    for (l in [unsafe(addr(a)), unsafe(addr(b))]) {
+        var inscope sums <- mul_floats(l.p.w, d, n, x, rows)
+        for (v in sums) {
+            most = max(most, abs(v))
+        }
+    }
+    return 4.0 / most
+}
+
+def private scale(var x : array<float>; by : float) {
+    for (v in x) {
+        v *= by
+    }
+}
+
+//! how far `got` is from what a gate and an up make of a value, over the size of the three
+def private gate_gap(got, gate, up : float) : float => nan_wide_diff(got, gate / (1.0 + exp(-gate)) * up) / (abs(gate * up) + abs(gate) + abs(up) + 1.0)
+
+//! a row through a q8 gate and up in one dispatch, against the CPU's silu(gate) x up
+def private run_gate_up(t : T?; k : MetalKit; d, n : int64) {
+    let f = KqFmt.q8
+    let a <- load_plane(k, f, d, n, 7u)
+    let b <- load_plane(k, f, d, n, 99u)
+    var x <- make_rows(1l, n, 5u)
+    scale(x, to_size(a, b, d, n, x, 1l))
+    let spans <- [for (_ in range(2)); span_of(k, uint64(max(d, n) + 1l) * 4ul)]
+    fill(spans[0], x)
+    fill(spans[1], [for (_ in range64(d + 1l)); -7.0])
+    in_pass(k) $(enc) {
+        encode_gate_up(enc, k, plane_of(f, a), plane_of(f, b), d, n, spans[0], spans[1])
+    }
+    var gap, turned = 0.0
+    for (at in range64(d)) {
+        var gate, up = 0.0
+        for (j in range64(n)) {
+            gate += a.p.w[at * n + j] * x[j]
+            up += b.p.w[at * n + j] * x[j]
+        }
+        gap = max(gap, gate_gap(unsafe(floats(spans[1])[at]), gate, up))
+        turned = max(turned, gate_gap(unsafe(floats(spans[1])[at]), up, gate))
+    }
+    t |> success(gap < 5.0e-3, "{d} values of {n}: gate and up, off by {gap}")
+    t |> success(turned > 5.0e-3, "{d} values of {n}: the control, the up plane as the gate, is off by {turned}")
+    t |> equal(unsafe(floats(spans[1])[d]), -7.0, "{d} values of {n}: past the row")
+    for (s in spans) {
+        metal_release(s.buf)
+    }
+    drop(a)
+    drop(b)
 }
 
 struct private Loaded {
@@ -474,6 +531,11 @@ def run_forms(t : T?; f : KqFmt) {
 //! every form the picker names for a GPU with no matrix unit
 def run_plain_forms(t : T?; f : KqFmt) {
     with_kit(t, f, false) $(var k) {
+        if (f == KqFmt.q8) {
+            for (n in [GEMV_SG_MAX_N, 2048l]) {     // the last width of the short form, and one past it
+                run_gate_up(t, k, 516l, n)
+            }
+        }
         let box = off_the_unit(BoxPicks(half_tiles = false, tall = false))
         let few = mul_has(f).plain8 ? MulForm.plain8 : MulForm.walk
         for (free in [true, false]) {
