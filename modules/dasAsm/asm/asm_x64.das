@@ -283,10 +283,16 @@ def host_is_x64_abi() : bool => host_is_sysv_x64() || host_is_win64()
 //! SSE4.2 has
 def host_is_x64() : bool => host_is_x64_abi() && cpu_supports("sse4.2")
 
+//! `set` with the AVX that AVX2, FMA and F16C extend, where it names
+//! one of them: a CPU class may name them and leave AVX out
+def with_implied_avx(set : CpuFeatures) : CpuFeatures =>
+    (set.avx2 || set.fma || set.f16c) ? set | CpuFeatures.avx : set
+
 //! the features the code may use
 def host_features() : CpuFeatures =>
-    asm_jit_build_features(jit_cli_options_or_default(), g_env_jit.jit_baseline,
-                           g_env_jit.jit_x64_force_features)
+    with_implied_avx(asm_jit_build_features(jit_cli_options_or_default(),
+                                            g_env_jit.jit_baseline,
+                                            g_env_jit.jit_x64_force_features))
 
 //! true on an x86-64 host under the System V calling convention
 def host_is_sysv_x64() : bool =>

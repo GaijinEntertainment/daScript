@@ -124,7 +124,9 @@ A wide vector of 32 bytes is a value in a ymm register when the code is built fo
 instructions that work its lanes 32 bytes a step: AVX for lanes of floats, AVX2 for integer
 lanes. Any other wide vector - one of 64 bytes, or one of code built without those features - is
 a place in memory, worked 16 or 32 bytes a step. The features are the program's, not the
-host's, so one emitter serves both and the blob key names them.
+host's, so one emitter serves both and the blob key names them. A set that names AVX2, FMA or
+F16C is built as one that names AVX too (`with_implied_avx`, `asm/asm_x64.das`): each of them is an
+extension of AVX, and a CPU class such as `x86-avx2` names them and leaves AVX out.
 
 A value in a register is a `Loc` of kind `reg` whose register is a ymm one. A consumer that
 asks for it with `take_loc` gets the register. Every other consumer asks with `take_ref` and

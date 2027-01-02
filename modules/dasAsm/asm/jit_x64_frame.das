@@ -402,8 +402,9 @@ struct JitProgram {
     global_of : table<uint64; GlobalSlot>   //! the globals already looked up, by variable
     //! the C convention the code is compiled for: Windows', else System V
     win64 : bool = host_is_win64()
-    //! the CPU features the code may use; with `avx` every vector
-    //! instruction takes the VEX encoding. A test sets another
+    //! the CPU features the code may use; with `avx`, which
+    //! jit_globals adds where the set names an extension of it, every
+    //! vector instruction takes the VEX encoding. A test sets another
     features : CpuFeatures = host_features()
     plan_usec : int     //! how long planning the functions took
     replanned : int     //! functions planned a second time

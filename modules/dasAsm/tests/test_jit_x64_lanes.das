@@ -63,6 +63,36 @@ def test_wide_small_lanes(t : T?) {
     unsafe(remove_jit(@@mixes_wide_lanes))
 }
 
+[test(description = "a set of features that names AVX2, FMA or F16C is built as one that names AVX: each of them alone turns AVX and the VEX encoding on, a set of SSE4.2 alone gets neither, and code built for the x86-avx2 class, which names the three and no AVX, answers as the interpreter does")]
+def test_avx_follows_its_extensions(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    for (extension in fixed_array(CpuFeatures.avx2, CpuFeatures.fma, CpuFeatures.f16c)) {
+        var prog = JitProgram(features = CpuFeatures.sse4_2 | extension)
+        jit_globals(prog, this_context())
+        t |> success(prog.features.avx && prog.a.vex,
+                     "AVX and VEX are on for a set that names {cpu_features_text(extension, ";")}")
+    }
+    var sse_only = JitProgram(features = CpuFeatures.sse4_2)
+    jit_globals(sse_only, this_context())
+    t |> success(!sse_only.features.avx && !sse_only.a.vex, "SSE4.2 alone gets no AVX and no VEX")
+    let class_set : CpuFeatures = (jit_cpu_class_row(CpuClass.x86_avx2).features
+        & ASM_JIT_FEATURES)
+    t |> success(class_set.avx2 && class_set.fma && class_set.f16c && !class_set.avx,
+                 "the class names AVX2, FMA and F16C and no AVX")
+    if ((host_features() & class_set) != class_set) {
+        t |> skip("this process is not built for every feature of the x86-avx2 class")
+        return
+    }
+    let want = mixes_wide_lanes(g_seven, 5)
+    jit_these_for(t, ["mixes_wide_lanes"], class_set)
+    t |> success(has_jit_fastpath(@@mixes_wide_lanes), "the function is native")
+    t |> equal(mixes_wide_lanes(g_seven, 5), want)
+    unsafe(remove_jit(@@mixes_wide_lanes))
+}
+
 [export, sideeffects, no_jit]
 def negated_wide_lanes(b : byte32; s : short16; u : ubyte32) : uint64 =>
     fold(fold(fold(14695981039346656037ul, -b), -s), -u)

@@ -278,3 +278,16 @@ def test_llvm_hints(t : T?) {
     t |> equal(length(plain), 2, "the client printed its two lines")
     t |> equal(join(native, "|"), join(plain, "|"))
 }
+
+[test(description = "a process whose DAS_JIT_BASELINE names the x86-avx2 class, which names AVX2, FMA and F16C and no AVX, is built for AVX too: host_features answers the features of the class that the dasAsm JIT encodes, and AVX")]
+def test_named_class_is_built_with_avx(t : T?) {
+    if (!host_is_x64()) {
+        t |> skip("needs an x86-64 host")
+        return
+    }
+    let lines <- client_lines(t, "_host_features_client.das", "FEATURES ", false,
+                              ["DAS_JIT_BASELINE=x86-avx2", "DAS_JIT_X64_FORCE_FEATURES="])
+    let class_set = jit_cpu_class_row(CpuClass.x86_avx2).features & ASM_JIT_FEATURES
+    t |> equal(empty(lines) ? "" : back(lines), "FEATURES {uint(class_set | CpuFeatures.avx)}",
+               "the features of the class and AVX")
+}
