@@ -8,12 +8,13 @@ string site (`ast_allocate_stack.cpp`). What the runtime does at a site is in
 ## A function that keeps its string (`ast_unused.cpp`) {#string-capture}
 
 An argument becomes a site only when the function it goes to keeps no string, `captureString` off. The
-analysis has no flow: it says yes for every function that could keep one. That is a function that touches
-a writable global with strings, returns string data, writes string data to an argument, builds a string,
-calls a function that keeps one, or stores string data outside its own local variables
-(`markStringWrite`): through a pointer or a reference, or in memory made by `new`, a lambda or a
-generator. Such memory leaves through channels, untyped pointers and C++ functions, where no type shows
-that a string went with it.
+analysis has no flow: it says yes for every function that could keep one. That is a function that
+touches a writable global with strings, returns string data, writes string data to an argument (a `var`
+table too), builds a string, calls a function that keeps one (`new T(args)` calls its constructor), or
+stores string data outside its own local variables: through a pointer or a reference (`markStringWrite`,
+also into a plain `new T`), as the key of a table that is not local (`ExprAt`), or in memory made by
+`new T(field = ...)`, a lambda or a generator (`ExprAscend`, by its type alone). Such memory leaves
+through channels, untyped pointers and C++ functions, where no type shows that a string went with it.
 
 ## A buffered temp string site {#buffered-temp-string-site}
 

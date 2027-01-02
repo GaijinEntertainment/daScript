@@ -471,11 +471,11 @@ namespace das {
             }
         }
         static bool staysInLocal ( Expression * expr ) {
+            if ( expr->type && expr->type->isPointer() && !expr->type->ref ) return false;
             if ( expr->rtti_isVar() ) {
                 const auto & var = static_cast<ExprVar *>(expr)->variable;
                 return !var->global && !var->type->ref && !var->loop_source;
             }
-            if ( expr->type && expr->type->isPointer() ) return false;
             if ( expr->rtti_isField() || expr->rtti_isAsVariant() ) return staysInLocal(static_cast<ExprField *>(expr)->value);
             if ( expr->rtti_isAt() ) return staysInLocal(static_cast<ExprAt *>(expr)->subexpr);
             return false;
@@ -770,6 +770,9 @@ namespace das {
         virtual void preVisit ( ExprAt * expr ) override {
             Visitor::preVisit(expr);
             propagateAt(expr);
+            const auto & table = expr->subexpr->type;
+            if ( func && table && table->isGoodTableType() && !table->constant && expr->index->type && expr->index->type->hasStringData()
+                && !staysInLocal(expr->subexpr) ) func->callCaptureString = true;
         }
     // ExprSafeAt
         virtual void preVisit ( ExprSafeAt * expr ) override {

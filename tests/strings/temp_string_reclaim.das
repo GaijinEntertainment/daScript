@@ -968,3 +968,50 @@ def test_temp_string_kept_16_down_or_by_constructor(t : T?) {
     t |> success(churn_strings(n) > 0)
     t |> equal(unsafe(reinterpret<Mail?>(g_any_mail)).text, expected, "a constructor")
 }
+
+[never_inline]
+def keep_through_void(body : string implicit) {
+    var mail = unsafe(reinterpret<Mail?>(g_any_mail))
+    mail.text = body
+}
+
+[test(description = "a string temporary is not reclaimed when the callee, with no new, lambda or generator, writes it through a pointer that it casts from an untyped pointer")]
+def test_temp_string_kept_through_untyped_pointer(t : T?) {
+    g_any_mail = unsafe(reinterpret<void?>(new Mail))
+    let n = g_mail_number + 21
+    let expected = "a text kept on the string heap {n}"
+    keep_through_void("a text kept on the string heap {n}")
+    t |> success(churn_strings(n) > 0)
+    t |> equal(unsafe(reinterpret<Mail?>(g_any_mail)).text, expected)
+}
+
+struct KeyBox {
+    counts : table<string; int>
+}
+
+var g_any_box : void?
+
+[never_inline]
+def keep_as_key(body : string implicit) {
+    var box = unsafe(reinterpret<KeyBox?>(g_any_box))
+    box.counts[body] = 1
+}
+
+[test(description = "a string temporary is not reclaimed when the callee keeps it as the key of a table that is not local")]
+def test_temp_string_kept_as_table_key(t : T?) {
+    var box = new KeyBox
+    g_any_box = unsafe(reinterpret<void?>(box))
+    let n = g_mail_number + 15
+    let expected = "a key kept on the string heap {n}"
+    keep_as_key("a key kept on the string heap {n}")
+    t |> success(churn_strings(n) > 0)
+    var kept = ""
+    for (k in keys(box.counts)) {
+        kept = k
+    }
+    t |> equal(kept, expected, "the key survives the churn")
+    unsafe {
+        delete box
+    }
+    g_any_box = null
+}
