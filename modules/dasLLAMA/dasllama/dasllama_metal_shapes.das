@@ -382,6 +382,8 @@ def dn_ba_window_fmts_unserved(t : Model) : string {
     return ""
 }
 
+let MOE_STACK_MOST = 3800000000l    //!< the weights of one stack of experts: its kernels count in 32 bits, q8's by bytes, 34 for 32 weights
+
 // (q8 32-blocks, kq 256-superblocks — the expert shift is index math, no base multiple)
 [arch(at = "../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-kq-split-scale-plane")]
 def moe_site_ok(fmt : KqFmt; off, ege : int64) : bool {
@@ -570,7 +572,7 @@ def moe_metal_ok(t : Model) : bool {   // nolint:STYLE038 — flat per-shape ref
     // the select stamps hold 8 or 16 logits per lane (ne <= 512); %64 dims = the gathered mul_mm C tiles
     if (ne < 1l || ne > 512l || k < 1l || k > 16l || k > ne || nfe <= 0l ||
             (c.dim % 64l) != 0l || (nfe % 64l) != 0l ||
-            ne * ege > 3800000000l ||   // uint32 in-kernel indices (q8 byte view = elements * 34/32)
+            ne * ege > MOE_STACK_MOST ||
             !empty(router_rows_metal_unserved(t)) || empty(t.we1_offs) || empty(t.we2_offs) || empty(t.we3_offs)) {
         return false
     }

@@ -903,6 +903,8 @@ Tests:
   `moe_gemv_gate` / `moe_mulmm_b32_gate` /
   `b32_gemv_wide_gate` / `b32_glu_gate` rows;
 - the served list of `test_moe_metal_expert_formats` (`tests/test_gpu_serving_declines.das`);
+- the lists of `check_table` (`tests/_metal_mul_cells.das`), the formats that have a kernel for each role of
+  `dasllama_metal_kernel_table.das`: the table finds the format's kernels by their names;
 - the format's term in the census lists - `per32_planes` and `PER32_STEMS`
   (`tests/_metal_format_census_cells.das`) and `per32_planes` (`tests/_metal_decode_cells.das`),
   which count and name the per-32 sites the census holds the dispatch counts to.

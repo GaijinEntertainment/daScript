@@ -60,9 +60,26 @@ enum KernelRole {
     fused_norm      //!< MetalKqFat*N: one row normed and multiplied by up to three planes
     fused_add       //!< ... A: one row multiplied and added to another
     fused_gate      //!< ... NX: one row normed, by a gate and an up plane, through SiLU
+    expert_row              //!< MetalMoeGemv*: rows, each through the experts it picked
+    expert_row_slab         //!< ... F4: its form where the box's race crowned it
+    expert_row_wide         //!< ... W: a 32-block format's, for many values out
+    expert_gate             //!< MetalMoeGemvGu*, MetalMoeGu*: ... by a gate and an up stack, through SiLU
+    expert_gate_slab        //!< ... F4
+    expert_gate_kept        //!< MetalMoeGu*Live: ... of the first rows alone, as many as a word on the GPU says
+    expert_down             //!< MetalMoeDown2*: ... summed by weight, with the shared expert's own multiply
+    expert_down_q8          //!< ... ShQ8: whose shared expert is Q8_0
+    expert_pairs            //!< MetalMoeDnTiles*: the rows two at a time by the expert they picked
+    expert_tile             //!< MetalMoeMulMm*TH: a window's rows in expert order, 32-row tiles on the matrix unit over f16 rows
+    expert_tile128          //!< ... TH128: an expert's whole 128s of rows
+    expert_rest             //!< ... THW: ... and its rows past them, one tile
+    expert_rest32           //!< ... THR: ... in 32-row tiles
+    expert_plain            //!< MetalMoeMulMm*: 32-row tiles on 8x8 simdgroup matrices, over f32 rows; it looks a window's rows up itself
 }
 
-let KERNEL_ROLES = int(KernelRole.fused_gate) + 1
+let KERNEL_ROLES = int(KernelRole.expert_plain) + 1
+
+//! a role over a stack of experts' planes: `expert_row` and every one after it, so another kind of role goes ahead of it
+def is_expert_role(r : KernelRole) : bool => int(r) >= int(KernelRole.expert_row)
 
 struct KernelCell {
     source : string             //!< "" = there is no such kernel
@@ -77,11 +94,34 @@ def put_cell(var table_ : array<KernelCell>; f : KqFmt; r : KernelRole; source, 
     table_[int(f) * KERNEL_ROLES + int(r)] = KernelCell(source = source, entry = entry, fastmath = fastmath, tgmem = tgmem, threads = threads, per = per)
 }
 
+def private expert_names(f : KqFmt; r : KernelRole) : array<string> {
+    let low = "{f}"
+    let up = capitalize(low)
+    let gemv = "MetalMoeGemv"
+    let down = "MetalMoeDown2{up}"
+    let tile = "MetalMoeMulMm{up}"
+    if (r == KernelRole.expert_row) return <- ["{gemv}{up}", "metal_moe_gemv_{low}"]
+    if (r == KernelRole.expert_row_slab) return <- ["{gemv}{up}F4", "metal_moe_gemv_{low}_f4"]
+    if (r == KernelRole.expert_row_wide) return <- ["{gemv}{up}W"]
+    if (r == KernelRole.expert_gate) return <- ["{gemv}Gu{up}", "metal_moe_gemv_gu_{low}", "MetalMoeGu{up}"]
+    if (r == KernelRole.expert_gate_slab) return <- ["{gemv}Gu{up}F4", "metal_moe_gemv_gu_{low}_f4"]
+    if (r == KernelRole.expert_gate_kept) return <- ["MetalMoeGu{up}Live"]
+    if (r == KernelRole.expert_down) return <- [down, "metal_moe_down2_{low}"]
+    if (r == KernelRole.expert_down_q8) return <- ["{down}ShQ8", "metal_moe_down2_{low}_shq8"]
+    if (r == KernelRole.expert_pairs) return <- ["MetalMoeDnTiles{up}", "metal_moe_dn_tiles_{low}"]
+    if (r == KernelRole.expert_tile) return <- ["{tile}TH"]
+    if (r == KernelRole.expert_tile128) return <- ["{tile}TH128"]
+    if (r == KernelRole.expert_rest) return <- ["{tile}THW"]
+    if (r == KernelRole.expert_rest32) return <- ["{tile}THR"]
+    return <- [tile, "metal_moe_mulmm_{low}"]
+}
+
 //! the names a role's class may have for a format, the first there is wins; a name in lower case is the source global's own
 def private role_names(f : KqFmt; r : KernelRole) : array<string> {   // nolint:STYLE037 - one arm a role
+    if (is_expert_role(r)) return <- expert_names(f, r)
     let low = "{f}"
     let q8 = f == KqFmt.q8
-    let up = "{to_upper(slice(low, 0, 1))}{slice(low, 1)}"
+    let up = capitalize(low)
     let mv = kq_dense_b32(f) ? "MetalB32MvB" : q8 ? "MetalQ8MvB" : "MetalKqMvB"
     let mv_of = q8 ? "" : up
     let mm = q8 ? "MetalQ8MulMm" : "MetalKqMulMm{up}"
@@ -133,6 +173,10 @@ def private role_names(f : KqFmt; r : KernelRole) : array<string> {   // nolint:
 //! the source global of the kernel a class is in the table for: the classes of tiles carry kernels of other roles too
 def private class_kernel(all : array<string>; r : KernelRole) : string {
     return all[0] if (length(all) == 1)
+    if (is_expert_role(r)) {        // the plain multiply's kernels come down to a class of tiles beside its own
+        let own = find_index_if(all) $(n) => find(n, "_metal_moe_") >= 0
+        return own < 0 ? "" : all[own]
+    }
     let tail = (r == KernelRole.unpack_tiles ? "_dequant_msl" : r == KernelRole.tile || r == KernelRole.tile8 ? "_t_msl"
         : r == KernelRole.plain_tile || r == KernelRole.plain_split ? "_mulmm_msl" : "_db_msl")
     let at = find_index_if(all) $(n) => n |> ends_with(tail)

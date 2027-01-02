@@ -131,15 +131,15 @@ def worst(w : array<float>; d, n : int64; x : array<float>; rows, stride : int64
     return far
 }
 
-//! `rows` rows of x times `d` rows of `n` weights
-def mul_floats(w : array<float>; d, n : int64; x : array<float>; rows : int64) : array<float> {
+//! `rows` rows of x from row `from` on times `d` rows of `n` weights, those past the first `skip`
+def mul_floats(w : array<float>; d, n : int64; x : array<float>; rows : int64; skip : int64 = 0l; from : int64 = 0l) : array<float> {
     var y : array<float>
     y |> resize(rows * d)
     for (r in range64(rows)) {
         for (i in range64(d)) {
             var sum = 0.0
             for (j in range64(n)) {
-                sum += w[i * n + j] * x[r * n + j]
+                sum += w[(skip + i) * n + j] * x[(from + r) * n + j]
             }
             y[r * d + i] = sum
         }

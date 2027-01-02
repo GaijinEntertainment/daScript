@@ -48,6 +48,13 @@ bitfield FormatRace {
     plain_tiles     //!< the tiles of 8x8 simdgroup matrices, `MulForm.plain`, over the matrix unit's, `tile8` to `split16`
 }
 
+//! which tiles take a window's rows through a stack of experts
+enum ExpertTiles {
+    unit        //!< the matrix unit's, `KernelRole.expert_tile` to `expert_rest32`
+    unit_few    //!< ... while an expert has few rows (`metal_moe_kq_twin_pick`), past that the plain ones
+    plain       //!< those of 8x8 simdgroup matrices, `KernelRole.expert_plain`
+}
+
 //! what this box measured (the tune profile's `metal_*` rows, and the probes of `make_kit`)
 struct BoxPicks {
     rows8 : bool = true             //!< its probe passed `MulForm.rows8`
@@ -66,6 +73,7 @@ struct BoxPicks {
     unpack_bytes : uint64 = 33554432ul      //!< metal_devw_small_panel_mb: the most one unpacked piece of the weights takes
     tall_kq_bytes : uint64 = 100663296ul    //!< a k plane whose f16 form takes this many goes in 128-row tiles as it lies
     raced : FormatRace[KQ_FMT_COUNT]
+    experts : ExpertTiles[KQ_FMT_COUNT]
     one_tile_rows : uint[KQ_FMT_COUNT]      //!< a bit a row count, one row's the lowest: a step of so many goes in one tile, not by walks and eights (`step_rung`)
     few_in_window_tile : uint[KQ_FMT_COUNT] //!< ... of three to eight rows, where that tile is a window's, of thirty-two rows
 }

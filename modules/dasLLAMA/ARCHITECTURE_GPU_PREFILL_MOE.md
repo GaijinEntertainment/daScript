@@ -200,6 +200,10 @@ the base form at 4 / 8-16 / 32 rows an expert (the same lab and board row) (1.42
 against 1.31), bit-equal on every live element. The house's 375-token window on a 256-expert
 model is 11.7 rows an expert; a 1024-token one is 32.
 
+A family of `modules/dasLLAMA_LLM` takes the verdicts as they stand (`expert_race`, `dasllama_metal_mul.das`): the races a
+tune file does not name run as the model loads (`settle_expert_races`), and a format whose own race was lost takes the twin
+by the rows rule alone, whatever its dense crown says. The dense crown stands in only where nothing may be raced.
+
 ### The short window's gathered route {#prefill-moe-gemv-route}
 
 A window of `pf_moe_gemv_knee` tokens or fewer - the sidecar's `metal_moe_gemv_max` where it names

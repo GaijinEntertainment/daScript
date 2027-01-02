@@ -6,6 +6,7 @@ module _metal_boxes shared public
 
 require dasllama/dasllama_common
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_lever   // with_put_back
 require dasllama/dasllama_metal_pick
 require daslib/strings_boost
 
@@ -49,11 +50,14 @@ def with_crowns(crowns : string; blk : block<void>) {
     let own = get_metal_tensor_crowns()
     let pinned = metal_tensor_crowns_pinned()
     pin_metal_tensor_crowns(crowns)
-    invoke(blk)
-    unpin_metal_tensor_crowns()
-    if (pinned) {
-        pin_metal_tensor_crowns(own)
-    } else {
-        set_metal_tensor_crowns(own)
+    with_put_back(${
+        unpin_metal_tensor_crowns()
+        if (pinned) {
+            pin_metal_tensor_crowns(own)
+        } else {
+            set_metal_tensor_crowns(own)
+        }
+    }) {        // a cell that skips leaves by a panic
+        invoke(blk)
     }
 }

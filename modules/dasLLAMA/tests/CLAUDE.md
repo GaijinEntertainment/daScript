@@ -5599,6 +5599,9 @@ the job threads and off them. Both files' compares (`_cpu_planes.das`: `same`, `
 `test_cpu_routed.das` - model-free: rows through made-up routed experts (`dasllama_cpu_routed`), a hundred and fifty at once, five and one,
 on the job threads and off them, bit for bit an expert at a time; the rounds of the threads five and one take, skipped on the portable
 kernels; a factor an expert in NVFP4; experts of no whole group of rows refused.
+`test_metal_routed.das` - model-free: the same on Metal (`dasllama_metal_routed`), in mixes of formats that between them take each kind of its
+kernels: windows in expert order and as they lie, in the matrix unit's tiles and in those of a GPU without one, and steps of one, two, three and
+eight rows, each against an expert at a time in floats; what the box's races pick, what is refused, and what a step runs slower for.
 `test_kv_codec.das` - stocked suite; the K/V codec's layout invariants and kernel units on synthetic Configs
 (model-free; the nvfp4 codec's are `test_kv_codec_nvfp4.das`'s); `test_kv_stories_cells` - stories15M on one load, its weights quantized: the f16 cache's 24-step greedy
 decode emitting the f32 cache's ids (final logits within 1.0, fused and standard decode under f16 bit for bit), its
