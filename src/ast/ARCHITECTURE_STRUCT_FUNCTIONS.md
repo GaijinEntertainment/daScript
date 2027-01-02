@@ -166,8 +166,9 @@ field, `obj->method()`, asks for nothing.
 A function generated for the fields of a struct handles the storage of each, so it reads the field raw
 (`makeRawField`): a property of the same name does not stand in for it. A constant field is written
 through a `reinterpret` to its plain type (`makeMutable`). `:=` reads it as a constant, so an overload
-that writes its source is not picked. A field that can be copied and has no `:=`, its own or of a part, is
-copied when its type can't be cloned from a constant (`copiesConstantField`): a constant pointer goes to one.
+that writes its source is not picked. A field that can be copied and has no `:=`, its own or of a part, and
+no `=` of its own, is copied when its type can't be cloned from a constant (`copiesConstantField`): a
+constant pointer goes to one. With `options multiple_contexts` a field with string data can't be copied.
 
 ## A generic that names the struct (`ast_infer_type_function.cpp`) {#own-generic}
 

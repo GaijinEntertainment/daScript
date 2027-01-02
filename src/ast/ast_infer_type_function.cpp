@@ -1413,10 +1413,14 @@ namespace das {
     }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#generated-field-access
     bool InferTypes::copiesConstantField(const TypeDeclPtr &type) const {
-        if (!type->canCopy()) return false;
+        if (!type->canCopy(type->isTemp() || multiContext)) return false;
         auto plain = new TypeDecl(*type);
         plain->constant = false;
-        return !userCloneTakes(plain, plain) && !findAncestorAssign("clone", plain, plain).function && !partHasUserClone(plain, plain);
+        if (userCloneTakes(plain, plain) || findAncestorAssign("clone", plain, plain).function || partHasUserClone(plain, plain)) return false;
+        MatchingFunctions generics;
+        const auto copies = getAssignFunc("=", plain, plain, generics);
+        return none_of(copies.begin(), copies.end(), isUserFunction) && none_of(generics.begin(), generics.end(), isUserFunction)
+            && !findAncestorAssign("=", plain, plain).function;
     }
     bool InferTypes::hasCloneForInit(const TypeDeclPtr &varType, const TypeDeclPtr &initType, const LineInfo &at) const {
         MatchingFunctions generics;
