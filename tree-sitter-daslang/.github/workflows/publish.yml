@@ -14,8 +14,8 @@ permissions:
 
 env:
   PACKAGE: tree-sitter-daslang
-  TREE_SITTER_CLI_VERSION: v0.27.1
-  TREE_SITTER_CLI_SHA256: d01042f94ba3d6827ddc9788e235f75d8366431be42bdf90ade534d960c98b7d
+  TREE_SITTER_CLI_VERSION: v0.27.3
+  TREE_SITTER_CLI_SHA256: 7e2749220beb2aa6cfdde777b71539bd6dfbbcaf6ad5ecf5c2fe19eeeabb2c6e
 
 jobs:
   version:

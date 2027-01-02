@@ -44,7 +44,7 @@
     "eslint-config-treesitter": "^1.0.2",
     "prebuildify": "^6.0.1",
     "tree-sitter": "^0.25.0",
-    "tree-sitter-cli": "^0.27.1"
+    "tree-sitter-cli": "^0.27.3"
   },
   "peerDependencies": {
     "tree-sitter": "^0.25.0"

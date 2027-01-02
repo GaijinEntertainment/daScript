@@ -680,7 +680,7 @@ corpus, highlight and tags tests, tests the Rust, Node, Python, Go and Swift bin
 (ubuntu-latest): ESLint over `grammar.js`. `fuzz` (ubuntu-latest): libFuzzer over the parser
 and the scanner for 60 s.
 
-Run each mirror in `tree-sitter-daslang/`, with tree-sitter CLI 0.27.1 on PATH.
+Run each mirror in `tree-sitter-daslang/`, with tree-sitter CLI 0.27.3 on PATH.
 
 | CI step | Local mirror |
 |---|---|
@@ -700,7 +700,7 @@ lists, and fails on an error, or on a listed file that git does not track.
 
 | CI step | Local mirror |
 |---|---|
-| Parse every gen2 file | `ci/tree_sitter_parse_sources.sh` from the repo root, tree-sitter CLI 0.27.1 on PATH; the file selection alone: `cmake --build build --config Release --target check_tree_sitter_parse_sources` |
+| Parse every gen2 file | `ci/tree_sitter_parse_sources.sh` from the repo root, tree-sitter CLI 0.27.3 on PATH; the file selection alone: `cmake --build build --config Release --target check_tree_sitter_parse_sources` |
 
 ## nightly_imgui.yml
 
