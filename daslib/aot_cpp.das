@@ -3547,10 +3547,12 @@ class public CppAot : AstVisitor {
             return
         }
         let type_str = describeCppType(variantType.argTypes[variantIndex], DescribeConfig(cross_platform = cross_platform));
-        write(*ss, "{tabs()}{get_variant_field(variantType, variantIndex)}::set(");
+        let moves = decl.flags.moveSemantics
+        write(*ss, "{tabs()}{moves ? "das_move((" : ""}");
+        write(*ss, "{get_variant_field(variantType, variantIndex)}::set(");
         write(*ss, "{mkvName(expr)}");
         if (length(expr.variants) != 1) write(*ss, "({index},__context__)");
-        write(*ss, ") = ");
+        write(*ss, moves ? ")),(" : ") = ");
         if (variantType.argTypes[variantIndex].isPointer && decl.value._type.isPointer && variantType.argTypes[variantIndex].firstType != null && decl.value._type.firstType != null && !is_same_type(variantType.argTypes[variantIndex].firstType, decl.value._type.firstType, false, false, false, false)) {
             write(*ss, "das_auto_cast<{type_str}>::cast(");
         }
@@ -3562,7 +3564,7 @@ class public CppAot : AstVisitor {
         if (variantType.argTypes[variantIndex].isPointer && decl.value._type.isPointer && variantType.argTypes[variantIndex].firstType != null && decl.value._type.firstType != null && !is_same_type(variantType.argTypes[variantIndex].firstType, decl.value._type.firstType, false, false, false, false)) {
             write(*ss, ")");
         }
-        write(*ss, ";\n");
+        write(*ss, decl.flags.moveSemantics ? "));\n" : ";\n");
         return decl;
     }
     def override visitExprMakeVariant(var expr : ExprMakeVariant?) : ExpressionPtr {

@@ -803,3 +803,17 @@ def test_member_finalize_takes_the_module_overload(t : T?) {
         t |> equal(g_element_finalized, 1)
     }
 }
+
+variant MovedInto {
+    items : array<int>
+    number : int
+}
+
+[test(description = "a move into a variant element empties the variable it moves from")]
+def test_move_into_variant_element(t : T?) {
+    var source <- [1, 2, 3]
+    var holder <- MovedInto(items <- source)
+    t |> equal(length(source), 0)
+    t |> equal(length(holder as items), 3)
+    delete holder
+}
