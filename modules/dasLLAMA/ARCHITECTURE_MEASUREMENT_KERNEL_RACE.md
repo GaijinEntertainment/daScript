@@ -83,6 +83,7 @@ before it wrote. The select race (`select_ds_race`) and the side rows' projectio
 stage that reads their output, so production runs them as a dependent chain too.
 A step's races (`race_step_tiles`) give each multiply of a set a place of its own and every set the places of the set before it,
 behind the fence a step has between its layers.
+A race of a model's whole step (`race_fused`) sends the driver's own passes, each side with the fences it has when it serves.
 
 The operands stand against each box's last-level cache: the M5 Max's SLC is 48 MB (Apple's
 figure), the RTX PRO 4500 Blackwell's L2 64 MiB (the CUDA driver's

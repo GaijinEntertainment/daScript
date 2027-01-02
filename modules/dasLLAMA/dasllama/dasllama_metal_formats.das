@@ -11,6 +11,7 @@ require dasllama/dasllama_metal_kernels public
 require dasllama/dasllama_metal_prefill public
 require dasllama/dasllama_gguf
 require dasllama/dasllama_kqformat
+require dasllama/dasllama_env   // g_env_metal
 require daslib/enum_trait
 
 //! What a Metal driver can do with each weight format: the kernels there are, and what goes the slow way for want of one.
@@ -73,6 +74,18 @@ def metal_formats : array<KqFmt> => <- [for (f in type<KqFmt>); f; where metal_s
 //! one row's norm, multiplies and sum in one dispatch each
 def metal_fuses(f : KqFmt) : bool =>
     metal_kq_fat_mode() >= 2 && has_kernel(f, KernelRole.fused_norm) && has_kernel(f, KernelRole.fused_add) && has_kernel(f, KernelRole.fused_gate)
+
+//! the most rows the kernels of `metal_fuses` take in a format; 0 = it has none
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE.md#metal-fat-chain")]
+def metal_fused_rows(f : KqFmt) : int64 {
+    return 0l if (!metal_fuses(f))
+    let two = has_kernel(f, KernelRole.rows_norm) && has_kernel(f, KernelRole.rows_add) && has_kernel(f, KernelRole.rows_gate)
+    return two && metal_kq_fat_mode() >= 3 ? 2l : 1l
+}
+
+//! `rows` normed rows go by up to three planes of this format in one launch, each row by itself
+[arch(at="../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-row-grid-gemv")]
+def metal_rows_apart(f : KqFmt; rows : int64) : bool => rows > 1l && rows <= int64(g_env_metal.rowgrid_rows) && has_kernel(f, KernelRole.rows_apart)
 
 //! the format's name as model files and logs spell it
 def format_name(f : KqFmt) : string => ggml_type_name(kq_ggml_type(f))

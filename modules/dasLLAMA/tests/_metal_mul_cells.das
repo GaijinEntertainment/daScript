@@ -164,6 +164,21 @@ def with_fused_kernels(blk : block<void>) {
     }
 }
 
+//! `blk` with `path` a file of its own for tune results; the process has its crowns and its own file's races again after it
+def with_tune_file(name : string; blk : block<(path : string) : void>) {
+    let path = path_join(test_temp_dir(), name)
+    let own = get_metal_tensor_crowns()
+    var inscope held <- take_held_races()
+    with_put_back(${
+        apply_box_profile_runtime(path)     // a path its caller names is written to no more
+        put_held_races(held)
+        set_metal_tensor_crowns(own)
+        remove(path)
+    }) {
+        invoke(blk, path)
+    }
+}
+
 //! a kit for planes of `f`: `unit` = every race and probe went for the matrix unit, else against it
 def private with_kit(t : T?; f : KqFmt; unit : bool; blk : block<(var k : MetalKit) : void>) {
     with_crowns(unit ? "mulmm_q8,kq_mulmm_{f}" : "") {
@@ -178,7 +193,9 @@ def private with_kit(t : T?; f : KqFmt; unit : bool; blk : block<(var k : MetalK
             k.rows8 &&= unit
             kit_add_format(k, f)
             t |> equal(k.err, "")
-            invoke(blk, k)
+            with_fused_kernels() {
+                invoke(blk, k)
+            }
         }
     }
 }
@@ -522,8 +539,8 @@ def run_forms(t : T?; f : KqFmt) {
         run_cell(t, k, f, 66l, 512l, 256l, false, true, raced_box(grid, f, FormatRace.few_half), [MulForm.tile, MulForm.rows2])
         set_metal_tensor_crowns(crowns)
         run_table_rows(t, k, f)
-        if (metal_fuses(f)) {
-            run_fused(t, k, f)
+        for (rows in range64(metal_fused_rows(f))) {
+            run_fused(t, k, f, rows + 1l)
         }
     }
 }
@@ -531,6 +548,9 @@ def run_forms(t : T?; f : KqFmt) {
 //! every form the picker names for a GPU with no matrix unit
 def run_plain_forms(t : T?; f : KqFmt) {
     with_kit(t, f, false) $(var k) {
+        for (rows in range64(metal_fused_rows(f))) {
+            run_fused(t, k, f, rows + 1l)
+        }
         if (f == KqFmt.q8) {
             for (n in [GEMV_SG_MAX_N, 2048l]) {     // the last width of the short form, and one past it
                 run_gate_up(t, k, 516l, n)
@@ -585,7 +605,7 @@ def run_unlike_unit(t : T?; f : KqFmt; won : bool) {
     let tiles = won ? "kq_mulmm_{f}" : "mulmm_q8"
     unlike_unit(t, f, won, false, tiles)
     if (f != KqFmt.q8) {
-        unlike_unit(t, f, won, true, "{tiles},kq_tile8_{f}")
+        unlike_unit(t, f, won, true, "{tiles},{step_tile_crown(f, 8l)}")
     }
 }
 
@@ -659,7 +679,7 @@ def run_owed_races(t : T?) {
 }
 
 //! the results a tune file names, a loser behind its minus
-def private crowns_in(path : string) : array<string> {
+def crowns_in(path : string) : array<string> {
     var err = ""
     var doc = read_json(fread(path), err)
     var names <- split(doc?["runtime"]?["metal_tensor"] ?? "", ",")
@@ -674,31 +694,74 @@ def run_kept_races(t : T?) {
         t->skip("no Metal device, or a run that goes by no tune file's races")
         return
     }
-    let path = path_join(test_temp_dir(), "kept_races.json")
-    let own = get_metal_tensor_crowns()
-    var inscope held <- take_held_races()
-    let f = KqFmt.k4
-    t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"mulmm_q8\"\}\}"), "a tune file with no race of a step's")
-    apply_box_profile_runtime_at(path)
-    var box = box_picks(k)
-    let races <- [for (race in step_races(f, box)); step_tile_crown(f, race)]
-    settle_step_tiles(box, [f])
-    let first <- crowns_in(path)
-    t |> success(has_value(first, "mulmm_q8"), "the file's own race stays")
-    for (race in races) {
-        t |> success(has_value(first, race) || has_value(first, "-{race}"), "{race} is in the file")
+    with_tune_file("kept_races.json") $(path) {
+        let f = KqFmt.k4
+        t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"mulmm_q8\"\}\}"), "a tune file with no race of a step's")
+        apply_box_profile_runtime_at(path)
+        var box = box_picks(k)
+        let races <- [for (race in step_races(f, box)); step_tile_crown(f, race)]
+        settle_step_tiles(box, [f])
+        let first <- crowns_in(path)
+        t |> success(has_value(first, "mulmm_q8"), "the file's own race stays")
+        for (race in races) {
+            t |> success(has_value(first, race) || has_value(first, "-{race}"), "{race} is in the file")
+        }
+        let turned <- [for (race in races); has_value(first, race) ? "-{race}" : race]
+        t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"mulmm_q8,{join(turned, ",")}\"\}\}"), "a file with each of them the other way round")
+        apply_box_profile_runtime_at(path)
+        settle_step_tiles(box, [f])
+        for (race in races) {
+            t |> equal(metal_tensor_crowned(race), has_value(turned, race), "{race} is not raced again")
+        }
     }
-    let turned <- [for (race in races); has_value(first, race) ? "-{race}" : race]
-    t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"mulmm_q8,{join(turned, ",")}\"\}\}"), "a file with each of them the other way round")
-    apply_box_profile_runtime_at(path)
-    settle_step_tiles(box, [f])
-    for (race in races) {
-        t |> equal(metal_tensor_crowned(race), has_value(turned, race), "{race} is not raced again")
+}
+
+//! a model's step is raced at each count of rows, and the faster side is gone by, now and by the next load
+def run_fused_race(t : T?) {
+    var inscope k <- make_kit()
+    kit_add_format(k, KqFmt.q8)
+    if (k.dev == null || !g_env_metal.tensor || !tune_policy_keeps_crowns(tune_policy_env())) {
+        t->skip("no Metal device, or a run that goes by no tune file's races")
+        return
     }
-    apply_box_profile_runtime(path)     // a path its caller names is written to no more
-    put_held_races(held)
-    set_metal_tensor_crowns(own)
-    remove(path)
+    let n = 1l << 20l
+    let spans <- [for (_ in range(2)); span_of(k, uint64(n) * 4ul)]
+    var inscope gpu = MetalPass()
+    let names = [fused_race_name("made", 1l), fused_race_name("made", 2l)]
+    with_tune_file("fused_race.json") $(path) {
+        for (races in ["", ",-{names[0]},{names[1]}"]) {        // a file with no race of a step's, and one with each the other way round
+            t |> success(fwrite(path, "\{\"runtime\":\{\"metal_tensor\":\"mulmm_q8{races}\"\}\}"), "a tune file")
+            apply_box_profile_runtime_at(path)
+            var steps = 0
+            let bits = settle_fused(gpu, "made", 2l) $(rows, fused) {
+                let enc = open_pass(gpu, k)
+                for (_ in range(fused == (rows == 1l) ? 32 : 1)) {      // the fused side is the slower at one row, and the faster at two
+                    copy_row(enc, k, spans[0], spans[1], n)
+                    fence(enc)
+                }
+                send_pass(gpu)
+                steps++
+            }
+            if (empty(races)) {
+                t |> equal(bits, row_bit(2l), "the fused kernels where they are the faster")
+                t |> success(steps > 0, "both sides were timed")
+                var inscope kept <- crowns_in(path)
+                t |> success(has_value(kept, names[0]) && has_value(kept, "-{names[1]}"), "the file says so")
+            } else {
+                t |> equal(bits, row_bit(1l), "what the file says is gone by")
+                t |> equal(steps, 0, "and nothing is raced again")
+            }
+        }
+    }
+    for (s in spans) {
+        metal_release(s.buf)
+    }
+    let wide = get_metal_b32_moe_wide()
+    let name = fused_race_name("made", 1l)
+    with_put_back(${ set_metal_b32_moe_wide(wide); }) {
+        set_metal_b32_moe_wide(!wide)
+        t |> success(name != fused_race_name("made", 1l), "a run under another setting has a race of its own")
+    }
 }
 
 //! a mint adds a format's races to the crowns it has, and the process keeps its own
@@ -895,46 +958,62 @@ def private run_table_rows(t : T?; k : MetalKit; f : KqFmt) {
     drop(l)
 }
 
-//! the three fused steps of one row, against their parts on the CPU
-def private run_fused(t : T?; k : MetalKit; f : KqFmt) {
+//! the three fused steps of one row or two, against their parts on the CPU
+def private run_fused(t : T?; k : MetalKit; f : KqFmt; rows : int64) {
     let n = 1024l
     let d = 512l
+    let what = "{f}, {rows} rows"
     let a <- load_plane(k, f, d, n, 7u)
     let b <- load_plane(k, f, d, n, 99u)
-    var x <- make_rows(1l, n, 5u)
+    var raw <- make_rows(rows, n, 5u)
     var norm <- make_rows(1l, n, 11u)
-    var base <- make_rows(1l, d, 17u)
-    var sq = 0.0
-    for (v in x) {
-        sq += v * v
-    }
-    let inv = 1.0 / sqrt(sq / float(n) + 1.0e-5)
-    let normed <- [for (v, w in x, norm); v * inv * w]
-    var spans <- [for (_ in range(7)); span_of(k, uint64(n) * 4ul)]
-    fill(spans[0], x)
+    var base <- make_rows(rows, d, 17u)
+    scale(raw, to_size(a, b, d, n, raw, rows))
+    var inscope flat <- normed(raw, norm, n, rows, 1.0e-5)
+    scale(norm, to_size(a, b, d, n, flat, rows))
+    let x <- normed(raw, norm, n, rows, 1.0e-5)
+    var spans <- [for (_ in range(9)); span_of(k, uint64(rows * n) * 4ul)]
+    fill(spans[0], raw)
     fill(spans[1], norm)
     fill(spans[2], base)
+    let apart = metal_rows_apart(f, rows)
     in_pass(k) $(enc) {
-        let sites <- [mul_site(plane_of(f, a), d, spans[3], d), mul_site(plane_of(f, b), d, spans[4], d)]
-        fused_norm(enc, k, spans[0], spans[1], n, 1.0e-5, sites)
-        fused_add(enc, k, spans[0], spans[2], n, mul_site(plane_of(f, a), d, spans[2], d))
-        fused_gate(enc, k, spans[0], spans[1], spans[5], n, 1.0e-5, plane_of(f, a), plane_of(f, b), d, spans[6])
-    }
-    t |> success(worst(a.p.w, d, n, normed, 1l, d, floats(spans[3])) < 5.0e-3 && worst(b.p.w, d, n, normed, 1l, d, floats(spans[4])) < 5.0e-3, "{f}: norm and multiply")
-    var far, gap = 0.0
-    for (i in range64(d)) {
-        var plain, gate, up = 0.0
-        for (j in range64(n)) {
-            plain += a.p.w[i * n + j] * x[j]
-            gate += a.p.w[i * n + j] * normed[j]
-            up += b.p.w[i * n + j] * normed[j]
+        let sites <- [mul_site(plane_of(f, a), d, spans[3], n), mul_site(plane_of(f, b), d, spans[4], n)]
+        fused_norm(enc, k, spans[0], spans[1], n, 1.0e-5, sites, rows)
+        fused_add(enc, k, spans[0], spans[2], n, mul_site(plane_of(f, a), d, spans[2], d), rows)
+        fused_gate(enc, k, spans[0], spans[1], spans[5], n, 1.0e-5, plane_of(f, a), plane_of(f, b), d, spans[6], rows)
+        if (apart) {
+            fence(enc)
+            let more <- [mul_site(plane_of(f, a), d, spans[7], n), mul_site(plane_of(f, b), d, spans[8], n)]
+            rows_apart(enc, k, spans[5], n, more, rows)
         }
-        far = max(far, nan_wide_diff(unsafe(floats(spans[2])[i]), base[i] + plain) / (abs(plain) + 1.0))
-        let want = gate / (1.0 + exp(-gate)) * up
-        gap = max(gap, nan_wide_diff(unsafe(floats(spans[6])[i]), want) / (abs(gate * up) + abs(gate) + abs(up) + 1.0))
     }
-    t |> success(far < 5.0e-3, "{f}: multiply and add, off by {far}")
-    t |> success(gap < 5.0e-3, "{f}: norm, gate and up, off by {gap}")
+    t |> success(worst(a.p.w, d, n, x, rows, n, floats(spans[3])) < 5.0e-3 && worst(b.p.w, d, n, x, rows, n, floats(spans[4])) < 5.0e-3, "{what}: norm and multiply")
+    if (apart) {
+        t |> success(worst(a.p.w, d, n, x, rows, n, floats(spans[7])) < 5.0e-3 && worst(b.p.w, d, n, x, rows, n, floats(spans[8])) < 5.0e-3, "{what}: normed rows, each by itself")
+    }
+    t |> success(worst(b.p.w, d, n, x, rows, n, floats(spans[3])) > 5.0e-3, "{what}: the control, the other plane's sums")
+    var far, gap, miss, turned = 0.0
+    for (r in range64(rows)) {
+        for (at in range64(d)) {
+            var plain, gate, up = 0.0
+            for (j in range64(n)) {
+                plain += a.p.w[at * n + j] * raw[r * n + j]
+                gate += a.p.w[at * n + j] * x[r * n + j]
+                up += b.p.w[at * n + j] * x[r * n + j]
+            }
+            let sum = unsafe(floats(spans[2])[r * d + at])
+            far = max(far, nan_wide_diff(sum, base[r * d + at] + plain) / (abs(plain) + 1.0))
+            miss = max(miss, nan_wide_diff(sum, plain) / (abs(plain) + 1.0))
+            let made = unsafe(floats(spans[6])[r * d + at])
+            gap = max(gap, gate_gap(made, gate, up))
+            turned = max(turned, gate_gap(made, up, gate))
+        }
+    }
+    t |> success(far < 5.0e-3, "{what}: multiply and add, off by {far}")
+    t |> success(miss > 5.0e-3, "{what}: the control, nothing added, is off by {miss}")
+    t |> success(gap < 5.0e-3, "{what}: norm, gate and up, off by {gap}")
+    t |> success(turned > 5.0e-3, "{what}: the control, the up plane as the gate, is off by {turned}")
     for (s in spans) {
         metal_release(s.buf)
     }
@@ -954,9 +1033,14 @@ def check_table(t : T?) {
     t |> equal([for (m in [MulHas(), MulHas.unpack, MulHas.matrix8, MulHas.plain8]); length(missing_words(m))], [0, 1, 1, 1])
     t |> equal(formats_where() $(f) => mul_has(f).two_tile, "k4")
     t |> equal(formats_where() $(f) => mul_has(f).two_half && !mul_has(f).walk_half, "")
+    t |> equal(formats_where() $(f) => metal_rows_apart(f, 2l), "mlx4 mlx8 mlx4b mlx8b")
+    t |> equal(length(formats_where() $(f) => metal_rows_apart(f, 1l) || metal_rows_apart(f, 3l)), 0, "one row has a kernel of its own, and three share their weights")
     t |> equal(formats_where() $(f) => !mul_has(f).two_half, "q8 q51 iq4nl32 iq3s4 q4032 q5032 mlx4 mlx8 mlx4b mlx8b mlx6b q20 q10")
     with_fused_kernels() {
         t |> equal(formats_where() $(f) => !metal_fuses(f), "q51 iq3s iq3xxs iq2s iq2xs iq2xxs iq4nl32 q4032 q5032 mlx6b q20 q10 iq1s iq1m tq2 tq1")
+        t |> equal(formats_where() $(f) => metal_fused_rows(f) == 2l, "mlx4 mlx8 mlx4b mlx8b")
+        set_metal_kq_fat(2)
+        t |> equal(length(formats_where() $(f) => metal_fused_rows(f) > 1l), 0, "at 2 it is one row's alone")
         set_metal_kq_fat(1)
         t |> equal(length(formats_where() $(f) => metal_fuses(f)), 0, "DASLLAMA_METAL_KQ_FAT under 2 turns a row's fused passes off")
     }
