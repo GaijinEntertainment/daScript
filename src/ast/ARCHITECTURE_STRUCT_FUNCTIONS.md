@@ -149,6 +149,14 @@ assignment or the call, and an `unsafe` block there is enough.
   `static_let` variable stands outside any `unsafe` block, so there it is always an error.
   `= unsafe(clone(x))` is the way out.
 
+## The address of an unsafe function (`ast_infer_type_function.cpp`, `parser_impl.cpp`) {#unsafe-function-address}
+
+`@@` of a function marked `[unsafe_operation]`, by hand or by `#unsafe-clone`, asks for `unsafe` where the
+address is taken (`reportUnsafeAddr`): the type of a function pointer does not carry the mark, so no call
+through it can ask. A class method is a function-pointer field, and the parser writes the `@@` that fills
+it. The user has no place to put `unsafe` there, so that address is `alwaysSafe`, and a call through the
+field, `obj->method()`, asks for nothing.
+
 ## Fields in generated functions (`ast_generate.cpp`) {#generated-field-access}
 
 A function generated for the fields of a struct handles the storage of each, so it reads the field raw

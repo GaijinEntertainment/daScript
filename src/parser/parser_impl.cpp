@@ -856,6 +856,7 @@ namespace das {
                     auto vars = new vector<VariableNameAndPosition>();
                     vars->emplace_back(VariableNameAndPosition(varName,"",func->at));
                     Expression * finit = new ExprAddr(func->at, inThisModule(func->name));
+                    finit->alwaysSafe = true;
                     if ( ovr == OVERRIDE_OVERRIDE ) {
                         finit = new ExprCast(func->at, finit, new TypeDecl(Type::autoinfer, func->at));
                     } else if ( ovr == OVERRIDE_SEALED ) {

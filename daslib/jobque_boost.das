@@ -48,6 +48,14 @@ def new_thread_loop(var l : lambda<bool>) {
     while (invoke(l)) {}
 }
 
+def private capture_clone_address(call : ExprCallFunc?; var ftype : TypeDeclPtr) : ExpressionPtr {
+    //! `@@clone` of a job's captures, as safe as the call that starts
+    //! the job: a capture with an unsafe `operator :=` asks for `unsafe`
+    var address = new ExprAddr(at = call.at, target := "clone", funcType <- ftype)
+    address.genFlags.alwaysSafe = call.genFlags.alwaysSafe
+    return address
+}
+
 [tag_function_macro(tag="new_job_tag")]
 class private NewJobMacro : AstFunctionAnnotation {
     //! this macro handles `new_job` and `new_thread` calls.
@@ -81,7 +89,7 @@ class private NewJobMacro : AstFunctionAnnotation {
         }
         var ncall = new ExprCall(at = call.at, name := "{call.name}_invoke")
         ncall.arguments |> emplace_new <| clone_expression(call.arguments[0])
-        ncall.arguments |> emplace_new <| new ExprAddr(at = call.at, target := "clone", funcType <- ftype)
+        ncall.arguments |> emplace_new <| capture_clone_address(call, ftype)
         ncall.arguments |> emplace_new <| new ExprConstInt(at = call.at, value = mks._type.sizeOf)
         return <- ncall
     }
@@ -603,6 +611,8 @@ class private ParallelForJobMacro : AstFunctionAnnotation {
         assume newCallCall = (newCall as ExprCall)
         newCallCall.name := function_name
         var new_body = qmacro(new_job(@ {$b(((call.arguments[last_index] as ExprMakeBlock)._block as ExprBlock).list); }))
+        new_body.genFlags.alwaysSafe = call.genFlags.alwaysSafe
+        new_body.at = call.at
         var new_block = ((newCallCall.arguments[last_index] as ExprMakeBlock)._block as ExprBlock)
         new_block.list.clear()
         new_block.list.emplace(new_body)
@@ -666,7 +676,7 @@ class private TeamParallelStagesMacro : AstFunctionAnnotation {
         var ncall = new ExprCall(at = call.at, name := "team_parallel_stages_invoke")
         ncall.arguments |> emplace_new <| clone_expression(call.arguments[0])
         ncall.arguments |> emplace_new <| clone_expression(call.arguments[1])
-        ncall.arguments |> emplace_new <| new ExprAddr(at = call.at, target := "clone", funcType <- ftype)
+        ncall.arguments |> emplace_new <| capture_clone_address(call, ftype)
         ncall.arguments |> emplace_new <| new ExprConstInt(at = call.at, value = mks._type.sizeOf)
         return <- ncall
     }
@@ -707,7 +717,7 @@ class private TeamParallelForMacro : AstFunctionAnnotation {
         ncall.arguments |> emplace_new <| clone_expression(call.arguments[1])
         ncall.arguments |> emplace_new <| clone_expression(call.arguments[2])
         ncall.arguments |> emplace_new <| clone_expression(call.arguments[3])
-        ncall.arguments |> emplace_new <| new ExprAddr(at = call.at, target := "clone", funcType <- ftype)
+        ncall.arguments |> emplace_new <| capture_clone_address(call, ftype)
         ncall.arguments |> emplace_new <| new ExprConstInt(at = call.at, value = mks._type.sizeOf)
         return <- ncall
     }

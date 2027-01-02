@@ -210,7 +210,8 @@ Safety
         }
 
 ``[unsafe_operation]``
-    Marks a function as an unsafe operation. Calling it requires an ``unsafe`` block:
+    Marks a function as an unsafe operation. Calling it requires an ``unsafe`` block, and so does
+    taking its address with ``@@``, since a call through the address asks for none:
 
     .. code-block:: das
 

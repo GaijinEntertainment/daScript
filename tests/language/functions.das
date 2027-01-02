@@ -839,3 +839,38 @@ def test_invoke_function_address_by_value_argument(t : T?) {
     let n = length(values)
     t |> equal(invoke(@@add_one_by_value, n), 4)
 }
+
+[unsafe_operation]
+def unsafe_reset(var x : int&) {
+    x = 0
+}
+
+class UnsafeMethodHolder {
+    [unsafe_operation]
+    def reset(var x : int&) {
+        x = 1
+    }
+}
+
+[test(description = "`@@` of an [unsafe_operation] function compiles inside `unsafe(...)` and inside an `unsafe` block, and calls it; a class whose method has the mark builds its method table without one")]
+def test_address_of_unsafe_function(t : T?) {
+    var a = 5
+    let reset_address = unsafe(@@unsafe_reset)
+    invoke(reset_address, a)
+    t |> equal(a, 0)
+    a = 5
+    var b = 6
+    unsafe {
+        let in_block = @@unsafe_reset
+        invoke(in_block, a)
+        unsafe_reset(b)
+    }
+    t |> equal(a, 0)
+    t |> equal(b, 0)
+    var holder = new UnsafeMethodHolder()
+    holder->reset(a)
+    t |> equal(a, 1)
+    unsafe {
+        delete holder
+    }
+}

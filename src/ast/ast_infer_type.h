@@ -711,6 +711,7 @@ namespace das {
         bool userCloneReplacesBuiltin(ExprClone *expr) const;
 
         bool markCallerUnsafe(ExprCall *expr);
+        void reportUnsafeAddr(ExprAddr *expr);
         void reportUnsafeCall(ExprCall *expr);
         bool initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at);
         ExpressionPtr promoteInitToAssign(const string &opName, const TypeDeclPtr &varType, const ExpressionPtr &init, const LineInfo &at);
