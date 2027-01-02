@@ -329,7 +329,7 @@ def test_other_macs(t : T?) {
 //! a stream of rounds past eight thousand tokens reads the keys once a round where the race's floor is met, and not where it is not
 def private rounds_by_floor(t : T?; var m : LlmModel?; words : ModelText) {
     var own = unsafe(reinterpret<Qwen35Metal?>(m))
-    t |> equal(own.all_queries, g_env_metal.attn_all > 0, "on a GPU whose lanes these kernels take")
+    t |> equal(own.all_queries, g_env_metal.attn_all > 0 && own.k.rows8, "on a GPU whose lanes these kernels take, as the eight-row ones do")
     return if (!own.all_queries)
     t |> equal(own.all_queries_floor, max(metal_shared_walk_rows(KVDtype.f16), int64(g_env_metal.attn_all)))
     var inscope tale <- encode_(words, STORY)

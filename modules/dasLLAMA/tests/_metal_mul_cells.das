@@ -735,7 +735,8 @@ def run_probes(t : T?) {
             t |> equal(k.err, "")
             var pairs = (k.kernels?["MetalRows8ProbeP_metal_rows8_probe"] ?? MetalKernel()).pso
             t |> success(k.rows8 != rows8_probe(k.dev, k.queue, pairs, true), "in fours {k.rows8}")
-            t |> success(!passes(k, "MetalRows8ProbeP_metal_rows8_probe", "the other layout", @@in_fours), "rows laid out in fours, a kernel that reads them in pairs")
+            let other = passes(k, "MetalRows8ProbeP_metal_rows8_probe", "the other layout", @@in_fours)
+            t |> equal(other, !k.rows8, "a kernel that reads rows laid out in pairs")
             let won = attn_back_end(k, KVDtype.f16, 256l)
             t |> equal(won, k.rows8 ? AttnSplitBackEnd.matrix_unit : AttnSplitBackEnd.simdgroup)
             t |> equal(attn_back_end(k, KVDtype.f16, 96l), AttnSplitBackEnd.simdgroup, "another head's race")
