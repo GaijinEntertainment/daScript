@@ -97,6 +97,18 @@ Bitfields can be constructed via an integer value. Limited binary logical operat
     assert("{t}"=="(two|three)")
     t ^= bitfield(1<<1)
 
+The result of ``|``, ``&`` or ``^`` keeps the names of the flags when both operands have the same
+flag list, or when one of them is a plain ``bitfield(...)`` value:
+
+.. code-block:: das
+
+    let both = bits123.one | bits123.three
+    assert(both.one && !both.two && both.three)
+
+Two operands with different flag lists give a plain bitfield with no names. In ``? :`` a plain
+``bitfield(...)`` side takes the names of the other side, and two sides with different flag lists do
+not compile.
+
 Bitfields support built-in constants:
 
 .. code-block:: das

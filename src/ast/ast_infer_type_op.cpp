@@ -695,10 +695,26 @@ namespace das {
                 expr->type->ref = false;
             } else if (isBitfieldOp(expr->func)) {
                 TypeDecl::clone(expr->type, expr->func->result);
-                if (!expr->left->type->alias.empty()) {
-                    expr->type->alias = expr->left->type->alias;
-                } else if (!expr->right->type->alias.empty()) {
-                    expr->type->alias = expr->right->type->alias;
+                const auto & leftType = expr->left->type;
+                const auto & rightType = expr->right->type;
+                if (!leftType->alias.empty()) {
+                    expr->type->alias = leftType->alias;
+                } else if (!rightType->alias.empty()) {
+                    expr->type->alias = rightType->alias;
+                }
+                if (expr->type->isBitfield()) {
+                    const bool sameNames = leftType->argNames == rightType->argNames;
+                    if (sameNames || rightType->argNames.empty()) {
+                        expr->type->argNames = leftType->argNames;
+                        if (!sameNames) {
+                            expr->type->alias = leftType->alias;
+                        }
+                    } else if (leftType->argNames.empty()) {
+                        expr->type->argNames = rightType->argNames;
+                        expr->type->alias = rightType->alias;
+                    } else {
+                        expr->type->alias.clear();
+                    }
                 }
             } else {
                 TypeDecl::clone(expr->type, expr->func->result);
@@ -763,6 +779,10 @@ namespace das {
             const auto &otherType = (typeFromRight ? expr->left : expr->right)->type;
             expr->type->constant |= otherType->constant;
             expr->type->temporary |= otherType->temporary;
+            if (expr->type->isBitfield() && expr->type->argNames.empty() && !otherType->argNames.empty()) {
+                expr->type->argNames = otherType->argNames;
+                expr->type->alias = otherType->alias;
+            }
             // lets try to fold it
             if (enableInferTimeFolding) {
                 auto ccc = foldedOperand(expr->subexpr);

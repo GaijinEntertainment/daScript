@@ -207,8 +207,8 @@ fl.write = false                    // single-bit assignment
 if (fl.read) { ... }                // single-bit test
 ```
 
-Without the explicit `: Flags`, `var fl = Flags.read | Flags.write` infers an ANONYMOUS
-bitfield type and the named single-bit access (`fl.read`) stops compiling.
+`var fl = Flags.read | Flags.write` infers `Flags` too: `|`, `&` and `^` on one bitfield type
+keep its named bits.
 
 Variants (tagged unions) are declared like structs, constructed with exactly one field
 (`Value(asInt = 42)`), tested with `is`, read with `as` / `?as ... ?? default`. Writing a

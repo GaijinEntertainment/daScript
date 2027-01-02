@@ -347,6 +347,55 @@ def test_bitfield_64(t : T?) {
     }
 }
 
+bitfield private Shade {
+    red
+    green
+    blue
+}
+
+[test(description = "the result of |, & or ^ on a named bitfield has the names of its bits, at 8, 16, 32 and 64 bits and with a nameless operand on either side, and prints them; ?: with a nameless side has the names of its other side; the result of == is a plain bool; the result of two bitfields whose names differ has no names and goes into either")]
+def test_bitfield_operator_keeps_names(t : T?) {
+    let both = Baz.bit0 | Baz.bit2
+    let masked = both & Baz.bit2
+    let flipped = both ^ Baz.bit0
+    t |> success(both.bit0 && !both.bit1 && both.bit2, "or")
+    t |> success(!masked.bit0 && masked.bit2, "and")
+    t |> success(!flipped.bit0 && flipped.bit2, "xor")
+    t |> equal("{Baz.bit0 | Baz.bit1}", "(bit0|bit1)", "the result prints its names")
+    let or8 = Baz8.bit0 | Baz8.bit1
+    let and8 = or8 & Baz8.bit1
+    let xor8 = or8 ^ Baz8.bit0
+    t |> success(or8.bit0 && or8.bit1 && !and8.bit0 && and8.bit1 && !xor8.bit0, "8 bits")
+    let or16 = Baz16.bit1 | Baz16.bit2
+    let and16 = or16 & Baz16.bit2
+    let xor16 = or16 ^ Baz16.bit1
+    t |> success(or16.bit1 && or16.bit2 && !and16.bit1 && and16.bit2 && !xor16.bit1, "16 bits")
+    let or64 = BazAllFields64.bit0 | BazAllFields64.bit40
+    let and64 = or64 & BazAllFields64.bit40
+    let xor64 = or64 ^ BazAllFields64.bit0
+    t |> success(or64.bit0 && or64.bit40 && !and64.bit0 && and64.bit40 && !xor64.bit0, "64 bits")
+    let right_or = bitfield(0x2) | Baz.bit0
+    let right_and = bitfield(0x5) & Baz.bit02
+    let right_xor = bitfield(0x1) ^ Baz.bit2
+    t |> success(right_or.bit1 && right_and.bit2 && right_xor.bit0, "the right operand's names")
+    let left_or = Baz.bit0 | bitfield(0x4)
+    let left_and = Baz.bit02 & bitfield(0x4)
+    let left_xor = Baz.bit0 ^ bitfield(0x4)
+    t |> success(left_or.bit2 && left_and.bit2 && left_xor.bit0, "the left operand's names")
+    let yes = t != null
+    let picked_right = yes ? bitfield(0x4) : Baz.bit1
+    let picked_left = yes ? Baz.bit1 : bitfield(0x4)
+    t |> success(picked_right.bit2 && !picked_right.bit1 && picked_left.bit1 && !picked_left.bit2,
+                 "?: has the names of its named side")
+    t |> equal(typeinfo typename(both == masked), typeinfo typename(both.bit0 == masked.bit0),
+               "== gives a plain bool")
+    t |> equal(typeinfo semantic_hash(both == masked),
+               typeinfo semantic_hash(both.bit0 == masked.bit0), "== gives a plain bool")
+    let as_shade : Shade = Baz.bit0 | Shade.blue
+    let as_baz : Baz = Baz.bit0 | Shade.blue
+    t |> success(as_shade.red && as_shade.blue && as_baz.bit0 && as_baz.bit2, "two sets of names")
+}
+
 enum private HighBit : uint {
     low = 1u
     high = 0x80000000u
