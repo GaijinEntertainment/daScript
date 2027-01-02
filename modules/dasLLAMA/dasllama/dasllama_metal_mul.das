@@ -247,6 +247,15 @@ def await_pass(var p : MetalPass) {
     land(p.sent)
 }
 
+//! `land` for a step or a round: the thread asks whether the GPU is done until it is. One that sleeps is woken late, and a chip with little else to do
+//! slows its GPU down meanwhile (DASLLAMA_METAL_WAIT_SPIN)
+def land_step(var cbs : array<MetalCommandBuffer?>) {
+    if (g_env_metal.wait_spin && !empty(cbs)) {
+        metal_spin_until_done(cbs[length(cbs) - 1])
+    }
+    land(cbs)
+}
+
 //! waits these buffers out; none is no wait
 def land(var cbs : array<MetalCommandBuffer?>) {
     return if (empty(cbs))

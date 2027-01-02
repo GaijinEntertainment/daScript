@@ -5020,6 +5020,15 @@ def race_pso_pair(dev : MetalDevice?; family : string;
     return p
 }
 
+let private WAIT_SPIN_CAP_US = 200000   //! a wait past it is a stall, and the wait that sleeps reports it
+
+//! asks whether the GPU is done with `cb` until it is: a thread that sleeps is woken late
+def metal_spin_until_done(cb : MetalCommandBuffer?) {
+    let ts = ref_time_ticks()
+    while (metal_command_buffer_gpu_end_time(cb) == 0.0lf && get_time_usec(ts) < WAIT_SPIN_CAP_US) {   // clock: control — the spin's 200 ms bound, not a reported time
+    }
+}
+
 // interleaved adjacent A/B pair — separate per-side blocks read the box's thermal/clock ramp
 // as a phantom winner (reds-dig2; sequential blocks INVERTED m4's kq verdicts). Best-of/side;
 // ~150ms of burn first, else round 1 bills the governor's ramp to the base side alone.
