@@ -1781,6 +1781,29 @@ class LintVisitor : AstVisitor {
                 || is_temporary_string_source(value)) return
         lint_error("LINT016: 'push_clone' does not clone a string without 'options multiple_contexts'; use 'push(value)' for same-context storage, or did you mean 'push(clone_string(value))' for a cross-context copy", expr.at)
     }
+    def private check_lint038_own_element(expr : ExprCall?) : void {
+        if (expr == null || noLint || genericDepth > 0 || expr.genFlags.generated
+                || expr.func == null) return
+        let name = lint_generic_name(expr.func, "builtin")
+        let at_value = name == "resize_and_init" ? 2 : 1
+        return if ((at_value == 1 && name != "push" && name != "push_clone" && name != "emplace")
+            || length(expr.arguments) <= at_value || length(expr.func.arguments) <= at_value)
+        let arr = expr.arguments[0]
+        let valueType = expr.func.arguments[at_value]._type
+        return if (arr._type == null || arr._type.baseType != Type.tArray || valueType == null
+            || !(valueType.flags.ref || valueType.isRefType))
+        let value = peel_chain_adapter(expr.arguments[at_value])
+        return if (!(value is ExprAt) || !chain_equal((value as ExprAt).subexpr, arr))
+        let text = lint_expr_text(arr)
+        let place = empty(text) ? "the array" : "`{text}`"
+        let local = name == "emplace" ? "move the element to a local first" : (
+            "copy the element to a local first")
+        let advice = at_value == 2 ? "pass the local" : "{name} the local"
+        lint_error("LINT038: `{name}` makes room in {place} before it reads the value, and the " +
+            "value is an element of {place} - an array with no room moves and an insert at an " +
+            "index shifts the elements, so the value is read from freed memory or from the " +
+            "wrong element; {local} and {advice}", expr.at)
+    }
     //! the callee-body memos outlive a program: the runner, the MCP server and the LSP keep one
     //! process across programs, and an edited body keeps its mangled name
     def override preVisitProgram(_prog : ProgramPtr) : void {
@@ -2685,6 +2708,7 @@ class LintVisitor : AstVisitor {
         lint021_call_kind |> push(kind)
         lint022_note(expr.func, "{expr.name}")
         check_string_push_clone(expr)
+        check_lint038_own_element(expr)
         check_lint017_32bit_cast(expr)
         check_lint024_widened_product(expr)
         check_lint018_mem_size_narrowing(expr)

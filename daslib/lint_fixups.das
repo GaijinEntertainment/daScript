@@ -357,6 +357,12 @@ def private chain_index_equal(a0 : Expression const?; b0 : Expression const?) : 
     if (a is ExprConstUInt && b is ExprConstUInt) {
         return (a as ExprConstUInt).value == (b as ExprConstUInt).value
     }
+    if (a is ExprConstInt64 && b is ExprConstInt64) {
+        return (a as ExprConstInt64).value == (b as ExprConstInt64).value
+    }
+    if (a is ExprConstUInt64 && b is ExprConstUInt64) {
+        return (a as ExprConstUInt64).value == (b as ExprConstUInt64).value
+    }
     if (a is ExprConstString && b is ExprConstString) {
         return (a as ExprConstString).value == (b as ExprConstString).value
     }

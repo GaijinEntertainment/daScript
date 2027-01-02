@@ -1517,6 +1517,53 @@ neither is ``find_arg`` on any other argument list. A tool that reads an
 option only some other program's module registers requires that module, or
 suppresses the rule at the read.
 
+LINT038 — an array's own element pushed into it
+===============================================
+
+``push``, ``push_clone`` and ``emplace`` make room in the array first and read
+the value after. A value of a type passed by reference — a structure, a tuple,
+a variant, an array, a table — that is an element of the same array is a
+reference into the array's memory, and making room changes that memory:
+
+- An append to a full array moves the array, and the value is then read from
+  the freed memory: the new element holds garbage, or the program crashes. It
+  happens only on the push that finds the array full, so the code can pass
+  many runs first.
+- An insert at an index shifts the elements from that index on, so a value at
+  or after that index is read from the wrong element, with room or without.
+
+.. code-block:: das
+
+    struct Layer {
+        rows : array<int>
+    }
+
+    // Flagged — the first layer is read after the array moved
+    def repeat_first(var layers : array<Layer>) {
+        layers |> push_clone(layers[0])         // LINT038
+    }
+
+    // A local copy is outside the array
+    def repeat_first_ok(var layers : array<Layer>) {
+        var inscope first := layers[0]
+        layers |> push_clone(first)
+    }
+
+For ``emplace`` the local takes the element by move: ``var first <- layers[0]``.
+
+``resize_and_init`` with the array's own element as the value is the same
+defect: it resizes the array first and fills the new elements from the value
+after. It is reported too.
+
+An element of a workhorse type — ``int``, ``float``, ``string`` — is passed to
+``push`` and ``push_clone`` by value and is not flagged; ``emplace`` takes a
+reference to any type. The rule reads the pushed expression itself, where the
+array is a variable or a chain of fields and indexes, through a pointer too.
+It does not trace a reference local or a parameter bound to an element, and it
+reports nothing inside a generic function. Two safe calls are flagged all the
+same, both on an array that has room: an append, and an insert after the
+element. ``// nolint:LINT038`` on the line suppresses the rule.
+
 .. _perf_lint:
 
 -----------------
