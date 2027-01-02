@@ -269,3 +269,27 @@ def test_composite_carveout(t : T?) {
         }
     }
 }
+
+typedef FieldOperatorPair = tuple<pair_items : array<int>; pair_number : int>
+
+var field_operator_target : array<int>
+
+def operator . _0(_pair : FieldOperatorPair) : array<int>& {
+    unsafe {
+        return field_operator_target
+    }
+}
+
+[test(description = "the clone and the delete of a tuple use its elements, not an operator . of the same name")]
+def test_tuple_clone_and_delete_skip_field_operator(t : T?) {
+    field_operator_target <- [7, 8]
+    var first : FieldOperatorPair
+    first.pair_items |> push(1)
+    var second : FieldOperatorPair
+    second := first
+    t |> equal(length(second.pair_items), 1)
+    delete second
+    delete first
+    t |> equal(length(field_operator_target), 2)
+    delete field_operator_target
+}

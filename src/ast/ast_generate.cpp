@@ -2170,9 +2170,9 @@ namespace das {
         for ( size_t argi=0, argis=tupleType->argTypes.size(); argi!=argis; ++argi ) {
             string argn = "_" + to_string(argi);
             auto lv = new ExprVar(at, "dest");
-            auto lf = new ExprField(at, lv, argn);
+            auto lf = new ExprField(at, lv, argn, true);
             auto rv = new ExprVar(at, "src");
-            auto rf = new ExprField(at, rv, argn);
+            auto rf = new ExprField(at, rv, argn, true);
             auto cl = new ExprClone(at, lf, rf);
             block->list.push_back(cl);
         }
@@ -2204,7 +2204,7 @@ namespace das {
                 if ( tupleType->isPointer() && tupleType->firstType && tupleType->firstType->constant ) continue;
                 string argn = "_" + to_string(argi);
                 auto lv = new ExprVar(at, "__this");
-                auto lf = new ExprField(at, lv, argn);
+                auto lf = new ExprField(at, lv, argn, true);
                 auto cl = new ExprDelete(at, lf);
                 cl->alwaysSafe = true;
                 block->list.push_back(cl);
