@@ -5032,50 +5032,53 @@ def metal_spin_until_done(cb : MetalCommandBuffer?) {
 // interleaved adjacent A/B pair — separate per-side blocks read the box's thermal/clock ramp
 // as a phantom winner (reds-dig2; sequential blocks INVERTED m4's kq verdicts). Best-of/side;
 // ~150ms of burn first, else round 1 bills the governor's ramp to the base side alone.
-def race_pair_ms(queue : MetalCommandQueue?; reps : int; var base_ms, twin_ms : double&;
-                 base_blk : block<(enc : MetalComputeEncoder?) : void>;
-                 twin_blk : block<(enc : MetalComputeEncoder?) : void>) {
+
+//! `timed` runs one side and tells its GPU milliseconds, under 0 = it failed, and then both times come back as -1
+def race_pairs_ms(reps : int; var base_ms, twin_ms : double&; timed : block<(twin : bool) : double>) {
     base_ms = -1.0lf
     twin_ms = -1.0lf
-    var err = ""
     var best_b = -1.0lf
     var best_t = -1.0lf
     var burn_ms = 0.0lf   // clock: control — GPU burn budget, ramps the clock governor before round 1
     var burn_rounds = 0   //! round cap: a device whose timestamps read 0.0 must not spin the budget loop forever
     while (burn_ms < 150.0lf && burn_rounds < 2048) {
-        var gb = 0.0lf
-        let okb = with_compute_encoder_timed(queue, err, gb) $(enc) {
-            invoke(base_blk, enc)
-        }
-        var gt = 0.0lf
-        let okt = okb && with_compute_encoder_timed(queue, err, gt) $(enc) {
-            invoke(twin_blk, enc)
-        }
-        return if (!okb || !okt)
+        let gb = invoke(timed, false)
+        return if (gb < 0.0lf)
+        let gt = invoke(timed, true)
+        return if (gt < 0.0lf)
         burn_ms += gb + gt
         burn_rounds++
     }
     for (r in range(reps + 1)) {
-        var g1 = 0.0lf
-        var g2 = 0.0lf
-        let okb = with_compute_encoder_timed(queue, err, g1) $(enc) {
-            invoke(base_blk, enc)
-        }
-        let okt = okb && with_compute_encoder_timed(queue, err, g2) $(enc) {
-            invoke(twin_blk, enc)
-        }
-        return if (!okb || !okt)
+        let g1 = invoke(timed, false)
+        return if (g1 < 0.0lf)
+        let g2 = invoke(timed, true)
+        return if (g2 < 0.0lf)
         if (r > 0) {
-            if (best_b < 0.0lf || g1 < best_b) {
-                best_b = g1
-            }
-            if (best_t < 0.0lf || g2 < best_t) {
-                best_t = g2
-            }
+            best_b = best_b < 0.0lf ? g1 : min(best_b, g1)
+            best_t = best_t < 0.0lf ? g2 : min(best_t, g2)
         }
     }
     base_ms = best_b
     twin_ms = best_t
+}
+
+//! [[race_pairs_ms]] of two dispatches, each in an encoder of its own
+def race_pair_ms(queue : MetalCommandQueue?; reps : int; var base_ms, twin_ms : double&;
+                 base_blk : block<(enc : MetalComputeEncoder?) : void>;
+                 twin_blk : block<(enc : MetalComputeEncoder?) : void>) {
+    var err = ""
+    race_pairs_ms(reps, base_ms, twin_ms) $(twin) {
+        var ms = 0.0lf
+        let ok = with_compute_encoder_timed(queue, err, ms) $(enc) {
+            if (twin) {
+                invoke(twin_blk, enc)
+            } else {
+                invoke(base_blk, enc)
+            }
+        }
+        return ok ? ms : -1.0lf
+    }
 }
 
 // best GPU time over `reps` dispatches after one warmup; <0 on dispatch failure

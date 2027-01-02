@@ -15,7 +15,7 @@ require ?das_metal _metal_mul_cells
 // The multiply picker's answers cover every row once, whatever the shape; `_metal_mul_cells.das` runs each form it names, on a build with
 // Metal. The forms of the matrix unit skip where no tensor kernel compiles or the eight-row kernels' probe fails, those for a GPU without
 // one only where there is no Metal device, and of these the tiles over half floats where the system's compiler lacks them. The cells of the
-// races skip with no device too, and the one that files them where a run goes by no tune file's (`DASLLAMA_METAL_TENSOR=0`, a policy of no crowns).
+// races skip with no device too, and those that file them where a run goes by no tune file's (`DASLLAMA_METAL_TENSOR=0`, a policy of no crowns).
 
 let private Q8_HAS = MulHas.unpack | MulHas.matrix8 | MulHas.tiles8 | MulHas.plain8
 
@@ -321,6 +321,15 @@ def test_owed_races(t : T?) {
 def test_kept_races(t : T?) {
     static_if (typeinfo builtin_module_exists(das_metal)) {
         run_kept_races(t)
+    } else {
+        t->skip("a build with no Metal")
+    }
+}
+
+[test(description = "A model's own step is raced by the fused kernels and by separate ones at each count of rows, the faster side is gone by, and the tune file keeps it for the next load")]
+def test_fused_race(t : T?) {
+    static_if (typeinfo builtin_module_exists(das_metal)) {
+        run_fused_race(t)
     } else {
         t->skip("a build with no Metal")
     }

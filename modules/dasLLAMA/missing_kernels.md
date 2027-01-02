@@ -59,6 +59,7 @@ The names are `KqFmt` members.
 | Metal with no matrix unit, a step of three rows and up for well under as many steps (`KernelRole.plain8`) | every format but `q8` | walks that read the weights once, or a pass a row or a tile of a prompt's where the box's race has it so. Each row costs near a step, one stream alone drafts, and three tokens at most - but where the race crowned the walk over halves (`kq_rows_half_<fmt>`), as it did for K4 on an M1 Max, whose eight rows cost 2.8 steps, or the tile for eight rows (`kq_window8_<fmt>`) |
 | Metal below macOS 26 with no matrix unit, any multiply by half floats (`BoxPicks.half_tiles`) | all: a picture tower's half floats, and any weights behind a block drafter's join | nothing: a tower and a block drafter are refused at load. A prompt's weights are decoded as they are read, not unpacked first |
 | Metal, the fused kernels of one stream's step (`metal_fuses`) | `q51` `iq3s` `iq3xxs` `iq2s` `iq2xs` `iq2xxs` `iq4nl32` `q4032` `q5032` `mlx6b` `q20` `q10` `iq1s` `iq1m` `tq2` `tq1` | norm, multiply and sum are a launch each |
+| Metal, the same for two rows of a step or a round (`metal_fused_rows`) | every format but the MLX ones of 4 and 8 bits | norm, multiply and sum are a launch each |
 | Metal, one row's gate and up in one launch with no norm in it (`KernelRole.row_gate`) | every format but `q8` | a launch for each, and one for what joins them |
 
 **There, and not called.** `MetalRows8Q8P`, `MetalRows8K4P` and `MetalRows8K6P` multiply eight rows on a matrix unit that holds pairs of

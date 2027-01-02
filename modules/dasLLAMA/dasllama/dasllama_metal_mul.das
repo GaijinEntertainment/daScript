@@ -258,7 +258,15 @@ def land_step(var cbs : array<MetalCommandBuffer?>) {
 
 //! waits these buffers out; none is no wait
 def land(var cbs : array<MetalCommandBuffer?>) {
-    return if (empty(cbs))
+    let err = landed(cbs)
+    if (!empty(err)) {
+        panic("dasLLAMA metal: the GPU failed a pass: {err}")
+    }
+}
+
+//! waits `cbs` out and lets them go; returns what the GPU says of the first that failed, "" = none did
+def private landed(var cbs : array<MetalCommandBuffer?>) : string {
+    return "" if (empty(cbs))
     metal_wait_until_completed(cbs[length(cbs) - 1])
     var err = ""
     for (c in cbs) {
@@ -268,9 +276,7 @@ def land(var cbs : array<MetalCommandBuffer?>) {
         metal_release(c)
     }
     cbs |> clear()
-    if (!empty(err)) {
-        panic("dasLLAMA metal: the GPU failed a pass: {err}")
-    }
+    return err
 }
 
 //! the threads of a group that norms a row of `n` values: the same kernel takes a row past its slab on a wider group
@@ -583,6 +589,66 @@ def settle_step_tiles(var box : BoxPicks; formats : array<KqFmt>) {
         read_step_races(f, box)
     }
     keep_load_races(ran)
+}
+
+//! The name of a model's race of a step of so many rows, by the fused kernels and by separate ones, which are the crowned side. `model` = its family, formats,
+//! width and layers; the settings that take a kernel from either side are in the name too
+def fused_race_name(model : string; rows : int64) : string {
+    let by & = unsafe(g_env_metal)
+    let marks = "{by.tensor ? "" : "_no_unit"}{by.kq_half ? "" : "_no_kq_half"}{by.moe_aff_pair ? "" : "_no_aff_pair"}{by.moe_row_tiles ? "" : "_no_row_tiles"}"
+    let sizes = by.rowgrid_rows == 2 && by.gemv_tg == 4 ? "" : "_grid{by.rowgrid_rows}_tg{by.gemv_tg}"
+    return "apart{rows}_{model}{get_metal_b32_moe_wide() ? "" : "_no_wide"}{marks}{sizes}"
+}
+
+//! the GPU's milliseconds from the first start to the last end of what was sent in `p`, waited out; -1 = some of it failed
+def private sent_ms(var p : MetalPass) : double {
+    let last = p.sent[length(p.sent) - 1]
+    metal_wait_until_completed(last)
+    let ms = (metal_command_buffer_gpu_end_time(last) - metal_command_buffer_gpu_start_time(p.sent[0])) * 1000.0lf
+    return empty(landed(p.sent)) ? ms : -1.0lf
+}
+
+let private RACED_PAIRS = 5                 //! timed steps a side
+
+//! One step of each side in turn, in the driver's own passes: what the fused kernels save is fences, and `race_pair_ms`'s encoder has none to save. The
+//! fused side is the one in use. `fails` = its step did not run through, and there is no result
+def private race_fused(name : string; var p : MetalPass; step : block<(fused : bool) : void>) : tuple<race : MetalTensorRaceResult; fails : bool> {
+    var r = MetalTensorRaceResult(family = name)
+    var fails = false
+    race_pairs_ms(RACED_PAIRS, r.base_ms, r.twin_ms) $(apart) {
+        invoke(step, !apart)
+        let ms = sent_ms(p)
+        fails ||= ms < 0.0lf && !apart
+        return ms
+    }
+    if (r.base_ms < 0.0lf) {
+        r.note = "a step failed"
+    } else {
+        r.winner = r.twin_ms < r.base_ms ? "tensor" : "simdgroup"
+    }
+    return (race = r, fails = fails)
+}
+
+//! At a load: the counts of rows, up to `most`, at which a step of this model goes by the fused kernels, a bit each (`row_bit`). `step` sends such a step in
+//! `p`, one way or the other. What the tune file in force does not name is raced and kept; where nothing is to be raced, it is every count
+[arch(at="../ARCHITECTURE_MEASUREMENT_FAT_START.md#box-runtime-file")]
+def settle_fused(var p : MetalPass; model : string; most : int64; step : block<(rows : int64; fused : bool) : void>) : uint {
+    var bits = 0u
+    var ran = 0
+    for (rows in range64(1l, most + 1l)) {
+        let name = fused_race_name(model, rows)
+        var fails = false
+        if (!metal_tensor_raced(name) && tune_policy_keeps_crowns(tune_policy_env())) {
+            let r = race_fused(name, p, $(fused) => invoke(step, rows, fused))
+            fails = r.fails
+            ran += hold_race(r.race, fails ? "separate ones" : "the fused kernels", "separate ones") ? 1 : 0
+        }
+        if (!fails && !metal_tensor_crowned(name)) {
+            bits |= row_bit(rows)
+        }
+    }
+    keep_load_races(ran)
+    return bits
 }
 
 //! the box's own race crowned the matrix unit's q8 tiles; it says so of no other kernel
@@ -978,8 +1044,10 @@ def missing_lines(formats : array<KqFmt>; gaps : table<KqFmt; MulHas>) : array<s
         for (why in missing_words(gaps?[f] ?? MulHas())) {
             out |> push("{name}: {why}")
         }
-        if (!metal_fuses(f)) {
-            out |> push("{name}: no fused kernels for one stream's step: every layer of it runs the separate ones")
+        let fused = metal_fused_rows(f)
+        if (fused < 2l) {
+            let why = metal_kq_fat_mode() < 3 ? "DASLLAMA_METAL_KQ_FAT keeps the fused kernels from" : "no fused kernels for"
+            out |> push("{name}: {why} {fused == 1l ? "two rows of a step or a round" : "a step of one row or two"}: every layer of it runs the separate ones")
         }
     }
     return <- out
@@ -1129,7 +1197,7 @@ def encode_table_rows(enc : MetalComputeEncoder?; k : MetalKit; p : MetalPlane; 
     go(enc, c.threads, p.fmt == KqFmt.q8 ? dim : dim / 16l, 64l, rows)
 }
 
-// ===== one row, fused: `metal_fuses` says which formats have these =====
+// ===== one row, or a few, fused: `metal_fused_rows` says how many a format has these for =====
 
 let private NO_PLANE = 0xFFFFFFFFu
 
@@ -1151,10 +1219,45 @@ def private bind_fused(enc : MetalComputeEncoder?; i : int; p : MetalPlane) : ui
     return uint((p.tail.off - p.strips.off) / 2ul)
 }
 
-//! one row `x` normed under `norm` and multiplied by up to three planes of one format
-def fused_norm(enc : MetalComputeEncoder?; k : MetalKit; x, norm : MetalSpan; n : int64; eps : float; sites : array<MulSite>) {
+//! `rows` rows at `x` by up to three planes of one format, each row by itself: a launch's groups go over the rows and over the planes', eight
+//! weight rows a group. What else the role reads or writes is bound ahead of this
+def private encode_grid(enc : MetalComputeEncoder?; k : MetalKit; r : KernelRole; x : MetalSpan; n : int64; eps : float; sites : array<MulSite>; rows : int64) {
+    let c = use_cell(enc, k, sites[0].w.fmt, r)
+    let one = r == KernelRole.rows_gate         // the gate's rows and the up's make one
+    var starts, made, strides : uint[3]
+    var groups = 0l
+    for (i in range(3)) {
+        let here = i < length(sites)
+        let s & = unsafe(sites[here ? i : 0])
+        bind_fused(enc, i, s.w)
+        bind(enc, 10 + i, s.y)
+        let goes = here && (i == 0 || !one)
+        starts[i] = goes ? uint(groups) : NO_PLANE
+        made[i] = here ? uint(s.d) : 0u
+        strides[i] = uint(s.stride)
+        groups += goes ? (s.d + KQ_RG_ROWS_TG - 1l) / KQ_RG_ROWS_TG : 0l
+    }
+    bind(enc, 9, x)
+    bind_value(enc, 16, KqRowGridArgs(n = uint(n), eps = eps, xr = uint(rows), rows0 = made[0], rows1 = made[1], rows2 = made[2], tg1 = starts[1], tg2 = starts[2],
+        ys0 = strides[0], ys1 = strides[1], ys2 = strides[2]))
+    go(enc, c.threads, rows, 1l, groups)
+}
+
+//! `rows` rows at `x`, normed already, by up to three planes of one format (`metal_rows_apart`)
+[arch(at="../ARCHITECTURE_GPU_QUANT_PLANES.md#metal-row-grid-gemv")]
+def rows_apart(enc : MetalComputeEncoder?; k : MetalKit; x : MetalSpan; n : int64; sites : array<MulSite>; rows : int64) {
+    encode_grid(enc, k, KernelRole.rows_apart, x, n, 0.0, sites, rows)
+}
+
+//! `rows` rows at `x`, each normed under `norm` and multiplied by up to three planes of one format
+def fused_norm(enc : MetalComputeEncoder?; k : MetalKit; x, norm : MetalSpan; n : int64; eps : float; sites : array<MulSite>; rows : int64 = 1l) {
+    if (rows > 1l) {
+        bind(enc, 13, norm)
+        encode_grid(enc, k, KernelRole.rows_norm, x, n, eps, sites, rows)
+        return
+    }
     use_fused(enc, k, sites[0].w.fmt, KernelRole.fused_norm, n)
-    var starts, rows, tails : uint[3]
+    var starts, made, tails : uint[3]
     var groups = 0l
     for (i in range(3)) {
         let here = i < length(sites)
@@ -1162,18 +1265,24 @@ def fused_norm(enc : MetalComputeEncoder?; k : MetalKit; x, norm : MetalSpan; n 
         tails[i] = bind_fused(enc, i, s.w)
         bind(enc, 10 + i, s.y)
         starts[i] = here ? uint(groups) : NO_PLANE
-        rows[i] = here ? uint(s.d) : 0u
+        made[i] = here ? uint(s.d) : 0u
         groups += here ? (s.d + 15l) / 16l : 0l
     }
     bind(enc, 9, x)
     bind(enc, 13, norm)
-    bind_value(enc, 16, KqFatArgs(n = uint(n), eps = eps, rows0 = rows[0], rows1 = rows[1], rows2 = rows[2], tg1 = starts[1], tg2 = starts[2],
+    bind_value(enc, 16, KqFatArgs(n = uint(n), eps = eps, rows0 = made[0], rows1 = made[1], rows2 = made[2], tg1 = starts[1], tg2 = starts[2],
         dd0 = tails[0], dd1 = tails[1], dd2 = tails[2]))
     go(enc, 256l, groups, 1l)
 }
 
-//! one row `x` multiplied by `s`, the row at `to` added
-def fused_add(enc : MetalComputeEncoder?; k : MetalKit; x, to : MetalSpan; n : int64; s : MulSite) {
+//! `rows` rows at `x` multiplied by `s`, each added to its row at `to`
+def fused_add(enc : MetalComputeEncoder?; k : MetalKit; x, to : MetalSpan; n : int64; s : MulSite; rows : int64 = 1l) {
+    if (rows > 1l) {
+        bind(enc, 14, to)
+        var inscope sites <- [mul_site(s.w, s.d, s.y, s.stride)]
+        encode_grid(enc, k, KernelRole.rows_add, x, n, 0.0, sites, rows)
+        return
+    }
     use_fused(enc, k, s.w.fmt, KernelRole.fused_add, n)
     var tail = 0u
     for (i in range(3)) {
@@ -1186,9 +1295,16 @@ def fused_add(enc : MetalComputeEncoder?; k : MetalKit; x, to : MetalSpan; n : i
     go(enc, 256l, s.d, 16l)
 }
 
-//! one row `x` normed under `norm` (and kept at `normed`), then SiLU of its product by `gate` times its product by `up`, `d`
-//! values at `y`; the two planes are of one format
-def fused_gate(enc : MetalComputeEncoder?; k : MetalKit; x, norm, normed : MetalSpan; n : int64; eps : float; gate, up : MetalPlane; d : int64; y : MetalSpan) {
+//! `rows` rows at `x`, each normed under `norm` (and kept at `normed`), then SiLU of its product by `gate` times its product by `up`, `d`
+//! values a row at `y`; the two planes are of one format
+def fused_gate(enc : MetalComputeEncoder?; k : MetalKit; x, norm, normed : MetalSpan; n : int64; eps : float; gate, up : MetalPlane; d : int64; y : MetalSpan; rows : int64 = 1l) {
+    if (rows > 1l) {
+        bind(enc, 13, norm)
+        bind(enc, 15, normed)
+        var inscope sites <- [mul_site(gate, d, y, d), mul_site(up, d, y, d)]
+        encode_grid(enc, k, KernelRole.rows_gate, x, n, eps, sites, rows)
+        return
+    }
     use_fused(enc, k, gate.fmt, KernelRole.fused_gate, n)
     let gate_tail = bind_fused(enc, 0, gate)
     let up_tail = bind_fused(enc, 1, up)

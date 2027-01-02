@@ -53,6 +53,10 @@ enum KernelRole {
     unpack          //!< MetalDequant*H: the weights to f16, for the f16 tiles
     unpack_tiles    //!< MetalKqDequant*: ... 64 rows by 64 columns a threadgroup
     embed           //!< MetalEmbed*, MetalEmbedB32*: rows of a token table
+    rows_norm       //!< MetalRowGrid*N: two rows, each by itself beside the other, normed and multiplied by up to three planes
+    rows_add        //!< ... A: two rows multiplied and added to two others
+    rows_gate       //!< ... NX: two rows normed, by a gate and an up plane, through SiLU
+    rows_apart      //!< ... P: as `rows_norm`, over rows that are normed
     fused_norm      //!< MetalKqFat*N: one row normed and multiplied by up to three planes
     fused_add       //!< ... A: one row multiplied and added to another
     fused_gate      //!< ... NX: one row normed, by a gate and an up plane, through SiLU
@@ -119,7 +123,11 @@ def private role_names(f : KqFmt; r : KernelRole) : array<string> {   // nolint:
     if (r == KernelRole.embed) return <- [kq_dense_b32(f) ? "MetalEmbedB32{up}" : "MetalEmbed{up}", "metal_embed_{low}"]
     if (r == KernelRole.fused_norm) return <- ["{fat}N"]
     if (r == KernelRole.fused_add) return <- ["{fat}A"]
-    return <- ["{fat}NX"]
+    if (r == KernelRole.fused_gate) return <- ["{fat}NX"]
+    if (r == KernelRole.rows_norm) return <- ["MetalRowGrid{up}N"]
+    if (r == KernelRole.rows_add) return <- ["MetalRowGrid{up}A"]
+    if (r == KernelRole.rows_gate) return <- ["MetalRowGrid{up}NX"]
+    return <- ["MetalRowGrid{up}P"]
 }
 
 //! the source global of the kernel a class is in the table for: the classes of tiles carry kernels of other roles too
