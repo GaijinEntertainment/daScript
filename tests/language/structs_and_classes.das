@@ -2334,6 +2334,22 @@ def test_new_partial_zeroes_the_rest(t : T?) {
     t |> equal(owner, "2 0 0 2")
 }
 
+struct PartDefaulted {
+    span : PartSpan = PartSpan(first = 1l, count = 2l, last = 3l)
+    n : int = 5
+}
+
+[test(description = "a literal written for a field replaces the whole default of the field: the fields it does not name are zero and not the default's, in a local and in a new, and the fields beside it keep their defaults")]
+def test_literal_replaces_the_field_default(t : T?) {
+    let owner = PartDefaulted(span = PartSpan(first = 7l))
+    t |> equal("{owner.span.first} {owner.span.count} {owner.span.last} {owner.n}", "7 0 0 5")
+    var made = new PartDefaulted(span = PartSpan(first = 8l))
+    t |> equal("{made.span.first} {made.span.count} {made.span.last} {made.n}", "8 0 0 5")
+    unsafe {
+        delete made
+    }
+}
+
 struct private MoveBase {
     x : int
 }

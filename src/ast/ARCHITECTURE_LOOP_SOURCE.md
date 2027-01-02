@@ -103,12 +103,32 @@ reads the callee's signature only: a callee that stores the array through `unsaf
 builtin that keeps its argument, is outside what it sees.
 
 The header points into the fixed array, which sits in an argument slot of the `to_array_temp`
-call, and the outer call reads it after that call has returned. The stack allocator gives a call's
-argument slots to whatever is allocated next once the call ends, and here the next allocation is a
-sibling argument of the outer call. So the allocator releases no slot allocated under a
-`to_array_temp` call (`holdsArgumentStorage`); the slots stay taken until the outer call ends.
+call, and the outer call reads it after that call has returned. The next section says how that slot
+stays taken.
 
 The inliner turns a header into a local in two places: an argument of the call it splices, which
 has no outer call left, and an argument that must run before a spliced sibling. The literal then
 gets a local of its own in front of the header's (`moveLiteralToTemp`, `ast_inline.cpp`), and the header
 points into a variable that lives as long as it does.
+
+## A call whose result refers to its argument (`ast_allocate_stack.cpp`) {#argument-result-reference}
+
+A value made in place as an argument - a call that returns by value, a literal, an `invoke` - gets a
+stack slot in the scope of the call it is passed to, and a scope that ends gives its slots to
+whatever is allocated next. A call that returns a reference can hand its argument back, and the slot
+is then read after that scope has ended. In `f(<- g(x), h(y))` the `<-` is a call of
+`consume_argument` (`daslib/builtin.das`, repo root), which returns a reference to its argument: the
+result of `g` sits in a slot of that call, and the next allocation is the result of `h`. A function,
+an operator or a block of the user's own that returns a reference does the same, and where a local
+is bound to that reference the next allocation is the local declared after it. Only the
+interpreter's stack layout does this: the AOT emitter and the JIT give every such value storage of
+its own.
+
+So a scope keeps its slots when it ends if it belongs to a call, an operator or an `invoke` whose
+result is a reference, or to `to_array_temp`, whose result is an array header that points into its
+argument (`holdsArgumentStorage`). The slots stay taken until the scope around the call ends. A
+scope inside it still gives up its own slots: in `f(<- g(k(x)), h(y))` the result of `k` is dead once
+`g` has returned by value, so `h` takes its slot.
+
+The check reads the declared result only. A result that carries an address the callee took with
+`addr` - a pointer, or a structure that holds one - is outside what it sees.

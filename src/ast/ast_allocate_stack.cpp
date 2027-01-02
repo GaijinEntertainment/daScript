@@ -68,12 +68,16 @@ namespace das {
             if ( mkBaseT->baseType == Type::tHandle ) return;
             int total = int(expr->structs.size());
             int stride = expr->makeType->getStride();
+            bool fieldsHoldDefaults = expr->constructor != nullptr;
             for ( int index=0; index != total; ++index ) {
                 auto & fields = expr->structs[index];
                 for ( const auto & decl : *fields ) {
                     auto field = mkBaseT->structType->findField(decl->name);
                     DAS_ASSERT(field && "should have failed in type infer otherwise");
                     recurse(expr, decl->value, expr->extraOffset + index*stride + field->offset);
+                    if ( fieldsHoldDefaults && decl->value->rtti_isMakeLocal() ) {
+                        static_cast<ExprMakeLocal*>(decl->value)->doesNotNeedInit = false;
+                    }
                 }
             }
         }
@@ -574,7 +578,7 @@ namespace das {
             }
         }
 
-        StackInfo popSp() {
+        StackInfo popSp ( bool keepSlots = false ) {
             if (!scopedStackAllocator) {
                 return {stackTop, stackTop};
             }
@@ -584,7 +588,7 @@ namespace das {
             if (!stackTopStack.empty()) {
                 stackTopStack.back().maxStack = max(stackTopStack.back().maxStack, top.maxStack);
             }
-            if (doNotOptimize == 0) {
+            if (doNotOptimize == 0 && !keepSlots) {
                 stackTop = top.startSegment; // reduce stackTop => reuse space
                 slots.popTo(stackTop);
             }
@@ -837,7 +841,7 @@ namespace das {
         virtual ExpressionPtr visit ( ExprOp1 * expr ) override {
             if (!inStruct) {
                 onExprCallFunc(expr);
-                popSp();
+                popSp(holdsArgumentStorage(expr));
             }
             return Visitor::visit(expr);
         }
@@ -860,7 +864,7 @@ namespace das {
         virtual ExpressionPtr visit ( ExprOp2 * expr ) override {
             if (!inStruct) {
                 onExprCallFunc(expr);
-                popSp();
+                popSp(holdsArgumentStorage(expr));
             }
             return Visitor::visit(expr);
         }
@@ -880,14 +884,18 @@ namespace das {
                 doNotOptimize -= efun->builtIn || efun->interopFn;
             }
         }
+
+        // src/ast/ARCHITECTURE_LOOP_SOURCE.md#argument-result-reference
+        static bool holdsArgumentStorage ( const ExprCallFunc * expr ) {
+            return expr->func->result->ref || expr->func->isBuiltinGenericInstance("to_array_temp");
+        }
+        static bool holdsArgumentStorage ( const ExprInvoke * expr ) {
+            return expr->type->ref;
+        }
     // ExprCall
         // src/ast/ARCHITECTURE_LOOP_SOURCE.md#for-source-temporary
         static bool holdsLoopSourceTemporaries ( const ExprCall * expr ) {
             return expr->isForLoopSource && expr->func->unsafeOutsideOfFor;
-        }
-        // src/ast/ARCHITECTURE_LOOP_SOURCE.md#stack-array-argument
-        static bool holdsArgumentStorage ( const ExprCall * expr ) {
-            return expr->func->isBuiltinGenericInstance("to_array_temp");
         }
         virtual void preVisit ( ExprCall * expr ) override {
             Visitor::preVisit(expr);
@@ -908,7 +916,7 @@ namespace das {
             }
             // order of evaluation for interop functions is not specified
             onPreExprCallFunc(expr);
-            doNotOptimize += holdsLoopSourceTemporaries(expr) + holdsArgumentStorage(expr);
+            doNotOptimize += holdsLoopSourceTemporaries(expr);
             pushSp();
         }
 
@@ -916,8 +924,8 @@ namespace das {
             auto efun = expr->func;
             if (!inStruct && efun != nullptr) {
                 onExprCallFunc(expr);
-                popSp();
-                doNotOptimize -= holdsLoopSourceTemporaries(expr) + holdsArgumentStorage(expr);
+                popSp(holdsArgumentStorage(expr));
+                doNotOptimize -= holdsLoopSourceTemporaries(expr);
             }
             return Visitor::visit(expr);
         }
@@ -941,7 +949,7 @@ namespace das {
 
         virtual ExpressionPtr visit ( ExprInvoke * expr ) override {
             if (!inStruct) {
-                popSp();
+                popSp(holdsArgumentStorage(expr));
             }
             return Visitor::visit(expr);
         }
@@ -1384,6 +1392,9 @@ namespace das {
         Program *   program = nullptr;
         TempStringWrappers wrappers;
         bool        isEverything = false;
+        bool isWrapperCall ( Expression * e ) const {
+            return e->rtti_isCall() && wrappers.is(static_cast<ExprCall *>(e)->func);
+        }
         // same gates as every pass in this file: templates are uninstantiated (never mutate),
         // argument/field inits were cloned to their use sites at infer, quotes are inert AST
         virtual bool canVisitStructureFieldInit ( Structure * ) override { return false; }
@@ -1403,9 +1414,6 @@ namespace das {
         bool        insertWrappers = false;
         int32_t     inhibit = 0;
         das_hash_map<ExprCall *, Expression *> siteOf;
-        bool isWrapperCall ( Expression * e ) const {
-            return e->rtti_isCall() && wrappers.is(static_cast<ExprCall *>(e)->func);
-        }
         bool canBeSite ( Expression * e ) const {
             return e->rtti_isStringBuilder() || isWrapperCall(e) || (insertWrappers && isFreshStringCall(e));
         }
@@ -1624,7 +1632,25 @@ namespace das {
     public:
         using TempStringPass::TempStringPass;
     protected:
+        int32_t     blocksBesideSite = 0;
+        bool isSite ( Expression * e ) const {
+            return e->rtti_isStringBuilder() ? static_cast<ExprStringBuilder *>(e)->isTempString : isWrapperCall(e);
+        }
+        // src/ast/ARCHITECTURE_TEMP_STRINGS.md#block-beside-a-site
+        bool isBlockBesideSite ( ExprCall * call, Expression * arg ) const {
+            return arg->rtti_isMakeBlock() && any_of(call->arguments.begin(), call->arguments.end(),
+                [&]( auto & other ) { return other!=arg && isSite(other); });
+        }
+        virtual void preVisitCallArg ( ExprCall * call, Expression * arg, bool last ) override {
+            Visitor::preVisitCallArg(call, arg, last);
+            if ( isBlockBesideSite(call, arg) ) blocksBesideSite ++;
+        }
+        virtual ExpressionPtr visitCallArg ( ExprCall * call, Expression * arg, bool last ) override {
+            if ( isBlockBesideSite(call, arg) ) blocksBesideSite --;
+            return Visitor::visitCallArg(call, arg, last);
+        }
         virtual ExpressionPtr visit ( ExprBlock * block ) override {
+            if ( blocksBesideSite ) return Visitor::visit(block);
             auto & stmts = block->list;
             for ( int i=int(stmts.size())-1; i>=0; --i ) {
                 if ( !stmts[i]->rtti_isLet() ) continue;
