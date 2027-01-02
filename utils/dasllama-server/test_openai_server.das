@@ -779,10 +779,11 @@ def test_openai_server(t : T?) {   // nolint:STYLE038 — one live server sessio
                 }
             }
             t |> success(held_pages > 0l, "the finished turns left pages in the prompt cache (held {held_pages})")
-            POST("{base_url}/cache/drop", "") $(resp) {
-                t |> equal(int(resp.status_code), int(http_status.OK), "an idle server drops its prompt cache")
+            let dropped = drop_cache_when_idle(base_url)
+            t |> equal(dropped.status, int(http_status.OK), "an idle server drops its prompt cache")
+            {
                 var err : string
-                var js = read_json(string(resp.body), err)
+                var js = read_json(dropped.body, err)
                 t |> success(js != null && (js?["ok"] ?? false), "the drop answers ok")
                 t |> equal(js?["pages_dropped"] ?? -1l, held_pages, "the drop reports the pages the stats held")
                 unsafe {

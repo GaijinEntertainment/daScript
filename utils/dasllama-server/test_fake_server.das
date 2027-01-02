@@ -268,9 +268,7 @@ def private fake_one_by_one(t : T?; base_url : string; words : ModelText) {
     }
     t |> run("a dropped cache starts the same prompt cold, with the same reply") @(t : T?) {
         t |> success(ask(base_url, "/v1/completions", "{open}}").cached > 0l, "the control: the repeat stood")
-        POST("{base_url}/cache/drop", "") $(resp) {
-            t |> equal(int(resp.status_code), 200)
-        }
+        t |> equal(drop_cache_when_idle(base_url).status, 200)
         let cold = ask(base_url, "/v1/completions", "{open}}")
         t |> equal(cold.cached, 0l)
         t |> equal(cold.text, whole)

@@ -6,7 +6,7 @@ module _server_rig shared
 require dastest/testing_boost public
 require daslib/fio
 require daslib/clargs   // get_host_binary: the daslang a child runs under
-require openai/openai_vision   // file_base64, image_file_data_uri: the one file reader and data: URI builder
+require openai/openai_vision   // file_base64, image_file_data_uri: the one file reader and data: URI builder; post_json
 require math
 require daslib/jobque_boost   // hold_engine: the holding request and its control on threads of their own
 require strings
@@ -124,6 +124,17 @@ def serve_clients(port, attempts : int; ready_path : string; blk : block<(base_u
         return taken
     }
     return ready
+}
+
+//! POSTs /cache/drop until the answer is not 409 (`attempts` tries, 100 ms apart): a finished stream stays in the
+//! scheduler for one engine tick after its reply, and the server is busy until that tick
+def drop_cache_when_idle(base_url : string; attempts : int = 100) : HttpOutcome {
+    var drop : HttpOutcome
+    retry_until_true(attempts) $() : bool {
+        drop = openai_client(base_url) |> post_json("/cache/drop", "")
+        return drop.status != int(http_status.CONFLICT)
+    }
+    return drop
 }
 
 //! what `hold_engine` read: how long the forward held the engine, how long a route the engine answers itself waited
