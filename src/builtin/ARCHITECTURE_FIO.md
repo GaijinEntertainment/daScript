@@ -18,6 +18,16 @@ and the POSIX write end of a child's stdin is close-on-exec. A read end that lea
 another child delays no end of file. On Apple `popen` takes the `pclose` mutex before this
 lock, so a `popen` that waits for a `pclose` in flight holds up no other spawn.
 
+### A supervised child inherits only its standard handles {#spawn-inheritance}
+
+`spawn_process` gives its child an empty stdin and one pipe for stdout and stderr, and the child
+can outlive the call that started it by hours. Any other handle it inherited would keep a file of
+the parent open, and a lock on it held, for as long. On Windows the child's handle list names only
+those handles. On POSIX the child closes every descriptor above 2 before its exec: with
+`close_range` where the Linux kernel has it, otherwise one by one up to the limit on open files,
+which the parent reads before the fork, or `MAX_CLOSED_DESCRIPTORS` where the limit is higher or
+there is none.
+
 ### A kill takes every process still descended from the child {#descendant-kill}
 
 A child that `spawn_process`, `popen_timeout` or a timed `popen_argv` starts leads a process

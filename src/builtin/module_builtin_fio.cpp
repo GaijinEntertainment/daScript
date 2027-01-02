@@ -20,6 +20,10 @@
 #include <sstream>
 #include <chrono>
 
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
+
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
 #endif
@@ -1674,6 +1678,33 @@ namespace das {
         }
         return s;
     }
+
+    struct WinInheritedHandles {
+        vector<uint8_t> storage;
+        LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
+        WinInheritedHandles ( HANDLE * handles, SIZE_T bytes ) {
+            SIZE_T size = 0;
+            InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+            storage.resize(size);
+            auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+                storage.data());
+            if ( !InitializeProcThreadAttributeList(list, 1, 0, &size) )
+                return;
+            if ( UpdateProcThreadAttribute(list, 0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
+                    bytes, NULL, NULL) ) {
+                attributes = list;
+            } else {
+                DeleteProcThreadAttributeList(list);
+            }
+        }
+        ~WinInheritedHandles () {
+            if ( attributes ) DeleteProcThreadAttributeList(attributes);
+        }
+        WinInheritedHandles ( const WinInheritedHandles & ) = delete;
+        WinInheritedHandles & operator = ( const WinInheritedHandles & )
+            = delete;
+    };
 #endif
 
     // Launch an argv-based subprocess and return immediately. The child
@@ -1727,28 +1758,17 @@ namespace das {
         si.StartupInfo.hStdOutput = hOutput;
         si.StartupInfo.hStdError = hError;
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        SIZE_T attributeBytes = 0;
-        InitializeProcThreadAttributeList(NULL, 1, 0, &attributeBytes);
-        vector<uint8_t> attributeStorage(attributeBytes);
-        si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
-            attributeStorage.data());
         HANDLE inheritedHandles[] = { hNullInput, hOutput, hError };
-        bool attributeListInitialized = InitializeProcThreadAttributeList(
-            si.lpAttributeList, 1, 0, &attributeBytes);
-        bool attributesReady = attributeListInitialized
-            && UpdateProcThreadAttribute(si.lpAttributeList, 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles,
-                sizeof(inheritedHandles), NULL, NULL);
+        WinInheritedHandles inheritance(inheritedHandles,
+            sizeof(inheritedHandles));
+        si.lpAttributeList = inheritance.attributes;
         PROCESS_INFORMATION pi;
         memset(&pi, 0, sizeof(pi));
         std::wstring cmdLine = das_utf8_to_wide(winBuildCommandLine(argv, args_arr.size).c_str());
-        BOOL created = attributesReady && !cmdLine.empty() && CreateProcessW(NULL,
-            &cmdLine[0], NULL, NULL, TRUE,
-            CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT,
-            NULL, NULL, &si.StartupInfo, &pi);
-        if ( attributeListInitialized ) {
-            DeleteProcThreadAttributeList(si.lpAttributeList);
-        }
+        BOOL created = si.lpAttributeList && !cmdLine.empty()
+            && CreateProcessW(NULL, &cmdLine[0], NULL, NULL, TRUE,
+                CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT,
+                NULL, NULL, &si.StartupInfo, &pi);
         CloseHandle(hNullInput);
         CloseHandle(hOutput);
         CloseHandle(hError);
@@ -2326,6 +2346,23 @@ namespace das {
         int  exitCode = 0;
     };
 
+#ifndef _WIN32
+    static constexpr long MAX_CLOSED_DESCRIPTORS = 65536;
+
+    static long descriptor_limit () {
+        long limit = sysconf(_SC_OPEN_MAX);
+        return limit < 0 || limit > MAX_CLOSED_DESCRIPTORS ? MAX_CLOSED_DESCRIPTORS : limit;
+    }
+
+    static void close_extra_descriptors ( long limit ) {
+#if defined(SYS_close_range) && !defined(__ANDROID__)
+        if ( syscall(SYS_close_range, 3u, ~0u, 0u) == 0 ) return;
+#endif
+        for ( int fd = 3; fd < limit; ++fd ) close(fd);
+    }
+#endif
+
+    // src/builtin/ARCHITECTURE_FIO.md#spawn-inheritance
     DasSubProcess * builtin_spawn_process ( const Array & argv_arr, const char * cwd, const Array & env,
                                             Context * context, LineInfoArg * at ) {
         if ( argv_arr.size == 0 ) {
@@ -2361,13 +2398,17 @@ namespace das {
             jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
         }
-        STARTUPINFOW si;
+        STARTUPINFOEXW si;
         memset(&si, 0, sizeof(si));
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = (hNull == INVALID_HANDLE_VALUE) ? NULL : hNull;
-        si.hStdOutput = hWrite;
-        si.hStdError = hWrite;
+        si.StartupInfo.cb = sizeof(si);
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = hNull;
+        si.StartupInfo.hStdOutput = hWrite;
+        si.StartupInfo.hStdError = hWrite;
+        HANDLE inheritedHandles[] = { hNull, hWrite };
+        WinInheritedHandles inheritance(inheritedHandles,
+            sizeof(inheritedHandles));
+        si.lpAttributeList = inheritance.attributes;
         std::wstring cmdLine = das_utf8_to_wide(winBuildCommandLine(argv, argv_arr.size).c_str());
         std::wstring envBlock;
         LPVOID lpEnv = NULL;
@@ -2375,8 +2416,13 @@ namespace das {
         PROCESS_INFORMATION pi;
         memset(&pi, 0, sizeof(pi));
         std::wstring wcwd = hasCwd ? das_utf8_to_wide(cwd) : std::wstring();
-        BOOL ok = !cmdLine.empty() && CreateProcessW(NULL, &cmdLine[0], NULL, NULL, TRUE,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, lpEnv, wcwd.empty() ? NULL : wcwd.c_str(), &si, &pi);
+        BOOL ok = hNull != INVALID_HANDLE_VALUE && si.lpAttributeList
+            && !cmdLine.empty() && CreateProcessW(NULL, &cmdLine[0],
+                NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                lpEnv, wcwd.empty() ? NULL : wcwd.c_str(),
+                &si.StartupInfo, &pi);
         CloseHandle(hWrite);
         if ( hNull != INVALID_HANDLE_VALUE ) CloseHandle(hNull);
         window.unlock();
@@ -2414,6 +2460,7 @@ namespace das {
             return nullptr;
         }
         vector<char *> cenv = posixBuildEnv(env);
+        long descriptorLimit = descriptor_limit();
         pid_t pid = fork();
         if ( pid == -1 ) {
             close(pipefd[0]);
@@ -2429,6 +2476,7 @@ namespace das {
             dup2(pipefd[1], STDOUT_FILENO);
             dup2(pipefd[1], STDERR_FILENO);
             close(pipefd[1]);
+            close_extra_descriptors(descriptorLimit);
             setpgid(0, 0);                          // lead the group process_terminate signals
             if ( hasCwd && chdir(cwd) != 0 ) _exit(127);
             if ( env.size ) environ = cenv.data();
