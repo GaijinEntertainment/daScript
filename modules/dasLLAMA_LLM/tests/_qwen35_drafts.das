@@ -1071,6 +1071,27 @@ def head_beside(t : T?) {
     }
 }
 
+//! Steps, rounds and steps of two streams say by each of `sides` what steps of a stream alone say by the first of them, near ties aside; `take` puts the
+//! one of that number in force. Of `prompts`, two unlike ones, the first is the one answered in rounds
+def by_each_side(t : T?; var m : LlmModel?; prompts : array<array<int64>>; sides : array<string>; take : block<(nth : int) : void>) {
+    invoke(take, 0)
+    var inscope plain <- alone(m, prompts[0], 80l, 1l)
+    let ones <- [for (prompt in prompts); alone(m, prompt, 40l, 1l)]
+    for (side, nth in sides, count()) {
+        invoke(take, nth)
+        var inscope steps <- alone(m, prompts[0], 80l, 1l)
+        as_steps_say(t, m, prompts[0], steps.toks, plain.toks, "steps, {side}")
+        var inscope rounds <- alone(m, prompts[0], 80l, 16l)
+        as_steps_say(t, m, prompts[0], rounds.toks, plain.toks, "rounds, {side}")
+        t |> success(rounds.accepted > 0l, "{side}: {rounds.accepted} of {rounds.drafted} drafts stood")
+        var inscope said <- together_as_steps(t, m, prompts, [40l, 40l], [1l, 1l], "two streams, {side}")
+        invoke(take, 0)
+        for (prompt, own, one, i in prompts, said, ones, count()) {
+            as_steps_say(t, m, prompt, own.toks, one.toks, "stream {i} of two beside itself alone, {side}")
+        }
+    }
+}
+
 // ===== a block drafter in place of the head =====
 
 //! `blk` with the file at `trunk` served with a made block drafter beside it: of shape `s`, `s.dim` and `s.vocab` the model's own, going by the model's
