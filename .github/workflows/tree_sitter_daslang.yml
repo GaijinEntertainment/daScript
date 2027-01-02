@@ -32,10 +32,8 @@ jobs:
       npm_config_fetch_retry_maxtimeout: 90000
     strategy:
       fail-fast: false
-      # The swift toolchain parser-test-action installs is built for ubuntu 24.04 and does not
-      # load on ubuntu-latest (26.04): swift-build fails to find libxml2.so.2.
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
+        os: [ubuntu-latest, windows-latest, macos-15]
     steps:
       - name: Check out the grammar
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -58,7 +56,7 @@ jobs:
         with:
           tree-sitter-ref: v0.27.1
       - name: Run tests
-        uses: tree-sitter/parser-test-action@05f6ce7c7e54603c45cd87ed926725dc870bcc63 # v3
+        uses: tree-sitter/parser-test-action@92e35c06b51ea26c80ffbd3cc8d9286d9110df17 # v3
         with:
           test-rust: true
           test-node: true
