@@ -7,4 +7,4 @@ require ../_batch.das
 
 [export]
 def main : int =>
-    run_batch("Llama on Metal", ["metal/test_llama_metal.das", "test_llama_file.das"], ["Llama-3.2-1B-Instruct-Q8_0.gguf", "Llama-3.2-1B-Instruct-Q4_K_M.gguf"])
+    run_batch("Llama on Metal", ["metal/test_llama_metal.das", "test_llama_file.das"], [metal_races = true])

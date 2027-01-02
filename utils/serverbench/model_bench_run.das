@@ -810,9 +810,15 @@ def run_model(args : RunnerArgs; var config : BenchConfig; entry : string; s : S
     let stem = path_join(out_dir, side_stem(args, entry))
     let history = empty(args.history_dir) ? bench_history_root() : args.history_dir
     let carded = !empty(all.tests) && write_card("{stem}.card.json", gguf, empty(args.gpu) ? "vulkan" : args.gpu, args.note, history, card, hardware, all)
+    let apart = note_apart(all)
+    for (reply in all.eyeball) {
+        if (reply.note == APART_FROM_PLAIN && reply.mode |> starts_with(":")) {
+            print("EYEBALL {reply.mode} {reply.ask}: {reply.note} | {reply.reply}\n")
+        }
+    }
     let eyes_alone = args.only == "eyeball"   // no timed row to card: the eyeball's verdicts are the run
     let card_note = carded ? "card {stem}.card.json" : (eyes_alone ? "no card - the eyeball alone" : "NO card written")
-    print("model_bench_run: {entry}: {length(all.eyeball)} eyeball replies, {length(all.tests)} row(s) over {length(s.arms)} arm(s), {length(all.refused)} refused, {card_note}\n")
+    print("model_bench_run: {entry}: {length(all.eyeball)} eyeball replies, {apart} not the reply of one stream with no drafts, {length(all.tests)} row(s) over {length(s.arms)} arm(s), {length(all.refused)} refused, {card_note}\n")
     delete all
     if (carded) {
         write_report(out_dir, entry, config, s)

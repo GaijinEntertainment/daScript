@@ -142,12 +142,38 @@ struct EyeballReply {
     reply : string
 }
 
+let APART_FROM_PLAIN = "not the plain one-stream reply"    //! a reply that is not what the plain start said to the same ask at one stream
+
 //! the file a bench run writes (`--out`)
 struct RunOut {
     bench : Provenance
     tests : table<string; TestRow>
     refused : array<Refusal>
     @optional eyeball : array<EyeballReply>
+}
+
+//! a reply that reads right and is noted as not what one stream with no drafts said to the same ask
+def is_apart(reply : EyeballReply) : bool => empty(reply.why) && reply.note == APART_FROM_PLAIN
+
+//! Notes every reply that reads right and is not the plain start's one-stream reply to the same ask - a wave's and an arm's alike,
+//! whatever its own server said alone - and clears the note of one that is. The plain start's is the run's first plain reply that
+//! reads right: the later passes' plain servers are other settings. How many replies of the run are apart (`is_apart`)
+def note_apart(var run : RunOut) : int {
+    var plain : table<string; string>   // nolint:STYLE027 an ask's first reply stays; a comprehension would keep its last
+    for (reply in run.eyeball) {
+        if (reply.mode == "plain" && empty(reply.why) && !key_exists(plain, reply.ask)) {
+            plain |> insert(reply.ask, reply.reply)
+        }
+    }
+    var apart = 0
+    for (reply in run.eyeball) {
+        if (empty(reply.why) && key_exists(plain, reply.ask)) {
+            reply.note = (plain?[reply.ask] ?? "") != reply.reply ? APART_FROM_PLAIN : ""
+        }
+        apart += is_apart(reply) ? 1 : 0
+    }
+    delete plain
+    return apart
 }
 
 //! the draft model `arm` takes under `s`: the arm's own, else the model's one; "" where it names none

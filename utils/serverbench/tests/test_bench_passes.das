@@ -336,6 +336,33 @@ def test_drafter_wave_on_page(t : T?) {
     delete theirs
 }
 
+[test(description = "Every reply that reads right and is not the plain start's one-stream reply to the same ask is noted and counted, a drafting server's wave that repeats its own one-stream reply among them; one that is the plain reply loses a note it came with; a reply that reads wrong, and one the plain start never gave, are left as they are; the page lists what is noted")]
+def test_replies_apart_on_page(t : T?) {
+    var ours, theirs : ReportSide
+    ours.engine = "das"
+    theirs.engine = "other"
+    ours.run.eyeball <- [EyeballReply(mode = "plain", ask = "sky", reply = "Scattering."), EyeballReply(mode = "plain", ask = "count", reply = "1, 2, 3"),
+        EyeballReply(mode = "@4", ask = "sky", reply = "Rayleigh.", note = APART_FROM_PLAIN), EyeballReply(mode = ":x", ask = "sky", reply = "Scattering."),
+        EyeballReply(mode = ":x", ask = "count", reply = "1, 2, 4"), EyeballReply(mode = ":x", ask = "sum", reply = "4"),
+        EyeballReply(mode = ":x@2", ask = "count", reply = "1, 2, 4"), EyeballReply(mode = ":x@2", ask = "sky", reply = "Scattering.", note = APART_FROM_PLAIN),
+        EyeballReply(mode = ":y", ask = "count", reply = "7", why = "the numbers do not run on")]
+    t |> equal(note_apart(ours.run), 3, "the plain wave's, the arm's, and the arm's wave that says what the arm said alone")
+    t |> equal([for (r in ours.run.eyeball); r.note], ["", "", APART_FROM_PLAIN, "", APART_FROM_PLAIN, "", APART_FROM_PLAIN, "", ""])
+    t |> equal(note_apart(ours.run), 3, "a second reading notes no more")
+    var page = model_report("stub", ours, theirs)
+    while (find(page, "  ") >= 0) {      // a table's cells are padded to its widest
+        page = replace(page, "  ", " ")
+    }
+    t |> success(find(page, "## Replies that differ") >= 0 && find(page, "| :x count | {APART_FROM_PLAIN} | 1, 2, 4 |") >= 0
+        && find(page, "| @4 sky | {APART_FROM_PLAIN} | Rayleigh. |") >= 0 && find(page, "| :x@2 count | {APART_FROM_PLAIN} | 1, 2, 4 |") >= 0
+        && find(page, ":x@2 sky") < 0, page)
+    t |> success(find(page, "| ... not the reply of one stream with no drafts | 3 | 0 |") >= 0, "the count among the sides' lines")
+    ours.run.eyeball |> resize(2)
+    t |> success(find(model_report("stub", ours, theirs), "## Replies that differ") < 0, "the control: none apart, no section")
+    delete ours
+    delete theirs
+}
+
 [test(description = "Beside a chat turn of the scene a lane the server refuses says why in its sample, read once its thread has gone")]
 def test_scene_says_why(t : T?) {
     with_test_server(type<FakeChatServer>) $(url) {

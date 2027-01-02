@@ -7,5 +7,4 @@ require ../_batch.das
 
 [export]
 def main : int =>
-    run_batch("Qwen3.5 with routed experts on the CPU", ["cpu/test_qwen35moe_cpu.das", "test_qwen35_file.das"],
-        ["Qwen3.6-35B-A3B-UD-IQ2_XXS.gguf", "mmproj-Qwen3.6-35B-A3B-F16.gguf"])
+    run_batch("Qwen3.5 with routed experts on the CPU", ["cpu/test_qwen35moe_cpu.das", "test_qwen35_family.das", "test_qwen35_file.das"])
