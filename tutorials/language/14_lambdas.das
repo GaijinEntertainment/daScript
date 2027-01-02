@@ -163,7 +163,7 @@ def main {   // nolint:STYLE038 - tutorial walkthrough, the sequence IS the less
     // Captured fields are automatically deleted when the lambda is destroyed,
     // UNLESS:
     //   - The field was captured by reference (pointer to external data — not owned)
-    //   - The field was captured by move or clone (doNotDelete flag is set)
+    //   - The field is a raw pointer or another lambda (not owned)
     //   - The field type is POD (int, float, etc. — no cleanup needed)
     //
     // Example: an array captured by clone. The original stays intact;
@@ -179,8 +179,8 @@ def main {   // nolint:STYLE038 - tutorial walkthrough, the sequence IS the less
     }
     print("sum = {sum_nums()}\n")      // 600
     print("original nums = {nums}\n")  // still [100, 200, 300]
-    // When sum_nums is deleted or goes out of scope, the cloned array
-    // inside the lambda struct is automatically finalized.
+    // When sum_nums is deleted, the cloned array inside the lambda
+    // struct is automatically finalized.
 
     // === Finally blocks on lambdas ===
     // A lambda's finally{} block runs ONCE when the lambda is DESTROYED
