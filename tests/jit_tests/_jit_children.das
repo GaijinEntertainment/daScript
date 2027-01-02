@@ -67,6 +67,21 @@ def spawn_in_temp(cmd : string; var lines : array<string>) : int {
     return spawn_child("{shell_cd(OUTPUT_DIR)} && {cmd}", lines)
 }
 
+//! runs `cmd` in the das root, where a child resolves repo paths
+def spawn_in_root(cmd : string; var lines : array<string>) : int {
+    mkdir_rec(OUTPUT_DIR)
+    return spawn_child("{shell_cd(get_das_root())} && {cmd}", lines, 600.0)
+}
+
+//! the IR lines `cmd`, run in the das root, dumps to `path`
+def child_ir(t : T?; cmd, path : string) : array<string> {
+    remove(path)
+    var lines : array<string>
+    let rc = spawn_in_root(cmd, lines)
+    t |> equal(rc, 0, join(lines, "\n"))
+    return <- split(fread(path), "\n")
+}
+
 def shared_artifact(stem : string) : string {
     let plat = get_platform_name()
     if (plat == "windows") {

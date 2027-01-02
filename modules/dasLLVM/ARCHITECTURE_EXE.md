@@ -4,16 +4,24 @@ Companion of `ARCHITECTURE.md` (its standalone exe section routes here). Contrac
 root). This document carries what `inject_main` (`daslib/llvm_exe.das`) decides for a standalone
 exe at build time and what the exe does at startup before its init script runs.
 
-## Wasm module constructors {#wasm-module-constructors}
+## Wasm and AOT object constructors {#constructor-priority}
 
 Wasm module constructors and their matching destructors use the normal user
 priority 65535. Emscripten reserves priorities 0-100 for its stack, allocator,
 main-thread state and filesystem. FileInfo initialization assigns filenames to
 owning strings, so a filename that exceeds inline storage allocates. It runs after
 those runtime constructors, when the threaded allocator can read the main thread's
-identity. Native module priorities remain 0. `web/test/fileinfo_constructor.cjs`
-(repo root) exercises optimized threaded wasm64 startup and exception recovery
-with a long source filename.
+identity. `web/test/fileinfo_constructor.cjs` (repo root) exercises optimized threaded
+wasm64 startup and exception recovery with a long source filename.
+
+The constructors and destructors of an AOT object (`emit_aot_object`) use 65535 as
+well. The object's registration constructor allocates, so on Windows it runs after a
+host constructor of a lower priority number that starts the allocator. On Linux and
+Android the emitter moves the object's constructors to `.init_array`, which runs
+after every `.init_array.N` section of a priority. On macOS every constructor is in
+one section whatever its priority, and the link order decides. A host that starts its
+allocator in an ordinary static constructor, which has priority 65535 too, gets no
+order on any platform. Other native module priorities remain 0.
 
 ## Struct initializer lookup {#struct-initializer-lookup}
 

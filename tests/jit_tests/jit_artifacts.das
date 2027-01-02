@@ -341,6 +341,35 @@ def test_executable(t : T?) {
     }
 }
 
+[test(description = "an LLVM AOT object lists its FileInfo and registration hooks at the user priority 65535 and none at priority 0; on Linux and Android its load hooks are .init_array entries instead", timeout = 1200)]
+def test_aot_object_hooks_take_the_user_priority(t : T?) {
+    if (!llvm_jit_enabled()) {
+        t |> success(true, "an AOT object needs the LLVM backend")
+        return
+    }
+    let dump_path = "{OUTPUT_DIR}/aot_object_hooks.ll"
+    var inscope ir <- child_ir(t, "\"{get_host_binary()}\" utils/aot/main_llvm_aot.das " +
+        "-no-module-cache -- --aot-in \"{FIXTURE_DIR}/_jit_lib_probe.das\" " +
+        "--aot-out \"{OUTPUT_DIR}/aot_object_hooks\" --jit-opt-level=0 " +
+        "\"--jit-dump={dump_path}\"", dump_path)
+    let plat = get_platform_name()
+    let ctors_in_init_array = plat == "linux" || plat == "android"
+    for (hook in ["das_aot_register", "__das_fileinfo"]) {
+        t |> equal(count_with(ir, "@llvm.global_dtors =", "i32 65535, ptr @{hook}_destructor,"),
+            1, "{plat}: llvm.global_dtors entries for {hook}_destructor")
+        t |> equal(count_with(ir, "@llvm.global_ctors =", "i32 65535, ptr @{hook}_constructor,"),
+            ctors_in_init_array ? 0 : 1,
+            "{plat}: llvm.global_ctors entries for {hook}_constructor")
+        t |> equal(count_with(ir, "ptr @{hook}_constructor, section \".init_array\""),
+            ctors_in_init_array ? 1 : 0, "{plat}: .init_array entries for {hook}_constructor")
+    }
+    t |> equal(count_with(ir, "@llvm.global_ctors =", "i32 0, ptr @"), 0,
+        "no load hook at priority 0")
+    t |> equal(count_with(ir, "@llvm.global_dtors =", "i32 0, ptr @"), 0,
+        "no unload hook at priority 0")
+}
+
+
 def private is_wasm_object(path : string) : bool {
     var magic : array<uint8>
     magic |> resize(4)
@@ -356,11 +385,9 @@ def private is_wasm_object(path : string) : bool {
 
 
 def private build_cross_lib(stem, triple : string; var lines : array<string>) : int {
-    mkdir_rec(OUTPUT_DIR)
-    let bin = get_host_binary()
-    return spawn_child("{shell_cd(get_das_root())} && \"{bin}\" -lib " +
+    return spawn_in_root("\"{get_host_binary()}\" -lib " +
         "\"{FIXTURE_DIR}/_jit_lib_probe.das\" -output \"{stem}\" -- --jit-target={triple} " +
-        "--jit-static --jit-lib-bindings \"{stem}_c.das\"", lines, 600.0)
+        "--jit-static --jit-lib-bindings \"{stem}_c.das\"", lines)
 }
 
 
