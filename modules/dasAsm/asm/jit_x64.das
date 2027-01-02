@@ -5655,11 +5655,13 @@ def private pass_arguments(var f : JitVisitor; args; first : int = 0;
     return index
 }
 
-//! tells the program where the globals of `ctx` are; a function that
-//! reads or writes a global needs it before it compiles
+//! tells the program where the globals of `ctx` are and settles the
+//! features and the encoding it is built for (`with_implied_avx`);
+//! runs before the first function compiles
 def jit_globals(var prog : JitProgram; var ctx : Context) {
     prog.ctx = unsafe(addr(ctx))
     prog.type_graph.emit_defaults = explicit_rtti(prog.program)
+    prog.features = with_implied_avx(prog.features)
     prog.a.vex = prog.features.avx
     for (i in range(get_total_variables(ctx))) {
         let slot = GlobalSlot(offset = int(get_global_variable_offset(unsafe(addr(ctx)), i)),
