@@ -20,8 +20,10 @@ require strings
 //! what a kernel does with a weight plane; the comments give the class, `*` the format's name (`K4`, `Iq2xs`)
 enum KernelRole {
     row             //!< MetalKqGemv*: one row
-    row_short       //!< ... C: its form for a short sum or few values out
+    row_short       //!< ... C, q8's Sg: its form for a short sum or few values out
     row_slab        //!< ... F4: its form where the box's race crowned it
+    row_gate        //!< a gate and an up over one x in one dispatch, silu(gate) x up into one y
+    row_gate_short  //!< ... its form for a short sum
     row_split       //!< ... Ks: a 32-block format's, a row's sum over several simdgroups
     row_wide        //!< ... W: a 32-block format's, for many values out
     two             //!< MetalKqMvB2*, MetalB32MvB2*: two rows, one walk of the weights
@@ -82,8 +84,10 @@ def private role_names(f : KqFmt; r : KernelRole) : array<string> {   // nolint:
     let fat = q8 ? "MetalQ8Fat" : "MetalKqFat{up}"
     let gemv = q8 ? "MetalQ8Gemv" : "MetalKqGemv{up}"
     if (r == KernelRole.row) return <- [gemv, "metal_kq_gemv_{low}"]
-    if (r == KernelRole.row_short) return <- ["{gemv}C", "metal_kq_gemv_{low}c"]
+    if (r == KernelRole.row_short) return <- ["{gemv}{q8 ? "Sg" : "C"}", "metal_kq_gemv_{low}c"]
     if (r == KernelRole.row_slab) return <- ["{gemv}F4", "metal_kq_gemv_{low}_f4"]
+    if (r == KernelRole.row_gate) return <- q8 ? ["MetalQ8GemvW13Sw"] : array<string>()
+    if (r == KernelRole.row_gate_short) return <- q8 ? ["MetalQ8GemvW13SwSg"] : array<string>()
     if (r == KernelRole.row_split) return <- ["{gemv}Ks", "metal_kq_gemv_{low}_ks"]
     if (r == KernelRole.row_wide) return <- ["{gemv}W"]
     if (r == KernelRole.two) return <- ["{mv}2{mv_of}", "metal_{low}_mv_b2"]
@@ -137,7 +141,7 @@ def private rows_per(grid : string) : int64 {
     let first = strip(split(grid, ",")[0])
     let at = find(first, "/")
     let what = at < 0 ? first : slice(first, 0, at)
-    return 0l if (what != "rows" && what != "d")
+    return 0l if (what != "rows" && what != "d" && what != "hidden")
     return at < 0 ? 1l : to_int64(slice(first, at + 1), false)
 }
 
