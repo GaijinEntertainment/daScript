@@ -43,8 +43,7 @@ namespace das {
         if ( typ->ref || typ->constant ) return false;
         if ( typ->baseType != Type::tPointer ) return false;
         if ( typ->smartPtr ) return false;
-        if ( !typ->firstType || typ->firstType->baseType != Type::tStructure ) return false;
-        return typ->canDelete();
+        return typ->firstType && typ->firstType->baseType == Type::tStructure;
     }
 
     // shared gates for a scope-free candidate local: a freeable pointer-to-struct in a function

@@ -283,6 +283,15 @@ def test_delete(t : T?) {
             t |> equal(p.x, 5)
         }
     }
+    t |> run("delete and var inscope take a pointer to a const handled type") @(t : T?) {
+        unsafe {
+            var p : FancyClass const? = new FancyClass()
+            delete p
+            t |> equal(p == null, true)
+            var inscope q : FancyClass const? = new FancyClass()
+            t |> equal(q.value, 13)
+        }
+    }
 }
 
 def pa_test_signed(t : T?; dummy : auto(TT)) {

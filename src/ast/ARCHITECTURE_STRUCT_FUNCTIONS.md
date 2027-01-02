@@ -170,6 +170,11 @@ that writes its source is not picked. A field that can be copied and has no `:=`
 no `=` of its own, is copied when its type can't be cloned from a constant (`copiesConstantField`): a
 constant pointer goes to one. With `options multiple_contexts` a field with string data can't be copied.
 
+A generated finalizer deletes a constant field, tuple element or variant element through the same
+`makeMutable`, as it deletes a mutable one; the container finalizers of `daslib/builtin.das` cast a
+constant element the same way. A raw pointer to a constant struct, tuple or variant is not deleted
+(`TypeDecl::canDelete`): its finalizer writes the pointee.
+
 ## A generic that names the struct (`ast_infer_type_function.cpp`) {#own-generic}
 
 A plain function wins over a generic, so an ancestor's plain function would win over a generic that

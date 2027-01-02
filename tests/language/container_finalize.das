@@ -2,6 +2,7 @@ options gen2
 options force_inscope_pod   // the collect banner rides the inscope-pod policy, not container init
 options persistent_heap   // heap_bytes_allocated only tracks individual frees on the persistent heap
 options no_coverage
+require UnitTest
 require dastest/testing_boost public
 
 // The banner's contract under the isPodDelete gate: erase/clear/shrink/pop release exactly
@@ -292,4 +293,205 @@ def test_tuple_clone_and_delete_skip_field_operator(t : T?) {
     delete first
     t |> equal(length(field_operator_target), 2)
     delete field_operator_target
+}
+
+struct ConstOwningField {
+    items : array<int> const
+}
+
+[test(description = "delete of a struct frees its const array field, filled by an initializer or by a clone")]
+def test_delete_frees_const_owning_field(t : T?) {
+    var before = heap_bytes_allocated()
+    for (_i in range(100)) {
+        var b = new ConstOwningField(items <- [1, 2, 3])
+        unsafe {
+            delete b
+        }
+    }
+    t |> equal(heap_bytes_allocated(), before, "an initializer")
+    var a = ConstOwningField(items <- [1, 2, 3])
+    before = heap_bytes_allocated()
+    for (_i in range(100)) {
+        var c = new ConstOwningField
+        *c := a
+        t |> equal(length(c.items), 3)
+        unsafe {
+            delete c
+        }
+    }
+    t |> equal(heap_bytes_allocated(), before, "a clone")
+}
+
+struct Pointee {
+    items : array<int>
+}
+
+[test(description = "delete of a tuple with a pointer to const element compiles and keeps the pointee")]
+def test_delete_of_tuple_keeps_const_pointee(t : T?) {
+    var pointee = new Pointee(items <- [1, 2, 3])
+    let view : Pointee const? = pointee
+    var pair = new tuple<link : Pointee const?; number : int>(link = view, number = 1)
+    unsafe {
+        delete pair
+    }
+    t |> equal(length(pointee.items), 3)
+    unsafe {
+        delete pointee
+    }
+}
+
+struct ConstSmartToConstField {
+    link : smart_ptr<TestObjectSmart const> const
+}
+
+variant SmartToConstArm {
+    link : smart_ptr<TestObjectSmart const>
+    number : int
+}
+
+[test(description = "delete releases a smart pointer to const: a const struct field filled by a move or by a clone, a variant element and a tuple element")]
+def test_delete_releases_smart_pointer_to_const(t : T?) {
+    var inscope made <- makeTestObjectSmart()
+    var inscope first <- ConstSmartToConstField(link <- made)
+    var inscope second : ConstSmartToConstField
+    second := first
+    t |> equal(smart_ptr_use_count(first.link), 2u)
+    delete second
+    t |> equal(smart_ptr_use_count(first.link), 1u)
+    delete first
+    t |> equal(getTotalTestObjectSmart(), 0)
+    var inscope arm_made <- makeTestObjectSmart()
+    var inscope arm <- SmartToConstArm(link <- arm_made)
+    delete arm
+    t |> equal(getTotalTestObjectSmart(), 0)
+    var inscope pair_made <- makeTestObjectSmart()
+    var inscope pair : tuple<link : smart_ptr<TestObjectSmart const>; number : int>
+    unsafe {
+        pair.link <- pair_made
+    }
+    delete pair
+    t |> equal(getTotalTestObjectSmart(), 0)
+}
+
+struct ConstSmartField {
+    link : smart_ptr<TestObjectSmart> const
+    items : array<int>
+}
+
+variant ConstSmartArm {
+    link : smart_ptr<TestObjectSmart> const
+    number : int
+}
+
+[test(description = "delete releases a const smart pointer field of a struct, filled by a move or by a clone, and a const smart pointer element of a variant")]
+def test_delete_releases_const_smart_pointer(t : T?) {
+    var inscope made <- makeTestObjectSmart()
+    var inscope first <- ConstSmartField(link <- made)
+    var inscope second : ConstSmartField
+    second := first
+    t |> equal(smart_ptr_use_count(first.link), 2u)
+    delete second
+    t |> equal(smart_ptr_use_count(first.link), 1u)
+    delete first
+    t |> equal(getTotalTestObjectSmart(), 0)
+    var inscope arm_made <- makeTestObjectSmart()
+    var inscope arm <- ConstSmartArm(link <- arm_made)
+    delete arm
+    t |> equal(getTotalTestObjectSmart(), 0)
+}
+
+struct ConstLinkField {
+    link : Pointee? const
+}
+
+[test(description = "delete of a struct frees the pointee of its const pointer to a mutable struct")]
+def test_delete_frees_const_pointer_pointee(t : T?) {
+    let before = heap_bytes_allocated()
+    for (_i in range(100)) {
+        var holder = new ConstLinkField(link = new Pointee(items <- [1, 2, 3]))
+        unsafe {
+            delete holder
+        }
+    }
+    t |> equal(heap_bytes_allocated(), before)
+}
+
+variant ConstOwningVariant {
+    items : array<int> const
+    link : Pointee? const
+    views : array<Pointee const?> const
+    number : int
+}
+
+[test(description = "delete of a variant frees a const element that owns memory or points to a mutable struct, and keeps the pointees of a const array of pointers to const")]
+def test_delete_frees_const_owning_variant_element(t : T?) {
+    let before = heap_bytes_allocated()
+    for (_i in range(100)) {
+        var v = new ConstOwningVariant(items <- [1, 2, 3])
+        var w = new ConstOwningVariant(link = new Pointee(items <- [1, 2, 3]))
+        unsafe {
+            delete v
+            delete w
+        }
+    }
+    t |> equal(heap_bytes_allocated(), before)
+    var pointee = new Pointee(items <- [1, 2, 3])
+    let view : Pointee const? = pointee
+    var views = new ConstOwningVariant(views <- [view])
+    unsafe {
+        delete views
+    }
+    t |> equal(length(pointee.items), 3)
+    unsafe {
+        delete pointee
+    }
+}
+
+struct ConstViews {
+    list : array<Pointee const?> const
+    fixed : Pointee const? const[2]
+    lookup : table<int; Pointee const?> const
+    nested : array<array<Pointee const?>> const
+}
+
+[test(description = "delete of a struct with const containers of pointers to const compiles, frees the containers and keeps the pointees")]
+def test_delete_of_const_views_keeps_pointees(t : T?) {
+    var pointee = new Pointee(items <- [1, 2, 3])
+    let view : Pointee const? = pointee
+    let before = heap_bytes_allocated()
+    var views = new ConstViews(list <- [view], lookup <- { 1 => view }, nested <- [[view]])
+    unsafe {
+        delete views
+    }
+    t |> equal(heap_bytes_allocated(), before)
+    t |> equal(length(pointee.items), 3)
+    unsafe {
+        delete pointee
+    }
+}
+
+struct ConstValueHolder {
+    fixed : Pointee const[2]
+}
+
+[test(description = "delete frees what const values own: the elements of an array, of a table and of a fixed array field, and an element of a tuple")]
+def test_delete_frees_const_values(t : T?) {
+    let before = heap_bytes_allocated()
+    var values : array<Pointee const>
+    var lookup : table<int; Pointee const>
+    var holder = new ConstValueHolder
+    var pair : tuple<items : array<int> const; number : int>
+    unsafe {
+        reinterpret<array<Pointee>&>(values) |> emplace(Pointee(items <- [1, 2, 3]))
+        reinterpret<table<int; Pointee>&>(lookup) |> emplace(1, Pointee(items <- [1, 2, 3]))
+        reinterpret<Pointee[2]&>(holder.fixed)[0].items <- [1, 2, 3]
+        reinterpret<tuple<items : array<int>; number : int>&>(pair).items <- [1, 2, 3]
+    }
+    delete values
+    delete lookup
+    delete pair
+    unsafe {
+        delete holder
+    }
+    t |> equal(heap_bytes_allocated(), before)
 }

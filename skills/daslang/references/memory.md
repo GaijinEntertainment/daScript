@@ -193,6 +193,11 @@ struct Holder {
 }
 ```
 
+`const` does not keep a field or an element from `delete`: an `array<int> const` field is freed and
+the pointee of a `T? const` field is deleted, in a struct, tuple, variant or container alike. Only a
+raw pointer to a const struct, tuple or variant (`T const?`) is left alone. A const field that
+borrows its data takes `@do_not_delete`.
+
 ### delete vs erase / clear
 
 **`delete` runs user finalizers; `erase`, `clear`, `pop`, and shrinking `resize` do not** - those

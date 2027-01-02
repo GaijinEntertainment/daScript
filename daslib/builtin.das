@@ -1698,7 +1698,11 @@ def finalize_dim(var a : auto(TT)[]) {
     static_if (typeinfo can_delete(type<TT>)) {
         for (aV in a) {
             unsafe {
-                delete aV
+                static_if (typeinfo is_const(type<TT>)) {
+                    delete reinterpret<TT -const&>(aV)
+                } else {
+                    delete aV
+                }
             }
         }
     } else {
@@ -1710,7 +1714,11 @@ def finalize(var a : array<auto(TT)>) {
     static_if (typeinfo can_delete(type<TT>)) {
         for (aV in a) {
             unsafe {
-                delete aV
+                static_if (typeinfo is_const(type<TT>)) {
+                    delete reinterpret<TT -const&>(aV)
+                } else {
+                    delete aV
+                }
             }
         }
     }
@@ -1721,7 +1729,11 @@ def finalize(var a : table<auto(TK); auto(TV)>) {
     static_if (typeinfo can_delete(type<TV>)) {
         for (aV in values(a)) {
             unsafe {
-                delete aV
+                static_if (typeinfo is_const(type<TV>)) {
+                    delete reinterpret<TV -const&>(aV)
+                } else {
+                    delete aV
+                }
             }
         }
     }

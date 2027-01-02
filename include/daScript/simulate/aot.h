@@ -1618,10 +1618,10 @@ namespace das {
             char * data = (char *) &t;
             return *(TT *)(data + offset);
         }
-        static __forceinline TT & set ( const Variant & t ) {
+        static __forceinline typename remove_const<TT>::type & set ( const Variant & t ) {
             char * data = (char *) &t;
             *(int32_t *)data = int32_t(variant);
-            return *(TT *)(data + offset);
+            return *(typename remove_const<TT>::type *)(data + offset);
         }
         static __forceinline TT & as ( const Variant & t, Context * __context__ ) {
             char * data = (char *) &t;
@@ -2050,7 +2050,7 @@ namespace das {
     struct das_delete_handle<smart_ptr_raw<TT>> {
         static __forceinline void clear ( Context *, smart_ptr_raw<TT> & p ) {
             if ( p ) {
-                p.ptr->delRef();
+                const_cast<typename remove_const<TT>::type *>(p.ptr)->delRef();
                 p.ptr = nullptr;
             }
         }

@@ -714,15 +714,15 @@ namespace das {
             // stage 0 is iterators, stage 1 is everything else
             for ( size_t fi=firstOwnField, fis=ls->fields.size(); fi!=fis; ++fi ) {
                 const auto & fl = ls->fields[fi];
-                if ( !fl.type->constant && fl.type->needDelete() ) {
+                if ( fl.type->needDelete() ) {
                     if ( !fl.doNotDelete && !fl.capturedRef ) {
                         if ( stage==0 && !fl.type->isIterator() ) continue;
                         if ( stage==1 && fl.type->isIterator() ) continue;
-                        if ( fl.type->isPointer() && fl.type->firstType && fl.type->firstType->constant ) continue;
+                        if ( fl.type->isPointer() && !fl.type->smartPtr && fl.type->firstType && fl.type->firstType->constant ) continue;
                         if ( ls->isLambda && !fl.type->isSafeToDelete() ) continue; // we don't do unsafe delete for lambda
                         auto fld = makeRawField("__this", fl);
                         fld->ignoreCaptureConst = true;
-                        auto delf = new ExprDelete(fl.at, fld);
+                        auto delf = new ExprDelete(fl.at, makeMutable(fl.at, fld, fl.type));
                         delf->alwaysSafe = true;
                         fb->list.emplace_back(delf);
                         if ( fl.type->isPointer() ) {
@@ -2200,12 +2200,11 @@ namespace das {
         block->at = at;
         bool needUnsafe = false;
         for ( size_t argi=0, argis=tupleType->argTypes.size(); argi!=argis; ++argi ) {
-            if ( !tupleType->argTypes[argi]->constant && tupleType->argTypes[argi]->needDelete() ) {
-                if ( tupleType->isPointer() && tupleType->firstType && tupleType->firstType->constant ) continue;
+            if ( tupleType->argTypes[argi]->needDelete() ) {
                 string argn = "_" + to_string(argi);
                 auto lv = new ExprVar(at, "__this");
                 auto lf = new ExprField(at, lv, argn, true);
-                auto cl = new ExprDelete(at, lf);
+                auto cl = new ExprDelete(at, makeMutable(at, lf, tupleType->argTypes[argi]));
                 cl->alwaysSafe = true;
                 block->list.push_back(cl);
                 if ( tupleType->argTypes[argi]->isPointer() ) {
@@ -2323,14 +2322,14 @@ namespace das {
         ExprIfThenElse * lastIf = nullptr;
         bool needUnsafe = false;
         for ( size_t argi=0, argis=variantType->argTypes.size(); argi!=argis; ++argi ) {
-            if ( !variantType->argTypes[argi]->constant && variantType->argTypes[argi]->needDelete() ) {
-                if ( variantType->argTypes[argi]->isPointer() && variantType->argTypes[argi]->firstType
+            if ( variantType->argTypes[argi]->needDelete() ) {
+                if ( variantType->argTypes[argi]->isPointer() && !variantType->argTypes[argi]->smartPtr && variantType->argTypes[argi]->firstType
                     && variantType->argTypes[argi]->firstType->constant ) continue;
                 const string & argn = variantType->argNames[argi];
                 auto lv = new ExprVar(at, "__this");
                 auto lf = new ExprField(at, lv, argn, true);    // raw: generated code must reach the real variant, not an overload
                 lf->alwaysSafe = true;
-                auto cl = new ExprDelete(at, lf);
+                auto cl = new ExprDelete(at, makeMutable(at, lf, variantType->argTypes[argi]));
                 cl->alwaysSafe = true;
                 auto cb = new ExprBlock();
                 cb->at = at;

@@ -1195,7 +1195,8 @@ namespace das
         auto td = peelFixedArray(this);
         if ( !td ) return false;
         if ( td->baseType==Type::tHandle ) return td->annotation->canDelete();
-        if ( td->baseType==Type::tPointer ) return td->firstType && td->firstType->canDeletePtr();
+        if ( td->baseType==Type::tPointer ) return td->firstType && td->firstType->canDeletePtr()
+            && (td->smartPtr || !td->firstType->constant || !td->firstType->needDelete());
         return ownsData(td->baseType);
     }
 

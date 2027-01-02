@@ -200,6 +200,12 @@ This expands to:
 ``b`` does not appear in the generated body at all. The trailing ``memzero`` still zeroes its
 bytes together with the rest of the structure.
 
+A ``const`` field is finalized like a mutable one: ``delete`` frees an ``array<int> const`` field,
+and the struct that a ``Foo? const`` field points to. The same holds for a ``const`` element of a
+tuple, a variant, an array, a table or a fixed array. Only a raw pointer to a constant struct,
+tuple or variant (``Foo const?``) is left alone, as its finalizer would write the pointee. Mark a
+``const`` field that borrows its data ``@do_not_delete``.
+
 Tuples behave similarly to structures. There is no way to ignore individual fields:
 
 .. code-block:: das
