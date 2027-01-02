@@ -1,7 +1,7 @@
 options gen2
 options indenting = 4
 
-module fs
+module fmt_fs
 
 require daslib/fio
 require strings

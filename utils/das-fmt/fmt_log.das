@@ -1,7 +1,7 @@
 options gen2
 options indenting = 4
 
-module log
+module fmt_log
 
 require daslib/rtti
 require uriparser

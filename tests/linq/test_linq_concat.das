@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq
 
-require _common
+require _linq_common
 
 
 [test(description = "append adds one element to the end of an iterator or array, including the in-place array form")]

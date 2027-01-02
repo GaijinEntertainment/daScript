@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq
 
-require _common
+require _linq_common
 
 [test(description = "element_at returns the element at an index for iterators, structs and arrays")]
 def test_elementat(t : T?) {

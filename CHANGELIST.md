@@ -192,6 +192,7 @@
 
 #### Runtime, Tooling, and Hosting
 
+- **Four modules give up a name a shared module holds** - `utils/das-fmt`'s `log` and `fs` are `fmt_log` and `fmt_fs`, `utils/benchctl`'s `utils` is `bench_utils`, `tests/linq/_common` is `_linq_common`.
 - **An uncaught runtime exception in `main` exits -2, and a panic that strands a job ends the process** (#4512, #4496) - `-2` (254 on POSIX) where a panic and a compile error both exited 1; a program or standalone exe whose main panics while a job or thread still runs exits after three seconds instead of hanging. The watchdog terminates and restarts a served child that fails health polls for 120 seconds (`--unhealthy-timeout 0` turns it off)
 - **A shared module with a missing or different ABI stamp is refused; `DAS_ABI_VERSION` is 2** (#4512, #4558) - the loader reads the stamp before it constructs the module, and a member change in a core class bumps the version. Every shared module is rebuilt against these headers
 - **`compileDaScript` takes the module-cache stream as its last argument** (#4419) - `daScriptEnvironment::serializer_read` / `serializer_write` are removed; an embedder passes `ModuleCacheStream { reader, writer }`. The same batch fixes crashes and build breaks an engine update surfaced (embedder compiles under an armed module cache, ARM64EC, a relative `-dasroot`)

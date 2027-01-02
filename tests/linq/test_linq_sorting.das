@@ -6,7 +6,7 @@ require math
 require daslib/linq_boost
 require daslib/sort_boost
 
-require _common
+require _linq_common
 require daslib/cmp
 
 [test(description = "reverse returns the elements in opposite order for plain and struct elements")]

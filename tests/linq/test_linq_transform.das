@@ -7,7 +7,7 @@ require daslib/linq_boost
 require math
 
 
-require _common
+require _linq_common
 
 [test(description = "select_transform maps elements through a transform for plain and struct elements, also to an array")]
 def test_select_transform(t : T?) {

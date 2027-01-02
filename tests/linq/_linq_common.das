@@ -3,7 +3,7 @@ options indenting = 4
 options no_unused_block_arguments = false
 options no_unused_function_arguments = false
 
-module _common shared public
+module _linq_common shared public
 
 struct ComplexType { // this one can't be copied
     a : array<int>

@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq_boost
 
-require _common
+require _linq_common
 
 [test(description = "to_table builds a table from key and value selectors over iterators, struct elements and arrays")]
 def test_totable(t : T?) {

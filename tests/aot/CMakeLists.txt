@@ -216,7 +216,7 @@ das_drop_underscore_prefixed(AOT_LINQ_FILES)
 
 # Linq test module files (libraries required by linq tests)
 SET(AOT_LINQ_MODULE_FILES
-    tests/linq/_common.das
+    tests/linq/_linq_common.das
 )
 
 FILE(GLOB AOT_READER_MACRO_FILES RELATIVE ${PROJECT_SOURCE_DIR} CONFIGURE_DEPENDS "tests/reader_macro/*.das")
@@ -275,8 +275,7 @@ das_drop_underscore_prefixed(AOT_SPIRV_FILES)
 # resize, push_from) namespaced to spirv_builder have no stub → error[50101]. The macro-only
 # modules (spirv_emit / spirv_shader) are NOT listed: they run at compile time and contribute no
 # runtime functions. Dependency order (grammar → builder → types → dis → builtins → fixture).
-# The fixture is _spirv_common (not _common) to avoid an AOT-lib symbol clash with
-# tests/linq/_common.das (both would emit das::impl_aot__common → LNK2005 in test_aot).
+# The fixture is _spirv_common (not _common): two AOT libs of one module name clash at link.
 
 # fixture module is AOT-compiled as a library below. The macro-only metal modules (msl_types /
 # msl_emit / msl_shader) are NOT listed: they run at compile time and contribute no runtime

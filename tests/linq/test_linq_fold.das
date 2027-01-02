@@ -5,7 +5,7 @@ require math
 
 require daslib/linq_boost
 
-require _common
+require _linq_common
 
 [test(description = "_fold turns comprehension-shaped queries (plain, with select, with where, over structs) into the same results as the unfused form")]
 def test_comprehension_fold(t : T?) {
@@ -71,7 +71,7 @@ def test_comprehension_fold(t : T?) {
             ._where(_.a[0] <= 6)
             .to_array()
             ._fold()) // note - if fold fails, it won't compile
-        t |> equal(typeinfo typename(t6), "array<_common::ComplexType>")
+        t |> equal(typeinfo typename(t6), "array<_linq_common::ComplexType>")
         for (i, v in 0..3, t6) {
             t |> success(v.a.Equal([(i + 1) * 2, (i + 1) * 3]))
         }
@@ -82,7 +82,7 @@ def test_comprehension_fold(t : T?) {
             ._select(ComplexType(a = [_ * 2, _ * 3]))
             ._where(_.a[0] <= 3)
             ._fold()) // note - if fold fails, it won't compile
-        t |> equal(typeinfo typename(t7), "iterator<_common::ComplexType>")
+        t |> equal(typeinfo typename(t7), "iterator<_linq_common::ComplexType>")
         for (i, v in 0..3, t7) {
             t |> success(v.a.Equal([(i + 1) * 2, (i + 1) * 3]))
         }
@@ -1940,8 +1940,10 @@ def test_group_by_min_max_first_fold_parity(t : T?) { // nolint:STYLE038 flat li
         tt |> equal(0, length(g3))
     }
     t |> run("min on struct (non-workhorse) Person.age via inner-select: parity with reference") @(tt : T?) {
-        let foldGot <- _fold(_common::people._group_by(_.name)._select((K = _._0, MinAge = _._1 |> select(@(p : _common::Person) => p.age) |> min)))
-        let refGot  <- (_common::people._group_by(_.name)._select((K = _._0, MinAge = _._1 |> select(@(p : _common::Person) => p.age) |> min)))
+        let foldGot <- _fold(_linq_common::people._group_by(_.name)._select(
+            (K = _._0, MinAge = _._1 |> select(@(p : _linq_common::Person) => p.age) |> min)))
+        let refGot  <- (_linq_common::people._group_by(_.name)._select(
+            (K = _._0, MinAge = _._1 |> select(@(p : _linq_common::Person) => p.age) |> min)))
         tt |> equal(length(refGot), length(foldGot))
         let refMap <- { for (r in refGot); r.K => r.MinAge }
         let foldMap <- { for (f in foldGot); f.K => f.MinAge }
@@ -2001,10 +2003,14 @@ def test_group_by_multi_reducer_fold_parity(t : T?) {
         tt |> equal(0, length(got))
     }
     t |> run("multi-reducer parity with reference (Person)") @(tt : T?) {
-        let foldGot <- _fold(_common::people._group_by(_.name)._select(
-            (K = _._0, N = _._1 |> length, MinAge = _._1 |> select(@(p : _common::Person) => p.age) |> min, MaxAge = _._1 |> select(@(p : _common::Person) => p.age) |> max)))
-        let refGot  <- (_common::people._group_by(_.name)._select(
-            (K = _._0, N = _._1 |> length, MinAge = _._1 |> select(@(p : _common::Person) => p.age) |> min, MaxAge = _._1 |> select(@(p : _common::Person) => p.age) |> max)))
+        let foldGot <- _fold(_linq_common::people._group_by(_.name)._select(
+            (K = _._0, N = _._1 |> length,
+                MinAge = _._1 |> select(@(p : _linq_common::Person) => p.age) |> min,
+                MaxAge = _._1 |> select(@(p : _linq_common::Person) => p.age) |> max)))
+        let refGot  <- (_linq_common::people._group_by(_.name)._select(
+            (K = _._0, N = _._1 |> length,
+                MinAge = _._1 |> select(@(p : _linq_common::Person) => p.age) |> min,
+                MaxAge = _._1 |> select(@(p : _linq_common::Person) => p.age) |> max)))
         tt |> equal(length(refGot), length(foldGot))
         // Three separate tables — daslang tuples lack a default `==` operator.
         var refN, refMin, refMax, foldN, foldMin, foldMax : table<string; int>
@@ -2178,28 +2184,34 @@ def test_group_by_upstream_fusion_fold_parity(t : T?) {
         tt |> equal(2, perKey[1])
         tt |> equal(2, perKey[2])
     }
-    t |> run("upstream where + named tuple reducer on Person.age") @(tt : T?) {
-        let foldGot <- _fold(_common::people._where(_.age >= 25)._group_by(_.name)._select((K = _._0, N = _._1 |> length, S = _._1 |> select(@(p : _common::Person) => p.age) |> sum)))
-        let refGot  <- (_common::people._where(_.age >= 25)._group_by(_.name)._select((K = _._0, N = _._1 |> length, S = _._1 |> select(@(p : _common::Person) => p.age) |> sum)))
-        tt |> equal(length(refGot), length(foldGot))
-        var refN, refS, foldN, foldS : table<string; int>
-        for (r in refGot) {
-            refN[r.K] = r.N; refS[r.K] = r.S
-        }
-        for (f in foldGot) {
-            foldN[f.K] = f.N; foldS[f.K] = f.S
-        }
-        for (k in keys(refN)) {
-            tt |> equal(refN?[k] ?? -1, foldN?[k] ?? -1)
-            tt |> equal(refS?[k] ?? -1, foldS?[k] ?? -1)
-        }
-    }
     t |> run("upstream where filters out all → empty result") @(tt : T?) {
         let got <- _fold([1, 2, 3]._where(_ > 100)._group_by(_ % 3)._select(_._1 |> length))
         tt |> equal(0, length(got))
     }
     t |> run("upstream where + count terminator: number of distinct survivor keys") @(tt : T?) {
         tt |> equal(3, _fold([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]._where(_ % 2 == 0)._group_by(_ % 3)._select((K = _._0, N = _._1 |> length)).count()))
+    }
+}
+
+[test(description = "a where before a fused group_by over a struct of another module, with a named-tuple reducer, matches the unfused result")]
+def test_group_by_upstream_where_struct_fold_parity(t : T?) {
+    let foldGot <- _fold(_linq_common::people._where(_.age >= 25)._group_by(_.name)._select(
+        (K = _._0, N = _._1 |> length,
+            S = _._1 |> select(@(p : _linq_common::Person) => p.age) |> sum)))
+    let refGot  <- (_linq_common::people._where(_.age >= 25)._group_by(_.name)._select(
+        (K = _._0, N = _._1 |> length,
+            S = _._1 |> select(@(p : _linq_common::Person) => p.age) |> sum)))
+    t |> equal(length(refGot), length(foldGot))
+    var refN, refS, foldN, foldS : table<string; int>
+    for (r in refGot) {
+        refN[r.K] = r.N; refS[r.K] = r.S
+    }
+    for (f in foldGot) {
+        foldN[f.K] = f.N; foldS[f.K] = f.S
+    }
+    for (k in keys(refN)) {
+        t |> equal(refN?[k] ?? -1, foldN?[k] ?? -1)
+        t |> equal(refS?[k] ?? -1, foldS?[k] ?? -1)
     }
 }
 
