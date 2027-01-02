@@ -2,6 +2,8 @@ options gen2
 
 module x64_avx shared public
 
+require math
+
 // x86-64 SIMD intrinsics exposed as plain daslang functions, each with a portable fallback body —
 // the x64 mirror of aarch64_neon.das (read that header for the recognition contract).
 //
@@ -25,7 +27,7 @@ def maddubs(u : ubyte32; s : byte32) : short16 {
     var r : short16
     for (j in range(16)) {
         let sum = int(u[2 * j]) * int(s[2 * j]) + int(u[2 * j + 1]) * int(s[2 * j + 1])
-        r[j] = int16(sum > 32767 ? 32767 : sum < -32768 ? -32768 : sum)
+        r[j] = int16(clamp(sum, -32768, 32767))
     }
     return r
 }
