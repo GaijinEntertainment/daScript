@@ -3499,9 +3499,7 @@ def private enc_cls_tail_rows(t : Model; var r : StepRes; enc : MetalComputeEnco
 //! waits `cb`; under the wait-spin knob the calling thread spins on its GPU end time first, since a blocking wake returns late
 def private wait_cb_spun(cb : MetalCommandBuffer?) {
     if (g_wait_spin) {
-        let ts = ref_time_ticks()
-        while (metal_command_buffer_gpu_end_time(cb) == 0.0lf && get_time_usec(ts) < WAIT_SPIN_CAP_US) {   // clock: control — the spin's 200 ms bound, not a reported time
-        }
+        metal_spin_until_done(cb)
     }
     metal_wait_until_completed(cb)
 }
@@ -5439,8 +5437,6 @@ def private release_step(var r : StepRes) {   // nolint:STYLE037,STYLE038 — fl
     r.valid = false
 }
 
-//! the wait's spin bound: a step past it is a stall, and the blocking wait behind the spin reports it
-let private WAIT_SPIN_CAP_US = 200000
 var private g_wait_spin = true         //!< the step wait spins on the GPU end time before the blocking wait (DASLLAMA_METAL_WAIT_SPIN)
 
 // Retire the pre-encoded step. A poked-mode pre was never committed — releasing it drops the work.

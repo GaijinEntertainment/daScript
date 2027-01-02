@@ -1461,7 +1461,7 @@ class Qwen35Metal : LlmModel {
         if (whole && can_go_ahead(slots)) {
             ahead <- send_step(slots, 1l - now.desk, desks[now.desk].pick, 1l)
         }
-        land(now.cbs)
+        land_step(now.cbs)
         let picks = unsafe(reinterpret<uint?>(host_at(desks[now.desk].pick)))
         let top = sel_landing_at(host_at(desks[now.desk].top), step_rows, long_length(fed))
         for (i, slot, r in fed, slots, count()) {
@@ -1959,7 +1959,7 @@ class Qwen35Metal : LlmModel {
             }
         }
         var waited <- send_round(asks, team)
-        land(waited)
+        land_step(waited)
         for (o in owed) {
             live[o.slot] ^= 1l
         }
