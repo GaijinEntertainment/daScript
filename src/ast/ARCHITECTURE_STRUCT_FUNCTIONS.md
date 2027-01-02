@@ -180,7 +180,8 @@ generic, not over an ancestor's plain function. Generics of the builtin module d
 
 A private field is open to the methods of its class. A generated function that handles every field of a
 struct is not a method, so `verifyPrivateFieldLookup` also lets in a generated function whose first
-argument is that struct.
+argument is that struct. The local function of a `@@` block is generated too and stays out; a function
+that a macro builds is let in.
 
 ## A generic `finalize` (`ast_infer_type_function.cpp`) {#generic-finalize}
 

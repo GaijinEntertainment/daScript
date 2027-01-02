@@ -1262,7 +1262,7 @@ namespace das {
     static Structure *privateFieldsReadBy(const Function *func) {
         if (!func) return nullptr;
         if (func->isClassMethod) return func->classParent;
-        const bool isGenerated = func->generated && !func->arguments.empty() && func->arguments[0]->type->isStructure();
+        const bool isGenerated = func->generated && !func->localFunction && !func->arguments.empty() && func->arguments[0]->type->isStructure();
         return isGenerated ? func->arguments[0]->type->structType : nullptr;
     }
     bool InferTypes::verifyPrivateFieldLookup(ExprField *expr) {
