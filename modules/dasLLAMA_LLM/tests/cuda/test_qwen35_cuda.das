@@ -630,11 +630,12 @@ def test_made_files_refused(t : T?) {
         f.shape.head = 256l
         f.shape.state = 128l
         t |> equal(refuse_qwen35_cuda(f), "no CUDA kernel multiplies rows of 32 values by q8 weights: they go by whole 64s")
+        var inscope layer := f.layers[0]
         while (layers_of(f, true) < 64l) {
-            f.layers |> push_clone(f.layers[0])
+            f.layers |> push_clone(layer)
         }
         t |> equal(find(refuse_qwen35_cuda(f, 7l), "deltanets"), -1)
-        f.layers |> push_clone(f.layers[0])
+        f.layers |> push_clone(layer)
         t |> equal(refuse_qwen35_cuda(f, 7l), "65 deltanets: up to 64 are served where tokens are drafted")
         t |> equal(find(refuse_qwen35_cuda(f), "deltanets"), -1, "without drafts there is no round")
         unmap(f.weights)
