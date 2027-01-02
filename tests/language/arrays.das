@@ -587,6 +587,7 @@ def test_regular_array_of_a_temporary_one(t : T?) {
     }
 }
 
+def regular_pair_count(pairs : array<tuple<string; int>>) : int => length(pairs)
 def regular_text_count(texts : array<string>) : int => length(texts)
 def regular_name_count(names : array<NumberedName>) : int => length(names)
 
@@ -596,7 +597,7 @@ def keys_of_temporary(entries : table<string; int>#) : array<string> =>
 def values_of_temporary(names : table<int; string>#) : array<string> =>
     <- [for (v in values(names)); v]
 
-[test(description = "a comprehension over a temporary array or the keys of a temporary table clones its strings and structs into a regular array; numbers go in as before")]
+[test(description = "a comprehension over a temporary array or the keys of a temporary table clones its strings and structs into a regular array, as a member of a tuple element too; numbers go in as before")]
 def test_regular_array_of_temporary_strings_and_structs(t : T?) {
     let texts <- ["one {1}", "two {2}"]
     lock(texts) $(temporary_texts) {
@@ -629,6 +630,16 @@ def test_regular_array_of_temporary_strings_and_structs(t : T?) {
     lock(numbers) $(temporary_numbers) {
         let pairs <- [for (x in temporary_numbers); (x, "n{x}")]
         t |> equal(pairs[1]._1, "n3")
+    }
+    lock(texts) $(temporary_texts) {
+        let text_lengths <- [for (x in temporary_texts); (x, length(x))]
+        t |> equal(regular_pair_count(text_lengths), 2)
+        t |> success(!same_string_storage(text_lengths[0]._0, texts[0]), "a tuple member is copied")
+        let nested <- [for (x in temporary_texts); ((x, 1), 2)]
+        t |> equal(regular_pair_count([for (entry in nested); entry._0]), 2)
+        t |> success(!same_string_storage(nested[1]._0._0, texts[1]), "a nested member is copied")
+        let named <- [for (x in temporary_texts); (name = x, count = 1)]
+        t |> success(!same_string_storage(named[1].name, texts[1]), "a named member is copied")
     }
 }
 

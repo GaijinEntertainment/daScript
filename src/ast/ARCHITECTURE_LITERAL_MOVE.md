@@ -14,8 +14,12 @@ builds an array of the regular element type, and the element goes in with `push_
 (`generateComprehension`). Every other element goes in as before: a number has no `#` to lose, a
 temporary pointer stays a temporary element because its clone copies the address, and a lambda cannot
 be cloned. An element written `<- x` is not cloned either: the move is what was asked, and out of a
-temporary it is refused. A table comprehension keeps `push` and `emplace`: its element is a tuple,
-and a tuple with a temporary member has no clone into a regular one. The lowering names
+temporary it is refused. An element that is a tuple literal - the `k => v` of a table comprehension
+included - is not temporary itself, and a tuple with a temporary member has no clone into a regular
+one. So the lowering marks each member the tuple holds as a temporary as if it were written
+`name := x`, nested tuple literals included, and the tuple clones it (`cloneTemporaryTupleMembers`).
+A member a typed tuple already made regular, a pointer and a member written `<- x` are left alone.
+The element of a set comprehension is cloned as an array element is. The lowering names
 `builtin::push`, `builtin::emplace` and `builtin::push_clone`, so an overload of those names in the
 program does not take the call.
 

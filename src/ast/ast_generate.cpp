@@ -105,16 +105,34 @@ namespace das {
     //      return temp
     // src/ast/ARCHITECTURE_LITERAL_MOVE.md#literal-element-move
     static bool isWrittenMove ( Expression * element ) {
+        if ( element->userSaidMove ) return true;
         if ( !element->rtti_isCall() ) return false;
         auto func = static_cast<ExprCall *>(element)->func;
         return func && func->isBuiltinGenericInstance("consume_argument");
     }
 
+    static bool isTemporaryToClone ( Expression * value ) {
+        const auto type = value->type;
+        return !isWrittenMove(value) && type->temporary && type->isTempType(false)
+            && !isPointerOrDistinctPointer(type) && type->canClone();
+    }
+
     bool comprehensionClonesElement ( const ExprArrayComprehension * expr ) {
-        const auto elementType = expr->subexpr->type;
-        return !expr->tableSyntax && !expr->generatorSyntax && !isWrittenMove(expr->subexpr)
-            && elementType->temporary && elementType->isTempType(false)
-            && !isPointerOrDistinctPointer(elementType) && elementType->canClone();
+        return !expr->generatorSyntax && isTemporaryToClone(expr->subexpr);
+    }
+
+    static void cloneTemporaryTupleMembers ( Expression * element, TypeDecl * elementType ) {
+        if ( !element->rtti_isMakeTuple() ) return;
+        auto tuple = static_cast<ExprMakeTuple *>(element);
+        if ( elementType->argTypes.size() != tuple->values.size() ) return;
+        for ( size_t i=0, is=tuple->values.size(); i!=is; ++i ) {
+            auto value = tuple->values[i];
+            auto memberType = elementType->argTypes[i];
+            cloneTemporaryTupleMembers(value, memberType);
+            if ( !memberType->temporary || !isTemporaryToClone(value) ) continue;
+            value->userSaidClone = true;
+            memberType->temporary = false;
+        }
     }
 
     ExpressionPtr generateComprehension ( ExprArrayComprehension * expr, bool tableSyntax ) {
@@ -137,6 +155,7 @@ namespace das {
         pVar->type->firstType->constant = false;
         const bool clonesTemporary = comprehensionClonesElement(expr);
         if ( clonesTemporary || !pVar->type->firstType->isTempType() ) pVar->type->firstType->temporary = false;
+        cloneTemporaryTupleMembers(expr->subexpr, pVar->type->firstType);
         if ( expr->subexpr->type->isPointer() && expr->subexpr->type->constant ) {
             if ( pVar->type->firstType->firstType ) {
                 pVar->type->firstType->firstType->constant = true;
