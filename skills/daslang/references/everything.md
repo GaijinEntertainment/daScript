@@ -998,7 +998,7 @@ The FIO module implements file input/output and filesystem operations. It provid
 - `popen_timeout` - Opens a process for reading, kills the entire process tree if it exceeds `timeout` seconds.
 - `process_alive` - Whether a process with this id exists - any process, not only a child - for a single-instance guard reading a pid file.
 - `process_drain` - Hands `block` every complete line of the child's merged stdout+stderr that is ready right now, one call per line with the newline stripped, and never blocks: a partial line waits in the handle for the next drain, and a last line with no newline is delivered once the child closes its output.
-- `process_kill` - Kills the child and everything it spawned: `SIGKILL` to its process group on POSIX, `TerminateJobObject` with exit code 9 on Windows.
+- `process_kill` - Kills the child and everything it spawned: `TerminateJobObject` with exit code 9 on Windows; on Linux and macOS `SIGKILL` to every process still descended from the child, whatever process group it leads, and to the child's group, returning once each has exited; `SIGKILL` to the child's process group on other POSIX platforms.
 - `process_pid` - The child's process id, for a pid file or a log line.
 - `process_poll` - The child's exit code if it has exited, else `process_running`; never waits.
 - `process_terminate` - Asks the child and everything it spawned to stop: `SIGTERM` to its process group on POSIX, `TerminateJobObject` with exit code 15 on Windows, where nothing gentler reaches a console-less process.

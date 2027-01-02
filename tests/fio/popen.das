@@ -325,6 +325,141 @@ def test_popen_argv_timeout_kills_the_tree(t : T?) {
     }
 }
 
+//! the grandchild writes its pid to `ready`, waits for `release`
+//! while `ready` stands, then writes `late`
+let GROUP_LEADER_SCRIPT = ("echo $$ > \"$0.tmp\" && mv \"$0.tmp\" \"$0\"; "
+    + "while [ -e \"$0\" ] && [ ! -e \"$1\" ]; do sleep 1; done; echo late > \"$2\"")
+
+//! a daslang child whose grandchild, started through
+//! spawn_process, leads a process group of its own
+def group_leader_argv(dir : string) : array<string> {
+    let fixture = path_join(get_das_root(), "tests/fio/_fixture_group_leader_child.das")
+    return <- [das_exe(), "-dasroot", get_das_root(), "-no-module-cache", fixture, "--",
+        "/bin/sh", "-c", GROUP_LEADER_SCRIPT,
+        path_join(dir, "ready"), path_join(dir, "release"), path_join(dir, "late")]
+}
+
+def make_temp_root(t : T?; prefix : string) : string {
+    let tmp = create_temp_directory_result(prefix)
+    if (!(tmp is value)) {
+        t |> failure("could not create temp directory: {tmp as error}")
+        return ""
+    }
+    return tmp as value
+}
+
+//! the grandchild polls its release once a second
+let LATE_GUARD_SECONDS = 3.0
+
+//! once the call killing the grandchild's parent returns, the
+//! grandchild is gone, and released it writes nothing
+def expect_grandchild_gone(t : T?; dir : string) {
+    let written = fread(path_join(dir, "ready"))
+    let pid = to_int(strip(written))
+    t |> success(pid > 0, "the grandchild wrote its pid: '{written}'")
+    let guard = child_deadline(10.0) * 1000000.0
+    let started = ref_time_ticks()
+    while (unsafe(process_alive(pid)) && float(get_time_usec(started)) < guard) {
+        sleep(10u)
+    }
+    t |> success(!unsafe(process_alive(pid)), "the grandchild {pid} outlived the kill")
+    t |> success(fwrite(path_join(dir, "release"), "go"), "wrote the grandchild's release")
+    let released = ref_time_ticks()
+    let late = path_join(dir, "late")
+    while (!fexist(late) && float(get_time_usec(released)) < LATE_GUARD_SECONDS * 1000000.0) {
+        sleep(10u)
+    }
+    t |> success(!fexist(late),
+        "the grandchild wrote after the call that killed its parent returned")
+}
+
+//! the child compiles before it starts the grandchild, so the limit
+//! doubles from two seconds until the grandchild came up inside it;
+//! `spawn` runs one try in `dir` and answers its exit code
+def expect_timeout_kills_the_grandchild(t : T?;
+                                        spawn : block<(dir : string; limit : float) : int>) {
+    let root = make_temp_root(t, "das_popen_group_")
+    return if (empty(root))
+    var limit = 2.0
+    var dir = ""
+    var rc = 0
+    while (true) {
+        dir = path_join(root, "{int(limit)}")
+        t |> success(mkdir(dir), "mkdir {dir}")
+        rc = invoke(spawn, dir, limit)
+        break if (fexist(path_join(dir, "ready")) || limit > child_deadline(60.0))
+        limit *= 2.0
+    }
+    t |> equal(rc, popen_timed_out)
+    if (!fexist(path_join(dir, "ready"))) {
+        t |> failure("the grandchild never came up within {limit} s")
+    } else {
+        expect_grandchild_gone(t, dir)
+    }
+    rmdir_rec_result(root)
+}
+
+[test(description = "A timed popen or popen_argv that runs out kills every process still descended from its child, a grandchild leading a process group of its own included, before it returns", timeout = 1200)]
+def test_timeout_kills_a_grandchild_leading_its_own_group(t : T?) {
+    if (get_running_platform_name() == "windows") {
+        t |> skip("the grandchild is a POSIX shell")
+        return
+    }
+    t |> run("popen_argv") @(t : T?) {
+        expect_timeout_kills_the_grandchild(t) $(dir, limit) {
+            return unsafe(popen_argv(group_leader_argv(dir), limit, $(f) {
+                if (f != null) {
+                    fread(f)
+                }
+            }))
+        }
+    }
+    t |> run("popen_timeout") @(t : T?) {
+        expect_timeout_kills_the_grandchild(t) $(dir, limit) {
+            let cmd = join([for (w in group_leader_argv(dir)); "'{w}'"], " ")
+            return unsafe(popen_timeout(cmd, limit, $(f) {
+                if (f != null) {
+                    fread(f)
+                }
+            }))
+        }
+    }
+}
+
+[test(description = "process_kill and close_process of a running spawn_process child kill every process still descended from it, a grandchild leading a process group of its own included, before they return", timeout = 1200)]
+def test_kill_reaches_a_grandchild_leading_its_own_group(t : T?) {
+    if (get_running_platform_name() == "windows") {
+        t |> skip("the grandchild is a POSIX shell")
+        return
+    }
+    for (closing in [false, true]) {
+        t |> run(closing ? "close_process" : "process_kill") @(t : T?) {
+            let dir = make_temp_root(t, "das_spawn_group_")
+            return if (empty(dir))
+            let noenv : array<string>
+            var p = unsafe(spawn_process(group_leader_argv(dir), "", noenv))
+            let ready = path_join(dir, "ready")
+            let guard = child_deadline(60.0) * 1000000.0
+            let started = ref_time_ticks()
+            while (!fexist(ready) && float(get_time_usec(started)) < guard) {
+                sleep(5u)
+            }
+            if (!fexist(ready)) {
+                t |> failure("the grandchild never came up")
+                unsafe(close_process(p))
+            } elif (closing) {
+                unsafe(close_process(p))
+                expect_grandchild_gone(t, dir)
+            } else {
+                unsafe(process_kill(p))
+                expect_grandchild_gone(t, dir)
+                unsafe(close_process(p))
+            }
+            rmdir_rec_result(dir)
+        }
+    }
+}
+
 //! no core dump into the tree from a signal the shell sends itself
 def die_of(sig : string) : array<string> => <- ["/bin/sh", "-c", "ulimit -c 0; kill -{sig} $$"]
 

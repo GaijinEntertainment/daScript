@@ -430,6 +430,10 @@ namespace das {
 #include <unistd.h>         // isatty, STDOUT_FILENO
 #include <sys/ioctl.h>      // TIOCGWINSZ
 #endif
+#if defined(__APPLE__) && TARGET_OS_OSX
+#include <libproc.h>
+#include <sys/proc.h>       // SZOMB
+#endif
 
 #include <filesystem>
 #include <fstream>
@@ -1350,6 +1354,132 @@ namespace das {
             if ( waitpid(pid, &status, WNOHANG) != 0 ) return status;
         }
     }
+
+#if defined(__linux__)
+    static bool read_proc_text ( const string & path, string & text ) {
+        FILE * f = fopen(path.c_str(), "r");
+        if ( !f ) return false;
+        text.clear();
+        char chunk[4096];
+        size_t got;
+        while ( (got = fread(chunk, 1, sizeof(chunk), f)) > 0 ) text.append(chunk, got);
+        fclose(f);
+        return true;
+    }
+
+    static bool listed_children ( pid_t pid, vector<pid_t> & kids ) {
+        string tasks = "/proc/" + to_string(pid) + "/task";
+        DIR * dir = opendir(tasks.c_str());
+        if ( !dir ) return false;
+        bool listed = false;
+        string text;
+        while ( dirent * ent = readdir(dir) ) {
+            if ( !isdigit((unsigned char)ent->d_name[0]) ) continue;
+            if ( !read_proc_text(tasks + "/" + ent->d_name + "/children", text) ) continue;
+            listed = true;
+            const char * s = text.c_str();
+            char * end = nullptr;
+            for ( long kid = strtol(s, &end, 10); end != s; s = end, kid = strtol(s, &end, 10) ) {
+                kids.push_back(pid_t(kid));
+            }
+        }
+        closedir(dir);
+        return listed;
+    }
+
+    static vector<pair<pid_t,pid_t>> parent_links () {
+        vector<pair<pid_t,pid_t>> links;
+        DIR * dir = opendir("/proc");
+        if ( !dir ) return links;
+        string text;
+        while ( dirent * ent = readdir(dir) ) {
+            if ( !isdigit((unsigned char)ent->d_name[0]) ) continue;
+            if ( !read_proc_text(string("/proc/") + ent->d_name + "/stat", text) ) continue;
+            size_t name_end = text.rfind(')');
+            int parent = 0;
+            if ( name_end != string::npos && sscanf(text.c_str() + name_end + 1, " %*c %d", &parent) == 1 ) {
+                links.emplace_back(pid_t(atoi(ent->d_name)), pid_t(parent));
+            }
+        }
+        closedir(dir);
+        return links;
+    }
+
+    static vector<pid_t> children_of ( const vector<pid_t> & tree ) {
+        vector<pid_t> kids;
+        if ( listed_children(tree[0], kids) ) {
+            for ( size_t i = 1; i < tree.size(); ++i ) listed_children(tree[i], kids);
+        } else {
+            for ( const auto & link : parent_links() ) {
+                if ( find(tree.begin(), tree.end(), link.second) != tree.end() ) kids.push_back(link.first);
+            }
+        }
+        return kids;
+    }
+
+    static bool live_process_start ( pid_t pid, uint64_t & started ) {
+        string text;
+        if ( !read_proc_text("/proc/" + to_string(pid) + "/stat", text) ) return false;
+        size_t name_end = text.rfind(')');
+        char state = 0;
+        unsigned long long start = 0;
+        if ( name_end == string::npos || sscanf(text.c_str() + name_end + 1,
+                " %c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
+                &state, &start) != 2 ) return false;
+        started = uint64_t(start);
+        return state != 'Z' && state != 'X';
+    }
+#elif defined(__APPLE__) && TARGET_OS_OSX
+    static vector<pid_t> children_of ( const vector<pid_t> & tree ) {
+        vector<pid_t> kids;
+        vector<pid_t> listed(1024);
+        for ( pid_t pid : tree ) {
+            int count = 0;
+            for ( ;; listed.resize(listed.size() * 2) ) {
+                count = proc_listchildpids(pid, listed.data(), int(listed.size() * sizeof(pid_t)));
+                if ( count < int(listed.size()) ) break;
+            }
+            for ( int k = 0; k < count; ++k ) kids.push_back(listed[k]);
+        }
+        return kids;
+    }
+
+    static bool live_process_start ( pid_t pid, uint64_t & started ) {
+        proc_bsdinfo info;
+        memset(&info, 0, sizeof(info));
+        if ( proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, int(sizeof(info))) != int(sizeof(info)) ) return false;
+        started = uint64_t(info.pbi_start_tvsec) * 1000000 + uint64_t(info.pbi_start_tvusec);
+        return info.pbi_status != SZOMB;
+    }
+#endif
+
+    // src/builtin/ARCHITECTURE_FIO.md#descendant-kill
+    static void kill_tree ( pid_t root ) {
+#if defined(__linux__) || (defined(__APPLE__) && TARGET_OS_OSX)
+        vector<pid_t> tree;
+        vector<pair<pid_t,uint64_t>> stopped;
+        for ( vector<pid_t> found = { root }; ; found = children_of(tree) ) {
+            size_t known = tree.size();
+            for ( pid_t pid : found ) {
+                if ( find(tree.begin(), tree.end(), pid) != tree.end() ) continue;
+                tree.push_back(pid);
+                uint64_t started = 0;
+                if ( ::kill(pid, SIGSTOP) == 0 && live_process_start(pid, started) ) stopped.emplace_back(pid, started);
+            }
+            if ( tree.size() == known ) break;
+        }
+        killpg(root, SIGKILL);
+        for ( const auto & member : stopped ) ::kill(member.first, SIGKILL);
+        for ( const auto & member : stopped ) {
+            uint64_t started = 0;
+            while ( live_process_start(member.first, started) && started == member.second ) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+#else
+        killpg(root, SIGKILL);
+#endif
+    }
 #endif
 
     int builtin_popen_timeout ( const char * cmd, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) {
@@ -1481,7 +1611,7 @@ namespace das {
             }
             if ( !processDone.load() ) {
                 timedOut = true;
-                killpg(pid, SIGKILL);
+                kill_tree(pid);
             }
         });
         vec4f args[1];
@@ -1951,7 +2081,7 @@ namespace das {
                 }
                 if ( !processDone.load() ) {
                     timedOut = true;
-                    killpg(pid, SIGKILL);
+                    kill_tree(pid);
                 }
             });
         }
@@ -2177,7 +2307,8 @@ namespace das {
     // is block-scoped and blocks to EOF; this hands back an opaque handle a supervisor drives on
     // its own clock. The read end (stdout+stderr merged) is non-blocking so drain never stalls
     // the tick; on Windows the child sits in a kill-on-close job object and its group is signalled
-    // as a tree, on POSIX the child leads its own process group and killpg reaches the tree.
+    // as a tree, on POSIX the child leads its own process group, which process_terminate signals,
+    // and a kill takes every process still descended from it.
     // process_poll / process_wait answer DAS_PROCESS_RUNNING while the child is still alive.
     struct DasSubProcess {
 #ifdef _WIN32
@@ -2298,7 +2429,7 @@ namespace das {
             dup2(pipefd[1], STDOUT_FILENO);
             dup2(pipefd[1], STDERR_FILENO);
             close(pipefd[1]);
-            setpgid(0, 0);                          // lead a group so killpg reaches the tree
+            setpgid(0, 0);                          // lead the group process_terminate signals
             if ( hasCwd && chdir(cwd) != 0 ) _exit(127);
             if ( env.size ) environ = cenv.data();
             execvp(cargv[0], cargv.data());
@@ -2420,7 +2551,8 @@ namespace das {
         if ( p->hJob ) TerminateJobObject(p->hJob, 9);
         else if ( p->hProcess ) TerminateProcess(p->hProcess, 9);
 #else
-        killpg(p->pid, SIGKILL);
+        if ( p->reaped ) killpg(p->pid, SIGKILL);
+        else kill_tree(p->pid);
 #endif
     }
 
@@ -2454,7 +2586,7 @@ namespace das {
         if ( p->fd >= 0 ) close(p->fd);
         if ( !p->reaped ) {                        // never leave a zombie
             int status = 0;
-            if ( waitpid(p->pid, &status, WNOHANG) == 0 ) { killpg(p->pid, SIGKILL); waitpid(p->pid, &status, 0); }
+            if ( waitpid(p->pid, &status, WNOHANG) == 0 ) { kill_tree(p->pid); waitpid(p->pid, &status, 0); }
         }
 #endif
         delete p;

@@ -18,6 +18,23 @@ and the POSIX write end of a child's stdin is close-on-exec. A read end that lea
 another child delays no end of file. On Apple `popen` takes the `pclose` mutex before this
 lock, so a `popen` that waits for a `pclose` in flight holds up no other spawn.
 
+### A kill takes every process still descended from the child {#descendant-kill}
+
+A child that `spawn_process`, `popen_timeout` or a timed `popen_argv` starts leads a process
+group of its own. A descendant that leads another group - a `spawn_process` child of the child,
+or the child of a nested timed popen - is outside that group, so a `killpg` alone leaves it
+running. On Linux and macOS a kill of such a child (`kill_tree`) therefore walks its
+descendants: Linux reads the `children` file of each thread of a process, or the parent of every
+process where the kernel has no such file, and macOS asks `proc_listchildpids`. Each process gets
+`SIGSTOP` before its children are listed, and the walk repeats until a pass finds no new process,
+so nothing forks or is reparented away under it. Every process stopped then gets `SIGKILL`, as
+does the child's group, and the kill returns once each has exited or is a zombie. A process's
+start time tells it from a later process that reuses its pid. A process that already left the
+tree - one `spawn_argv` detached, or one whose parent exited first - stays out, as one that breaks
+away from the Windows job does. One the caller may not signal is neither killed nor waited for.
+Other POSIX platforms kill only the group, and `process_terminate` signals only the group on every
+POSIX platform, leaving the child to stop what it started.
+
 ### The direct random reader {#direct-reader}
 
 `das_dread_open`, `das_dread_at` and `das_dread_close` read positional spans off a file opened

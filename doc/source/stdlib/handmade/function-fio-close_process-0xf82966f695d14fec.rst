@@ -1,1 +1,1 @@
-Frees the handle.  A child still running dies with it - the Windows job object closes, the POSIX process group is killed and reaped - so a supervisor never leaks a child or leaves a zombie.  A null handle is ignored.
+Frees the handle.  A child still running dies with it - the Windows job object closes; on POSIX the child is killed as ``process_kill`` kills it, and reaped - so a supervisor never leaks a child or leaves a zombie.  A null handle is ignored.
