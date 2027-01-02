@@ -43,7 +43,7 @@ var LINK_WHOLE_LIB = false // when true, standalone exe links against the whole 
 
 // Read by tests-cpp/small/test_jit_emitter_pin.cpp: FNV-1a64 of the emitter sources
 // (normalized to LF; file list in the test)
-let LLVM_JIT_EMITTER_HASH : uint64 = 0xcc0d1ab5f71c1698ul
+let LLVM_JIT_EMITTER_HASH : uint64 = 0x29fffddcc43e6d24ul
 
 def private is_fp_conversion(inst : LLVMOpaqueValue?) : bool {
     let op = LLVMGetInstructionOpcode(inst)
@@ -1066,7 +1066,7 @@ def public run_jit(prog : Program?; var ctx : Context?; cli_opts : JitCliOptions
         // Pass target_triple so init_jit can pin the module data layout
         // BEFORE IR construction (wasm32 cross-compile needs 4-byte pointer
         // sizes baked into GEP folding from the very first IR instruction).
-        init_jit(jit_target, opt_level |> uint, target_triple)
+        init_jit(jit_target, opt_level |> uint, target_triple, in_memory)
         let t_init = get_time_usec(phase_tm)
 
         add_debug_module_flags(debug_info, target_triple)

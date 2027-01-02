@@ -896,10 +896,10 @@ def public class_target(target : JitTarget; klass : CpuClass) : JitTarget {
 }
 
 [macro_function]
-def public init_jit(target : JitTarget; cg_opt_level : uint; target_triple : string = "") {
+def public init_jit(target : JitTarget; cg_opt_level : uint; target_triple : string = ""; in_memory : bool = false) {
     // also prevent double init (g_mod != null)
     return if (is_in_completion() || is_compiling_macros() || g_mod != null)
-    init_jit_state(target, cg_opt_level, target_triple, "llvm_jit_module")
+    init_jit_state(target, cg_opt_level, target_triple, "llvm_jit_module", in_memory)
 }
 
 struct private JitMCJITOptions {
@@ -1038,7 +1038,7 @@ def public uncounted_rounds(expr : ExprFor?) : uint64 {
 // actually EMITS rides run_jit's init_jit. Any other caller owns the previous state's teardown or leaks it.
 [macro_function]
 def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-coupled LLVM setup calls
-                          cg_opt_level : uint; target_triple : string; module_name : string) {
+                          cg_opt_level : uint; target_triple : string; module_name : string; in_memory : bool = false) {
     LLVMLinkInMCJIT()
     LLVMInitializeAllTargetInfos()
     LLVMInitializeAllTargets()
@@ -1055,6 +1055,13 @@ def public init_jit_state(target : JitTarget;  // nolint:STYLE038 - order-couple
     g_target_wasm = target_wasm(target)
     g_str2v |> clear()
     g_mod = LLVMModuleCreateWithNameInContext(module_name, g_ctx)
+    // On Apple Silicon RuntimeDyld registers Mach-O unwind ranges outside the
+    // JIT code. Keep the Darwin ABI and use ELF relocations inside MCJIT only.
+    if (in_memory && empty(target_triple) && target_aarch64(target) && get_platform_name() == "darwin" && das_is_exceptions_enabled()) {
+        let host = LLVMGetDefaultTargetTriple()
+        LLVMSetTarget(g_mod, "{host}-elf")
+        LLVMDisposeMessage(host)
+    }
     create_jit_engine(cg_opt_level)
     // Cross-compile targets (wasm32, etc.): pin the module's data layout to the TARGET's, not the
     // host's, BEFORE any IR is built — LLVM constant-folds GEPs against the current layout, so a
