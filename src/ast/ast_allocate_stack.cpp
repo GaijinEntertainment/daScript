@@ -574,7 +574,7 @@ namespace das {
             }
         }
 
-        StackInfo popSp() {
+        StackInfo popSp ( bool keepSlots = false ) {
             if (!scopedStackAllocator) {
                 return {stackTop, stackTop};
             }
@@ -584,7 +584,7 @@ namespace das {
             if (!stackTopStack.empty()) {
                 stackTopStack.back().maxStack = max(stackTopStack.back().maxStack, top.maxStack);
             }
-            if (doNotOptimize == 0) {
+            if (doNotOptimize == 0 && !keepSlots) {
                 stackTop = top.startSegment; // reduce stackTop => reuse space
                 slots.popTo(stackTop);
             }
@@ -837,7 +837,7 @@ namespace das {
         virtual ExpressionPtr visit ( ExprOp1 * expr ) override {
             if (!inStruct) {
                 onExprCallFunc(expr);
-                popSp();
+                popSp(holdsArgumentStorage(expr));
             }
             return Visitor::visit(expr);
         }
@@ -860,7 +860,7 @@ namespace das {
         virtual ExpressionPtr visit ( ExprOp2 * expr ) override {
             if (!inStruct) {
                 onExprCallFunc(expr);
-                popSp();
+                popSp(holdsArgumentStorage(expr));
             }
             return Visitor::visit(expr);
         }
@@ -880,14 +880,18 @@ namespace das {
                 doNotOptimize -= efun->builtIn || efun->interopFn;
             }
         }
+
+        // src/ast/ARCHITECTURE_LOOP_SOURCE.md#argument-result-reference
+        static bool holdsArgumentStorage ( const ExprCallFunc * expr ) {
+            return expr->func->result->ref || expr->func->isBuiltinGenericInstance("to_array_temp");
+        }
+        static bool holdsArgumentStorage ( const ExprInvoke * expr ) {
+            return expr->type->ref;
+        }
     // ExprCall
         // src/ast/ARCHITECTURE_LOOP_SOURCE.md#for-source-temporary
         static bool holdsLoopSourceTemporaries ( const ExprCall * expr ) {
             return expr->isForLoopSource && expr->func->unsafeOutsideOfFor;
-        }
-        // src/ast/ARCHITECTURE_LOOP_SOURCE.md#stack-array-argument
-        static bool holdsArgumentStorage ( const ExprCall * expr ) {
-            return expr->func->isBuiltinGenericInstance("to_array_temp");
         }
         virtual void preVisit ( ExprCall * expr ) override {
             Visitor::preVisit(expr);
@@ -908,7 +912,7 @@ namespace das {
             }
             // order of evaluation for interop functions is not specified
             onPreExprCallFunc(expr);
-            doNotOptimize += holdsLoopSourceTemporaries(expr) + holdsArgumentStorage(expr);
+            doNotOptimize += holdsLoopSourceTemporaries(expr);
             pushSp();
         }
 
@@ -916,8 +920,8 @@ namespace das {
             auto efun = expr->func;
             if (!inStruct && efun != nullptr) {
                 onExprCallFunc(expr);
-                popSp();
-                doNotOptimize -= holdsLoopSourceTemporaries(expr) + holdsArgumentStorage(expr);
+                popSp(holdsArgumentStorage(expr));
+                doNotOptimize -= holdsLoopSourceTemporaries(expr);
             }
             return Visitor::visit(expr);
         }
@@ -941,7 +945,7 @@ namespace das {
 
         virtual ExpressionPtr visit ( ExprInvoke * expr ) override {
             if (!inStruct) {
-                popSp();
+                popSp(holdsArgumentStorage(expr));
             }
             return Visitor::visit(expr);
         }

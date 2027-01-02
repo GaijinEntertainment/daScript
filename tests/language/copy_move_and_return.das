@@ -1457,6 +1457,132 @@ def test_recursive_ref_out_param(t : T?) {
     }
 }
 
+struct ArgSpin {
+    x : int
+    y : int
+}
+
+struct ArgBox {
+    a : int
+    b : int
+}
+
+[never_inline, sideeffects]
+def arg_spin(x : int) : ArgSpin => ArgSpin(x = x, y = x)
+
+[never_inline, sideeffects]
+def arg_box(v : int) : ArgBox => ArgBox(a = v, b = v)
+
+[never_inline, sideeffects]
+def arg_cells(v : int) : int[4] => fixed_array(v, v, v, v)
+
+[never_inline]
+def spin_and_box(spin : ArgSpin; box : ArgBox) : int => spin.x * 100 + box.a
+
+[never_inline]
+def spin_and_cells(spin : ArgSpin; cells : int[4]) : int => spin.x * 100 + cells[0]
+
+[never_inline]
+def same_spin(spin : ArgSpin) : ArgSpin const& {
+    unsafe {
+        return spin
+    }
+}
+
+[never_inline]
+def same_cells(cells : int[4]) : int[4] const& {
+    unsafe {
+        return cells
+    }
+}
+
+[never_inline]
+def same_any(var a : auto(TT)&) : TT& {
+    unsafe {
+        return a
+    }
+}
+
+[never_inline]
+def operator ~(spin : ArgSpin) : ArgSpin const& {
+    unsafe {
+        return spin
+    }
+}
+
+[never_inline]
+def operator <<(spin : ArgSpin; box : ArgBox) : ArgSpin const& {
+    unsafe {
+        return box.a > 0 ? spin : g_arg_spin
+    }
+}
+
+let g_arg_spin = ArgSpin(x = 9, y = 9)
+
+[test(description = "an argument passed with <-, plain or named, keeps its value while the next argument, a struct literal, an array literal or a call, is built")]
+def test_moved_argument_beside_a_temporary(t : T?) {
+    t |> run("a struct literal next") @(t : T?) {
+        t |> equal(spin_and_box(<- arg_spin(3), ArgBox(a = 7, b = 7)), 307)
+        t |> equal(spin_and_box([spin <- arg_spin(3), box = ArgBox(a = 7, b = 7)]), 307)
+    }
+    t |> run("an array literal next") @(t : T?) {
+        t |> equal(spin_and_cells(<- arg_spin(3), fixed_array(7, 7, 7, 7)), 307)
+        t |> equal(spin_and_cells([spin <- arg_spin(3), cells = fixed_array(7, 7, 7, 7)]), 307)
+    }
+    t |> run("a call next") @(t : T?) {
+        t |> equal(spin_and_box(<- arg_spin(3), arg_box(7)), 307)
+        t |> equal(spin_and_box([spin <- arg_spin(3), box = arg_box(7)]), 307)
+    }
+    t |> run("both arguments moved") @(t : T?) {
+        t |> equal(spin_and_box(<- arg_spin(3), <- arg_box(7)), 307)
+        t |> equal(spin_and_box([spin <- arg_spin(3), box <- arg_box(7)]), 307)
+    }
+}
+
+[test(description = "a value made in place and handed back by reference, from a function, a generic, an operator or an invoke, keeps its value while the next argument, a later local or a loop body builds its own")]
+def test_temporary_returned_by_reference(t : T?) {
+    t |> run("a function") @(t : T?) {
+        t |> equal(spin_and_box(same_spin(arg_spin(3)), ArgBox(a = 7, b = 7)), 307)
+        t |> equal(spin_and_box(same_spin(same_spin(arg_spin(3))), arg_box(7)), 307)
+    }
+    t |> run("a generic") @(t : T?) {
+        t |> equal(spin_and_box(same_any(arg_spin(3)), arg_box(7)), 307)
+    }
+    t |> run("a unary operator") @(t : T?) {
+        t |> equal(spin_and_box(~arg_spin(3), arg_box(7)), 307)
+    }
+    t |> run("a binary operator") @(t : T?) {
+        t |> equal(spin_and_box(arg_spin(3) << arg_box(1), arg_box(7)), 307)
+    }
+    t |> run("an invoke of a function") @(t : T?) {
+        let same = @@same_spin
+        t |> equal(spin_and_box(invoke(same, arg_spin(3)), arg_box(7)), 307)
+    }
+    t |> run("an invoke of a block") @(t : T?) {
+        let same = $(spin : ArgSpin) : ArgSpin const& {
+            unsafe {
+                return spin
+            }
+        }
+        t |> equal(spin_and_box(invoke(same, arg_spin(3)), arg_box(7)), 307)
+    }
+    t |> run("a later local") @(t : T?) {
+        unsafe {
+            let spin & = same_spin(arg_spin(3))
+            let box = arg_box(7)
+            t |> equal(spin_and_box(spin, box), 307)
+        }
+    }
+    t |> run("a loop body") @(t : T?) {
+        var sum = 0
+        for (cell in same_cells(arg_cells(3))) {
+            let box = arg_box(7)
+            sum += cell * 100 + box.a
+        }
+        t |> equal(sum, 1228)
+    }
+}
+
 struct TwoArrays {
     xs : array<int>
     ys : array<int>
