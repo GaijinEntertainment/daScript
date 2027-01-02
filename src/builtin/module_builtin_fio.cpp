@@ -2,6 +2,7 @@
 #include "daScript/misc/platform.h"
 
 #include "module_builtin.h"
+#include "module_builtin_fio_temp.h"
 
 #include "daScript/daScriptModule.h"
 
@@ -19,6 +20,10 @@
 
 #include <sstream>
 #include <chrono>
+
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -313,6 +318,13 @@ namespace das {
     char * builtin_fs_temp_directory ( char * & error, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     char * builtin_fs_create_temp_file ( const char * prefix, const char * ext, char * & error, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     char * builtin_fs_create_temp_directory ( const char * prefix, char * & error, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
+    std::filesystem::path create_temp_path (
+        const char *, const char *, bool,
+        std::mt19937 &, std::error_code & ec
+    ) {
+        ec = std::make_error_code(std::errc::operation_not_supported);
+        return {};
+    }
     int builtin_popen_argv ( const Array & args_arr, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     int builtin_popen_argv_in ( const Array & args_arr, const char * cwd, const Array & env, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
     int builtin_popen_argv_pipe ( const Array & args_arr, const TBlock<void,const FILE *,const FILE *> & blk, Context * context, LineInfoArg * at ) GENERATE_IO_STUB
@@ -430,10 +442,12 @@ namespace das {
 #include <unistd.h>         // isatty, STDOUT_FILENO
 #include <sys/ioctl.h>      // TIOCGWINSZ
 #endif
+#if defined(__APPLE__) && TARGET_OS_OSX
+#include <libproc.h>
+#include <sys/proc.h>       // SZOMB
+#endif
 
 #include <filesystem>
-#include <fstream>
-#include <random>
 #include <cerrno>            // errno for non-blocking process_drain
 
 namespace das {
@@ -1350,6 +1364,132 @@ namespace das {
             if ( waitpid(pid, &status, WNOHANG) != 0 ) return status;
         }
     }
+
+#if defined(__linux__)
+    static bool read_proc_text ( const string & path, string & text ) {
+        FILE * f = fopen(path.c_str(), "r");
+        if ( !f ) return false;
+        text.clear();
+        char chunk[4096];
+        size_t got;
+        while ( (got = fread(chunk, 1, sizeof(chunk), f)) > 0 ) text.append(chunk, got);
+        fclose(f);
+        return true;
+    }
+
+    static bool listed_children ( pid_t pid, vector<pid_t> & kids ) {
+        string tasks = "/proc/" + to_string(pid) + "/task";
+        DIR * dir = opendir(tasks.c_str());
+        if ( !dir ) return false;
+        bool listed = false;
+        string text;
+        while ( dirent * ent = readdir(dir) ) {
+            if ( !isdigit((unsigned char)ent->d_name[0]) ) continue;
+            if ( !read_proc_text(tasks + "/" + ent->d_name + "/children", text) ) continue;
+            listed = true;
+            const char * s = text.c_str();
+            char * end = nullptr;
+            for ( long kid = strtol(s, &end, 10); end != s; s = end, kid = strtol(s, &end, 10) ) {
+                kids.push_back(pid_t(kid));
+            }
+        }
+        closedir(dir);
+        return listed;
+    }
+
+    static vector<pair<pid_t,pid_t>> parent_links () {
+        vector<pair<pid_t,pid_t>> links;
+        DIR * dir = opendir("/proc");
+        if ( !dir ) return links;
+        string text;
+        while ( dirent * ent = readdir(dir) ) {
+            if ( !isdigit((unsigned char)ent->d_name[0]) ) continue;
+            if ( !read_proc_text(string("/proc/") + ent->d_name + "/stat", text) ) continue;
+            size_t name_end = text.rfind(')');
+            int parent = 0;
+            if ( name_end != string::npos && sscanf(text.c_str() + name_end + 1, " %*c %d", &parent) == 1 ) {
+                links.emplace_back(pid_t(atoi(ent->d_name)), pid_t(parent));
+            }
+        }
+        closedir(dir);
+        return links;
+    }
+
+    static vector<pid_t> children_of ( const vector<pid_t> & tree ) {
+        vector<pid_t> kids;
+        if ( listed_children(tree[0], kids) ) {
+            for ( size_t i = 1; i < tree.size(); ++i ) listed_children(tree[i], kids);
+        } else {
+            for ( const auto & link : parent_links() ) {
+                if ( find(tree.begin(), tree.end(), link.second) != tree.end() ) kids.push_back(link.first);
+            }
+        }
+        return kids;
+    }
+
+    static bool live_process_start ( pid_t pid, uint64_t & started ) {
+        string text;
+        if ( !read_proc_text("/proc/" + to_string(pid) + "/stat", text) ) return false;
+        size_t name_end = text.rfind(')');
+        char state = 0;
+        unsigned long long start = 0;
+        if ( name_end == string::npos || sscanf(text.c_str() + name_end + 1,
+                " %c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %*d %*d %*d %*d %*d %*d %llu",
+                &state, &start) != 2 ) return false;
+        started = uint64_t(start);
+        return state != 'Z' && state != 'X';
+    }
+#elif defined(__APPLE__) && TARGET_OS_OSX
+    static vector<pid_t> children_of ( const vector<pid_t> & tree ) {
+        vector<pid_t> kids;
+        vector<pid_t> listed(1024);
+        for ( pid_t pid : tree ) {
+            int count = 0;
+            for ( ;; listed.resize(listed.size() * 2) ) {
+                count = proc_listchildpids(pid, listed.data(), int(listed.size() * sizeof(pid_t)));
+                if ( count < int(listed.size()) ) break;
+            }
+            for ( int k = 0; k < count; ++k ) kids.push_back(listed[k]);
+        }
+        return kids;
+    }
+
+    static bool live_process_start ( pid_t pid, uint64_t & started ) {
+        proc_bsdinfo info;
+        memset(&info, 0, sizeof(info));
+        if ( proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, int(sizeof(info))) != int(sizeof(info)) ) return false;
+        started = uint64_t(info.pbi_start_tvsec) * 1000000 + uint64_t(info.pbi_start_tvusec);
+        return info.pbi_status != SZOMB;
+    }
+#endif
+
+    // src/builtin/ARCHITECTURE_FIO.md#descendant-kill
+    static void kill_tree ( pid_t root ) {
+#if defined(__linux__) || (defined(__APPLE__) && TARGET_OS_OSX)
+        vector<pid_t> tree;
+        vector<pair<pid_t,uint64_t>> stopped;
+        for ( vector<pid_t> found = { root }; ; found = children_of(tree) ) {
+            size_t known = tree.size();
+            for ( pid_t pid : found ) {
+                if ( find(tree.begin(), tree.end(), pid) != tree.end() ) continue;
+                tree.push_back(pid);
+                uint64_t started = 0;
+                if ( ::kill(pid, SIGSTOP) == 0 && live_process_start(pid, started) ) stopped.emplace_back(pid, started);
+            }
+            if ( tree.size() == known ) break;
+        }
+        killpg(root, SIGKILL);
+        for ( const auto & member : stopped ) ::kill(member.first, SIGKILL);
+        for ( const auto & member : stopped ) {
+            uint64_t started = 0;
+            while ( live_process_start(member.first, started) && started == member.second ) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+#else
+        killpg(root, SIGKILL);
+#endif
+    }
 #endif
 
     int builtin_popen_timeout ( const char * cmd, float timeout_sec, const TBlock<void,const FILE *> & blk, Context * context, LineInfoArg * at ) {
@@ -1481,7 +1621,7 @@ namespace das {
             }
             if ( !processDone.load() ) {
                 timedOut = true;
-                killpg(pid, SIGKILL);
+                kill_tree(pid);
             }
         });
         vec4f args[1];
@@ -1544,6 +1684,33 @@ namespace das {
         }
         return s;
     }
+
+    struct WinInheritedHandles {
+        vector<uint8_t> storage;
+        LPPROC_THREAD_ATTRIBUTE_LIST attributes = nullptr;
+        WinInheritedHandles ( HANDLE * handles, SIZE_T bytes ) {
+            SIZE_T size = 0;
+            InitializeProcThreadAttributeList(NULL, 1, 0, &size);
+            storage.resize(size);
+            auto list = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
+                storage.data());
+            if ( !InitializeProcThreadAttributeList(list, 1, 0, &size) )
+                return;
+            if ( UpdateProcThreadAttribute(list, 0,
+                    PROC_THREAD_ATTRIBUTE_HANDLE_LIST, handles,
+                    bytes, NULL, NULL) ) {
+                attributes = list;
+            } else {
+                DeleteProcThreadAttributeList(list);
+            }
+        }
+        ~WinInheritedHandles () {
+            if ( attributes ) DeleteProcThreadAttributeList(attributes);
+        }
+        WinInheritedHandles ( const WinInheritedHandles & ) = delete;
+        WinInheritedHandles & operator = ( const WinInheritedHandles & )
+            = delete;
+    };
 #endif
 
     // Launch an argv-based subprocess and return immediately. The child
@@ -1597,28 +1764,17 @@ namespace das {
         si.StartupInfo.hStdOutput = hOutput;
         si.StartupInfo.hStdError = hError;
         si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
-        SIZE_T attributeBytes = 0;
-        InitializeProcThreadAttributeList(NULL, 1, 0, &attributeBytes);
-        vector<uint8_t> attributeStorage(attributeBytes);
-        si.lpAttributeList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(
-            attributeStorage.data());
         HANDLE inheritedHandles[] = { hNullInput, hOutput, hError };
-        bool attributeListInitialized = InitializeProcThreadAttributeList(
-            si.lpAttributeList, 1, 0, &attributeBytes);
-        bool attributesReady = attributeListInitialized
-            && UpdateProcThreadAttribute(si.lpAttributeList, 0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inheritedHandles,
-                sizeof(inheritedHandles), NULL, NULL);
+        WinInheritedHandles inheritance(inheritedHandles,
+            sizeof(inheritedHandles));
+        si.lpAttributeList = inheritance.attributes;
         PROCESS_INFORMATION pi;
         memset(&pi, 0, sizeof(pi));
         std::wstring cmdLine = das_utf8_to_wide(winBuildCommandLine(argv, args_arr.size).c_str());
-        BOOL created = attributesReady && !cmdLine.empty() && CreateProcessW(NULL,
-            &cmdLine[0], NULL, NULL, TRUE,
-            CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT,
-            NULL, NULL, &si.StartupInfo, &pi);
-        if ( attributeListInitialized ) {
-            DeleteProcThreadAttributeList(si.lpAttributeList);
-        }
+        BOOL created = si.lpAttributeList && !cmdLine.empty()
+            && CreateProcessW(NULL, &cmdLine[0], NULL, NULL, TRUE,
+                CREATE_NEW_PROCESS_GROUP | EXTENDED_STARTUPINFO_PRESENT,
+                NULL, NULL, &si.StartupInfo, &pi);
         CloseHandle(hNullInput);
         CloseHandle(hOutput);
         CloseHandle(hError);
@@ -1951,7 +2107,7 @@ namespace das {
                 }
                 if ( !processDone.load() ) {
                     timedOut = true;
-                    killpg(pid, SIGKILL);
+                    kill_tree(pid);
                 }
             });
         }
@@ -2177,7 +2333,8 @@ namespace das {
     // is block-scoped and blocks to EOF; this hands back an opaque handle a supervisor drives on
     // its own clock. The read end (stdout+stderr merged) is non-blocking so drain never stalls
     // the tick; on Windows the child sits in a kill-on-close job object and its group is signalled
-    // as a tree, on POSIX the child leads its own process group and killpg reaches the tree.
+    // as a tree, on POSIX the child leads its own process group, which process_terminate signals,
+    // and a kill takes every process still descended from it.
     // process_poll / process_wait answer DAS_PROCESS_RUNNING while the child is still alive.
     struct DasSubProcess {
 #ifdef _WIN32
@@ -2195,6 +2352,23 @@ namespace das {
         int  exitCode = 0;
     };
 
+#ifndef _WIN32
+    static constexpr long MAX_CLOSED_DESCRIPTORS = 65536;
+
+    static long descriptor_limit () {
+        long limit = sysconf(_SC_OPEN_MAX);
+        return limit < 0 || limit > MAX_CLOSED_DESCRIPTORS ? MAX_CLOSED_DESCRIPTORS : limit;
+    }
+
+    static void close_extra_descriptors ( long limit ) {
+#if defined(SYS_close_range) && !defined(__ANDROID__)
+        if ( syscall(SYS_close_range, 3u, ~0u, 0u) == 0 ) return;
+#endif
+        for ( int fd = 3; fd < limit; ++fd ) close(fd);
+    }
+#endif
+
+    // src/builtin/ARCHITECTURE_FIO.md#spawn-inheritance
     DasSubProcess * builtin_spawn_process ( const Array & argv_arr, const char * cwd, const Array & env,
                                             Context * context, LineInfoArg * at ) {
         if ( argv_arr.size == 0 ) {
@@ -2230,13 +2404,17 @@ namespace das {
             jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(hJob, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
         }
-        STARTUPINFOW si;
+        STARTUPINFOEXW si;
         memset(&si, 0, sizeof(si));
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESTDHANDLES;
-        si.hStdInput = (hNull == INVALID_HANDLE_VALUE) ? NULL : hNull;
-        si.hStdOutput = hWrite;
-        si.hStdError = hWrite;
+        si.StartupInfo.cb = sizeof(si);
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = hNull;
+        si.StartupInfo.hStdOutput = hWrite;
+        si.StartupInfo.hStdError = hWrite;
+        HANDLE inheritedHandles[] = { hNull, hWrite };
+        WinInheritedHandles inheritance(inheritedHandles,
+            sizeof(inheritedHandles));
+        si.lpAttributeList = inheritance.attributes;
         std::wstring cmdLine = das_utf8_to_wide(winBuildCommandLine(argv, argv_arr.size).c_str());
         std::wstring envBlock;
         LPVOID lpEnv = NULL;
@@ -2244,8 +2422,13 @@ namespace das {
         PROCESS_INFORMATION pi;
         memset(&pi, 0, sizeof(pi));
         std::wstring wcwd = hasCwd ? das_utf8_to_wide(cwd) : std::wstring();
-        BOOL ok = !cmdLine.empty() && CreateProcessW(NULL, &cmdLine[0], NULL, NULL, TRUE,
-            CREATE_NO_WINDOW | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, lpEnv, wcwd.empty() ? NULL : wcwd.c_str(), &si, &pi);
+        BOOL ok = hNull != INVALID_HANDLE_VALUE && si.lpAttributeList
+            && !cmdLine.empty() && CreateProcessW(NULL, &cmdLine[0],
+                NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED
+                    | CREATE_UNICODE_ENVIRONMENT
+                    | EXTENDED_STARTUPINFO_PRESENT,
+                lpEnv, wcwd.empty() ? NULL : wcwd.c_str(),
+                &si.StartupInfo, &pi);
         CloseHandle(hWrite);
         if ( hNull != INVALID_HANDLE_VALUE ) CloseHandle(hNull);
         window.unlock();
@@ -2283,6 +2466,7 @@ namespace das {
             return nullptr;
         }
         vector<char *> cenv = posixBuildEnv(env);
+        long descriptorLimit = descriptor_limit();
         pid_t pid = fork();
         if ( pid == -1 ) {
             close(pipefd[0]);
@@ -2298,7 +2482,8 @@ namespace das {
             dup2(pipefd[1], STDOUT_FILENO);
             dup2(pipefd[1], STDERR_FILENO);
             close(pipefd[1]);
-            setpgid(0, 0);                          // lead a group so killpg reaches the tree
+            close_extra_descriptors(descriptorLimit);
+            setpgid(0, 0);                          // lead the group process_terminate signals
             if ( hasCwd && chdir(cwd) != 0 ) _exit(127);
             if ( env.size ) environ = cenv.data();
             execvp(cargv[0], cargv.data());
@@ -2420,7 +2605,8 @@ namespace das {
         if ( p->hJob ) TerminateJobObject(p->hJob, 9);
         else if ( p->hProcess ) TerminateProcess(p->hProcess, 9);
 #else
-        killpg(p->pid, SIGKILL);
+        if ( p->reaped ) killpg(p->pid, SIGKILL);
+        else kill_tree(p->pid);
 #endif
     }
 
@@ -2454,7 +2640,7 @@ namespace das {
         if ( p->fd >= 0 ) close(p->fd);
         if ( !p->reaped ) {                        // never leave a zombie
             int status = 0;
-            if ( waitpid(p->pid, &status, WNOHANG) == 0 ) { killpg(p->pid, SIGKILL); waitpid(p->pid, &status, 0); }
+            if ( waitpid(p->pid, &status, WNOHANG) == 0 ) { kill_tree(p->pid); waitpid(p->pid, &status, 0); }
         }
 #endif
         delete p;
@@ -3277,47 +3463,61 @@ namespace das {
         return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
-    static std::filesystem::path generate_unique_temp_path ( const char * prefix, const char * ext, std::error_code & ec ) {
+    std::filesystem::path create_temp_path (
+        const char * prefix, const char * ext, bool directory,
+        std::mt19937 & gen, std::error_code & ec
+    ) {
         auto tmp = std::filesystem::temp_directory_path(ec);
         if ( ec ) return {};
-        std::random_device rd;
-        std::mt19937 gen(rd());
         std::uniform_int_distribution<uint32_t> dis;
         for ( int i = 0; i < 100; ++i ) {
+            ec.clear();
             auto name = string(prefix ? prefix : "tmp") + "_" + das::to_string(dis(gen))
                 + (ext ? ext : "");
             // In order to support EASTL do not mix strings.
             auto p = tmp / das_to_path(name.c_str());
-            if ( !std::filesystem::exists(p, ec) && !ec ) return p;
+            if ( directory ) {
+                if ( std::filesystem::create_directory(p, ec) ) return p;
+                if ( !ec ) ec = std::make_error_code(std::errc::file_exists);
+            } else {
+                auto path = path_to_das(p);
+                auto file = das_fopen_utf8(path.c_str(), "wbx");
+                if ( file ) {
+                    fclose(file);
+                    return p;
+                }
+                ec = std::error_code(errno, std::generic_category());
+            }
+            if ( ec != std::errc::file_exists ) return {};
         }
         return {};
     }
 
-    char * builtin_fs_create_temp_file ( const char * prefix, const char * ext, char * & error, Context * ctx, LineInfoArg * at ) {
+    static char * create_temp (
+        const char * prefix, const char * ext, bool directory,
+        char * & error, Context * ctx, LineInfoArg * at
+    ) {
         error = nullptr;
+        std::random_device rd;
+        std::mt19937 gen(rd());
         std::error_code ec;
-        auto p = generate_unique_temp_path(prefix, ext, ec);
+        auto p = create_temp_path(prefix, ext, directory, gen, ec);
         if ( ec ) { error = ec_to_string(ec, ctx, at); return nullptr; }
-        if ( p.empty() ) return nullptr;
-        std::ofstream ofs(p, std::ios::binary);
-        if ( !ofs ) return nullptr;
-        ofs.close();
         auto s = path_to_das(p);
         return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
     }
 
-    char * builtin_fs_create_temp_directory ( const char * prefix, char * & error, Context * ctx, LineInfoArg * at ) {
-        error = nullptr;
-        std::error_code ec;
-        auto p = generate_unique_temp_path(prefix, "", ec);
-        if ( ec ) { error = ec_to_string(ec, ctx, at); return nullptr; }
-        if ( p.empty() ) return nullptr;
-        if ( !std::filesystem::create_directory(p, ec) || ec ) {
-            if ( ec ) error = ec_to_string(ec, ctx, at);
-            return nullptr;
-        }
-        auto s = path_to_das(p);
-        return ctx->allocateMaybeTempString(s.data(), uint32_t(s.size()), at);
+    char * builtin_fs_create_temp_file (
+        const char * prefix, const char * ext, char * & error,
+        Context * ctx, LineInfoArg * at
+    ) {
+        return create_temp(prefix, ext, false, error, ctx, at);
+    }
+
+    char * builtin_fs_create_temp_directory (
+        const char * prefix, char * & error, Context * ctx, LineInfoArg * at
+    ) {
+        return create_temp(prefix, "", true, error, ctx, at);
     }
 
     bool builtin_fs_disk_space ( const char * path, DiskSpaceInfo & info, char * & error, Context * ctx, LineInfoArg * at ) {

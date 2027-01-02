@@ -88,11 +88,11 @@ fopen(path, "rb") $(f) {
   env)` sets both (`cwd` empty inherits, `env` is `KEY=VALUE` overrides) - there is no cwd-only form.
   `process_drain` hands over each complete line of merged stdout+stderr ready right now and returns
   false at EOF, never blocking; `process_poll(p)` is the exit code or `process_running`;
-  `process_wait(p, timeout_sec)` the same with a wait; `process_terminate` / `process_kill` signal
-  the whole tree (a Windows job, a POSIX process group); `process_pid` / `process_alive(pid)` serve
-  a pid file. A relative `argv[0]` naming a path resolves against the caller's directory. Closing
-  the handle - leaving the block - kills a child still running. A child's exit code comes from
-  `def main() : int` or from `exit(N)`.
+  `process_wait(p, timeout_sec)` the same with a wait; `process_terminate` signals the child's tree
+  (a Windows job, a POSIX process group), and `process_kill` ends every process still descended from
+  the child; `process_pid` / `process_alive(pid)` serve a pid file. A relative `argv[0]` naming a
+  path resolves against the caller's directory. Closing the handle - leaving the block - kills a
+  child still running. A child's exit code comes from `def main() : int` or from `exit(N)`.
 
 ## Mutating operations and their three error forms
 

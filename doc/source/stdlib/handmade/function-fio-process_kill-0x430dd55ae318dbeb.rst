@@ -1,1 +1,1 @@
-Kills the child and everything it spawned: ``SIGKILL`` to its process group on POSIX, ``TerminateJobObject`` with exit code 9 on Windows.  Nothing in the child runs after this.
+Kills the child and everything it spawned: ``TerminateJobObject`` with exit code 9 on Windows; on Linux and macOS ``SIGKILL`` to every process still descended from the child, whatever process group it leads, and to the child's group, returning once each has exited; ``SIGKILL`` to the child's process group on other POSIX platforms.  Nothing in the child runs after this.

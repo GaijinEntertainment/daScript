@@ -666,9 +666,15 @@ def rmdir_rec_result(path : string) : fs_result_bool {
 typedef process = SubProcess?
 
 def with_process(argv : array<string>; cwd : string; env : array<string>; blk : block<(var p : process) : void>) {
-    //! Spawn `argv` as a long-lived child (no shell; a forward-slash ``argv[0]`` spawns everywhere), run `blk` with
-    //! the handle, then close it on scope exit - closing kills a child still running (the Windows job tree, the POSIX
-    //! group). `cwd` empty inherits; `env` is ``KEY=VALUE`` overrides. A binary that cannot start never throws: the handle reads as an exited child, exit 127, no output.
+    //!@nolint
+    //! Spawn `argv` as a long-lived child (no shell; a forward-slash
+    //! ``argv[0]`` spawns everywhere), run `blk` with the handle, then
+    //! close it on scope exit - closing kills a child still running
+    //! with its tree: the Windows job; on Linux and macOS every process
+    //! still descended from it; elsewhere its process group. `cwd` empty
+    //! inherits; `env` is ``KEY=VALUE`` overrides. A binary that cannot
+    //! start never throws: the handle reads as an exited child, exit
+    //! 127, no output.
     var p = unsafe(spawn_process(argv, cwd, env))
     invoke(blk, p)
     unsafe(close_process(p))
@@ -698,8 +704,11 @@ def run_and_capture(args : array<string>; cwd : string; env : array<string>; var
     //!@nolint
     //! Run an external command from `cwd` ("" inherits) with `env` ``KEY=VALUE`` overrides, capturing its stdout+stderr through ``popen_argv``.
     //! The exit code: -1 for a failed spawn, ``popen_timed_out`` when
-    //! `timeout_sec` passed first (the child's tree is killed), and on
-    //! POSIX 128 + N for a child killed by signal N, like ``$?``.
+    //! `timeout_sec` passed first (the child's tree is killed before the
+    //! call returns - the Windows job; on Linux and macOS every process
+    //! still descended from the child, whatever group it leads; elsewhere
+    //! the POSIX group), and on POSIX 128 + N for a child killed by
+    //! signal N, like ``$?``.
     //! No shell is involved, and a forward-slash ``args[0]`` spawns on every platform (``popen_argv`` hands Windows the backslash spelling).
     var captured : string
     let exit_code = unsafe(popen_argv(args, cwd, env, timeout_sec, $(f) {
