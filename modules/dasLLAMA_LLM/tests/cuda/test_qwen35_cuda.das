@@ -49,7 +49,7 @@ class private OnCuda : Qwen35Home {
     def override const load(path : string; how : LlmSettings; var why : string&) : LlmModel? => load_qwen35_cuda(path, how, why)
     def override const keeps(kv : KVDtype) : bool => kv != KVDtype.nvfp4 || g_cud.sm >= FP4_RUNG_SM
     //! a short window's multiplies are cut in more ways or fewer by the rows in it: up to 0.31 on an RTX 5060 Ti
-    def override const near_tie : float => 0.4
+    def override const near_tie(in_4_bits : bool) : float => in_4_bits ? NEAR_TIE_WIDE : 0.4
     def override const slot_of(m : LlmModel?; id : int64) : Slot? {
         var own = unsafe(reinterpret<Qwen35Cuda?>(m))
         return unsafe(addr<Slot?>(own.book.slots[held(own.book, id)]))
@@ -298,7 +298,7 @@ def test_short_ends(t : T?) {
     ask_model(t, MODEL, LlmSettings(ctx = 512l, streams = 1l, drafts = 0l, tower = TOWER, picture_cap = 256l), [("a picture's rows", @@not_a_picture)])
 }
 
-[test(description = "eight streams of 4096 tokens say what each says alone, in any windows, far into a context, after a step nobody takes and from whatever is kept of others", timeout = 240)]
+[test(description = "eight streams of 4096 tokens say what each says alone, near ties aside, in any windows, far into a context, after a step nobody takes and from whatever is kept of others", timeout = 240)]
 def test_eight_streams(t : T?) {
     eight_streams(t)
 }
@@ -367,7 +367,7 @@ def test_two_draft(t : T?) {
     two_draft(t, [("a round leaves on the card what steps leave after the same tokens, to a tenth", @@leave_what_steps_do)])
 }
 
-[test(description = "up to four streams draft together, each saying what it says alone, with drafts of the lowest ids and of every id", timeout = 240)]
+[test(description = "up to four streams draft together, each saying what it says alone, near ties aside, with drafts of the lowest ids and of every id", timeout = 240)]
 def test_four_draft(t : T?) {
     four_draft(t)
 }
@@ -382,7 +382,7 @@ def test_thirty_five_draft(t : T?) {
     thirty_five_draft(t)
 }
 
-[test(description = "a conversation that went on in rounds is taken up in place, from a copy, from the extra cache and from its file as if read afresh", timeout = 120)]
+[test(description = "a conversation that went on in rounds is taken up in place, from a copy, from the extra cache and from its file as if read afresh, near ties aside", timeout = 120)]
 def test_drafts_and_the_cache(t : T?) {
     drafts_and_the_cache(t)
 }
@@ -392,9 +392,10 @@ def test_one_slot_drafts(t : T?) {
     one_slot_drafts(t)
 }
 
-[test(description = "rounds past eight thousand tokens say what steps say, in each format of the cache", timeout = 240)]
+[test(description = "rounds past eight thousand tokens say what steps say, near ties aside, in each format of the cache", timeout = 240)]
 def test_far_rounds(t : T?) {
     far_rounds(t)
+    far_rounds_in_blocks(t)
 }
 
 [test(description = "behind a picture the head's rounds say what steps say, and their drafts stand", timeout = 120)]

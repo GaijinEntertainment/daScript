@@ -24,22 +24,12 @@ require daslib/math_bits
 
 let DRAFTING = path_join(MODELS, "Qwen3.5-0.8B-MTP-Q8_0.gguf")
 let STORY = "Mira kept seven goats on a hill above the harbour, and each goat wore a bell of a different metal. The smith Oren had cast them in the winter the lake froze, trading them for cheese and for one old map. "
+let STORY_STEADY = 60l         //! so much of its reply is held to steps: further on it goes round in a loop, where the way a text is cut into windows moves its logits by whole units
 let CODE = "def quicksort(a):\n    \"\"\"sorts a list\"\"\"\n"
 let DAYS = "Monday, Tuesday, Wednesday, Thursday, Friday, Saturday, Sunday, Monday, Tuesday, Wednesday,"
-let OVER_AND_OVER = "ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha"
+let OVER_AND_OVER = " ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha ha"
 // each goes on in one way alone: no kernel's rounding changes what is drawn
 let private SURE = ["1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,", "a b c d e f g a b c d e f g a b c d e f g a b c", "100, 99, 98, 97, 96, 95, 94, 93,"]
-
-struct Said {
-    toks : array<int64>
-    why : string
-    most : int64                //! the tokens of the longest answer
-    drafted : int64
-    accepted : int64
-    highest : int64             //! the highest id of a draft that stood
-    rng : int4                  //! where its random numbers stand after the last
-    under : float               //! the farthest a token of `forced` lay under the step's own pick, where the host has the logits
-}
 
 //! what stream `id`, or its checkpoint after `at` tokens, left on the card to go on from
 def private left_by(m : LlmModel?; id : int64; at : int64 = -1l) : array<array<float>> {
@@ -58,113 +48,9 @@ def private rows_seen(m : LlmModel?; id : int64) : int64 {
     return span.y - span.x
 }
 
-//! what stream `id` says next, `n` tokens of it or up to a refusal, `feed` its last token (-1 = its prompt was all) and `a_call` the
-//! most asked for at once; stream `twin` (-1 = none) goes along with it. Steps go on from the tokens of `forced` where it has any, in
-//! place of the stream's own
-def private says(var m : LlmModel?; id, feed, n, a_call : int64; twin : int64 = -1l; forced : array<int64> = array<int64>()) : Said {
-    var said = Said()
-    var inscope asks <- [DecodeAsk(id = id, feed = feed)]
-    if (twin >= 0l) {
-        asks |> push(DecodeAsk(id = twin, feed = feed))
-    }
-    var inscope answers : array<DecodeAnswer>
-    while (empty(said.why) && long_length(said.toks) < n) {
-        asks[0].max_tokens = min(a_call, n - long_length(said.toks))
-        m->decode(asks, answers)
-        let got & = unsafe(answers[0])
-        break if (empty(got.toks) && empty(got.why))        // the constraint admits none
-        said.toks |> push_from(got.toks)
-        said.why = got.why
-        said.most = max(said.most, long_length(got.toks))
-        said.drafted += got.drafted
-        said.accepted += got.accepted
-        for (r in range64(got.accepted)) {
-            said.highest = max(said.highest, got.toks[r])
-        }
-        if (!empty(forced) && got.toks[0] != forced[long_length(said.toks) - 1l]) {
-            let row & = unsafe(g_home->slot_of(m, id).s.logits)
-            said.under = max(said.under, row[got.toks[0]] - row[forced[long_length(said.toks) - 1l]])
-        }
-        if (!empty(said.toks)) {
-            for (ask in asks) {
-                ask.feed = empty(forced) ? said.toks |> back() : forced[long_length(said.toks) - 1l]
-            }
-        }
-    }
-    let slot = g_home->slot_of(m, id)
-    said.rng = slot != null ? slot.s.rng : int4()
-    return <- said
-}
-
-//! opens stream `id` on `prompt` and reads what the cache has none of, `mark` a checkpoint's row where that is above 0; how many rows it had
-def private opens(var m : LlmModel?; id : int64; prompt : array<int64>; how : SamplingParams = SamplingParams(); mark : int64 = 0l) : int64 {
-    var ask = StreamAsk(id = id, sampler = how, seed = 7)
-    ask.prompt := prompt
-    let had = m->begin(ask).cached
-    var at = had
-    if (mark > had) {
-        var inscope kept <- [PrefillAsk(id = id, rows = mark - had, keep_at <- [KeepAt(at = mark, opening = true)])]
-        m->prefill(kept)
-        at = mark
-    }
-    var inscope rows <- [PrefillAsk(id = id, rows = long_length(prompt) - at)]
-    m->prefill(rows)
-    return had
-}
-
-//! What a stream says in steps (`a_call` 1) or in rounds. On CUDA one row takes kernels that round otherwise than those of several:
-//! there the steps are of two streams that say the same
-def alone(var m : LlmModel?; prompt : array<int64>; n, a_call : int64; how : SamplingParams = SamplingParams(); mark : int64 = 0l; forced : array<int64> = array<int64>()) : Said {
-    let twin = a_call == 1l && m->info().home == "cuda" && m->info().max_streams > 1l ? 1l : -1l
-    m->cache_clear()
-    opens(m, 0l, prompt, how, mark)
-    if (twin >= 0l) {
-        opens(m, twin, prompt, how, mark)
-    }
-    var said <- says(m, 0l, -1l, n, a_call, twin, forced)
-    m->end(0l, StreamEnd())
-    if (twin >= 0l) {
-        m->end(twin, StreamEnd())
-    }
-    return <- said
-}
-
-let private NEAR_TIE_4 = 1.0            //! `near_tie` with a cache of 4 bits, where a last bit that rounds the other way is another of sixteen codes
-let private EDGE_ONE_IN = 12l           //! ... and of a reply that is drawn one token in so many may be another, at the edge between two tokens
-
-def private in_4_bits(m : LlmModel?) : bool {
-    let kept = m->stats().kept
-    return starts_with(kept, "{KVDtype.tq4} ") || starts_with(kept, "{KVDtype.nvfp4} ")
-}
-
-//! `said`, a reply to `prompt` drafted in rounds, is what steps say, `plain`. A card's rounds scan a deltanet's rows together, which rounds
-//! otherwise than a step does: there, and with a cache of 4 bits, it is token by token what a step says after the tokens ahead of it, near ties aside
-def private as_steps_say(t : T?; var m : LlmModel?; prompt, said, plain : array<int64>; what : string; how : SamplingParams = SamplingParams()) {
-    let coarse = in_4_bits(m)
-    let near = coarse ? NEAR_TIE_4 : g_home->near_tie()
-    if ((m->info().home == "metal" && !coarse) || sequence_equal(said, plain)) {
-        t |> equal(said, plain, what)
-        return
-    }
-    t |> equal(long_length(said), long_length(plain), what)
-    let best = sampler_is_argmax(how)
-    let by_host = SamplingParams(presence_penalty = 1.0e-6)     // too small to change a word: the host has the logits then
-    var inscope steps <- alone(m, prompt, long_length(said), 1l, best ? by_host : how, 0l, said)
-    var differ = long_length(said) - long_length(steps.toks)
-    t |> equal(best ? differ : 0l, 0l, what)
-    for (tok, step in said, steps.toks) {
-        differ += tok == step ? 0l : 1l
-    }
-    if (best) {
-        t |> success(steps.under < near, "{what}: {differ} of {long_length(said)} tokens are others than a step says, one {steps.under} under its pick")
-    } else {
-        t |> success(differ * EDGE_ONE_IN <= long_length(said), "{what}: {differ} of {long_length(said)} tokens are others than a step draws")
-    }
-}
-
 //! `prompt` answered in steps and in rounds, `n` tokens as `as_steps_say` holds them to; `fewest` drafts are to stand (-1 = more than one token in six), the longest
-//! answer is to have `most` tokens or more, and none more than `cap`; the tokens of the longest
-def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : array<int64>; n : int64; how : SamplingParams; what : string; most : int64 = 4l; cap : int64 = 4l; fewest : int64 = -1l) : int64 {
+//! answer is to have `most` tokens or more, and none more than `cap`; the tokens of the longest, and how many drafts stood of how many
+def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : array<int64>; n : int64; how : SamplingParams; what : string; most : int64 = 4l; cap : int64 = 4l; fewest : int64 = -1l) : tuple<most : int64; stood : int64; drafted : int64> {
     var inscope plain <- alone(m, prompt, n, 1l, how)
     var inscope rounds <- alone(m, prompt, n, 16l, how)
     as_steps_say(t, m, prompt, rounds.toks, plain.toks, "{what}: '{decode_(words, rounds.toks)}'", how)
@@ -172,7 +58,7 @@ def private both_say(t : T?; var m : LlmModel?; words : ModelText; prompt : arra
     t |> equal([plain.drafted, plain.most], [0l, 1l], "{what}: one token a call drafts nothing")
     let enough = fewest < 0l ? rounds.accepted > n / 6l : rounds.accepted >= fewest
     t |> success(enough && rounds.drafted > 0l && rounds.accepted <= rounds.drafted && rounds.most >= most && rounds.most <= cap, "{what}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.most} at most in an answer")
-    return rounds.most
+    return (most = rounds.most, stood = rounds.accepted, drafted = rounds.drafted)
 }
 
 //! opens a stream on each of `prompts`, their ids in order, drawn from as `hows` says where it does, and reads them all in one window
@@ -255,22 +141,27 @@ def private bytes_of(path : string) : array<uint8> {
 
 def private what_steps_say(t : T?; var m : LlmModel?; words : ModelText) {
     t |> success(m->info().speculates)
-    for (text in [STORY, CODE, DAYS]) {
+    for (text, n in [STORY, CODE, DAYS], [STORY_STEADY, 120l, 120l]) {
         var inscope prompt <- encode_(words, text)
-        both_say(t, m, words, prompt, 120l, SamplingParams(), "greedy")
+        both_say(t, m, words, prompt, n, SamplingParams(), "greedy")
     }
+    var stood = 0l
+    var drafted = 0l
     for (how, what in [SamplingParams(temp = 1.2, top_k = 20l, top_p = 0.95, min_p = 0.3), SamplingParams(temp = 0.5), SamplingParams(temp = 0.7, min_p = 0.05, presence_penalty = 0.01)],
             ["the largest logits", "a whole row", "a penalty"]) {
         for (text in SURE) {
             var inscope prompt <- encode_(words, text)
-            both_say(t, m, words, prompt, 40l, how, what)
+            let got = both_say(t, m, words, prompt, 40l, how, what)
+            stood += got.stood
+            drafted += got.drafted
         }
     }
+    t |> success(stood * 20l >= drafted * 17l, "{stood} of {drafted} stood: six to eight in ten do where the head goes on from a row before the last one said")
     for (how in [SamplingParams(penalty = 1.3), SamplingParams(presence_penalty = 1.5, frequency_penalty = 0.5)]) {
         var longest = 0l            // of the three replies: one alone may never have two drafts stand
         for (text in [STORY, CODE, DAYS]) {
             var inscope prompt <- encode_(words, text)
-            longest = max(longest, both_say(t, m, words, prompt, 60l, how, "what was said counts against a token", 2l))
+            longest = max(longest, both_say(t, m, words, prompt, 60l, how, "what was said counts against a token", 2l).most)
         }
         t |> success(longest >= 3l, "what was said counts against a token: {longest} at most in an answer")
     }
@@ -281,12 +172,12 @@ def private beside_a_neighbour(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope second <- encode_(words, CODE)
     var inscope want <- alone(m, first, 150l, 1l)
     var inscope want_second <- alone(m, second, 60l, 1l)
-    opens(m, 1l, first)
+    reads_all(m, 1l, first)
     var inscope said <- says(m, 1l, -1l, 30l, 16l)
     var inscope joined_replies : array<array<int64>>
     joined_replies |> reserve(2)
     for (_ in range(2)) {
-        opens(m, 2l, second)            // the first stream's last round is not folded yet
+        reads_all(m, 2l, second)            // the first stream's last round is not folded yet
         var inscope joined <- says(m, 2l, -1l, 1l, 1l)
         var inscope asks <- [DecodeAsk(id = 1l, feed = said.toks |> back()), DecodeAsk(id = 2l, feed = joined.toks |> back())]
         var inscope answers : array<DecodeAnswer>
@@ -350,11 +241,11 @@ def private stops_among_drafts(t : T?; var m : LlmModel?; words : ModelText) {
         turn |> push_from([for (x, _i in said, range64(stop_at + 1l)); x])
         let fed = long_length(turn)
         turn |> push_from(encode_(words, "\n\nassert quicksort([3, 1, 2]) ==", false))
-        t |> equal(opens(m, 1l, turn), fed, "the next turn has the stop and nothing past it")
+        t |> equal(reads_all(m, 1l, turn), fed, "the next turn has the stop and nothing past it")
         var inscope on <- says(m, 1l, -1l, 30l, 16l)
         m->end(1l, StreamEnd())
         var inscope want <- alone(m, turn, 30l, 1l)
-        t |> equal(on.toks, want.toks, "the next turn")
+        as_steps_say(t, m, turn, on.toks, want.toks, "the next turn")
     }
     t |> success(stopped, "a stop among a round's drafts")
 }
@@ -414,7 +305,7 @@ def private rounds_leave(var m : LlmModel?; prompt : array<int64>; streams : int
     m->cache_clear()
     for (ask in asks) {
         var inscope own <- [for (i in range64(long_length(prompt) - ask.id)); prompt[i]]      // the second a token shorter: it says something else
-        opens(m, ask.id, own, SamplingParams(temp = 1.2))       // greedy, some draft of every round stands
+        reads_all(m, ask.id, own, SamplingParams(temp = 1.2))       // greedy, some draft of every round stands
     }
     while (long_length(said) < 60l) {
         m->decode(asks, answers)
@@ -438,7 +329,7 @@ def private steps_leave(t : T?; var m : LlmModel?; prompt, said, ends : array<in
     var inscope asks <- [for (id in range64(2l)); DecodeAsk(id = id, feed = -1l)]
     m->cache_clear()
     for (ask in asks) {
-        opens(m, ask.id, prompt)
+        reads_all(m, ask.id, prompt)
     }
     var nth = 0
     for (tok, i in said, count(1)) {
@@ -475,14 +366,14 @@ def leave_what_steps_do(t : T?; var m : LlmModel?; words : ModelText) {
 }
 
 //! `more` = what this home alone is asked
-def two_draft(t : T?; more : array<Asked> = array<Asked>()) {
+def two_draft(t : T?; more : array<Asked> = array<Asked>(); path : string = DRAFTING) {
     var inscope all <- [
-        ("a stream says with drafts what it says with none, near ties on CUDA and Vulkan aside, greedy and sampled, its next tokens drawn from the largest logits, from whole rows and under penalties", @@what_steps_say),
-        ("a stream another one joins and leaves goes from rounds to steps and back and says what it says alone, near ties on CUDA and Vulkan aside, as does the one that joined", @@beside_a_neighbour),
+        ("a stream says with drafts what it says with none, near ties the home allows aside, greedy and sampled, its next tokens drawn from the largest logits, from whole rows and under penalties", @@what_steps_say),
+        ("a stream another one joins and leaves goes from rounds to steps and back and says what it says alone, near ties the home allows aside, as does the one that joined", @@beside_a_neighbour),
         ("a round past a stop token gives no more than the one behind it, and the next turn goes on from there", @@stops_among_drafts),
         ("the checkpoints two streams leave on the way through one window, some closer together than a convolution reaches back, have what calls that end at each leave, to a tenth: the states, the rows ahead of the next convolutions and the model's last row", @@checkpoints_in_one_window)]
     all |> push_from(more)
-    ask_model(t, DRAFTING, LlmSettings(ctx = 4096l, streams = 2l, checkpoints = 4l), all)
+    ask_model(t, path, LlmSettings(ctx = 4096l, streams = 2l, checkpoints = 4l), all)
 }
 
 def private after_one_window(t : T?; var m : LlmModel?; words : ModelText) {
@@ -595,7 +486,7 @@ def private low_ids_alone(t : T?; var m : LlmModel?; words : ModelText; ids : in
         var inscope prompt <- encode_(words, text)
         var inscope plain <- alone(m, prompt, 40l, 1l)
         var inscope rounds <- alone(m, prompt, 40l, 16l)
-        t |> equal(rounds.toks, plain.toks)
+        as_steps_say(t, m, prompt, rounds.toks, plain.toks, "of {ids}")
         t |> success(rounds.accepted > 0l && (text != STORY || (rounds.highest < 256l) == (ids > 0l)), "of {ids}: {rounds.accepted} of {rounds.drafted} accepted, {rounds.highest} the highest")
     }
     var inscope four <- [for (text in [STORY, SURE[0], DAYS, CODE]); encode_(words, text)]
@@ -603,14 +494,14 @@ def private low_ids_alone(t : T?; var m : LlmModel?; words : ModelText; ids : in
     t |> success(!any(said) $(own) => own.drafted == 0l, "of {ids}, all draft: {[for (own in said); own.drafted]}")
 }
 
-def four_draft(t : T?) {
+def four_draft(t : T?; path : string = DRAFTING) {
     let how = LlmSettings(ctx = 512l, streams = 4l)
-    ask_model(t, DRAFTING, how, [
-        ("streams whose prompts were read in one window, one of a single token among them, begin as each does alone, go on in rounds one after another and say what they do in steps, near ties on CUDA and Vulkan aside, and as many of their drafts stand", @@after_one_window),
-        ("two to four streams asked together for more than a token each all draft, one that is asked for a token beside them does not, and they say what they say in steps, near ties on CUDA and Vulkan aside, drawn from alike or each in its own way; their drafts stand as they do alone", @@drafting_together)])
+    ask_model(t, path, how, [
+        ("streams whose prompts were read in one window, one of a single token among them, begin as each does alone, go on in rounds one after another and say what they do in steps, near ties the home allows aside, and as many of their drafts stand", @@after_one_window),
+        ("two to four streams asked together for more than a token each all draft, one that is asked for a token beside them does not, and they say what they say in steps, near ties the home allows aside, drawn from alike or each in its own way; their drafts stand as they do alone", @@drafting_together)])
     for (ids in [256l, 0l]) {           // drafts are picked from the lowest ids alone, or from every one: the load settles which
         with_draft_rows_said(ids > 0l ? "{ids}" : "all") {
-            with_model(t, DRAFTING, how) $(var m; words) {
+            with_model(t, path, how) $(var m; words) {
                 low_ids_alone(t, m, words, ids)
             }
         }
@@ -635,12 +526,12 @@ def private short_beside_long(t : T?; var m : LlmModel?; words : ModelText) {
 }
 
 //! `more` = what this home alone is asked
-def eight_draft(t : T?; more : array<Asked> = array<Asked>()) {
+def eight_draft(t : T?; more : array<Asked> = array<Asked>(); path : string = DRAFTING) {
     var inscope all <- [
-        ("of four, five and eight streams asked together all draft on CUDA and the four alone on the other homes, and each says what it says in steps, near ties on CUDA and Vulkan aside; on CUDA some round of each count keeps more than a draft", @@all_draft_or_four),
-        ("short chats beside chats of thousands of tokens all draft, eight on CUDA and four elsewhere, and each says what it says in steps, near ties on CUDA and Vulkan aside", @@short_beside_long)]
+        ("of four, five and eight streams asked together all draft on CUDA and the four alone on the other homes, and each says what it says in steps, near ties the home allows aside; on CUDA some round of each count keeps more than a draft", @@all_draft_or_four),
+        ("short chats beside chats of thousands of tokens all draft, eight on CUDA and four elsewhere, and each says what it says in steps, near ties the home allows aside", @@short_beside_long)]
     all |> push_from(more)
-    ask_model(t, DRAFTING, LlmSettings(ctx = 4096l, streams = 8l), all)
+    ask_model(t, path, LlmSettings(ctx = 4096l, streams = 8l), all)
 }
 
 def private nine_of_them(t : T?; var m : LlmModel?; words : ModelText) {
@@ -692,49 +583,46 @@ def private taken_up_after_rounds(t : T?; var m : LlmModel?; words : ModelText) 
     // read in the same two pieces: a prompt read in one rounds otherwise
     var inscope want <- alone(m, first, 60l, 1l, SamplingParams(), common)
     var inscope want_other <- alone(m, other, 40l, 1l, SamplingParams(), common)
-    var inscope turn := first
-    turn |> push_from(want.toks, encode_(words, " Nobody knew why the road stopped", false))
-    var inscope want_turn <- alone(m, turn, 40l, 1l)
     m->cache_clear()
-    opens(m, 1l, first, SamplingParams(), common)
+    reads_all(m, 1l, first, SamplingParams(), common)
     var inscope said <- says(m, 1l, -1l, 30l, 16l)
-    t |> equal(opens(m, 2l, other), common, "the shared rows")
+    t |> equal(reads_all(m, 2l, other), common, "the shared rows")
     var inscope said_other <- says(m, 2l, -1l, 40l, 16l)
     var inscope rest <- says(m, 1l, said.toks |> back(), 30l, 16l)
     said.toks |> push_from(rest.toks)
-    t |> equal(said.toks, want.toks, "the stream it was copied off")
     t |> success(said.accepted > 0l && said_other.accepted > 0l && rest.accepted > 0l)
     m->end(1l, StreamEnd(keep = true, head = "first"))
     m->end(2l, StreamEnd())
+    var inscope turn := first
+    turn |> push_from(said.toks, encode_(words, " Nobody knew why the road stopped", false))
     let held = long_length(first) + 59l
     t |> equal(m->cached_len(turn), held, "the prompt and all of the reply that was fed")
-    t |> equal(opens(m, 3l, turn), held)
+    t |> equal(reads_all(m, 3l, turn), held)
     var inscope said_turn <- says(m, 3l, -1l, 40l, 16l)
-    t |> equal(said_turn.toks, want_turn.toks, "the next turn")
     m->end(3l, StreamEnd(keep = true, head = "turn"))
     // two long prompts take both slots, and the conversation goes out to the extra cache
     for (id in [4l, 5l]) {
         var inscope filler <- [for (i in range64(900l)); 1000l + id * 100l + i % 50l]
-        opens(m, id, filler)
+        reads_all(m, id, filler)
     }
     for (id in [4l, 5l]) {
         m->end(id, StreamEnd())
     }
-    turn |> push_from(want_turn.toks)
-    let far = m->cached_len(turn)
-    t |> equal(far, long_length(turn) - 1l, "out there with all that was fed")
-    turn |> push_from(encode_(words, " And so", false))
-    t |> equal(opens(m, 6l, turn), far)
+    var inscope later := turn
+    later |> push_from(said_turn.toks)
+    let far = m->cached_len(later)
+    t |> equal(far, long_length(later) - 1l, "out there with all that was fed")
+    later |> push_from(encode_(words, " And so", false))
+    t |> equal(reads_all(m, 6l, later), far)
     var inscope back_again <- says(m, 6l, -1l, 30l, 16l)
     m->end(6l, StreamEnd())
-    var inscope want_back <- alone(m, turn, 30l, 1l)
-    t |> equal(back_again.toks, want_back.toks, "back from the extra cache")
-    if (m->info().home == "metal") {
-        t |> equal(said_other.toks, want_other.toks, "over a copied opening")
-    } else {
-        as_steps_say(t, m, other, said_other.toks, want_other.toks, "over a copied opening")
-    }
     t |> success(back_again.accepted > 0l)
+    var inscope want_turn <- alone(m, turn, 40l, 1l)
+    var inscope want_later <- alone(m, later, 30l, 1l)
+    as_steps_say(t, m, first, said.toks, want.toks, "the stream it was copied off")
+    as_steps_say(t, m, other, said_other.toks, want_other.toks, "over a copied opening")
+    as_steps_say(t, m, turn, said_turn.toks, want_turn.toks, "the next turn")
+    as_steps_say(t, m, later, back_again.toks, want_later.toks, "back from the extra cache")
 }
 
 def private saved_right_after_a_round(t : T?; var m : LlmModel?; words : ModelText) {
@@ -743,13 +631,13 @@ def private saved_right_after_a_round(t : T?; var m : LlmModel?; words : ModelTe
         let later = path_join(folder, "b.ctx")
         var inscope turn <- encode_(words, STORY)
         m->cache_clear()
-        opens(m, 1l, turn)
+        reads_all(m, 1l, turn)
         var inscope said <- says(m, 1l, -1l, 30l, 16l)
         t |> success(said.accepted > 0l)
         m->end(1l, StreamEnd(keep = true, head = "tale"))
         var inscope saved <- m->context_save(path)
         t |> equal(saved.why, "")
-        opens(m, 3l, [for (i in range64(300l)); 1000l + i % 50l])       // a pass of another's folds in what a round leaves owed
+        reads_all(m, 3l, [for (i in range64(300l)); 1000l + i % 50l])       // a pass of another's folds in what a round leaves owed
         var inscope again <- m->context_save(later)
         t |> equal(again.why, "")
         t |> success(sequence_equal(bytes_of(path), bytes_of(later)), "the file is the same as once another stream was read")
@@ -760,11 +648,11 @@ def private saved_right_after_a_round(t : T?; var m : LlmModel?; words : ModelTe
         turn |> push_from(said.toks)
         let fed = long_length(turn) - 1l
         turn |> push_from(encode_(words, " Nobody knew why the road stopped", false))
-        t |> equal(opens(m, 2l, turn), fed, "all that was fed")
+        t |> equal(reads_all(m, 2l, turn), fed, "all that was fed")
         var inscope on <- says(m, 2l, -1l, 40l, 16l)
         m->end(2l, StreamEnd())
         var inscope want <- alone(m, turn, 40l, 1l)
-        t |> equal(on.toks, want.toks)
+        as_steps_say(t, m, turn, on.toks, want.toks, "off the file")
     }
 }
 
@@ -810,9 +698,9 @@ def private saved_beside_another(t : T?; var m : LlmModel?; words : ModelText) {
     }
 }
 
-def drafts_and_the_cache(t : T?) {
-    ask_model(t, DRAFTING, LlmSettings(ctx = 1024l, streams = 2l, extra_tokens = 2048l), [
-        ("a conversation that went on in rounds is taken up by its next turn, by a stream that shares its opening while it runs, and from the extra cache, and says what it says fresh, near ties on CUDA and Vulkan aside where it was copied while it ran", @@taken_up_after_rounds),
+def drafts_and_the_cache(t : T?; path : string = DRAFTING) {
+    ask_model(t, path, LlmSettings(ctx = 1024l, streams = 2l, extra_tokens = 2048l), [
+        ("a conversation that went on in rounds is taken up by its next turn, by a stream that shares its opening while it runs, and from the extra cache, and says what it says fresh, near ties the home allows aside", @@taken_up_after_rounds),
         ("a conversation saved right after a round comes back with every token that round kept, and goes on as if read afresh", @@saved_right_after_a_round),
         ("a conversation whose rounds another stream shared is saved with zeros where the drafting head's rows of its last token would lie, and with rows of its own ahead of them", @@saved_beside_another)])
 }
@@ -820,16 +708,16 @@ def drafts_and_the_cache(t : T?) {
 def private loses_the_one_slot(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope turn <- encode_(words, STORY)
     m->cache_clear()
-    opens(m, 1l, turn)
+    reads_all(m, 1l, turn)
     var inscope said <- says(m, 1l, -1l, 30l, 16l)
     t |> success(said.accepted > 0l)
     m->end(1l, StreamEnd(keep = true, head = "tale"))
-    opens(m, 2l, [for (i in range64(900l)); 1000l + i % 50l])
+    reads_all(m, 2l, [for (i in range64(900l)); 1000l + i % 50l])
     m->end(2l, StreamEnd())
     turn |> push_from(said.toks)
     let fed = long_length(turn) - 1l
     turn |> push_from(encode_(words, " Nobody knew why the road stopped", false))
-    t |> equal(opens(m, 3l, turn), fed, "all that was fed")
+    t |> equal(reads_all(m, 3l, turn), fed, "all that was fed")
     var inscope on <- says(m, 3l, -1l, 40l, 16l)
     m->end(3l, StreamEnd())
     var inscope want <- alone(m, turn, 40l, 1l)
@@ -861,7 +749,7 @@ def private under_a_constraint(t : T?; var m : LlmModel?; words : ModelText) {
         turn |> push_from(said.toks)
         let fed = long_length(turn)
         turn |> push_from(encode_(words, " and so on", false))
-        t |> equal(opens(m, 1l, turn), fed, "all that was said, once")
+        t |> equal(reads_all(m, 1l, turn), fed, "all that was said, once")
         m->end(1l, StreamEnd())
     }
 }
@@ -872,12 +760,12 @@ def private saved_alone(t : T?; var m : LlmModel?; words : ModelText) {
         for (name in ["fresh", "behind"]) {
             if (name == "behind") {
                 m->cache_clear()
-                opens(m, 2l, [for (i in range64(600l)); 1000l + i % 50l])
+                reads_all(m, 2l, [for (i in range64(600l)); 1000l + i % 50l])
                 says(m, 2l, -1l, 20l, 16l)
                 m->end(2l, StreamEnd())
                 m->cache_clear()
             }
-            opens(m, 1l, encode_(words, OVER_AND_OVER))        // no reply: its rounds are as long as the drafts of the one before stood, and their sums round otherwise
+            reads_all(m, 1l, encode_(words, OVER_AND_OVER))        // no reply: its rounds are as long as the drafts of the one before stood, and their sums round otherwise
             m->end(1l, StreamEnd(keep = true, head = "short"))
             var inscope saved <- m->context_save(path_join(folder, name))
             t |> equal(saved.why, "")
@@ -894,21 +782,27 @@ def private saved_alone(t : T?; var m : LlmModel?; words : ModelText) {
     }
 }
 
-def one_slot_drafts(t : T?) {
-    ask_model(t, DRAFTING, LlmSettings(ctx = 1024l, streams = 1l, extra_tokens = 2048l), [
+def one_slot_drafts(t : T?; path : string = DRAFTING) {
+    ask_model(t, path, LlmSettings(ctx = 1024l, streams = 1l, extra_tokens = 2048l), [
         ("a conversation whose one slot another takes right after a round comes back from the extra cache and goes on as if read afresh", @@loses_the_one_slot),
         ("a stream under a constraint takes steps however many tokens a call may bring, and where the constraint takes no more each token it said was fed once: the next turn goes on from the last", @@under_a_constraint),
         ("the file of a conversation is the same whatever another one left in its slot: nothing of that one is in it", @@saved_alone)])
 }
 
+//! what a model goes on with word for word, told it over and over
+def private told_over(words : ModelText) : array<int64> {
+    let own = g_home->repeats()
+    return <- encode_(words, empty(own) ? STORY : own)
+}
+
 def private far_in_rounds(t : T?; var m : LlmModel?; words : ModelText) {
-    var inscope tale <- encode_(words, STORY)
+    var inscope tale <- told_over(words)
     let ctx = m->info().ctx
     for (n in [600l, 2740l, ctx - 60l]) {
         var inscope prompt <- [for (i in range64(n)); tale[i % long_length(tale)]]
         var inscope plain <- alone(m, prompt, 100l, 1l)
         var inscope rounds <- alone(m, prompt, 100l, 16l)
-        t |> equal(rounds.toks, plain.toks, "past {n} tokens")
+        as_steps_say(t, m, prompt, rounds.toks, plain.toks, "past {n} tokens")
         t |> equal(rounds.why, plain.why)
         t |> equal(long_length(rounds.toks), min(100l, ctx - n + 1l))
         t |> success(rounds.accepted > 20l, "past {n} tokens: {rounds.accepted} of {rounds.drafted} accepted")
@@ -925,20 +819,24 @@ def private drafts_in_blocks(t : T?; var m : LlmModel?; words : ModelText) {
 }
 
 def private far_in_blocks(t : T?; var m : LlmModel?; words : ModelText) {
-    var inscope tale <- encode_(words, STORY)
+    var inscope tale <- told_over(words)
     var inscope prompt <- [for (i in range64(m->info().ctx - 60l)); tale[i % long_length(tale)]]
     both_say(t, m, words, prompt, 60l, SamplingParams(), "{m->stats().kept}, far")
 }
 
 let private BLOCK_FORMATS = [KVDtype.q8_0, KVDtype.tq4, KVDtype.nvfp4]
 
-//! past eight thousand tokens, where another attention reads them, in each format of the cache
-def far_rounds(t : T?) {
+//! past eight thousand tokens, where another attention reads them
+def far_rounds(t : T?; path : string = DRAFTING) {
+    ask_model(t, path, LlmSettings(ctx = 8600l, streams = 2l), [("a stream that goes on in rounds says what it says in steps, near ties the home allows aside, and the last token its context has room for is its last; so do a short and a long one together", @@far_in_rounds)])
+}
+
+//! ... with the cache in each format of blocks
+def far_rounds_in_blocks(t : T?; path : string = DRAFTING) {
     var how = LlmSettings(ctx = 8600l, streams = 2l)
-    ask_model(t, DRAFTING, how, [("a stream that goes on in rounds says what it says in steps, and the last token its context has room for is its last; so do a short and a long one together", @@far_in_rounds)])
     for (kv in BLOCK_FORMATS) {
         how.kv = kv
-        ask_model(t, DRAFTING, how, [("{kv}: drafts stand, and the replies are what steps say, near ties aside", @@drafts_in_blocks), ("{kv}: ... and far into a context", @@far_in_blocks)])
+        ask_model(t, path, how, [("{kv}: drafts stand, and the replies are what steps say, near ties aside", @@drafts_in_blocks), ("{kv}: ... and far into a context", @@far_in_blocks)])
     }
 }
 
@@ -1095,14 +993,16 @@ def by_each_side(t : T?; var m : LlmModel?; prompts : array<array<int64>>; sides
 // ===== a block drafter in place of the head =====
 
 //! `blk` with the file at `trunk` served with a made block drafter beside it: of shape `s`, `s.dim` and `s.vocab` the model's own, going by the model's
-//! layer `back` ahead of its last; the other layer it reads is to be ignored: layer 6, or the last where `back` > 0
+//! layer `back` ahead of its last; the other layer it reads is to be ignored: layer 6 or the one before the last of fewer, or the last where `back` > 0
 def with_made_drafter(t : T?; trunk : string; s : DflashShape; wrong : MadeWrong; back : int64; hashed : bool; asked : LlmSettings; blk : block<(var m : LlmModel?; words : ModelText; drafter : string) : void>) {
     return if (lacks(t, [trunk]))
     in_a_folder(t) $(folder) {
-        var inscope f <- open_qwen35(trunk, false)
+        var inscope f <- open_qwen35(trunk, false, false, "", false, weights_arch(trunk))
         t |> equal(f.why, "")
         let path = path_join(folder, "made.gguf")
         var shape = s
+        shape.heads = s.heads * f.shape.dim / s.dim         // as many as cover the trunk's whole row
+        shape.kv_heads = s.kv_heads * f.shape.dim / s.dim
         shape.dim = f.shape.dim
         shape.vocab = f.shape.vocab
         var inscope norm <- f32_values(f.weights, f.out_norm)
@@ -1111,7 +1011,7 @@ def with_made_drafter(t : T?; trunk : string; s : DflashShape; wrong : MadeWrong
         }
         let last = f.shape.layers - 1l
         let by_last = back == 0l
-        write_dflash(t, path, shape, by_last ? [6l, last] : [last - back, last], norm, wrong, by_last ? 1l : 0l)
+        write_dflash(t, path, shape, by_last ? [min(6l, last - 1l), last] : [last - back, last], norm, wrong, by_last ? 1l : 0l)
         unmap(f.weights)
         var how := asked
         how.extra_host &&= g_home->name() != "metal"
@@ -1133,8 +1033,8 @@ def ask_blocks(t : T?; asked : LlmSettings; checks : array<Asked>; trunk : strin
 
 def private blocks_say_what_steps_say(t : T?; var m : LlmModel?; words : ModelText) {
     t |> success(m->info().speculates)
-    for (text, stand in [OVER_AND_OVER, STORY, DAYS], [100l, 0l, 0l]) {
-        both_say(t, m, words, encode_(words, text), 150l, SamplingParams(), "greedy", 1l, 8l, stand)      // CODE has two tokens near a tie
+    for (text, n, stand in [OVER_AND_OVER, STORY, DAYS], [150l, STORY_STEADY, 150l], [100l, 0l, 0l]) {
+        both_say(t, m, words, encode_(words, text), n, SamplingParams(), "greedy", 1l, 8l, stand)      // CODE has two tokens near a tie
     }
     for (how in [SamplingParams(temp = 0.5), SamplingParams(temp = 0.7, min_p = 0.05, presence_penalty = 0.01)]) {
         for (text in SURE) {
@@ -1161,9 +1061,9 @@ def private blocks_and_the_cache(t : T?; var m : LlmModel?; words : ModelText) {
     let common = long_length(opening)
     var inscope want <- alone(m, opening, 80l, 1l)
     m->cache_clear()
-    opens(m, 1l, opening, SamplingParams(), common - 2l)
+    reads_all(m, 1l, opening, SamplingParams(), common - 2l)
     var inscope said <- says(m, 1l, -1l, 40l, 16l)
-    t |> equal(opens(m, 2l, opening), common - 2l, "the shared rows")
+    t |> equal(reads_all(m, 2l, opening), common - 2l, "the shared rows")
     t |> equal(g_home->ring_rows(m, 1l, common - 2l), g_home->ring_rows(m, 2l, common - 2l), "the drafter's rows of them")
     var inscope other <- says(m, 2l, -1l, 40l, 16l)
     t |> success(other.accepted >= 30l, "over a copied opening: {other.accepted} of {other.drafted} accepted")
@@ -1175,21 +1075,21 @@ def private blocks_and_the_cache(t : T?; var m : LlmModel?; words : ModelText) {
     var inscope turn := opening
     turn |> push_from(want.toks)
     let fed = long_length(turn) - 1l
-    t |> equal(opens(m, 3l, turn), fed)
+    t |> equal(reads_all(m, 3l, turn), fed)
     var inscope on <- says(m, 3l, -1l, 40l, 16l)
     t |> success(on.accepted >= 30l, "the next turn: {on.accepted} of {on.drafted} accepted")
     turn |> push_from(on.toks)
     var inscope ring <- g_home->ring_rows(m, 3l, long_length(turn) - 1l)
     m->end(3l, StreamEnd(keep = true, head = "turn"))
     for (id in [4l, 5l]) {      // longer than the conversation: a row left over from one of these would lie at a position the conversation has too
-        opens(m, id, [for (i in range64(long_length(turn) + 60l)); 1000l + id * 100l + i % 50l])
+        reads_all(m, id, [for (i in range64(long_length(turn) + 60l)); 1000l + id * 100l + i % 50l])
     }
     for (id in [4l, 5l]) {
         m->end(id, StreamEnd())
     }
     let far = m->cached_len(turn)
     t |> equal(far, long_length(turn) - 1l, "out there with all that was fed")
-    t |> equal(opens(m, 6l, turn), far)
+    t |> equal(reads_all(m, 6l, turn), far)
     t |> equal(rows_seen(m, 6l), far + 1l, "the drafter has every row there was, and the one read since")
     t |> equal(g_home->ring_rows(m, 6l, far), ring, "... as they were")
     var inscope back_again <- says(m, 6l, -1l, 40l, 16l)
@@ -1202,7 +1102,7 @@ def private blocks_and_the_cache(t : T?; var m : LlmModel?; words : ModelText) {
 //! a turn on `prompt`, drafted for in blocks and saved to `path`: the next one in place, and off the file
 def private comes_back(t : T?; var m : LlmModel?; prompt : array<int64>; path : string) {
     var inscope turn := prompt
-    opens(m, 1l, turn)
+    reads_all(m, 1l, turn)
     var inscope said <- says(m, 1l, -1l, 40l, 16l)
     m->end(1l, StreamEnd(keep = true, head = "first"))
     turn |> push_from(said.toks)
@@ -1214,7 +1114,7 @@ def private comes_back(t : T?; var m : LlmModel?; prompt : array<int64>; path : 
         if (from_file) {
             m->cache_clear()
             for (id in [4l, 5l]) {      // the slots' rings get rows of others
-                opens(m, id, [for (i in range64(300l)); 1000l + id * 100l + i % 50l])
+                reads_all(m, id, [for (i in range64(300l)); 1000l + id * 100l + i % 50l])
             }
             for (id in [4l, 5l]) {
                 m->end(id, StreamEnd())
@@ -1222,7 +1122,7 @@ def private comes_back(t : T?; var m : LlmModel?; prompt : array<int64>; path : 
             var inscope back <- m->context_restore(path)
             t |> equal(back.why, "")
         }
-        let fed = opens(m, 2l, turn)
+        let fed = reads_all(m, 2l, turn)
         t |> equal(fed, long_length(turn) - 1l)
         t |> equal(rows_seen(m, 2l), min(fed, 256l) + 1l, "the drafter has every row its window reaches, and the one read since")
         var inscope on <- says(m, 2l, -1l, 40l, 16l)
@@ -1245,13 +1145,13 @@ def private blocks_come_back(t : T?; var m : LlmModel?; words : ModelText) {
 }
 
 //! two streams whose context is longer than the drafter's window
-def two_with_blocks(t : T?) {
+def two_with_blocks(t : T?; path : string = MODEL; drafting : string = DRAFTING) {
     let how = LlmSettings(ctx = 700l, streams = 2l, extra_tokens = 1400l, extra_host = true)
     ask_blocks(t, how, [
         ("a stream a block drafter drafts for says what it says with none, greedy, drawn and under a penalty, over a window of keys that goes round, up to the end of its context", @@blocks_say_what_steps_say),
         ("a conversation it drafted for is taken up by its next turn and by a stream that shares its opening with the drafts standing as before, and from the extra cache, in main memory where the home keeps one there, which keeps the drafter's rows too, with the same words", @@blocks_and_the_cache),
-        ("a conversation it drafted for, shorter than the drafter's window and longer, comes back from a file with the drafter's rows: its next turn drafts and says what it does in place", @@blocks_come_back)])
-    ask_blocks(t, how, [("... and so it says in place of a head of the model's own", @@blocks_say_what_steps_say)], DRAFTING)
+        ("a conversation it drafted for, shorter than the drafter's window and longer, comes back from a file with the drafter's rows: its next turn drafts and says what it does in place", @@blocks_come_back)], path)
+    ask_blocks(t, how, [("... and so it says in place of a head of the model's own", @@blocks_say_what_steps_say)], drafting)
 }
 
 def private blocks_and_neighbours(t : T?; var m : LlmModel?; words : ModelText) {
@@ -1279,8 +1179,8 @@ def private blocks_and_neighbours(t : T?; var m : LlmModel?; words : ModelText) 
         }
     }
     ends_all(m, prompts)
-    for (own, alone_, i in said, want, count()) {
-        t |> equal(own, [for (x, _i in alone_.toks, range64(long_length(own))); x], "stream {i}")
+    for (own, alone_, prompt, i in said, want, prompts, count()) {
+        as_steps_say(t, m, prompt, own, [for (x, _i in alone_.toks, range64(long_length(own))); x], "stream {i}")
     }
     t |> success(stood >= 24l, "{stood} drafts of the second stood")
 }
@@ -1306,12 +1206,12 @@ def private blocks_together(t : T?; var m : LlmModel?; words : ModelText) {
 }
 
 //! `more` = what this home alone is asked
-def four_with_blocks(t : T?; more : array<Asked> = array<Asked>()) {
+def four_with_blocks(t : T?; more : array<Asked> = array<Asked>(); path : string = MODEL) {
     var inscope all <- [
-        ("streams read in one window go on through a block drafter one after another and in steps together, each as it does alone", @@blocks_and_neighbours),
-        ("two to four streams asked together for more than a token each all get blocks drafted, one that is asked for a token beside them does not, and they say what they say in steps, near ties on CUDA and Vulkan aside; the drafts stand as they do alone", @@blocks_together)]
+        ("streams read in one window go on through a block drafter one after another and in steps together, each as it does alone, near ties the home allows aside", @@blocks_and_neighbours),
+        ("two to four streams asked together for more than a token each all get blocks drafted, one that is asked for a token beside them does not, and they say what they say in steps, near ties the home allows aside; the drafts stand as they do alone", @@blocks_together)]
     all |> push_from(more)
-    ask_blocks(t, LlmSettings(ctx = 512l, streams = 4l), all)
+    ask_blocks(t, LlmSettings(ctx = 512l, streams = 4l), all, path)
 }
 
 def private blocks_for_eight_or_four(t : T?; var m : LlmModel?; words : ModelText) {
@@ -1320,8 +1220,8 @@ def private blocks_for_eight_or_four(t : T?; var m : LlmModel?; words : ModelTex
 
 def eight_with_blocks(t : T?) {
     ask_blocks(t, LlmSettings(ctx = 4096l, streams = 8l), [
-        ("a block drafter drafts for four, five and eight streams asked together on CUDA and for the four alone on the other homes, and each says what it says in steps, near ties on CUDA and Vulkan aside", @@blocks_for_eight_or_four),
-        ("it drafts for short chats beside chats of thousands of tokens, eight on CUDA and four elsewhere, and each says what it says in steps, near ties on CUDA and Vulkan aside", @@short_beside_long)])
+        ("a block drafter drafts for four, five and eight streams asked together on CUDA and for the four alone on the other homes, and each says what it says in steps, near ties the home allows aside", @@blocks_for_eight_or_four),
+        ("it drafts for short chats beside chats of thousands of tokens, eight on CUDA and four elsewhere, and each says what it says in steps, near ties the home allows aside", @@short_beside_long)])
 }
 
 def private saved_past_a_refusal(t : T?; var m : LlmModel?; words : ModelText) {
@@ -1332,7 +1232,7 @@ def private saved_past_a_refusal(t : T?; var m : LlmModel?; words : ModelText) {
         var refused = 0l
         for (n in range64(2l, 10l)) {
             m->cache_clear()
-            opens(m, 1l, prompt)
+            reads_all(m, 1l, prompt)
             var inscope said <- says(m, 1l, -1l, n, 16l)
             let fed = long_length(prompt) + long_length(said.toks) - 1l
             past += rows_seen(m, 1l) > fed ? 1 : 0
@@ -1346,7 +1246,7 @@ def private saved_past_a_refusal(t : T?; var m : LlmModel?; words : ModelText) {
             t |> equal(back.tokens, fed)
             var inscope turn := prompt
             turn |> push_from(said.toks)
-            t |> equal(opens(m, 2l, turn), fed)
+            t |> equal(reads_all(m, 2l, turn), fed)
             t |> equal(rows_seen(m, 2l), fed + 1l, "the drafter's rows after {n} tokens: those saved, and the one read since")
             m->end(2l, StreamEnd())
         }
@@ -1356,7 +1256,7 @@ def private saved_past_a_refusal(t : T?; var m : LlmModel?; words : ModelText) {
 }
 
 def private cut_short(t : T?; var m : LlmModel?; _words : ModelText) {
-    opens(m, 1l, [for (i in range64(400l)); 1000l + i % 50l])
+    reads_all(m, 1l, [for (i in range64(400l)); 1000l + i % 50l])
     t |> equal(rows_seen(m, 1l), 256l, "the conversation before")
     m->end(1l, StreamEnd())
     var ask = StreamAsk(id = 2l, seed = 7)

@@ -18,6 +18,7 @@ require daslib/strings_boost
 class private OnCpu : Qwen35Home {
     def override const name : string => "cpu"
     def override const away : string => ""
+    def override const near_tie(_in_4_bits : bool) : float => 0.0
     def override const repeats : string => " a b c d e f g"         // at a sentence's end this model likes a line of its own as much as the tale
     def override const refuses(path : string; how : LlmSettings) : string => refuses_qwen35moe_cpu(path, how)
     def override const image_name(path : string; how : LlmSettings) : string => qwen35moe_cpu_image(path, how)
