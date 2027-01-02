@@ -3,9 +3,9 @@ options indenting = 4
 
 module lint_fixups shared private
 
-//! Building blocks of the lint passes' ``--fix`` edits: the source
-//! text of a node or a range, the checks a rewrite must pass, and
-//! the ``LintFix`` constructors the rules share.
+//! What the lint passes share: the source text of a node or a range,
+//! the ``--fix`` edits with the checks a rewrite must pass, and the
+//! tests of an expression's shape.
 
 require daslib/ast_boost
 require daslib/strings_boost
@@ -291,6 +291,74 @@ def public lint_has_annotation(annotations; name : string) : bool {
     //! argument carries `name`
     for (a in annotations) {
         return true if (a.name == name)
+    }
+    return false
+}
+
+//! The name of the generic ``fn`` is an instance of, when module
+//! ``module_name`` owns that generic; "" otherwise.
+def public lint_generic_name(fn : Function const?; module_name : string) : string {
+    let root = root_generic(fn)
+    let owned = root != null && root._module != null && root._module.name == module_name
+    return owned ? string(root.name) : ""
+}
+
+//! ``e0`` under the value adapters the typer wraps a chain link in
+//! on a pointer auto-dereference: ``ExprRef2Value``, ``ExprPtr2Ref``.
+def public peel_chain_adapter(e0 : Expression const?) : Expression const? {
+    var e : Expression const? = e0
+    while (e != null) {
+        if (e is ExprRef2Value) {
+            e = (e as ExprRef2Value).subexpr
+        } elif (e is ExprPtr2Ref) {
+            e = (e as ExprPtr2Ref).subexpr
+        } else {
+            break
+        }
+    }
+    return e
+}
+
+//! Whether two chains of fields and indexes over one variable name
+//! the same storage; an index is a variable or a constant.
+def public chain_equal(a0 : Expression const?; b0 : Expression const?) : bool {
+    let a = peel_chain_adapter(a0)
+    let b = peel_chain_adapter(b0)
+    if (a == null || b == null) return false
+    if (a is ExprVar) {
+        return false if (!(b is ExprVar))
+        return (a as ExprVar).variable == (b as ExprVar).variable
+    }
+    if (a is ExprField) {
+        return false if (!(b is ExprField))
+        let af = a as ExprField
+        let bf = b as ExprField
+        return af.name == bf.name && chain_equal(af.value, bf.value)
+    }
+    if (a is ExprAt) {
+        return false if (!(b is ExprAt))
+        let aa = a as ExprAt
+        let ba = b as ExprAt
+        return chain_index_equal(aa.index, ba.index) && chain_equal(aa.subexpr, ba.subexpr)
+    }
+    return false
+}
+
+def private chain_index_equal(a0 : Expression const?; b0 : Expression const?) : bool {
+    let a = peel_chain_adapter(a0)
+    let b = peel_chain_adapter(b0)
+    if (a == null || b == null) return false
+    if (a is ExprVar && b is ExprVar) {
+        return (a as ExprVar).variable == (b as ExprVar).variable
+    }
+    if (a is ExprConstInt && b is ExprConstInt) {
+        return (a as ExprConstInt).value == (b as ExprConstInt).value
+    }
+    if (a is ExprConstUInt && b is ExprConstUInt) {
+        return (a as ExprConstUInt).value == (b as ExprConstUInt).value
+    }
+    if (a is ExprConstString && b is ExprConstString) {
+        return (a as ExprConstString).value == (b as ExprConstString).value
     }
     return false
 }

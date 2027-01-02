@@ -1487,7 +1487,9 @@ def document_module_lint_fixups(_root : string) {
     var mod = find_module("lint_fixups")
     var groups <- array<DocGroup>(
         group_by_regex("Fixes", mod, %regex~(lint_fix_message|lint_fix|lint_range|lint_span_text|lint_expr_text|lint_has_comment|lint_replace_fix|lint_span_fix|lint_call_fix|lint_fix_site_ok|lint_merge_fixes|lint_unwritten_arg|lint_is_operand|lint_operand_text|lint_indent_of|lint_fills_lines|lint_token_fix|lint_name_counts|lint_function_names|lint_visible_modules|lint_int_literal_as)$%%),
-        group_by_regex("Annotations", mod, %regex~(lint_has_annotation)$%%)
+        group_by_regex("Annotations", mod, %regex~(lint_has_annotation)$%%),
+        group_by_regex("Expression shapes", mod,
+            %regex~(lint_generic_name|peel_chain_adapter|chain_equal)$%%)
     )
     document("Lint fix helpers", mod, "lint_fixups.rst", groups)
 }
