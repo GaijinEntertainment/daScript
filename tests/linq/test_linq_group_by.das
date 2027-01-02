@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq_boost
 
-require _common
+require _linq_common
 
 [test(description = "_group_by_lazy buckets arrays and iterators by primitive and struct keys, keeps member access, and yields no groups for an empty input")]
 def test_group_by_lazy(t : T?) {

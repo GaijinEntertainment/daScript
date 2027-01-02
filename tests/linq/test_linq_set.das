@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq_boost
 
-require _common
+require _linq_common
 
 [test(description = "distinct removes duplicates for iterators, structs, arrays, empty input, array result and in place")]
 def test_distinct(t : T?) {

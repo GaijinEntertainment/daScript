@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq
 
-require _common
+require _linq_common
 
 [test(description = "default_empty yields the supplied default for an empty sequence and leaves a non-empty one unchanged, also for struct types")]
 def test_defaultempty(t : T?) {

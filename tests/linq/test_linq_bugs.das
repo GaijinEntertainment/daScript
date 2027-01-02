@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq_boost
 
-require _common
+require _linq_common
 require daslib/cmp
 
 // ============================================================================

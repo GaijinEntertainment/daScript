@@ -5,8 +5,8 @@ require daslib/fio
 require strings
 require math
 
-require fs
-require log
+require fmt_fs
+require fmt_log
 
 require daslib/jobque_boost
 require daslib/das_source_formatter
@@ -74,7 +74,7 @@ def private collect_files(input_paths : array<string>; var cache : table<string;
     for (path in input_paths) {
         if (path |> ends_with(".das")) {
             if (!fexist(path)) {
-                log::error("Unable to open '{path}'")
+                fmt_log::error("Unable to open '{path}'")
                 return false
             }
             if (!cache |> key_exists(path)) {
@@ -82,8 +82,8 @@ def private collect_files(input_paths : array<string>; var cache : table<string;
                 files |> push <| path
             }
         } else {
-            if (!fs::scan_dir(path, cache, files, ".das")) {
-                log::error("Unable to scan given path '{path}'")
+            if (!fmt_fs::scan_dir(path, cache, files, ".das")) {
+                fmt_log::error("Unable to scan given path '{path}'")
                 return false
             }
         }
@@ -109,7 +109,7 @@ def private collect_files_from_list(list_file : string; var cache : table<string
             }
         }
     }
-    if (!opened) log::error("Unable to open file list '{list_file}'")
+    if (!opened) fmt_log::error("Unable to open file list '{list_file}'")
     return opened
 }
 
@@ -133,7 +133,7 @@ def private drop_excluded_files(args : array<string>; var files : array<string>)
             }
             continue if (empty(excludePath))
             if (path |> find(excludePath) >= 0) {
-                log::info("Excluding file '{path}' mask '{excludePath}'")
+                fmt_log::info("Excluding file '{path}' mask '{excludePath}'")
                 files |> erase(idx)
                 break
             }
@@ -175,29 +175,29 @@ def private format_one_strip_file(file : string; verify, verbose : bool; max_lin
     let changed = diff_result.differ
     if (!open) {
         if (!fexist(file)) {
-            log::warn("'{file}' no longer exists, skipped")
+            fmt_log::warn("'{file}' no longer exists, skipped")
             return
         }
-        log::info("-- {file}")
-        log::error("Unable to open '{file}'")
+        fmt_log::info("-- {file}")
+        fmt_log::error("Unable to open '{file}'")
         strip_failures++
         return
     }
     if (verify) {
         if (changed) {
-            log::error("Unformatted file '{file}'")
-            log::info(diff_result.log)
+            fmt_log::error("Unformatted file '{file}'")
+            fmt_log::info(diff_result.log)
             verified = false
         }
         return
     }
     if (!changed) {
-        log::info("-- {file}")
+        fmt_log::info("-- {file}")
         return
     }
     if (!stripped_source_compiles(file, after)) {
-        log::info("-- {file}")
-        log::error("Comment strip broke compilation of '{file}'; file left unchanged")
+        fmt_log::info("-- {file}")
+        fmt_log::error("Comment strip broke compilation of '{file}'; file left unchanged")
         strip_failures++
         return
     }
@@ -210,16 +210,16 @@ def private format_one_strip_file(file : string; verify, verbose : bool; max_lin
     }
     if (write) {
         let stripped = after != format_source_string(before, false)
-        log::info(stripped ? "++ {file} (comments stripped)" : "++ {file}")
+        fmt_log::info(stripped ? "++ {file} (comments stripped)" : "++ {file}")
         if (stripped) {
             stripped_count++
         }
         if (verbose) {
-            log::info(diff_result.log)
+            fmt_log::info(diff_result.log)
         }
     } else {
-        log::info("-- {file}")
-        log::error("Unable to open '{file}' for writing")
+        fmt_log::info("-- {file}")
+        fmt_log::error("Unable to open '{file}' for writing")
         strip_failures++
     }
 }
@@ -243,19 +243,19 @@ def private format_one_file(file : string; verify, verbose, strip_comments : boo
     let changed = diff_result.differ
     if (!open) {
         if (!fexist(file)) {
-            log::warn("'{file}' no longer exists, skipped")
+            fmt_log::warn("'{file}' no longer exists, skipped")
             return
         }
-        log::info("-- {file}")
-        log::error("Unable to open '{file}'")
+        fmt_log::info("-- {file}")
+        fmt_log::error("Unable to open '{file}'")
     } elif (verify) {
         if (changed) {
-            log::error("Unformatted file '{file}'")
-            log::info(diff_result.log)
+            fmt_log::error("Unformatted file '{file}'")
+            fmt_log::info(diff_result.log)
             verified = false
         }
     } elif (!changed) {
-        log::info("-- {file}")
+        fmt_log::info("-- {file}")
     } else {
         var write = false
         fopen(file, "wb") $(fw) {
@@ -265,13 +265,13 @@ def private format_one_file(file : string; verify, verbose, strip_comments : boo
             }
         }
         if (write) {
-            log::info("++ {file}")
+            fmt_log::info("++ {file}")
             if (verbose) {
-                log::info(diff_result.log)
+                fmt_log::info(diff_result.log)
             }
         } else {
-            log::info("-- {file}")
-            log::error("Unable to open '{file}' for writing")
+            fmt_log::info("-- {file}")
+            fmt_log::error("Unable to open '{file}' for writing")
         }
     }
 }
@@ -281,7 +281,7 @@ def private drop_format_disabled_files(var files : array<string>) : array<Format
     var skipped : array<string>
     var jobs <- partition_by_format_policy(files, skipped)
     for (file in skipped) {
-        log::info("-- {file} (format_enabled = false)")
+        fmt_log::info("-- {file} (format_enabled = false)")
     }
     return <- jobs
 }
@@ -306,7 +306,7 @@ def private run_format_jobs(var jobs : array<FormatJob>; threadsNum : int; verif
                     plain_files |> pop()
                     unsafe {
                         new_job <| @ capture(& verified, := args) {
-                            log::init_log(args)
+                            fmt_log::init_log(args)
                             format_one_file(file, verify, verbose, false, max_line_length, verified)
                             status |> notify_and_release
                         }
@@ -326,7 +326,7 @@ def private run_format_jobs(var jobs : array<FormatJob>; threadsNum : int; verif
 [export]
 def main() {
     let args <- get_command_line_arguments()
-    log::init_log(args)
+    fmt_log::init_log(args)
     let threadsNum = max(args |> get_arg("--t") <| get_total_hw_threads(), 1)
     let verify = args |> find_index("--verify") >= 0
     let verbose = args |> find_index("--verbose") >= 0
@@ -339,7 +339,7 @@ def main() {
     collect_input_paths(args, "--path", inputPaths)
     var files : array<string>
     if (!collect_files(inputPaths, seen, files)) {
-        log::error("Unable to collect files list\n")
+        fmt_log::error("Unable to collect files list\n")
         unsafe(fio::exit(1))
         return
     }
@@ -348,7 +348,7 @@ def main() {
     collect_input_paths(args, "--files-from", listPaths)
     for (lf in listPaths) {
         if (!collect_files_from_list(lf, seen, files)) {
-            log::error("Unable to collect files list\n")
+            fmt_log::error("Unable to collect files list\n")
             unsafe(fio::exit(1))
             return
         }
@@ -366,26 +366,30 @@ def main() {
     run_format_jobs(jobs, threadsNum, verify, verbose, max_line_length, args, verified, strip_failures, stripped_count)
 
     if (stripped_count > 0) {
-        log::verdict("comments were deleted from {stripped_count} file(s) — before committing, run the harvester agent over their strip diff (the '(comments stripped)' files above)")
+        fmt_log::verdict("comments were deleted from {stripped_count} file(s) — before " +
+            "committing, run the harvester agent over their strip diff (the '(comments " +
+            "stripped)' files above)")
     }
 
     if (strip_failures > 0) {
-        log::verdict("Failed! {strip_failures} file(s) not stripped in {time_dt_hr(get_time_usec(startTime))}")
+        let took = time_dt_hr(get_time_usec(startTime))
+        fmt_log::verdict("Failed! {strip_failures} file(s) not stripped in {took}")
         unsafe(fio::exit(1))
         return
     }
 
     if (verify) {
         if (verified) {
-            log::verdict("Verified! {filesNum} files in {time_dt_hr(get_time_usec(startTime))}")
+            fmt_log::verdict("Verified! {filesNum} files in {time_dt_hr(get_time_usec(startTime))}")
             return
         } else {
-            log::verdict("Verification failed! {filesNum} files in {time_dt_hr(get_time_usec(startTime))}")
+            let took = time_dt_hr(get_time_usec(startTime))
+            fmt_log::verdict("Verification failed! {filesNum} files in {took}")
             unsafe(fio::exit(1))
         }
     }
 
-    log::verdict("Complete! {filesNum} files in {time_dt_hr(get_time_usec(startTime))}")
+    fmt_log::verdict("Complete! {filesNum} files in {time_dt_hr(get_time_usec(startTime))}")
 }
 
 // options debugger

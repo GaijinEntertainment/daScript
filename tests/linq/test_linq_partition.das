@@ -5,7 +5,7 @@ require math
 
 require daslib/linq_boost
 
-require _common
+require _linq_common
 
 [test(description = "skip and skip_while drop the leading elements for iterators, structs, arrays and in place")]
 def test_skip(t : T?) {

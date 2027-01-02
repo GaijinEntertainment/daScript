@@ -7,7 +7,7 @@ require daslib/linq
 require daslib/linq_boost
 require daslib/linq_fold
 
-require _common
+require _linq_common
 require daslib/cmp
 
 [test(description = "join matches elements of two sequences by key for iterators, structs and arrays, as array and as sequence")]
@@ -179,10 +179,7 @@ def test_left_join(t : T?) { // nolint:STYLE038 flat list of independent run arm
         t |> equal(arr[2]._0, 3)
         t |> success(arr[2]._1)
     }
-    // Cross-module user-struct cases — previously blocked by the splitTypeName
-    // template-instance bug. Option<_common::Pet> reification now works because
-    // find_unique_structure correctly locates the cached reified struct rather
-    // than minting a duplicate per call site.
+    // another module's structs: Option<_linq_common::Pet> reifies once
     t |> run("left join — user-struct keys (Person+Pet): unmatched left, multi-match") @(t : T?) {
         var query = left_join(
             persons,

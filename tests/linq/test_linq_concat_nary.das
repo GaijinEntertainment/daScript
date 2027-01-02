@@ -3,7 +3,7 @@ require daslib/linq
 require daslib/linq_boost
 require dastest/testing_boost public
 
-require _common
+require _linq_common
 
 
 // N-ary concat (3..8 sources). The binary forms live in test_linq_concat.das;

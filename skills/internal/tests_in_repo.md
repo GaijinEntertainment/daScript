@@ -114,8 +114,12 @@ with a comment on that line saying which test needs it.
 
 ## Shared fixtures and the hyphen trap
 
-Shared test helpers go in `_common.das` module files (e.g. `tests/linq/_common.das`). A
-require path cannot contain a hyphen, so a hyphenated tool directory (`utils/detect-dupe/`,
+Shared test helpers go in a `_<topic>_common.das` module file (e.g.
+`tests/linq/_linq_common.das`). A module declared `shared` and any other module of the tree never
+have the same name: once a process has loaded the `shared` one, a `require` spelled the same way
+that resolves to the other file is a compile error.
+
+A require path cannot contain a hyphen, so a hyphenated tool directory (`utils/detect-dupe/`,
 `utils/find-dupe/`) is unreachable by path - those tools keep their `[test]` files *inside*
 the directory and require the sibling module by bare name. A test needing a shared fixture
 should keep the fixture in its own directory rather than reaching across the tree.

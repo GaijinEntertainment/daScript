@@ -4,7 +4,7 @@ require dastest/testing_boost public
 
 require daslib/linq_boost
 
-require _common
+require _linq_common
 
 [test(description = "count returns the element or long count, honors a predicate, and handles none-match and all-match predicates")]
 def test_count(t : T?) {

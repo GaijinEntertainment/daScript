@@ -11,7 +11,7 @@ require daslib/sql_linq
 require bench_table
 require bench_args
 require benchstat
-require utils
+require bench_utils
 require table_fmt
 require bench_stand
 

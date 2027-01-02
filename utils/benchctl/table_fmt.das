@@ -3,7 +3,7 @@ options gen2
 require math
 require strings
 
-require utils
+require bench_utils
 
 struct TableData {
     rows : array<TableRow?>
