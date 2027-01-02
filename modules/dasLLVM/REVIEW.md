@@ -197,10 +197,10 @@ answers to it wherever the diff puts it under this module, and to this checklist
   `plain_mad`, `v_madd`, `v_nmsub` or `v_msub`, or a `madd` or `nmsub` of `vecmath_ieee` (also
   spelled `op::`), with a product that can round, and that emits this step without `true` for
   `in_strict_too`, leaves that overload registered through `withStrictNode`
-  (`include/daScript/ast/ast_interop.h`, repo root) with a node that calls a `strict_*` function of
-  `include/daScript/simulate/fused_math.h` (repo root).** In a module with `options strict_math` the
-  JIT rounds each such product and its sum apart; an interpreter without that node rounds them once.
-  A product by a power of two never rounds.
+  (`include/daScript/ast/ast_interop.h`) with a function that is or reaches a `strict_*` function,
+  or an `_unfused` or `_strict` body, of `include/daScript/simulate/`, and rounds each such product
+  and its sum apart.** The JIT rounds them apart under `options strict_math`. A product by a power
+  of two can round only if it overflows, or if the power is a fraction and the product underflows.
 
 - **A diff that changes the machine code a twinned emitter produces - its body, the arm a call
   selects, or the feature set its output is lowered under - leaves that code run, over the operand
@@ -229,7 +229,8 @@ answers to it wherever the diff puts it under this module, and to this checklist
   (`ARCHITECTURE_EXE.md#exe-global-init-walk`). A promoted module's global initializers are program
   code, and a walk that skips them leaves the address globals they need null in the exe.
 
-- **A diff that builds a feature string for a machine that has a force knob - a
-  `forced_plus_features` append in `daslib/llvm_jit_common.das` - appends the forced names
-  AFTER the detected host features.** LLVM's `SubtargetFeatures` takes the last occurrence of a
-  name, so a forced feature placed first is silently overridden by detection.
+- **A diff that adds or changes a feature string holding the names of `DAS_JIT_X64_FORCE_FEATURES`
+  or `DAS_JIT_ARM64_FORCE_FEATURES` - one built from `forced_plus_features` or
+  `target_plus_features` (`daslib/llvm_jit_common.das`) - puts those names last.** LLVM's
+  `SubtargetFeatures` takes the last occurrence of a name, so a `-x` of host detection after a
+  forced `+x` silently turns it off.

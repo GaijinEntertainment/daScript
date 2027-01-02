@@ -41,8 +41,9 @@ runtime fuses and nothing more, and the key of dasLLVM's DLL cache folds it. Bot
 `sin`, `cos`, `tan`, the vector `tanh` and `rsqrt_est` in place, with the same steps fused; for the
 other functions with such a step - `sincos`, `asin`, `acos`, `atan`, `atan2`, their `_est` forms,
 the matrix and quaternion functions - every tier calls the runtime. So one box gives one answer in
-the interpreter and in both JITs, and two boxes that run one build give the same one. A product by
-two, as in `smoothstep` of a vector, never rounds, so it is the same fused or not.
+the interpreter and in both JITs, and two boxes that run one build give the same one. The product
+by two in `smoothstep` of a vector cannot round, as its other factor is between 0 and 1, so it is
+the same fused or not.
 
 AOT code follows the flags it is compiled with. AOT code that CMake builds in this tree takes the
 tree's flags and gives the interpreter's bits; a host that builds AOT code with its own CMake sets
