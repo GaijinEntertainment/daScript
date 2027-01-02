@@ -175,11 +175,16 @@ def test_planes_taken(t : T?) {
     t |> success(find(why, "n is floats in rows of 4") >= 0, why)
     var inscope none = WeightFile()
     t |> success(find(read_gguf(none, path_join(dir_, "nowhere.gguf")) $(var _r, _head) {}, "cannot map") >= 0)
-    for (kind, d, n, want in [GGML_TYPE_Q8_0, GGML_I32], [32l, 2l], [2l, 32l], ["w is not 2 by 32", "w is stored as"]) {
+    for (kind, d, n, as_floats, want in [GGML_TYPE_Q8_0, GGML_I32, GGML_TYPE_F8_E4M3, GGML_TYPE_F8_E4M3], [32l, 2l, 2l, 2l], [2l, 32l, 32l, 32l],
+            [false, false, false, true], ["w is not 2 by 32", "w is stored as", "w is stored as F8_E4M3", "w is stored as F8_E4M3"]) {
         unmap(short)
         put_gguf(path, 0ul, 0l, kind)
         let refused = read_gguf(short, path) $(var r, _head) {
-            plane(short, r, "w", d, n)
+            if (as_floats) {
+                wide_plane(short, r, "w", d, n)
+            } else {
+                plane(short, r, "w", d, n)
+            }
         }
         t |> success(find(refused, want) >= 0, "'{refused}', '{want}' expected")
     }

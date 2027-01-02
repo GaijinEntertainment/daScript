@@ -145,12 +145,16 @@ def private own_scale(f : WeightFile; var r : PlaneReader; name : string; parts 
     return v
 }
 
-//! where tensor `name` is among the file's, read from here on; -1 = the file is refused, it has none
+//! where tensor `name` is among the file's, read from here on; -1 = the file is refused, for it has none, or has it in FP8 and is a GGUF
 def private take(var r : PlaneReader; name : string) : int {
     let i = gguf_find_tensor(r.meta, name)
     if (i < 0) {
         refuse(r, "the file has no {name}")
         return i
+    }
+    if (r.meta.tensors[i].ggml_type == GGML_TYPE_F8_E4M3 && !r.meta.hf_snapshot) {
+        refuse(r, "{name} is stored as F8_E4M3, which is read from a folder alone")
+        return -1
     }
     r.taken |> insert(name)
     return i
