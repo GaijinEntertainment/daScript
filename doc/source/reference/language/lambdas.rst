@@ -103,7 +103,9 @@ By default, capture by copy is used. If copy is not available, the ``unsafe`` ke
 
 .. _lambdas_finalizer:
 
-Lambdas can be deleted, which causes finalizers to be called on all captured data  (see :ref:`Finalizers <finalizers>`).
+Lambdas can be deleted, which causes finalizers to be called on captured data  (see :ref:`Finalizers <finalizers>`),
+what ``capture`` names by move or by clone included. What is captured by reference, a raw pointer and another lambda
+are left alone: the lambda does not own them.
 Because copies alias the same capture frame, ``delete`` requires ``unsafe`` —
 the caller is asserting no other live copy exists:
 

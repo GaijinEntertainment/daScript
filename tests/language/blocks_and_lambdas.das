@@ -516,6 +516,47 @@ def test_lambda_finalizes_moved_and_cloned_captures(t : T?) {
     }
 }
 
+[test(description = "deleting a lambda finalizes neither the pointee of a raw pointer it captured, nor an array it captured by reference, nor the captures of a lambda it captured")]
+def test_lambda_leaves_what_it_does_not_own(t : T?) {
+    t |> run("raw pointer") @(t : T?) {
+        var tracker = new LcmTracker(id = 7)
+        g_lcm_finalized = 0
+        var lam <- @() : int => tracker.id
+        unsafe {
+            delete lam
+        }
+        t |> equal(g_lcm_finalized, 0)
+        t |> equal(tracker.id, 7)
+        unsafe {
+            delete tracker
+        }
+    }
+    t |> run("array captured by reference") @(t : T?) {
+        var trackers <- lcm_trackers()
+        g_lcm_finalized = 0
+        unsafe {
+            var lam <- @ capture(& trackers) () : int => length(trackers)
+            delete lam
+        }
+        t |> equal(g_lcm_finalized, 0)
+        t |> equal(length(trackers), 3)
+        delete trackers
+    }
+    t |> run("another lambda") @(t : T?) {
+        var inner <- lcm_lambda_moving_trackers()
+        g_lcm_finalized = 0
+        var outer <- @() : int => invoke(inner)
+        unsafe {
+            delete outer
+        }
+        t |> equal(g_lcm_finalized, 0)
+        t |> equal(invoke(inner), 3)
+        unsafe {
+            delete inner
+        }
+    }
+}
+
 // a lambda is a copyable, pointer-shaped value: '=' aliases the
 // capture frame, and deleting one is unsafe
 typedef Counter = lambda<() : int>

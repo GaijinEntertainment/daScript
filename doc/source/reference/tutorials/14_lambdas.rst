@@ -130,7 +130,7 @@ A lambda is a heap-allocated struct. The full lifecycle is:
 Captured fields are automatically deleted on destruction unless:
 
 - The field was captured **by reference** (not owned)
-- The field was captured **by move/clone** with ``doNotDelete``
+- The field is a raw pointer or another lambda (not owned)
 - The field type is POD (int, float — no cleanup needed)
 
 Finally block
