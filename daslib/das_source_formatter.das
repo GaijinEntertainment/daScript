@@ -289,7 +289,8 @@ def private reader_macro_end(ctx : FormatterCtx) : int {
 def parse_token(var ctx : FormatterCtx) { // nolint:STYLE037,STYLE038 — flat token-class dispatch; splitting would hide the shape
     ctx |> skip_spaces()
     if (ctx.eof) {
-        ctx.tokens |> push(ctx.tokens[0])
+        let first = ctx.tokens[0]
+        ctx.tokens |> push(first)
         return
     }
 
