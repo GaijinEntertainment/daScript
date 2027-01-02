@@ -27,7 +27,7 @@ class public Serializer {
     def remaining : int {
         //! Returns how many bytes are left to read;
         //! the largest int when the stream does not know.
-        return 0x7fffffff
+        return INT_MAX
     }
 }
 
@@ -248,9 +248,15 @@ def public serialize(var arch : Archive; var value : array<auto(TT)>) {
         } else {
             let len = arch |> read_length(0)
             let pass_limit = max(65536 / max(typeinfo sizeof(type<TT>), 1), 1)
+            var left_before = -1
             while (length(value) < len && arch.stream->OK()) {
                 let start = length(value)
-                let chunk = min(len - start, clamp(arch.stream->remaining(), 1, pass_limit))
+                let left = arch.stream->remaining()
+                let knows_size = left != INT_MAX
+                let last_pass_read_nothing = left == left_before
+                let chunk = min(len - start,
+                    knows_size && last_pass_read_nothing ? start : clamp(left, 1, pass_limit))
+                left_before = left
                 let stop = start + chunk
                 let room = long_capacity(value)
                 if (int64(stop) > room) {
@@ -261,9 +267,9 @@ def public serialize(var arch : Archive; var value : array<auto(TT)>) {
                     arch |> _::serialize(value[index])
                 }
             }
-            if (length(value) != len) {
-                unsafe { delete value; }
-            }
+        }
+        if (!arch.stream->OK()) {
+            unsafe { delete value; }
         }
     } else {
         var len = length(value)

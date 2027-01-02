@@ -36,6 +36,10 @@ struct public DeclaredAfterChoice {
     id : int
 }
 
+struct template FieldOnlyTemplate {
+    x : KT
+}
+
 struct public FieldOnlyStruct {
     id : int
 }

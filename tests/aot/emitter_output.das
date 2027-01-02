@@ -51,6 +51,15 @@ def test_const_ptr_emit(t : T?) {
     }
 }
 
+def private emit_fixture(t : T?; fixture : string) : string {
+    var cpp = ""
+    using() $(var cop : CodeOfPolicies) {
+        cpp = aot("{get_das_root()}/tests/aot/{fixture}.das", false, false, cop)
+    }
+    t |> success(!empty(cpp), "{fixture}: emitter produced output")
+    return cpp
+}
+
 [test(description = "Emitting a module with a template member produces C++ with no unresolved auto or alias type", timeout = 1200)]
 def test_template_member_emit(t : T?) {
     var cpp = ""
@@ -64,23 +73,27 @@ def test_template_member_emit(t : T?) {
     t |> success(find(cpp, "DAS_COMMENT(alias)") < 0, "no unresolved alias type in output")
 }
 
+[test(description = "A template struct of another module is not defined in the AOT C++: when a template struct of the program names it in a field, and when remove_unused_symbols = false keeps every struct", timeout = 1200)]
+def test_foreign_template_struct_is_not_emitted(t : T?) {
+    for (fixture in ["_foreign_template_field_fixture", "_foreign_template_kept_fixture"]) {
+        let cpp = t |> emit_fixture(fixture)
+        t |> success(find(cpp, "struct FieldOnlyTemplate \{") < 0,
+            "{fixture}: FieldOnlyTemplate is not defined")
+        t |> success(find(cpp, "struct DeclaredAfterChoice;") >= 0,
+            "{fixture}: DeclaredAfterChoice of _aot_so_mod is declared")
+    }
+}
+
 [test(description = "Emitting a program that constructs a struct writes each field's copy, and the in-process emit leaves no AST node for the exit leak check", timeout = 1200)]
 def test_make_struct_emit(t : T?) {
-    var cpp = ""
-    using() $(var cop : CodeOfPolicies) {
-        cpp = aot("{get_das_root()}/tests/aot/_make_struct_fixture.das", false, false, cop)
-    }
+    let cpp = t |> emit_fixture("_make_struct_fixture")
     t |> success(find(cpp, ".x),(1));") >= 0, "field x is copied")
     t |> success(find(cpp, ".y),(2));") >= 0, "field y is copied")
 }
 
 [test(description = "With remove_unused_symbols = false, every uncalled function gets one C++ wrapper of its own and an unused global's initializer is emitted as code", timeout = 1200)]
 def test_kept_unused_symbols_emit(t : T?) {
-    var cpp = ""
-    using() $(var cop : CodeOfPolicies) {
-        cpp = aot("{get_das_root()}/tests/aot/_unused_symbols_kept_fixture.das", false, false, cop)
-    }
-    t |> success(!empty(cpp), "emitter produced output")
+    let cpp = t |> emit_fixture("_unused_symbols_kept_fixture")
     t |> success(find(cpp, "/* das_global") < 0, "no global initializer is commented out")
     t |> success(find(cpp, "das_fn_by_mnh(__context__,/*twice") >= 0,
         "g_unused = @@twice is emitted")
@@ -102,11 +115,7 @@ def test_kept_unused_symbols_emit(t : T?) {
 
 [test(description = "A program struct or enum named like a runtime, std or bound C++ name gets the _S or _E prefix in AOT C++; any other name stays as written", timeout = 1200)]
 def test_runtime_names_are_prefixed(t : T?) {
-    var cpp = ""
-    using() $(var cop : CodeOfPolicies) {
-        cpp = aot("{get_das_root()}/tests/aot/_runtime_names_fixture.das", false, false, cop)
-    }
-    t |> success(!empty(cpp), "emitter produced output")
+    let cpp = t |> emit_fixture("_runtime_names_fixture")
     t |> success(find(cpp, "struct _Spair") >= 0, "a std name is prefixed")
     t |> success(find(cpp, "struct _Sbuiltin_print") >= 0,
         "a bound function's C++ name is prefixed")
