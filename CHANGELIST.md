@@ -234,6 +234,7 @@
 
 ### Bug Fixes
 
+- **`@@` of an `[unsafe_operation]` function needs `unsafe`** (#5420) - the address compiled anywhere and a call through it asked for nothing, so the mark was one `@@` away from meaning nothing. `let f = @@wipe` is now error 31013 outside `unsafe`; write `unsafe(@@wipe)`. The same holds for an instance of a generic that got the mark from an unsafe `operator :=`, `=` or `<-`. The method table the compiler builds for a class asks for nothing. The job starters of `daslib/jobque_boost` (`new_job`, `new_thread`, `parallel_for` and its kin, the `team_parallel_*` family) take the address of the clone of what their lambda captures, so a capture whose `operator :=` is marked now needs the call inside `unsafe`.
 - **A constant call after one that fails to simulate no longer crashes the compiler** (#5439) - with two calls the folder runs at compile time, a failed simulation of the first left the second running on a context with no code: SIGSEGV instead of the error. Every call now asks whether the simulation failed.
 - **`orthonormal_inverse` of a `float3x3` and of a `float3x4` returns the inverse** - it returned a matrix with a zero row or with its columns shifted.
 - **`keep_alive` marks fewer functions as recursive** - a function that only reaches one callee by two paths no longer counts as one that can recurse, so a call of it no longer counts toward the host's hook.

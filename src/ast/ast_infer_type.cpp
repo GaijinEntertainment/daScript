@@ -1495,6 +1495,7 @@ namespace das {
             } else {
                 verifyType(expr->type);
             }
+            if (expr->func->unsafeOperation && !expr->func->builtIn && !safeExpression(expr)) reportUnsafeAddr(expr);
         } else if (fns.size() == 0) {
             if (!expr->funcType) {
                 reportFunctionNotFound(expr);

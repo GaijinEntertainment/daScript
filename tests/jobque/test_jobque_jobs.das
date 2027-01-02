@@ -137,6 +137,50 @@ def test_new_job_multiple(t : T?) {
 
 // ---- new_thread test ----
 
+struct UnsafeCloneCapture {
+    v : int
+}
+
+[unsafe_operation]
+def operator :=(var a : UnsafeCloneCapture; b : UnsafeCloneCapture) {
+    a.v = b.v
+}
+
+[test(description = "new_job inside `unsafe(...)` clones a capture whose `operator :=` is marked [unsafe_operation]")]
+def test_new_job_unsafe_clone_capture(t : T?) {
+    let captured = UnsafeCloneCapture(v = 7)
+    with_job_que() {
+        with_channel(1) $(ch) {
+            unsafe(new_job() @ capture(= captured) () {
+                ch |> push_clone(IntVal(v = captured.v))
+                ch |> notify_and_release
+            })
+            var result = 0
+            ch |> for_each_clone() $(val : IntVal#) {
+                result = val.v
+            }
+            t |> equal(7, result)
+        }
+    }
+}
+
+[test(description = "`unsafe(parallel_for(...))` reaches the job the macro makes, for a capture whose `operator :=` is marked [unsafe_operation]")]
+def test_parallel_for_unsafe_clone_capture(t : T?) {
+    let captured = UnsafeCloneCapture(v = 7)
+    var results : array<int>
+    results |> resize(4)
+    var first = unsafe(addr(results[0]))
+    with_job_que() {
+        unsafe(parallel_for(0, 4, 2) $(job_begin, job_end, wg) {
+            for (i in range(job_begin, job_end)) {
+                unsafe(first[i]) = captured.v
+            }
+            wg |> notify_and_release
+        })
+    }
+    t |> equal(results[0] + results[1] + results[2] + results[3], 28)
+}
+
 [test(description = "new_thread runs its lambda on a dedicated thread")]
 def test_new_thread_basic(t : T?) {
     t |> run("new_thread executes in dedicated thread") @(t : T?) {

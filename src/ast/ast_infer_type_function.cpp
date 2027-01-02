@@ -1633,19 +1633,33 @@ namespace das {
         }
         return true;
     }
+    static const char *const inheritedUnsafeReason =
+        "it runs an assignment operator of the type, or of a part of it, that is marked [unsafe_operation]";
+    static string writtenCalleeName(Function *callee, const string &spelled) {
+        return callee->fromGeneric ? callee->getWrittenName() : spelled;
+    }
     // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-clone
     void InferTypes::reportUnsafeCall(ExprCall *expr) {
         const auto callee = expr->func;
-        const auto name = callee->fromGeneric ? callee->getWrittenName() : expr->name;
+        const auto name = writtenCalleeName(callee, expr->name);
         string what = "unsafe call '" + name + "'", why;
         if (callee->inheritedUnsafe) {
-            why = "it runs an assignment operator of the type, or of a part of it, that is marked [unsafe_operation]";
+            why = inheritedUnsafeReason;
             const bool isAssign = name != "clone" || expr->arguments.size() == 2;
             const char *assignOperator = isAssign ? operatorRunBy(callee->getWrittenName()) : nullptr;
             if (assignOperator) what = "unsafe 'operator " + string(assignOperator) + "'";
             else if (expr->generated) what = "unsafe assignment operator";
         }
         error(what + " must be inside the 'unsafe' block", why, "", expr->at, CompilationError::unsafe_function_call);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-function-address
+    void InferTypes::reportUnsafeAddr(ExprAddr *expr) {
+        const auto callee = expr->func;
+        const auto name = writtenCalleeName(callee, expr->target);
+        const string why = callee->inheritedUnsafe
+            ? inheritedUnsafeReason
+            : "the function is marked [unsafe_operation], and a call through its address asks for no 'unsafe'";
+        error("unsafe '@@" + name + "' must be inside the 'unsafe' block", why, "", expr->at, CompilationError::unsafe_function_call);
     }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool InferTypes::initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at) {
