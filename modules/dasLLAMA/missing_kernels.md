@@ -1,8 +1,8 @@
 # Missing kernels
 
 Kernels a driver would use and does not have, by platform. What runs in their place gives the same answers slower. A driver
-under `modules/dasLLAMA_LLM` says so at load in a `SLOW PATH` line, but for three: the store in two launches, a round's
-deltanets one stream at a time, and a picture's padded heads. Weight formats a platform does not multiply
+under `modules/dasLLAMA_LLM` says so at load in a `SLOW PATH` line, but for four: the store in two launches, a round's
+deltanets one stream at a time, a picture's padded heads, and a shared expert's gate and up in two launches. Weight formats a platform does not multiply
 at all are in `followup_formats_and_models.md`; kernel forms that were tried and lost are in `refuted_ideas.md`.
 
 # Attention over the cache
@@ -65,6 +65,18 @@ The names are `KqFmt` members.
 **There, and not called.** `MetalRows8Q8P`, `MetalRows8K4P` and `MetalRows8K6P` multiply eight rows on a matrix unit that holds pairs of
 values where the M5's holds fours. The engine of `modules/dasLLAMA` finds such a unit by a probe; the drivers under
 `modules/dasLLAMA_LLM` do not ask. `DASLLAMA_METAL_TENSOR=0` on an M5 does not show them: the probe turns them down there.
+
+# Routed experts on Metal
+
+| What a kernel does | Has none | What runs instead |
+|---|---|---|
+| Multiplies by experts that have a factor each, as an NVFP4 file's do | every format | nothing: the file is refused |
+| Takes rows through their experts at all | `mlx6b` | nothing: the file is refused |
+| Takes a step's rows through their experts' gate and up in one launch (`KernelRole.expert_gate`) | every format but `iq4xs` `iq3s` `mlx4b` `mlx8b` | a launch for each, and one for what joins them |
+| Sums what a step's rows get of their experts' down with the shared expert's (`KernelRole.expert_down`) | every format but `iq4xs` `iq4nl32` `mlx4b` `mlx8b` | a launch for each, and one for the sum |
+| Reads an expert's down weights once for two rows of a step (`KernelRole.expert_pairs`) | every format but `mlx4b` | each row reads its own |
+| Leaves out the experts of a round's last rows, by a count the GPU finds (`KernelRole.expert_gate_kept`) | every format but `mlx4b` | every draft's experts are read, however unsure the drafter is of it |
+| Takes the rows past an expert's whole 128s in one tile (`KernelRole.expert_rest`) | `q8` | tiles of 32 rows |
 
 # Pictures
 

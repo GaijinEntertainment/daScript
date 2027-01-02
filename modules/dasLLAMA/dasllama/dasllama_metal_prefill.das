@@ -9,6 +9,7 @@ module dasllama_metal_prefill shared public
 require dasllama/dasllama_lint public
 require math
 require strings   // starts_with: the knockout rail's words
+require daslib/enum_trait   // a loop over the formats
 require daslib/math_bits
 require dasllama/dasllama_env
 require metal/msl_shader
@@ -4837,7 +4838,7 @@ struct MoeMmArgs {
     hasb : uint
 }
 
-def private moe_mm_ka(fmt : KqFmt; kdim, ndim, nk : int64; gather : bool) : MoeMmArgs => (
+def public moe_mm_ka(fmt : KqFmt; kdim, ndim, nk : int64; gather : bool) : MoeMmArgs => (
     MoeMmArgs(kdim = uint(kdim), ndim = uint(ndim),
         eplane = uint(kdim * ndim / (kq_sb(fmt) ? 256l : 32l)),
         nk = uint(nk), gather = gather ? 1u : 0u))
@@ -15091,8 +15092,11 @@ def public set_metal_moe_tall_avg(rows : int64) : int64 {
     return was
 }
 
+//! `placed` rows over `ne` experts are enough for the tall pair
+def public pf_moe_tall_enough(placed, ne : int64) : bool => placed >= g_pf_moe_tall_avg * ne
+
 def private pf_moe_tall_pick(npos, nk, ne : int64; pso_th128, pso_thr : MetalComputePipeline?) : bool =>
-    pf_tall_on() && npos * nk >= g_pf_moe_tall_avg * ne && pso_th128 != null && pso_thr != null
+    pf_tall_on() && pf_moe_tall_enough(npos * nk, ne) && pso_th128 != null && pso_thr != null
 
 //! The K-quant MoE twins' knee on an uncrowned box, in mean rows an expert; answers the value it replaced.
 def public set_metal_moe_kq_twin_avg(rows : int64) : int64 {
@@ -18878,37 +18882,68 @@ def private race_kq_mulmm_b32(dev : MetalDevice?; queue : MetalCommandQueue?; va
     results |> emplace(race_stems(race_kq_mulmm, dev, queue, "kq_mulmm_mlx6b", MetalKqMulMmMlx6b_metal_kq_mulmm_msl, MetalKqMulMmMlx6bT_metal_kq_mulmm_b32_t_msl, race_qu(KqFmt.mlx6b), KqRaceScaleForm.pure_d))
 }
 
-//! every superblock and per-32 expert format's MoE-shaped race, one `moe_mulmm_<fmt>` verdict a format
-def private race_moe_mulmm_formats(dev : MetalDevice?; queue : MetalCommandQueue?; var results : array<MetalTensorRaceResult>) {
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_k4", KqFmt.k4, metal_moe_mulmm_k4_msl, MetalMoeMulMmK4T_metal_moe_mulmm_k45_t_msl, race_qu(KqFmt.k4), KqRaceScaleForm.compact))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_k5", KqFmt.k5, metal_moe_mulmm_k5_msl, MetalMoeMulMmK5T_metal_moe_mulmm_k45_t_msl, race_qu(KqFmt.k5), KqRaceScaleForm.compact))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_k6", KqFmt.k6, metal_moe_mulmm_k6_msl, MetalMoeMulMmK6T_metal_moe_mulmm_k6_t_msl, race_qu(KqFmt.k6), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_k3", KqFmt.k3, metal_moe_mulmm_k3_msl, MetalMoeMulMmK3T_metal_moe_mulmm_k3_t_msl, race_qu(KqFmt.k3), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_k2", KqFmt.k2, metal_moe_mulmm_k2_msl, MetalMoeMulMmK2T_metal_moe_mulmm_k2_t_msl, race_qu(KqFmt.k2), KqRaceScaleForm.split_dmin))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_tq2", KqFmt.tq2, metal_moe_mulmm_tq2_msl, MetalMoeMulMmTq2T_metal_moe_mulmm_k2_t_msl, race_qu(KqFmt.tq2), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq1s", KqFmt.iq1s, metal_moe_mulmm_iq1s_msl, MetalMoeMulMmIq1sT_metal_moe_mulmm_iq1_t_msl, race_qu(KqFmt.iq1s), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq1m", KqFmt.iq1m, metal_moe_mulmm_iq1m_msl, MetalMoeMulMmIq1mT_metal_moe_mulmm_iq1_t_msl, race_qu(KqFmt.iq1m), KqRaceScaleForm.iq1m_words))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_tq1", KqFmt.tq1, metal_moe_mulmm_tq1_msl, MetalMoeMulMmTq1T_metal_moe_mulmm_k2_t_msl, race_qu(KqFmt.tq1), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq4xs", KqFmt.iq4xs, metal_moe_mulmm_iq4xs_msl, MetalMoeMulMmIq4xsT_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.iq4xs), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq3s4", KqFmt.iq3s4, metal_moe_mulmm_iq3s4_msl, MetalMoeMulMmIq3s4T_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.iq3s4), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq4nl", KqFmt.iq4nl, metal_moe_mulmm_iq4nl_msl, MetalMoeMulMmIq4nlT_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.iq4nl), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_q40", KqFmt.q40, metal_moe_mulmm_q40_msl, MetalMoeMulMmQ40T_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.q40), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_nv4", KqFmt.nv4, metal_moe_mulmm_nv4_msl, MetalMoeMulMmNv4T_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.nv4), KqRaceScaleForm.ue4m3))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq3s", KqFmt.iq3s, metal_moe_mulmm_iq3s_msl, MetalMoeMulMmIq3sT_metal_moe_mulmm_iq3s_t_msl, race_qu(KqFmt.iq3s), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq3xxs", KqFmt.iq3xxs, metal_moe_mulmm_iq3xxs_msl, MetalMoeMulMmIq3xxsT_metal_moe_mulmm_iq3xxs_t_msl, race_qu(KqFmt.iq3xxs), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq2s", KqFmt.iq2s, metal_moe_mulmm_iq2s_msl, MetalMoeMulMmIq2sT_metal_moe_mulmm_iq2s_t_msl, race_qu(KqFmt.iq2s), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq2xs", KqFmt.iq2xs, metal_moe_mulmm_iq2xs_msl, MetalMoeMulMmIq2xsT_metal_moe_mulmm_iq2xs_t_msl, race_qu(KqFmt.iq2xs), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq2xxs", KqFmt.iq2xxs, metal_moe_mulmm_iq2xxs_msl, MetalMoeMulMmIq2xxsT_metal_moe_mulmm_iq2xxs_t_msl, race_qu(KqFmt.iq2xxs), KqRaceScaleForm.split_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_q51", KqFmt.q51, metal_moe_mulmm_q51_msl, MetalMoeMulMmQ51T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q51), KqRaceScaleForm.pair_dm))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_iq4nl32", KqFmt.iq4nl32, metal_moe_mulmm_iq4nl32_msl, MetalMoeMulMmIq4nl32T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.iq4nl32), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_q4032", KqFmt.q4032, metal_moe_mulmm_q4032_msl, MetalMoeMulMmQ4032T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q4032), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_q5032", KqFmt.q5032, metal_moe_mulmm_q5032_msl, MetalMoeMulMmQ5032T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q5032), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_mlx4", KqFmt.mlx4, metal_moe_mulmm_mlx4_msl, MetalMoeMulMmMlx4T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx4), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_q20", KqFmt.q20, metal_moe_mulmm_q20_msl, MetalMoeMulMmQ20T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q20), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_q10", KqFmt.q10, metal_moe_mulmm_q10_msl, MetalMoeMulMmQ10T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q10), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_mlx8", KqFmt.mlx8, metal_moe_mulmm_mlx8_msl, MetalMoeMulMmMlx8T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx8), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_mlx4b", KqFmt.mlx4b, metal_moe_mulmm_mlx4b_msl, MetalMoeMulMmMlx4bT_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx4b), KqRaceScaleForm.pure_d))
-    results |> emplace(race_stems(race_moe_mulmm_kq, dev, queue, "moe_mulmm_mlx8b", KqFmt.mlx8b, metal_moe_mulmm_mlx8b_msl, MetalMoeMulMmMlx8bT_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx8b), KqRaceScaleForm.pure_d))
+//! `race_moe_mulmm_kq` of a format in `asked`, its verdict behind `results`
+def private race_moe_asked(asked : array<KqFmt>; var results : array<MetalTensorRaceResult>; dev : MetalDevice?; queue : MetalCommandQueue?; family : string; fmt : KqFmt;
+                           base_src, base_entry : string; base_fm : bool; base_tgmem : uint64;
+                           twin_src, twin_entry : string; twin_fm : bool; twin_tgmem : uint64;
+                           qu_per_sb : int; sform : KqRaceScaleForm) {
+    return if (!has_value(asked, fmt))
+    results |> emplace(race_moe_mulmm_kq(dev, queue, family, fmt, base_src, base_entry, base_fm, base_tgmem, twin_src, twin_entry, twin_fm, twin_tgmem, qu_per_sb, sform))
+}
+
+//! the superblock and per-32 expert formats' MoE-shaped races, one `moe_mulmm_<fmt>` verdict for each format in `asked`
+def private race_moe_mulmm_formats(dev : MetalDevice?; queue : MetalCommandQueue?; asked : array<KqFmt>; var results : array<MetalTensorRaceResult>) {
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_k4", KqFmt.k4, metal_moe_mulmm_k4_msl, MetalMoeMulMmK4T_metal_moe_mulmm_k45_t_msl, race_qu(KqFmt.k4), KqRaceScaleForm.compact)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_k5", KqFmt.k5, metal_moe_mulmm_k5_msl, MetalMoeMulMmK5T_metal_moe_mulmm_k45_t_msl, race_qu(KqFmt.k5), KqRaceScaleForm.compact)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_k6", KqFmt.k6, metal_moe_mulmm_k6_msl, MetalMoeMulMmK6T_metal_moe_mulmm_k6_t_msl, race_qu(KqFmt.k6), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_k3", KqFmt.k3, metal_moe_mulmm_k3_msl, MetalMoeMulMmK3T_metal_moe_mulmm_k3_t_msl, race_qu(KqFmt.k3), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_k2", KqFmt.k2, metal_moe_mulmm_k2_msl, MetalMoeMulMmK2T_metal_moe_mulmm_k2_t_msl, race_qu(KqFmt.k2), KqRaceScaleForm.split_dmin)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_tq2", KqFmt.tq2, metal_moe_mulmm_tq2_msl, MetalMoeMulMmTq2T_metal_moe_mulmm_k2_t_msl, race_qu(KqFmt.tq2), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq1s", KqFmt.iq1s, metal_moe_mulmm_iq1s_msl, MetalMoeMulMmIq1sT_metal_moe_mulmm_iq1_t_msl, race_qu(KqFmt.iq1s), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq1m", KqFmt.iq1m, metal_moe_mulmm_iq1m_msl, MetalMoeMulMmIq1mT_metal_moe_mulmm_iq1_t_msl, race_qu(KqFmt.iq1m), KqRaceScaleForm.iq1m_words)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_tq1", KqFmt.tq1, metal_moe_mulmm_tq1_msl, MetalMoeMulMmTq1T_metal_moe_mulmm_k2_t_msl, race_qu(KqFmt.tq1), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq4xs", KqFmt.iq4xs, metal_moe_mulmm_iq4xs_msl, MetalMoeMulMmIq4xsT_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.iq4xs), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq3s4", KqFmt.iq3s4, metal_moe_mulmm_iq3s4_msl, MetalMoeMulMmIq3s4T_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.iq3s4), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq4nl", KqFmt.iq4nl, metal_moe_mulmm_iq4nl_msl, MetalMoeMulMmIq4nlT_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.iq4nl), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_q40", KqFmt.q40, metal_moe_mulmm_q40_msl, MetalMoeMulMmQ40T_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.q40), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_nv4", KqFmt.nv4, metal_moe_mulmm_nv4_msl, MetalMoeMulMmNv4T_metal_moe_mulmm_iq4xs_t_msl, race_qu(KqFmt.nv4), KqRaceScaleForm.ue4m3)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq3s", KqFmt.iq3s, metal_moe_mulmm_iq3s_msl, MetalMoeMulMmIq3sT_metal_moe_mulmm_iq3s_t_msl, race_qu(KqFmt.iq3s), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq3xxs", KqFmt.iq3xxs, metal_moe_mulmm_iq3xxs_msl, MetalMoeMulMmIq3xxsT_metal_moe_mulmm_iq3xxs_t_msl, race_qu(KqFmt.iq3xxs), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq2s", KqFmt.iq2s, metal_moe_mulmm_iq2s_msl, MetalMoeMulMmIq2sT_metal_moe_mulmm_iq2s_t_msl, race_qu(KqFmt.iq2s), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq2xs", KqFmt.iq2xs, metal_moe_mulmm_iq2xs_msl, MetalMoeMulMmIq2xsT_metal_moe_mulmm_iq2xs_t_msl, race_qu(KqFmt.iq2xs), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq2xxs", KqFmt.iq2xxs, metal_moe_mulmm_iq2xxs_msl, MetalMoeMulMmIq2xxsT_metal_moe_mulmm_iq2xxs_t_msl, race_qu(KqFmt.iq2xxs), KqRaceScaleForm.split_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_q51", KqFmt.q51, metal_moe_mulmm_q51_msl, MetalMoeMulMmQ51T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q51), KqRaceScaleForm.pair_dm)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_iq4nl32", KqFmt.iq4nl32, metal_moe_mulmm_iq4nl32_msl, MetalMoeMulMmIq4nl32T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.iq4nl32), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_q4032", KqFmt.q4032, metal_moe_mulmm_q4032_msl, MetalMoeMulMmQ4032T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q4032), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_q5032", KqFmt.q5032, metal_moe_mulmm_q5032_msl, MetalMoeMulMmQ5032T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q5032), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_mlx4", KqFmt.mlx4, metal_moe_mulmm_mlx4_msl, MetalMoeMulMmMlx4T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx4), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_q20", KqFmt.q20, metal_moe_mulmm_q20_msl, MetalMoeMulMmQ20T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q20), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_q10", KqFmt.q10, metal_moe_mulmm_q10_msl, MetalMoeMulMmQ10T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.q10), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_mlx8", KqFmt.mlx8, metal_moe_mulmm_mlx8_msl, MetalMoeMulMmMlx8T_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx8), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_mlx4b", KqFmt.mlx4b, metal_moe_mulmm_mlx4b_msl, MetalMoeMulMmMlx4bT_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx4b), KqRaceScaleForm.pure_d)
+    race_stems(race_moe_asked, asked, results, dev, queue, "moe_mulmm_mlx8b", KqFmt.mlx8b, metal_moe_mulmm_mlx8b_msl, MetalMoeMulMmMlx8bT_metal_moe_mulmm_b32_t_msl, race_qu(KqFmt.mlx8b), KqRaceScaleForm.pure_d)
+}
+
+//! At a load: the races of these formats' expert tiles that the tune file in force does not name are run now, and kept
+[arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-kq-twin-pick")]
+def settle_expert_races(dev : MetalDevice?; queue : MetalCommandQueue?; formats : array<KqFmt>) {
+    return if (!g_env_metal.tensor || !tune_policy_keeps_crowns(tune_policy_env()))
+    var inscope owed : array<KqFmt>
+    for (f in formats) {
+        if (!metal_tensor_raced("moe_mulmm_{f}") && !has_value(owed, f)) {
+            owed |> push(f)
+        }
+    }
+    var inscope results : array<MetalTensorRaceResult>
+    if (has_value(owed, KqFmt.q8)) {
+        results |> emplace(race_moe_mulmm_q8(dev, queue))
+    }
+    race_moe_mulmm_formats(dev, queue, owed, results)
+    var ran = 0
+    for (r in results) {
+        ran += hold_race(r, "simdgroup matrices", "the matrix unit") ? 1 : 0
+    }
+    keep_load_races(ran)
 }
 
 //! Tuner entry (the runtime.metal_tensor crown): race every tensor pso twin against its
@@ -18927,7 +18962,7 @@ def metal_tensor_race : array<MetalTensorRaceResult> {
     results |> emplace(race_mulmm_q8(dev, queue))
     results |> emplace(race_moe_mulmm_q8(dev, queue))
     results |> emplace(race_moe_mulmm_mx4(dev, queue))
-    race_moe_mulmm_formats(dev, queue, results)
+    race_moe_mulmm_formats(dev, queue, [for (f in type<KqFmt>); f], results)
     for (r in race_attn_pair(dev, queue)) {
         results |> emplace(r)
     }

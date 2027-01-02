@@ -119,6 +119,8 @@ written; under pinned crowns; and under `DASLLAMA_METAL_TENSOR=0`, where the sam
 plain tiles. A file that another process changes meanwhile is left as it is, and the next load runs the races
 again.
 
+Routed experts' tiles whose race the file does not name run at a load too (`settle_expert_races`).
+
 ### A mint of the GPU knees alone {#gpu-knees-mint}
 
 The runtime section's raced GPU knobs - every home's knees: the Metal split-K, dev-W and attention threadgroup counts and the rows that share one reading of the keys,

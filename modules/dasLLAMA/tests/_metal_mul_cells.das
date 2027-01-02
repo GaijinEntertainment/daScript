@@ -20,6 +20,7 @@ require dasllama/dasllama_gguf
 require daslib/enum_trait   // a loop over the kernels' roles
 require daslib/fio
 require daslib/json_boost
+require daslib/linq   // any
 require daslib/f16_cvt
 require daslib/math_bits
 require daslib/math_boost
@@ -90,13 +91,13 @@ def private untouched(y : float const?; at : range64) : bool {
     return true
 }
 
-def private fill(s : MetalSpan; src : array<auto(TT)>) {
+def fill(s : MetalSpan; src : array<auto(TT)>) {
     unsafe {
         memcpy(metal_buffer_contents(s.buf), addr(src[0]), uint64(long_length(src)) * uint64(typeinfo sizeof(src[0])))
     }
 }
 
-def private in_pass(k : MetalKit; blk : block<(enc : MetalComputeEncoder?) : void>) {
+def in_pass(k : MetalKit; blk : block<(enc : MetalComputeEncoder?) : void>) {
     var inscope gpu = MetalPass()
     invoke(blk, open_pass(gpu, k))
     await_pass(gpu)
@@ -155,6 +156,11 @@ def run_cell(t : T?; k : MetalKit; f : KqFmt; rows : int64; d, n : int64; decode
     metal_release(scratch.buf)
 }
 
+//! a kit for planes of `f`: `unit` = every race and probe went for the matrix unit, else against it
+def with_kit(t : T?; f : KqFmt; unit : bool; blk : block<(var k : MetalKit) : void>) {
+    with_kit(t, [f], unit, "", blk)
+}
+
 //! `blk` with the fused kernels on for one row and for two, whatever DASLLAMA_METAL_KQ_FAT says
 def with_fused_kernels(blk : block<void>) {
     let own = metal_kq_fat_mode()
@@ -179,19 +185,28 @@ def with_tune_file(name : string; blk : block<(path : string) : void>) {
     }
 }
 
-//! a kit for planes of `f`: `unit` = every race and probe went for the matrix unit, else against it
-def private with_kit(t : T?; f : KqFmt; unit : bool; blk : block<(var k : MetalKit) : void>) {
-    with_crowns(unit ? "mulmm_q8,kq_mulmm_{f}" : "") {
+//! ... of `formats`, on a box that crowned `more` too
+def with_kit(t : T?; formats : array<KqFmt>; unit : bool; more : string; blk : block<(var k : MetalKit) : void>) {
+    var inscope crowns <- [for (f in formats); "kq_mulmm_{f}"; where unit]
+    if (unit) {
+        crowns |> push("mulmm_q8")
+    }
+    if (!empty(more)) {
+        crowns |> push(more)
+    }
+    with_crowns(join(crowns, ",")) {
         var inscope k <- make_kit()
         if (k.dev == null) {
             t->skip("no Metal device")
         } elif (unit && !metal4_tensor_available(k.dev)) {
             t->skip("no device that compiles the matrix unit's kernels")
-        } elif (unit && mul_has(f).matrix8 && !k.rows8) {
+        } elif (unit && !k.rows8 && any(formats) $(f) => mul_has(f).matrix8) {
             t->skip("the eight-row kernels are off (DASLLAMA_METAL_ROWS_MT=0), or this unit lays its lanes another way than they take them")
         } else {
             k.rows8 &&= unit
-            kit_add_format(k, f)
+            for (f in formats) {
+                kit_add_format(k, f)
+            }
             t |> equal(k.err, "")
             with_fused_kernels() {
                 invoke(blk, k)
@@ -316,16 +331,17 @@ def private run_gate_up(t : T?; k : MetalKit; d, n : int64) {
     drop(b)
 }
 
-struct private Loaded {
+//! a plane, and its weights and scales on the card
+struct Loaded {
     p : Plane
     w : MetalSpan
     s : MetalSpan
 }
 
-def private load_plane(k : MetalKit; f : KqFmt; d, n : int64; salt : uint) : Loaded {
+def load_plane(k : MetalKit; f : KqFmt; d, n : int64; salt : uint) : Loaded {
     var l = Loaded(p <- make_plane(f, d, n, salt))
-    l.w = span_of(k, uint64(long_length(l.p.blocks)) + 64ul)
-    l.s = span_of(k, uint64(long_length(l.p.scales)) + 64ul)
+    l.w = span_of(k, uint64(long_length(l.p.blocks)) + 256ul)
+    l.s = span_of(k, uint64(long_length(l.p.scales)) + 256ul)
     fill(l.w, l.p.blocks)
     if (!empty(l.p.scales)) {
         fill(l.s, l.p.scales)
@@ -333,9 +349,9 @@ def private load_plane(k : MetalKit; f : KqFmt; d, n : int64; salt : uint) : Loa
     return <- l
 }
 
-def private plane_of(f : KqFmt; l : Loaded) : MetalPlane => metal_plane(f, l.w, l.s, l.p.d * l.p.n)
+def plane_of(f : KqFmt; l : Loaded) : MetalPlane => metal_plane(f, l.w, l.s, l.p.d * l.p.n)
 
-def private drop(l : Loaded) {
+def drop(l : Loaded) {
     metal_release(l.w.buf)
     metal_release(l.s.buf)
 }
@@ -1036,6 +1052,16 @@ def check_table(t : T?) {
     t |> equal(formats_where() $(f) => metal_rows_apart(f, 2l), "mlx4 mlx8 mlx4b mlx8b")
     t |> equal(length(formats_where() $(f) => metal_rows_apart(f, 1l) || metal_rows_apart(f, 3l)), 0, "one row has a kernel of its own, and three share their weights")
     t |> equal(formats_where() $(f) => !mul_has(f).two_half, "q8 q51 iq4nl32 iq3s4 q4032 q5032 mlx4 mlx8 mlx4b mlx8b mlx6b q20 q10")
+    for (r in [KernelRole.expert_row, KernelRole.expert_tile, KernelRole.expert_tile128, KernelRole.expert_rest32]) {
+        t |> equal(formats_where() $(f) => !has_kernel(f, r), "mlx6b", "{r}")
+    }
+    t |> equal(formats_where() $(f) => !has_kernel(f, KernelRole.expert_rest), "q8 mlx6b")
+    t |> equal(formats_where() $(f) => has_kernel(f, KernelRole.expert_row_wide), "q51 q5032 mlx4 mlx8 mlx4b mlx8b q20 q10")
+    t |> equal(formats_where() $(f) => has_kernel(f, KernelRole.expert_gate) || has_kernel(f, KernelRole.expert_gate_slab), "iq4xs iq3s mlx4b mlx8b")
+    t |> equal(formats_where() $(f) => has_kernel(f, KernelRole.expert_row_slab), "iq3s")
+    t |> equal(formats_where() $(f) => has_kernel(f, KernelRole.expert_down), "iq4xs iq4nl32 mlx4b mlx8b")
+    t |> equal(formats_where() $(f) => has_kernel(f, KernelRole.expert_down_q8), "iq4nl32")
+    t |> equal(formats_where() $(f) => has_kernel(f, KernelRole.expert_pairs), "mlx4b")
     with_fused_kernels() {
         t |> equal(formats_where() $(f) => !metal_fuses(f), "q51 iq3s iq3xxs iq2s iq2xs iq2xxs iq4nl32 q4032 q5032 mlx6b q20 q10 iq1s iq1m tq2 tq1")
         t |> equal(formats_where() $(f) => metal_fused_rows(f) == 2l, "mlx4 mlx8 mlx4b mlx8b")

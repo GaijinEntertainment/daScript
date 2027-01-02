@@ -305,6 +305,16 @@ def private format_race(f : KqFmt) : FormatRace {
     return r
 }
 
+//! the box's race of a format's experts, and where it ran none, that of its plain multiply. A format whose race was lost still goes in the matrix unit's
+//! tiles while an expert has few rows: the unit takes eight or sixteen of them in less than a tile's time. q8 has a race for any number of rows alone
+[arch(at="../ARCHITECTURE_GPU_PREFILL_MOE.md#prefill-moe-kq-twin-pick")]
+def private expert_race(f : KqFmt) : ExpertTiles {
+    let own = "moe_mulmm_{f}"
+    if (metal_tensor_crowned(own)) return ExpertTiles.unit
+    if (f == KqFmt.q8) return ExpertTiles.plain
+    return !metal_tensor_raced(own) && metal_tensor_crowned("kq_mulmm_{f}") ? ExpertTiles.unit : ExpertTiles.unit_few
+}
+
 //! what this box measured, with the answers of the kit's own probes
 def box_picks(k : MetalKit) : BoxPicks => box_picks(k.half_tiles, k.rows8)
 
@@ -317,6 +327,7 @@ def box_picks(half_tiles : bool = true; rows8 : bool = true) : BoxPicks {
         unpack_bytes = uint64(metal_devw_small_panel_mb()) * 1048576ul)
     for (f in metal_formats()) {
         box.raced[int(f)] = format_race(f)
+        box.experts[int(f)] = half_tiles ? expert_race(f) : ExpertTiles.plain
         read_step_races(f, box)
     }
     return box
@@ -695,7 +706,7 @@ def private kit_add_eights(var k : MetalKit; f : KqFmt) {
     }
 }
 
-//! every kernel there is over planes of format `f`; `eights` = the matrix unit's tile of eight rows too, where the box has a use for it
+//! the kernels that multiply planes of format `f`, but for those over a stack of experts (`kit_add_expert_format`); `eights` = the matrix unit's tile of eight rows too, where the box has a use for it
 def kit_add_format(var k : MetalKit; f : KqFmt; eights : bool = true) {
     if (!metal_serves(f) && empty(k.err)) {
         k.err = "no kernels multiply {f} planes"
@@ -706,7 +717,7 @@ def kit_add_format(var k : MetalKit; f : KqFmt; eights : bool = true) {
     box.raced[int(f)] = raced
     let few_tile_won = (step_tiles_won(f, box, false) & FEW_ROWS_BITS) != 0u
     for (r in type<KernelRole>) {
-        continue if (r == KernelRole.tile8 || r == KernelRole.split8)
+        continue if (r == KernelRole.tile8 || r == KernelRole.split8 || is_expert_role(r))
         let c = kernel_cell(f, r)
         if (!empty(c.source) && role_runs(r, !raced.plain_tiles, few_tile_won, k.rows8)) {
             kit_add(k, c.source, c.entry, c.fastmath, c.tgmem)
@@ -714,6 +725,47 @@ def kit_add_format(var k : MetalKit; f : KqFmt; eights : bool = true) {
     }
     if (eights && role_runs(KernelRole.tile8, !raced.plain_tiles, few_tile_won, k.rows8)) {
         kit_add_eights(k, f)
+    }
+}
+
+//! the kit has the kernel: it is there for the format, was asked for, and built
+def kit_has(k : MetalKit; f : KqFmt; r : KernelRole) : bool {
+    let c = kernel_cell(f, r)
+    return !empty(c.source) && key_exists(k.kernels, c.entry)
+}
+
+//! adds a kernel that has another to do its work where it does not build; whether it did
+def private kit_try(var k : MetalKit; f : KqFmt; r : KernelRole; other : string) : bool {
+    return false if (!empty(k.err))
+    let c = kernel_cell(f, r)
+    return false if (empty(c.source))
+    kit_add(k, c.source, c.entry, c.fastmath, c.tgmem)
+    return true if (empty(k.err))
+    to_log(LOG_WARNING, "SLOW PATH metal: {k.err} - {other}\n")
+    k.err = ""
+    return false
+}
+
+//! the matrix unit's tiles of a stack of experts; false = they do not build here
+def private kit_add_expert_tiles(var k : MetalKit; f : KqFmt) : bool {
+    let other = "experts in {f} go in the plain tiles"
+    return false if (!kit_try(k, f, KernelRole.expert_tile, other) || !kit_try(k, f, KernelRole.expert_tile128, other))
+    return g_metal_moe_rem_wide && kit_try(k, f, KernelRole.expert_rest, "an expert's last rows go in tiles of 32") || kit_try(k, f, KernelRole.expert_rest32, other)
+}
+
+//! the kernels that multiply a stack of experts' planes, `dasllama_metal_routed`'s, by the tiles the box's races picked; `box` is set to the plain ones where
+//! the matrix unit's do not build
+def kit_add_expert_format(var k : MetalKit; f : KqFmt; var box : BoxPicks) {
+    if (box.experts[int(f)] != ExpertTiles.plain && !kit_add_expert_tiles(k, f)) {
+        box.experts[int(f)] = ExpertTiles.plain
+    }
+    for (r in type<KernelRole>) {
+        let plain = r == KernelRole.expert_plain
+        continue if (!is_expert_role(r) || int(r) >= int(KernelRole.expert_tile) && !plain || plain && box.experts[int(f)] == ExpertTiles.unit)
+        let c = kernel_cell(f, r)
+        if (!empty(c.source)) {
+            kit_add(k, c.source, c.entry, c.fastmath, c.tgmem)
+        }
     }
 }
 
@@ -816,10 +868,10 @@ def bind_plane(enc : MetalComputeEncoder?; p : MetalPlane; at : int = 0) : int {
 }
 
 //! ... in the order the kernels of one to eight rows take it: a 32-block format's quants lead
-def private bind_walk(enc : MetalComputeEncoder?; p : MetalPlane) : int {
-    return bind_plane(enc, p) if (!kq_dense_b32(p.fmt))
-    bind(enc, 0, (p.w, p.strips))
-    return 2
+def bind_walk(enc : MetalComputeEncoder?; p : MetalPlane; at : int = 0) : int {
+    return bind_plane(enc, p, at) if (!kq_dense_b32(p.fmt))
+    bind(enc, at, (p.w, p.strips))
+    return at + 2
 }
 
 def private window_role(form : MulForm; half : bool) : KernelRole {
@@ -858,6 +910,9 @@ def private encode_window(enc : MetalComputeEncoder?; k : MetalKit; p : MulPlan;
     go(enc, 128l, q.rows, tile, s.d / cols, q.ways)
 }
 
+//! the box's race crowned the staged-grid form of the format's one-row walk
+def slab_crowned(f : KqFmt) : bool => metal_tensor_crowned("kq_gemv_{f}_f4")
+
 //! which of a format's kernels multiplies one row, by the shape
 def private row_role(f : KqFmt; d, n : int64) : KernelRole {
     if (kq_dense_b32(f)) {
@@ -865,7 +920,7 @@ def private row_role(f : KqFmt; d, n : int64) : KernelRole {
     }
     let short = f == KqFmt.q8 ? n <= GEMV_SG_MAX_N : n < 3072l || d <= 1024l
     if (short && has_kernel(f, KernelRole.row_short)) return KernelRole.row_short
-    if (has_kernel(f, KernelRole.row_slab) && metal_tensor_crowned("kq_gemv_{f}_f4")) return KernelRole.row_slab
+    if (has_kernel(f, KernelRole.row_slab) && slab_crowned(f)) return KernelRole.row_slab
     return KernelRole.row
 }
 

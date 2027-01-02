@@ -8740,7 +8740,7 @@ def enc_embed_kq_rows(enc : MetalComputeEncoder?; fmt : KqFmt; bq : MetalBuffer?
 // prefill classes (the selection buffer's idx/w views are the seli/selw fields — callers pass
 // the same buffer twice)
 
-var private g_b32_moe_wide_knob = MetalKnob(on = true)   //! `DASLLAMA_METAL_B32_MOE_WIDE` - 0 pins the two-row expert-indexed form
+var private g_b32_moe_wide_knob = MetalKnob(on = g_env_metal.b32_moe_wide)   //! `DASLLAMA_METAL_B32_MOE_WIDE` - 0 pins the two-row expert-indexed form
 var private g_b32_moe_wide = 0l         //! per-32 expert-indexed wide dispatches since load
 
 //! the per-32 expert-indexed wide dispatches since load - the routed wide form's witness
@@ -9069,8 +9069,7 @@ def public metal_moe_row_tiles_sites : int64 => g_moe_tiles_sites
 def moe_row_tiles_serve(t : Model; l, nrows : int64) : bool {
     let c = t.config
     return (g_env_metal.moe_row_tiles && g_pso_moe_tiles != null && g_pso_moe_dn_tiles_mlx4b != null
-        && nrows >= 2l && nrows <= MOE_UN_MAX_ROWS && c.n_expert <= MOE_UN_MAX_EXPERTS && c.n_expert_used <= 16l
-        && fmt_at(t.we2_fmt, l) == KqFmt.mlx4b && c.n_ff_exp % 64l == 0l && c.n_ff_exp <= 640l && c.dim % MOE_TILE_RT == 0l)
+        && fmt_at(t.we2_fmt, l) == KqFmt.mlx4b && moe_row_tiles_shape(nrows, c.n_expert, c.n_expert_used, c.n_ff_exp, c.dim))
 }
 
 //! the routed down as row tiles over `nrows` rows' selections: the tiles' list, then every tile's down of the activated rows in
@@ -17986,6 +17985,11 @@ def moe_un_inv(i : uint) : uint => 515u + i
 let MOE_UN_MAX_ROWS = 16l   //!< a row mask is 16 bits
 let MOE_UN_MAX_EXPERTS = 256l
 let MOE_UN_WORDS = 515l + MOE_UN_MAX_ROWS * 16l   //!< the table: up to 16 rows of up to 16 picks past the masks
+
+//! the rows, experts, picks a row and expert sizes the row tiles' kernels take
+[arch(at="../ARCHITECTURE_GPU_MTP_DECODE_ROWS.md#moe-row-tiles")]
+def moe_row_tiles_shape(rows, experts, picked, hidden, dim : int64) : bool => (
+    rows >= 2l && rows <= MOE_UN_MAX_ROWS && experts <= MOE_UN_MAX_EXPERTS && picked <= 16l && hidden % 64l == 0l && hidden <= 640l && dim % MOE_TILE_RT == 0l)
 
 //! the union's shape: the routed experts, the rows, the picks a row, a selection row's stride
 struct MoeUnionArgs {

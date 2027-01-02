@@ -311,7 +311,7 @@ def private check_family_seams(carrier, kind_enum : string; exempt : table<strin
 // ARCHITECTURE_GPU.md#gpu-backends's role table carries — a new role file adds its role to BOTH.
 var private GPU_ROLES_METAL <- {
     "kernels", "common", "decode", "prefill", "gemm", "shapes", "tower", "asr_dec", "nmt", "lens", "mtp_gemma", "dflash",
-    "rail", "dispatch", "classes_tts", "classes_tower", "classes_dflash", "tts", "sites", "kernel_table", "formats", "pick", "mul", "memory", "weight_image"
+    "rail", "dispatch", "classes_tts", "classes_tower", "classes_dflash", "tts", "sites", "kernel_table", "formats", "pick", "mul", "routed", "memory", "weight_image"
 }
 
 var private GPU_ROLES_VULKAN <- {
