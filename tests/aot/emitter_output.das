@@ -73,6 +73,17 @@ def test_template_member_emit(t : T?) {
     t |> success(find(cpp, "DAS_COMMENT(alias)") < 0, "no unresolved alias type in output")
 }
 
+[test(description = "A template struct of another module is not defined in the AOT C++: when a template struct of the program names it in a field, and when remove_unused_symbols = false keeps every struct", timeout = 1200)]
+def test_foreign_template_struct_is_not_emitted(t : T?) {
+    for (fixture in ["_foreign_template_field_fixture", "_foreign_template_kept_fixture"]) {
+        let cpp = t |> emit_fixture(fixture)
+        t |> success(find(cpp, "struct FieldOnlyTemplate \{") < 0,
+            "{fixture}: FieldOnlyTemplate is not defined")
+        t |> success(find(cpp, "struct DeclaredAfterChoice;") >= 0,
+            "{fixture}: DeclaredAfterChoice of _aot_so_mod is declared")
+    }
+}
+
 [test(description = "Emitting a program that constructs a struct writes each field's copy, and the in-process emit leaves no AST node for the exit leak check", timeout = 1200)]
 def test_make_struct_emit(t : T?) {
     let cpp = t |> emit_fixture("_make_struct_fixture")

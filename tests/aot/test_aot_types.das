@@ -528,8 +528,12 @@ def test_field_named_like_a_prefixed_field(t : T?) {
     t |> equal(both._f_assert, 20)
 }
 
-// no function may use the box: only its fields name the other types
+// the AOT build of this file fails when FieldOnlyTemplate is emitted
+struct template FieldOnlyTemplateBox {
+    one : FieldOnlyTemplate
+}
 
+// no function may use FieldOnlyBox: only its fields name the types
 struct FieldOnlyBox {
     one : FieldOnlyStruct
     four : FieldOnlyDimElement[4]

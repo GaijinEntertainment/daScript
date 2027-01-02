@@ -4476,7 +4476,7 @@ def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prun
             }
         }
     }
-    // every structure here is emitted, so its fields' types must be too
+    // every struct but a template is emitted, so are its field types
     program.getThisModule |> for_each_structure($(ps) {
         for (fld in ps.fields) {
             utm->mark(fld._type)
@@ -4503,6 +4503,7 @@ def public dumpDependencies(program : ProgramPtr; var aotVisitor : CppAot?; prun
         });
         var emitSet : table<Structure?>;
         pm |> for_each_structure($(ps) {
+            return if (ps.flags.isTemplate)
             if (!remUS || utm.useStructs |> key_exists(ps)) {
                 emitSet |> insert(ps);
             } else {
