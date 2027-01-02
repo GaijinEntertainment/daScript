@@ -70,7 +70,7 @@ jobs:
           git diff --exit-code -- src/
           test -z "$(git status --porcelain -- src/)"
       - name: Parse examples
-        uses: tree-sitter/parse-action@f44ffa94f802024f27e821a72e6f2f3efc5dd521 # v4
+        uses: tree-sitter/parse-action@47beaa8ba0b5c8b44ef0879b2f647ca7f0a1257d # v5
         with:
           files: examples/*
       # `tree-sitter fuzz` ends with status 0 when a test fails, so the step reads its output.
@@ -92,7 +92,7 @@ jobs:
           sparse-checkout: tree-sitter-daslang
           persist-credentials: false
       - name: Set up Node.js
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           cache: npm
           cache-dependency-path: tree-sitter-daslang/package-lock.json
@@ -115,6 +115,6 @@ jobs:
           sparse-checkout: tree-sitter-daslang
           persist-credentials: false
       - name: Run fuzzer
-        uses: tree-sitter/fuzz-action@6a1dcff00aefd038ba418bd63732a9add4901266 # v4
+        uses: tree-sitter/fuzz-action@2a1e132979dc646ca4ff86df13e96ff91fc9338b # v4
         with:
           directory: tree-sitter-daslang
