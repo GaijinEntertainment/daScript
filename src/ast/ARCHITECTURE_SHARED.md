@@ -43,6 +43,11 @@ spelled another way finds it when it resolves to the file the module was built f
 `FileAccess` of the compile is asked first, so a project that maps two names to one file gets one
 module, then the paths are compared.
 
+A `require` that finds a promoted module and also resolves to an existing file other than the
+module's own is an error (`getPrerequisits`, `MissingHint::DuplicateSharedModule`): the same
+string is the same module, so that file can never be the module the `require` gets. A `require`
+that resolves to no file gets the promoted module.
+
 The file is kept as `promotedFile`, a full path taken at promotion. `Module::fileName` can be
 relative, and a host that changes its working directory would resolve it to another file later. A
 file that is not on the disk keeps its name as it was given.

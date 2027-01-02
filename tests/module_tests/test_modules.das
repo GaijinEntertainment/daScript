@@ -466,3 +466,31 @@ def test_every_keyword_is_a_require_piece(t : T?) {
     let compiled = compile_issues("{base}/main.das", access)
     t |> success(compiled.ok, compiled.issues)
 }
+
+def private shared_twin_module(decl, fn : string) : string =>
+    "options gen2\n{decl}\n\ndef public {fn}() : int => 1\n"
+
+def private shared_twin_user(fn : string) : string =>
+    "options gen2\nrequire shared_twin\n\n[export]\ndef main \{\n    print(\"\{{fn}()\}\\n\")\n\}\n"
+
+[test(description = "a require that resolves to its own file, while the process holds a shared module of that name from another file, fails to compile and names both files; a require with no file of its own gets the shared module")]
+def test_shared_module_name_taken(t : T?) {
+    let base = "{get_das_root()}/tests/module_tests/_modules/shared_twin"
+    var inscope access <- make_file_access("")
+    set_file_source(access, "{base}/first/shared_twin.das",
+        shared_twin_module("module shared_twin shared", "first_answer"))
+    set_file_source(access, "{base}/first/main.das", shared_twin_user("first_answer"))
+    set_file_source(access, "{base}/second/shared_twin.das",
+        shared_twin_module("module shared_twin", "second_answer"))
+    set_file_source(access, "{base}/second/main.das", shared_twin_user("second_answer"))
+    set_file_source(access, "{base}/third/main.das", shared_twin_user("first_answer"))
+    let first = compile_issues("{base}/first/main.das", access)
+    t |> success(first.ok, first.issues)
+    let second = compile_issues("{base}/second/main.das", access)
+    t |> success(reports_readably(second.issues,
+        "several modules with the same name 'shared_twin'"), second.issues)
+    t |> success(find(second.issues, "namely '{base}/second/shared_twin.das' and the shared " +
+        "module this process loaded from '{base}/first/shared_twin.das'") >= 0, second.issues)
+    let third = compile_issues("{base}/third/main.das", access)
+    t |> success(third.ok, third.issues)
+}

@@ -1076,9 +1076,9 @@ def private file_nolint_codes(prog : ProgramPtr; base : table<string>) : table<s
     return <- merged
 }
 
-def private lint_policies(var cop : CodeOfPolicies; cop_overrides : array<string>) {
-    cop.ignore_shared_modules = !lint_shared_modules
-    cop.promote_shared_unoptimized = lint_shared_modules
+def private lint_policies(var cop : CodeOfPolicies; cop_overrides : array<string>; share : bool) {
+    cop.ignore_shared_modules = !share
+    cop.promote_shared_unoptimized = share
     cop.export_all = true
     cop.lint_check = true
     cop.no_optimizations = true
@@ -1206,11 +1206,9 @@ def lint_cache_store(entry : string; inputs : array<string>) {
     })
 }
 
-//! an environment failure - a missing prerequisite (error[20605])
-//! or an [extern] dlopen miss - skips the file, read off the first
-//! diagnostic's block alone, since such a failure aborts the compile
-//! before any other error and the dlopen miss puts "can't load
-//! library" on the message's second line; anything else fails it
+//! a missing prerequisite or an [extern] dlopen miss aborts the
+//! compile first, so the first diagnostic alone decides the skip; a
+//! name collision or a circular require, also error[20605], fails it
 def private note_compile_failure(issue_str : string; var result : LintResult) {
     var first_diag = ""
     let err_start = find(issue_str, "error[")
@@ -1218,7 +1216,7 @@ def private note_compile_failure(issue_str : string; var result : LintResult) {
         first_diag = slice(issue_str, err_start, min(err_start + 240, length(issue_str)))
     }
     result.compile_errors = issue_str
-    if (find(first_diag, "error[20605]") >= 0) {
+    if (first_diag |> starts_with("error[20605]: missing prerequisite")) {
         result.skip_reason = "(missing prerequisite — install daspkg deps to lint)"
     } elif (find(first_diag, "can't load library") >= 0) {
         result.skip_reason = "(native library unavailable — install it to lint this file)"
@@ -1227,34 +1225,34 @@ def private note_compile_failure(issue_str : string; var result : LintResult) {
     }
 }
 
-def lint_file(file : string; run_paranoid, run_perf, run_style,
-              comment_hygiene, lint_fixtures, lint_excluded_paths : bool;
-              disabled_codes, enabled_codes : table<string>; cop_overrides : array<string>;
-              project : string = "") : LintResult {
+//! True when the compile stopped on a `require` that took a shared
+//! module of the run while it resolves to another file
+def private shared_name_taken(result : LintResult) : bool {
+    return (result.failed
+        && find(result.compile_errors, "and the shared module this process loaded from '") >= 0)
+}
+
+//! One compile and lint of ``file``, its clean result stored under
+//! ``entry``; with ``share`` the compile promotes the shared modules
+//! it builds and takes the ones the run already promoted
+def private lint_compile(file : string; run_paranoid, run_perf, run_style,
+                         comment_hygiene, lint_excluded_paths : bool;
+                         disabled_codes, enabled_codes : table<string>;
+                         cop_overrides : array<string>; project, entry : string;
+                         share : bool) : LintResult {
     var result = LintResult(file = file)
-    if (set_skip_reason(file, lint_fixtures, result)) {
-        return <- result
-    }
-    let entry = (!empty(lint_cache_dir) && empty(project)
-        ? lint_cache_entry(file, run_paranoid, run_perf, run_style,
-            comment_hygiene, lint_fixtures, lint_excluded_paths,
-            disabled_codes, enabled_codes, cop_overrides) : "")
-    if (!empty(entry) && lint_cache_hit(entry)) {
-        result.cached = true
-        return <- result
-    }
     var inputs : array<string>
     var inscope access <- make_file_access(project)
     using() $(var mg : ModuleGroup) {
         using() $(var cop : CodeOfPolicies) {
-            lint_policies(cop, cop_overrides)
+            lint_policies(cop, cop_overrides, share)
             compile_file(file, access, unsafe(addr(mg)), cop) $(ok; program; issues) {
                 if (!ok) {
                     note_compile_failure(string(issues), result)
                     return
                 }
                 inputs |> push_from(lint_cache_inputs(program, file)) if (!empty(entry))
-                if (lint_shared_modules) {
+                if (share) {
                     program_for_each_module(program) $(mod) {
                         return if (!mod.moduleFlags.promoted || empty(mod.fileName))
                         // builtin promotes under every policy
@@ -1293,6 +1291,38 @@ def lint_file(file : string; run_paranoid, run_perf, run_style,
     }
     lint_cache_store(entry, inputs) if (!empty(inputs) && result.count == 0 && !result.failed && empty(result.skip_reason))
     return <- result
+}
+
+//! The lint of ``file``, from the cache when its entry stands. A file
+//! that meets a shared module of the run under a name one of its own
+//! modules has is linted again without sharing, so sharing changes no
+//! file's status.
+def lint_file(file : string; run_paranoid, run_perf, run_style,
+              comment_hygiene, lint_fixtures, lint_excluded_paths : bool;
+              disabled_codes, enabled_codes : table<string>; cop_overrides : array<string>;
+              project : string = "") : LintResult {
+    var result = LintResult(file = file)
+    if (set_skip_reason(file, lint_fixtures, result)) {
+        return <- result
+    }
+    let entry = (!empty(lint_cache_dir) && empty(project)
+        ? lint_cache_entry(file, run_paranoid, run_perf, run_style,
+            comment_hygiene, lint_fixtures, lint_excluded_paths,
+            disabled_codes, enabled_codes, cop_overrides) : "")
+    if (!empty(entry) && lint_cache_hit(entry)) {
+        result.cached = true
+        return <- result
+    }
+    var linted <- lint_compile(file, run_paranoid, run_perf, run_style, comment_hygiene,
+        lint_excluded_paths, disabled_codes, enabled_codes, cop_overrides, project, entry,
+        lint_shared_modules)
+    if (shared_name_taken(linted)) {
+        delete linted
+        linted <- lint_compile(file, run_paranoid, run_perf, run_style, comment_hygiene,
+            lint_excluded_paths, disabled_codes, enabled_codes, cop_overrides, project, entry,
+            false)
+    }
+    return <- linted
 }
 
 def lint_file_fixing(file : string; run_paranoid, run_perf, run_style,

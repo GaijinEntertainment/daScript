@@ -440,6 +440,13 @@ namespace das {
         return daslibFile(access, "builtin");
     }
 
+    // src/ast/ARCHITECTURE_SHARED.md#promoted-identity
+    static bool requireNamesAnotherFile ( const FileAccessPtr & access, const Module * module, const string & requiredFile ) {
+        return module->promoted && !module->getPromotedFile().empty() && !requiredFile.empty()
+            && !isSameFileAnySpelling(access.get(), module->getPromotedFile(), requiredFile)
+            && access->getFileInfo(requiredFile);
+    }
+
     bool getPrerequisits ( const string & fileName,
                           const FileAccessPtr & access,
                           string &modName,
@@ -481,6 +488,15 @@ namespace das {
                 }
                 auto info = access->getModuleInfo(mod, fileName);
                 auto module = Module::requireEx(mod, allowPromoted, modRec.name, info.fileName, access.get());
+                auto reportSharedNameCollision = [&] () {
+                    if ( !requireNamesAnotherFile(access, module, info.fileName) ) return false;
+                    if ( log ) {
+                        *log << string(tab,'\t') << "from " << fileName << " require " << modRec.name << " - SHARED MODULE NAME COLLISION\n"
+                            << string(tab+1,'\t') << "requested from " << info.fileName << ", loaded from " << module->getPromotedFile() << "\n";
+                    }
+                    missing.push_back({modRec.name, modRec.line, chain, MissingHint::DuplicateSharedModule, info.fileName, module->getPromotedFile()});
+                    return true;
+                };
                 if ( !module ) {
                     if ( !info.moduleName.empty() ) {
                         mod = info.moduleName;
@@ -602,6 +618,7 @@ namespace das {
                             }
                         }
                     } else {
+                        if ( reportSharedNameCollision() ) return false;
                         if ( log ) {
                             *log << string(tab,'\t') << "from " << fileName << " require " << mod << " - shared, ok\n";
                         }
@@ -610,6 +627,7 @@ namespace das {
                         }
                     }
                 } else {
+                    if ( reportSharedNameCollision() ) return false;
                     if ( log ) {
                         *log << string(tab,'\t') << "from " << fileName << " require " << mod << " - ok\n";
                     }
@@ -2360,6 +2378,11 @@ namespace das {
                 }
                 case MissingHint::DuplicateBuiltinModule: {
                     err << "several modules with the same name '" << mis.name << "'\nnamely '" << mis.hintName << "' and the builtin module '" << mis.name << "'\n";
+                    break;
+                }
+                case MissingHint::DuplicateSharedModule: {
+                    err << "several modules with the same name '" << mis.name << "'\nnamely '" << mis.hintName
+                        << "' and the shared module this process loaded from '" << mis.hintName2 << "'\n";
                     break;
                 }
                 default: {

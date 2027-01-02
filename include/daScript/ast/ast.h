@@ -1345,6 +1345,7 @@ namespace das
         // src/ast/ARCHITECTURE_COMPILE_MODULES.md#program-record-key
         uint64_t recordKey = 0;
         bool fromDasFile () const { return !(builtIn && !promoted) && !fileName.empty(); }
+        const string & getPromotedFile () const { return promotedFile; }
         // the FileInfos this module owns: its c++ binding one and the ones a module cache read created
         vector<FileInfoPtr> cachedFileInfos;
         das_hash_map<string, FileInfo *> cppBindingFileInfos;

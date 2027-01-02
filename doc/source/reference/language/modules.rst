@@ -229,6 +229,9 @@ Typically, modules are compiled anew for each context, but when the 'shared' key
     module Foo shared
 
 That way only one instance of the module is created per compilation environment.
+A shared module is found by the string it was required with, from any folder: a ``require``
+spelled the same way which resolves to another existing file is a compilation error that names
+both files. Give the second module a name of its own.
 Macros in shared modules can't expect the module to be unique, since sharing of the modules can be disabled via the code of policies.
 
 --------------------------

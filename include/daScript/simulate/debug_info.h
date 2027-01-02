@@ -147,6 +147,7 @@ namespace das
         FileNotFound,
         DuplicateModule,
         DuplicateBuiltinModule,
+        DuplicateSharedModule,
     };
 
     struct MissingRecord : BaseRequireRecord {
