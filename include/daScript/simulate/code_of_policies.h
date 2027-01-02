@@ -114,7 +114,7 @@ namespace das {
     // environment
         /*option*/ bool no_optimizations = false;                  // disable optimizations, regardless of settings; the compile's shared dependencies stay private to it (src/ast/ARCHITECTURE_SHARED.md#shared-promotion)
         /*option*/ bool no_fold_unsafe = false;                    // keep the `unsafe { }` wrapper in the AST after infer (tooling that walks a compiled program: the scope is invisible once foldUnsafe runs)
-        /*option*/ bool fast_math = false;                         // allow VALUE-SAFE float optimizations with bit differences (reassociation, FMA contraction, signed-zero laxity); inf/NaN semantics are preserved — no rcp division, no nan-compare flips (JIT stamps reassoc|nsz|contract only). doubles stay bit-exact unless this is on
+        /*option*/ bool fast_math = false;                         // allow float optimizations that change inf/NaN results and rounding: x*0 and x-x to 0, x/C by the reciprocal of C, !(a<b) to a>=b, constant reassociation (JIT stamps reassoc|nsz|contract). doubles stay bit-exact unless this is on
         /*option*/ bool strict_math = false;                       // every module is strict, as with options strict_math; options fast_math is an error (src/ast/ARCHITECTURE_STRICT_MATH.md#float-mode)
         /*option*/ bool disable_dse = false;                       // disable the dead-store-elimination pass
         /*option*/ bool disable_cse = false;                       // disable the common-subexpression-elimination pass
