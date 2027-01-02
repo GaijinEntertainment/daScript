@@ -41,3 +41,10 @@ buffer, so its own result must not be written there.
 A let-local temporary (`WrapLetTempStrings`) gets the buffered wrapper under the same test.
 The pass has already shown that no site runs between the `let` and the last use, so nothing
 sets the flag while the buffer holds the local.
+
+## A block beside a site {#block-beside-a-site}
+
+A builtin handed a temporary string and a block, `peek_data` among them, lends the string to
+the block. No let-local inside such a block becomes a site: it would free or overwrite the
+string while the builtin still reads it. `MarkTempStrings` keeps the calls in the block from
+becoming sites the same way.

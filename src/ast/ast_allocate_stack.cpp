@@ -1388,6 +1388,9 @@ namespace das {
         Program *   program = nullptr;
         TempStringWrappers wrappers;
         bool        isEverything = false;
+        bool isWrapperCall ( Expression * e ) const {
+            return e->rtti_isCall() && wrappers.is(static_cast<ExprCall *>(e)->func);
+        }
         // same gates as every pass in this file: templates are uninstantiated (never mutate),
         // argument/field inits were cloned to their use sites at infer, quotes are inert AST
         virtual bool canVisitStructureFieldInit ( Structure * ) override { return false; }
@@ -1407,9 +1410,6 @@ namespace das {
         bool        insertWrappers = false;
         int32_t     inhibit = 0;
         das_hash_map<ExprCall *, Expression *> siteOf;
-        bool isWrapperCall ( Expression * e ) const {
-            return e->rtti_isCall() && wrappers.is(static_cast<ExprCall *>(e)->func);
-        }
         bool canBeSite ( Expression * e ) const {
             return e->rtti_isStringBuilder() || isWrapperCall(e) || (insertWrappers && isFreshStringCall(e));
         }
@@ -1628,7 +1628,25 @@ namespace das {
     public:
         using TempStringPass::TempStringPass;
     protected:
+        int32_t     blocksBesideSite = 0;
+        bool isSite ( Expression * e ) const {
+            return e->rtti_isStringBuilder() ? static_cast<ExprStringBuilder *>(e)->isTempString : isWrapperCall(e);
+        }
+        // src/ast/ARCHITECTURE_TEMP_STRINGS.md#block-beside-a-site
+        bool isBlockBesideSite ( ExprCall * call, Expression * arg ) const {
+            return arg->rtti_isMakeBlock() && any_of(call->arguments.begin(), call->arguments.end(),
+                [&]( auto & other ) { return other!=arg && isSite(other); });
+        }
+        virtual void preVisitCallArg ( ExprCall * call, Expression * arg, bool last ) override {
+            Visitor::preVisitCallArg(call, arg, last);
+            if ( isBlockBesideSite(call, arg) ) blocksBesideSite ++;
+        }
+        virtual ExpressionPtr visitCallArg ( ExprCall * call, Expression * arg, bool last ) override {
+            if ( isBlockBesideSite(call, arg) ) blocksBesideSite --;
+            return Visitor::visitCallArg(call, arg, last);
+        }
         virtual ExpressionPtr visit ( ExprBlock * block ) override {
+            if ( blocksBesideSite ) return Visitor::visit(block);
             auto & stmts = block->list;
             for ( int i=int(stmts.size())-1; i>=0; --i ) {
                 if ( !stmts[i]->rtti_isLet() ) continue;

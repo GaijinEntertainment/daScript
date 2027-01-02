@@ -815,6 +815,38 @@ def test_temp_string_number_print(t : T?) {
     }
 }
 
+def private count_letters_of_call(line : string) : int {
+    var n = 0
+    peek_data(to_lower(line)) $(bytes) {
+        for (b in bytes) {
+            let c = to_char(int(b))
+            if (find("abc", c) >= 0) {
+                n += length(c)
+            }
+        }
+    }
+    return n
+}
+
+def private count_letters_of_builder(line : string) : int {
+    var n = 0
+    peek_data("{line}bc") $(bytes) {
+        for (b in bytes) {
+            let c = "{to_char(int(b))}"
+            if (find("abc", c) >= 0) {
+                n += length(c)
+            }
+        }
+    }
+    return n
+}
+
+[test(description = "a string made in a peek_data block leaves the temporary string the block reads as it was, whether a call or a string builder made that one")]
+def test_temp_string_lent_to_a_block(t : T?) {
+    t |> equal(count_letters_of_call("ABC"), 3)
+    t |> equal(count_letters_of_builder("a"), 3)
+}
+
 struct Mail {
     id : int
     text : string
