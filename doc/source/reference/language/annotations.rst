@@ -211,7 +211,10 @@ Safety
 
 ``[unsafe_operation]``
     Marks a function as an unsafe operation. Calling it requires an ``unsafe`` block, and so does
-    taking its address with ``@@``, since a call through the address asks for none:
+    taking its address with ``@@``, since a call through the address asks for none. On a class method
+    the mark covers every call of the method, ``obj->method()``, a read of it as a value,
+    ``obj.method``, and every override of it; an override cannot add the mark to a method whose base
+    has none:
 
     .. code-block:: das
 

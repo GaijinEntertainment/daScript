@@ -100,7 +100,7 @@ namespace das
 
 // invalid_*
 
-    ,   invalid_annotation                                          =   30100    // 23 site(s)
+    ,   invalid_annotation                                          =   30100    // 24 site(s)
     ,   invalid_annotation_field                                    =   30101    // 1 site(s)
     ,   invalid_annotation_macro                                    =   30102    // 1 site(s)
     ,   invalid_annotation_type                                     =   30103    // 1 site(s)
@@ -511,7 +511,7 @@ namespace das
     ,   unsafe_delete_pointer                                       =   31010    // 1 site(s)
     ,   unsafe_fixed_array_safe_index                               =   31011    // 1 site(s)
     ,   unsafe_function                                             =   31012    // 2 site(s)
-    ,   unsafe_function_call                                        =   31013    // 3 site(s)
+    ,   unsafe_function_call                                        =   31013    // 5 site(s)
     ,   unsafe_global                                               =   31014    // 2 site(s)
     ,   unsafe_global_pointer                                       =   31015    // 1 site(s)
     ,   unsafe_local                                                =   31016    // 1 site(s)

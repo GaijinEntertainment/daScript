@@ -492,6 +492,7 @@ namespace das {
         }
         if (decl.init)
             st->hasInitFields = true;
+        markUnsafeOverride(st, decl);
         if (decl.type && decl.type->isExprType()) {
             return;
         }
@@ -1995,6 +1996,7 @@ namespace das {
                                     reportAstChanged();
                                     auto newCall = new ExprCall(expr->at, callName);
                                     newCall->atEnclosure = expr->atEnclosure;
+                                    newCall->alwaysSafe = expr->alwaysSafe;
                                     newCall->arguments.push_back(new ExprVar(expr->at, "self"));
                                     for (size_t i = 2; i != expr->arguments.size(); ++i) {
                                         newCall->arguments.push_back(expr->arguments[i]);
@@ -2378,6 +2380,7 @@ namespace das {
                 reportAstChanged();
             }
         }
+        reportUnsafeMethodCall(expr);
         return Visitor::visit(expr);
     }
     ExpressionPtr InferTypes::visit(ExprSetInsert *expr) {
@@ -4740,6 +4743,7 @@ namespace das {
         } else {
             expr->type->constant |= valT->constant;
         }
+        reportUnsafeMethodField(expr);
         propagateTempType(expr->value->type, expr->type); // a#.foo = foo#
         return Visitor::visit(expr);
     }
@@ -4833,6 +4837,7 @@ namespace das {
             expr->type->firstType = fieldType;
         }
         expr->type->constant |= valT->constant;
+        reportUnsafeMethodField(expr);
         propagateTempType(expr->value->type, expr->type); // a#?.foo = foo?#
         // lets verify private field lookup
         verifyPrivateFieldLookup(expr);
@@ -6487,6 +6492,7 @@ namespace das {
                             }
                             reportAstChanged();
                             auto pInvoke = makeInvokeMethod(expr->at, callStruct, vSelf, expr->name);
+                            pInvoke->alwaysSafe = expr->alwaysSafe;
                             for (size_t i = 1, n = newArguments.size(); i != n; ++i) {
                                 pInvoke->arguments.push_back(newArguments[i]);
                             }
@@ -6523,6 +6529,7 @@ namespace das {
                         }
                         reportAstChanged();
                         auto pInvoke = makeInvokeMethod(expr->at, selfStruct, self, expr->name);
+                        pInvoke->alwaysSafe = expr->alwaysSafe;
                         for (size_t i = 1, n = newArguments.size(); i != n; ++i) {
                             pInvoke->arguments.push_back(newArguments[i]);
                         }

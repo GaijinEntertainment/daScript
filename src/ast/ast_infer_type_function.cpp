@@ -962,6 +962,7 @@ namespace das {
         reportAstChanged();
         // self lands in the invoke receiver; the demoted self slot (result[0]) is dropped, same as the non-piped path
         auto pInvoke = makeInvokeMethod(expr->at, st, selfExpr, expr->name);
+        pInvoke->alwaysSafe = expr->alwaysSafe;
         for (size_t i = 1, n = newArgs.size(); i != n; ++i) {
             pInvoke->arguments.push_back(newArgs[i]);
         }
@@ -1660,6 +1661,45 @@ namespace das {
             ? inheritedUnsafeReason
             : "the function is marked [unsafe_operation], and a call through its address asks for no 'unsafe'";
         error("unsafe '@@" + name + "' must be inside the 'unsafe' block", why, "", expr->at, CompilationError::unsafe_function_call);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-method-call
+    static bool isUnsafeMethod(const Structure *cls, const string &name) {
+        const auto method = cls ? cls->findMethodFunction(name) : nullptr;
+        return method && method->unsafeOperation;
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-method-call
+    void InferTypes::reportUnsafeMethodCall(ExprInvoke *expr) {
+        const auto callee = expr->methodField();
+        if (!callee || safeExpression(expr) || !isUnsafeMethod(devirt::invokedClass(callee), callee->name)) return;
+        error("unsafe call '" + callee->name + "' must be inside the 'unsafe' block",
+              "the method, or one it overrides, is marked [unsafe_operation]", "",
+              expr->at, CompilationError::unsafe_function_call);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-method-call
+    void InferTypes::reportUnsafeMethodField(ExprField *expr) {
+        if (expr->value->rtti_isTypeDecl() || safeExpression(expr)) return;
+        if (!isUnsafeMethod(devirt::classOf(expr->value->type), expr->name)) return;
+        error("unsafe '." + expr->name + "' must be inside the 'unsafe' block",
+              "the method is marked [unsafe_operation], and a call through its value asks for no 'unsafe'", "",
+              expr->at, CompilationError::unsafe_function_call);
+    }
+    // src/ast/ARCHITECTURE_STRUCT_FUNCTIONS.md#unsafe-method-call
+    void InferTypes::markUnsafeOverride(Structure *cls, const Structure::FieldDeclaration &decl) {
+        const auto method = cls->findMethodFunction(decl.name);
+        const auto base = cls->parent ? cls->parent->findField(decl.name) : nullptr;
+        if (!method || !base || !base->classMethod) return;
+        const auto overridden = cls->parent->findMethodFunction(decl.name);
+        if (base->init && !overridden) return;
+        const bool baseIsUnsafe = overridden && overridden->unsafeOperation;
+        if (method->unsafeOperation == baseIsUnsafe) return;
+        if (baseIsUnsafe) {
+            method->unsafeOperation = true;
+            reportAstChanged();
+            return;
+        }
+        error("method '" + decl.name + "' can't be marked [unsafe_operation], the method it overrides is not",
+              "a call through '" + cls->parent->name + "' asks for no 'unsafe'", "",
+              method->at, CompilationError::invalid_annotation);
     }
     // src/ast/ARCHITECTURE_INFER.md#assign-operator-lookup
     bool InferTypes::initThroughAssign(const TypeDeclPtr &type, ExpressionPtr &init, bool &viaMove, const LineInfo &at) {

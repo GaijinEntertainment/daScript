@@ -238,7 +238,7 @@ existing list, never its own line.
 
 **Function.** Lifecycle: `[export]` (callable from the host), `[init]` / `[init(tag=...)]` /
 `[init(before=...)]` / `[init(after=...)]`, `[finalize]`, `[run]` (runs at compile time). Safety:
-`[unsafe_deref]`, `[unsafe_operation]` (a call and `@@` of it need `unsafe`), `[unsafe_outside_of_for]`.
+`[unsafe_deref]`, `[unsafe_operation]` (a call and `@@` of it need `unsafe`; on a class method, every call or read of it and of its overrides), `[unsafe_outside_of_for]`.
 Diagnostics: `[unused_argument(x, y)]`, `[nodiscard]`, `[deprecated(message=...)]`, `[no_lint]`,
 `[sideeffects]`. Generics: `[generic]`, `[expect_ref]`, `[expect_dim]`, `[expect_any_vector]`,
 `[local_only(arg=true)]`. Codegen: `[inline]`, `[try_inline]`, `[never_inline]`,

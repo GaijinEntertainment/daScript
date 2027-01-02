@@ -43,7 +43,7 @@ options _nolint = "STYLE042"
 // only trip STYLE024 under `utils/lint/main.das`. The block form fires
 // under regular compile too.
 
-expect 31209:11
+expect 31209:13
 
 require daslib/style_lint
 require daslib/rtti
@@ -388,4 +388,62 @@ def bad_pointer_moved_out(var one, two : Derived?&) : void {
         take_out(one)
         take_out(two)
     }
+}
+
+class Hatch {
+    [unsafe_operation]
+    def open(var x : int&) {
+        x = 1
+    }
+    def close(var x : int&) {
+        x = 0
+    }
+    def good_call_from_another_method(var x : int&) {
+        unsafe(open(x))
+    }
+}
+
+class QuietHatch : Hatch {
+    def override open(var x : int&) {
+        x = 2
+    }
+}
+
+def good_calls_of_an_unsafe_method(var hatch : Hatch?; var quiet : QuietHatch?) : int {
+    var x = 5
+    unsafe(hatch->open(x))
+    unsafe {
+        hatch->open(x)
+        quiet->open(x)
+    }
+    return x
+}
+
+def good_reads_of_an_unsafe_method(var hatch : Hatch?; var quiet : QuietHatch?) : int {
+    var x = 5
+    let open_value = unsafe(quiet.open)
+    invoke(open_value, *quiet, x)
+    let safe_open_value = unsafe(quiet?.open)
+    invoke(*safe_open_value, *quiet, x)
+    invoke(unsafe(hatch.open), *hatch, x)
+    return x
+}
+
+def bad_read_of_a_safe_method(var hatch : Hatch?) : int {
+    var x = 5
+    let close_value = unsafe(hatch.close)             // STYLE024 - close has no mark
+    invoke(close_value, *hatch, x)
+    return x
+}
+
+def bad_call_of_a_safe_method(var hatch : Hatch?) : int {
+    var x = 5
+    unsafe(hatch->close(x))                           // STYLE024 - close has no mark
+    return x
+}
+
+def good_call_of_a_method_in_a_generic(var hatch) : int {
+    var x = 5
+    unsafe(hatch->open(x))
+    return x
 }
