@@ -560,7 +560,7 @@ def test_one_slot_drafts(t : T?) {
     one_slot_drafts(t)
 }
 
-[test(description = "rounds past eight thousand tokens say what steps say, in each format of the cache", timeout = 240)]
+[test(description = "rounds past eight thousand tokens say what steps say, near ties aside, in each format of the cache", timeout = 240)]
 def test_far_rounds(t : T?) {
     far_rounds(t)
 }

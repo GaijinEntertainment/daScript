@@ -131,18 +131,6 @@ def private feed(var m : LlmModel?; id, from : int64; prompt, marks : array<int6
     m->prefill(whole)
 }
 
-//! ... in calls that end at each of them
-def private feed_cut(var m : LlmModel?; id, from : int64; prompt, marks : array<int64>) {
-    var at = from
-    for (to in [for (x in marks); x; where x > from]) {
-        var inscope asks <- [PrefillAsk(id = id, rows = to - at, keep_at <- [KeepAt(at = to, opening = to == marks[0])])]
-        m->prefill(asks)
-        at = to
-    }
-    var inscope rest <- [PrefillAsk(id = id, rows = long_length(prompt) - at)]
-    m->prefill(rest)
-}
-
 //! what `prompt` is answered with nothing kept to start from, cut where a run that starts at the last of `marks` is, so both round alike;
 //! `at_each` = that run left more of them than a home keeps inside a call, and its calls ended at each
 def private cut_fresh(var m : LlmModel?; prompt, marks : array<int64>; n : int; at_each : bool = false) : array<int64> {
@@ -312,7 +300,7 @@ def private a_step_nobody_takes(t : T?; var m : LlmModel?; words : ModelText) {
         }
     }
     m->end(0l, StreamEnd())
-    t |> equal(said, want, "the stream that was there all along")
+    as_steps_say(t, m, longer, said, want, "the stream that was there all along")
     for (i in range(length(joined))) {
         t |> equal(joined[i], joined_want[0][i], "the one that joined, token {i}")
     }
@@ -402,12 +390,14 @@ def private free_text_from_checkpoints(t : T?; var m : LlmModel?; words : ModelT
     opens(m, 1l, prompts[0])
     feed(m, 1l, 0l, prompts[0], marks)
     t |> equal(opens(m, 2l, prompts[1]).cached, common)
-    t |> equal(reply(m, 2l, long_length(prompts[1]) - common, 40), want[1], "off a running stream's checkpoint")
+    var inscope off_running <- reply(m, 2l, long_length(prompts[1]) - common, 40)
     t |> equal(go_on(m, 1l, -1l, 40), whole_says, "the stream it was copied off")
     m->end(1l, StreamEnd())
     t |> equal(opens(m, 3l, prompts[2]).cached, common)
-    t |> equal(reply(m, 3l, long_length(prompts[2]) - common, 40), want[2], "off the copy's own checkpoint")
+    var inscope off_copy <- reply(m, 3l, long_length(prompts[2]) - common, 40)
     m->drop_all()
+    as_steps_say(t, m, prompts[1], off_running, want[1], "off a running stream's checkpoint")
+    as_steps_say(t, m, prompts[2], off_copy, want[2], "off the copy's own checkpoint")
     // a next turn that writes the prompt's end another way goes on in the slot it has, from the checkpoint ahead of the change
     let changed = long_length(prompts[0]) - 2l
     marks |> push(changed)
@@ -420,8 +410,9 @@ def private free_text_from_checkpoints(t : T?; var m : LlmModel?; words : ModelT
     m->end(4l, StreamEnd(keep = true, head = "evening"))
     t |> equal(opens(m, 5l, edited).cached, changed)
     t |> equal(length(m->cache_list()), 0, "in place")
-    t |> equal(reply(m, 5l, long_length(edited) - changed, 40), edited_says, "from its own slot's checkpoint")
+    var inscope off_own <- reply(m, 5l, long_length(edited) - changed, 40)
     m->drop_all()
+    as_steps_say(t, m, edited, off_own, edited_says, "from its own slot's checkpoint")
 }
 
 def private checkpoints_make_room(t : T?; var m : LlmModel?; _words : ModelText) {
@@ -519,9 +510,9 @@ def eight_streams(t : T?; more : array<Asked> = array<Asked>(); path : string = 
     var inscope all <- [
         ("together they say what each says alone, whatever the prefill window, and the primes go on", @@in_any_windows),
         ("one goes on right past two and three thousand tokens, and four past seven hundred, where a step walks the keys other ways", @@goes_on_far),
-        ("a step sent ahead that nobody takes leaves no trace: a stream fed another token than its pick, one that loses its neighbour and one that joins say what they say alone", @@a_step_nobody_takes),
+        ("a step sent ahead that nobody takes leaves no trace: a stream fed another token than its pick, one that loses its neighbour and one that joins say what they say alone, but for the near ties the home allows", @@a_step_nobody_takes),
         ("a prompt starts from a state another stream has or left - its end or a checkpoint, never between - and says what it says without it", @@started_from_a_state),
-        ("free text goes on the same from a running stream's checkpoint, from the one its copy keeps after that stream is gone, and from its own slot's", @@free_text_from_checkpoints),
+        ("free text goes on the same from a running stream's checkpoint, from the one its copy keeps after that stream is gone, and from its own slot's, but for the near ties the home allows", @@free_text_from_checkpoints),
         ("a slot out of room for checkpoints lets a conversation's own go ahead of a shared opening's", @@checkpoints_make_room),
         ("a model served with no tower takes no pictures", @@takes_no_pictures)]
     if (g_home->name() == "cpu") {          // it picks every token by the host, and has nothing on a card to save

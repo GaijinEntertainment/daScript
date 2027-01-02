@@ -21,6 +21,7 @@ require qwen35/qwen35_tower_cpu
 class private OnCpu : Qwen35Home {
     def override const name : string => "cpu"
     def override const away : string => ""
+    def override const near_tie(_in_4_bits : bool) : float => 0.0
     def override const refuses(path : string; how : LlmSettings) : string => refuses_qwen35_cpu(path, how)
     def override const image_name(path : string; how : LlmSettings) : string => qwen35_cpu_image(path, how)
     def override const image_ready(path : string; how : LlmSettings) : bool => qwen35_cpu_image_ready(path, how)
