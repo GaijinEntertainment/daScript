@@ -8142,11 +8142,11 @@ def private get_llvm_function_type(func : FunctionPtr; types : PrimitiveTypes?) 
     return LLVMFunctionType(res_type, arg_types)
 }
 
-[macro_function, arch(at="../ARCHITECTURE_EXE.md#wasm-module-constructors")]
+[macro_function, arch(at="../ARCHITECTURE_EXE.md#constructor-priority")]
 def private add_ctor_dtor_function(target : JitTarget;
                                    ctor_dtor : array<tuple<LLVMOpaqueValue?, LLVMOpaqueValue?>>;
-                                   types : PrimitiveTypes?; skip_dtors : bool) {
-    let priority = target_wasm(target) ? 65535 : 0
+                                   types : PrimitiveTypes?; skip_dtors, is_aot_object : bool) {
+    let priority = target_wasm(target) || is_aot_object ? 65535 : 0
     let dataPointerType = LLVMPointerType(types.t_int8, 0u)
     let funcType = LLVMPointerType(LLVMFunctionType(types.t_void, null, 0u, 0), 0u)
     var ctorTypes = fixed_array(types.t_int32, funcType, dataPointerType)
@@ -8478,10 +8478,11 @@ def public generate_global_ctors_dtors(target : JitTarget; types : PrimitiveType
     if (!runs_fileinfo) {
         ctor_dtor |> push(fileinfo_pair)
     }
-    if (aot_ctor != null) {
+    let is_aot_object = aot_ctor != null
+    if (is_aot_object) {
         ctor_dtor |> push((aot_ctor, aot_dtor))
     }
-    add_ctor_dtor_function(target, ctor_dtor, types, in_memory_darwin)
+    add_ctor_dtor_function(target, ctor_dtor, types, in_memory_darwin, is_aot_object)
     reset_codegen_accumulators()
 }
 

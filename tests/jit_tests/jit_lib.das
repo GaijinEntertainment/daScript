@@ -13,13 +13,14 @@ require _jit_children
 
 let SHARED_FIXTURE = "{get_das_root()}/tests-cpp/big/standalone_ctx/standalone_init_fixture.das"
 
-def private build_lib(bin, source, stem, flags, jit_flags : string;
-                      var lines : array<string>) : int {
-    mkdir_rec(OUTPUT_DIR)
-    return spawn_child("{shell_cd(get_das_root())} && \"{bin}\" -lib \"{source}\"" +
-        " -output \"{OUTPUT_DIR}/{stem}\" {flags}" +
-        " -- {jit_flags} --jit-lib-bindings \"{OUTPUT_DIR}/_{stem}_c.das\"", lines, 600.0)
+def private lib_command(bin, source, stem, flags, jit_flags : string) : string {
+    return ("\"{bin}\" -lib \"{source}\" -output \"{OUTPUT_DIR}/{stem}\" {flags}" +
+        " -- {jit_flags} --jit-lib-bindings \"{OUTPUT_DIR}/_{stem}_c.das\"")
 }
+
+def private build_lib(bin, source, stem, flags, jit_flags : string;
+                      var lines : array<string>) : int =>
+                          spawn_in_root(lib_command(bin, source, stem, flags, jit_flags), lines)
 
 
 //! the host is copied beside its generated bindings, because
@@ -35,8 +36,7 @@ def private run_host(bin, host : string; var lines : array<string>) : int {
         lines |> push("cannot stage {host}: {copy_error}")
         return -1
     }
-    return spawn_child("{shell_cd(get_das_root())} && \"{bin}\" \"{OUTPUT_DIR}/{host}\"",
-        lines, 600.0)
+    return spawn_in_root("\"{bin}\" \"{OUTPUT_DIR}/{host}\"", lines)
 }
 
 
@@ -125,12 +125,9 @@ def test_jit_lib_static_and_export_all(t : T?) {
 //! level 0: a higher level inlines the private FileInfo pair
 def private dump_lib_ir(t : T?; fixture, stem, jit_flags : string) : array<string> {
     let path = "{OUTPUT_DIR}/{stem}.ll"
-    remove(path)
-    var lines : array<string>
-    let rc = build_lib(get_host_binary(), "{FIXTURE_DIR}/{fixture}", stem, "-no-module-cache",
-        "--jit-compile-only --jit-opt-level=0 \"--jit-dump={path}\" {jit_flags}", lines)
-    t |> equal(rc, 0, join(lines, "\n"))
-    return <- split(fread(path), "\n")
+    return <- child_ir(t, lib_command(get_host_binary(), "{FIXTURE_DIR}/{fixture}", stem,
+        "-no-module-cache",
+        "--jit-compile-only --jit-opt-level=0 \"--jit-dump={path}\" {jit_flags}"), path)
 }
 
 
@@ -150,7 +147,7 @@ def private ir_calls(ir : array<string>; caller, callee : string) : bool {
 }
 
 
-[test(description = "a static library and a cross-target object construct and free FileInfo in create and shutdown_runtime, a shared library in its load hooks, and each frees the text of a failed create in shutdown_runtime", timeout = 1200)]
+[test(description = "a static library and a cross-target object construct and free FileInfo in create and shutdown_runtime, a shared library in its load hooks, which have priority 0, and each frees the text of a failed create in shutdown_runtime", timeout = 1200)]
 def test_jit_lib_fileinfo_lifetime(tt : T?) {
     if (!llvm_jit_enabled()) {
         tt |> success(true, "-lib needs the LLVM backend")
@@ -182,6 +179,12 @@ def test_jit_lib_fileinfo_lifetime(tt : T?) {
         let unload_hooks = count_with(ir, "@llvm.global_dtors =", "@__das_fileinfo_destructor,")
         tt |> equal(unload_hooks, kind.runs_fileinfo ? 0 : 1,
             "{kind.stem}: an unload hook frees FileInfo")
+        let load_at_zero = count_with(ir, "@llvm.global_ctors =",
+            "i32 0, ptr @__das_fileinfo_constructor,")
+        let unload_at_zero = count_with(ir, "@llvm.global_dtors =",
+            "i32 0, ptr @__das_fileinfo_destructor,")
+        tt |> equal(load_at_zero + unload_at_zero, load_hooks + unload_hooks,
+            "{kind.stem}: every FileInfo hook has priority 0")
     }
 }
 
