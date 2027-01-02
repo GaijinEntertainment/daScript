@@ -2800,7 +2800,8 @@ def private slow_paths(m : Qwen35Metal) : array<string> {
 
 //! which kernels the trunk's passes of a row or two go by, and the drafting head's with them: as this box raced them on the model itself
 def private settle_steps(var m : Qwen35Metal) {
-    let widest_pass = max(m.plan.streams, m.drafts + 1l)
+    let round = min(m.drafts + 1l, m.plan.ctx)      // its rows each stand at a position of their own
+    let widest_pass = max(m.plan.streams, round)
     let most = min(fused_by(m, range64(m.shape.layers)), widest_pass)
     let model = "qwen35_{join(formats_of(m.file.weights), "_")}_{m.shape.dim}x{m.shape.layers}"
     m.fused = settle_fused(m.gpu, model, most, $(rows; fused) => m->raced_step(rows, fused))
