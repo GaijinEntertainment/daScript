@@ -616,7 +616,7 @@ jobs:
   # (msvc-dev-cmd's vcvars puts clang-cl + INCLUDE/LIB on PATH) — NOT the VS "ClangCL"
   # toolset. clang-cl sets CMake's MSVC=TRUE but uses clang's resource headers; dasHV
   # builds OpenSSL from source with plain cl, which rejects clang's #include_next
-  # <stdint.h> (C1021) — modules/dasHV/scrub_clang_include.cmake strips the clang dir
+  # <stdint.h> (C1021) — cmake/openssl_build.cmake strips the clang dir
   # from INCLUDE so cl falls back to MSVC's stdint.h. Without this job that fix — and
   # clang-cl buildability generally — could silently rot.
   #
@@ -677,18 +677,12 @@ jobs:
       with:
         arch: x64
 
-    # dasHV builds OpenSSL from source here (the path the scrub fix targets), and
-    # nmake is serial — ~7 min. Cache the install so only the first run (or a dasHV
-    # CMakeLists change) pays it; on a hit find_package(OpenSSL) finds it and the
-    # from-source ExternalProject is skipped.
     - name: "Cache OpenSSL (clang-cl from-source build)"
       uses: actions/cache@v4
       with:
-        path: |
-          build-clangcl/openssl/include
-          build-clangcl/openssl/lib
-          build-clangcl/openssl/bin
-        key: openssl-clangcl-${{ runner.os }}-${{ hashFiles('modules/dasHV/CMakeLists.txt') }}
+        path: build-clangcl/openssl
+        key: openssl-clangcl-${{ runner.os }}-${{ hashFiles('cmake/DasOpenSSL.cmake', 'cmake/openssl_build.cmake') }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: openssl-clangcl-${{ runner.os }}-${{ hashFiles('cmake/DasOpenSSL.cmake', 'cmake/openssl_build.cmake') }}-
 
     # The launcher goes on the main configure only (not the env), like the MSVC matrix cell:
     # the OpenSSL sub-build keeps plain cl and must not inherit it.
