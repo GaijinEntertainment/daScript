@@ -212,8 +212,21 @@ Two rules survive from the shape of the thing. A path that no longer exists when
 written is dropped, because ninja treats a missing dependency as dirty and the check would then
 re-run forever. And the file holds exactly one rule - several naming one target is ninja's
 deprecated `depfilemulti`, and an isolated sweep whose workers each wrote their own would
-produce one per worker - so a process merges into the rule already there under a lock file. The
-in-memory set shards by path hash: one lock over it serializes a parallel sweep.
+produce one per worker - so every process's reads merge into one rule under a lock file.
+
+Every process of a sweep, a child a test spawns included, adds its reads at exit to the `.list`
+beside the depfile, under the lock. While the first process to arm lives, it alone writes the
+rule: it locks the `.owner` file beside the depfile until it exits, and a process exiting while
+that lock is held leaves the rule to the owner, which reads the list when it writes. The owner
+unlocks `.owner` before the lock, so a process appending after the owner's last read finds
+`.owner` free and writes the rule itself. `.owner` is never inherited, so a process the owner
+spawns does not hold it past the owner's exit. A process that cannot open `.owner`, or fails to
+lock it for any reason but another process holding it, writes the rule. So a child exiting under
+a live owner skips the existence check: run at every child's exit, it costs seconds a child on
+Windows under a sweep's load, and a test timing a child's shutdown waits on that exit.
+
+The writer checks existence with the lock released, so a process appending meanwhile does not
+wait on it, and checks a path without opening it, which on Windows is a real-time scan.
 
 The recorder is armed by `DAS_DEPFILE` or by `-MD -MF`, and unarmed it costs two relaxed atomic
 loads per file. The environment form is the one a build edge uses, and the reason is reach: a

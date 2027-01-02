@@ -264,3 +264,100 @@ def private count_substrings(text : string; what : string) : int {
     }
     return n
 }
+
+//! which process writes the rule depends on the order processes
+//! arm and exit in, so each parks once its compile has armed the
+//! recorder, until the test releases it
+def private park(t : T?; tmp : string; name : string; depfile : string;
+                 blk : block<(var p : process) : void>) {
+    let source = path_join(tmp, "{name}.das")
+    let ready = path_join(tmp, "{name}.ready")
+    let release = path_join(tmp, "{name}.go")
+    fwrite(source, ("options gen2\nrequire daslib/fio\n[export]\ndef main \{\n" +
+        "    fwrite(\"{slashes(ready)}\", \"up\")\n" +
+        "    let started = ref_time_ticks()\n" +
+        "    while (!fexist(\"{slashes(release)}\")" +
+        " && get_time_usec(started) < 300000000) \{\n" +
+        "        sleep(5u)\n    \}\n\}\n"))
+    with_process([das_exe(), source], "", ["DAS_DEPFILE={depfile}"]) $(var p) {
+        let started = ref_time_ticks()
+        while (!fexist(ready)) {
+            unsafe(process_drain(p) $(_line) {})
+            if (unsafe(process_poll(p)) != process_running || get_time_usec(started) > 300000000) {
+                t |> failure("{name} never signaled that its compile armed the recorder")
+                return
+            }
+            sleep(5u)
+        }
+        invoke(blk, p)
+    }
+}
+
+def private unpark(t : T?; var p : process; tmp : string; name : string) {
+    fwrite(path_join(tmp, "{name}.go"), "go")
+    t |> equal(unsafe(process_wait(p, 300.0)), 0, "{name} exits cleanly once released")
+}
+
+[test(description = "a daslang exiting while the first one to arm still runs leaves the rule to it, the rule it writes holds what both read, and a source both read stands once in the list beside the depfile", timeout = 1200)]
+def test_an_exit_under_a_live_owner_leaves_the_rule_to_it(t : T?) {
+    let tmp = tree(t, "das_depfile_owner")
+    if (empty(tmp)) return
+    defer() {
+        drop(tmp)
+    }
+    let depfile = path_join(tmp, "out.d")
+    park(t, tmp, "first", depfile) $(var first) {
+        park(t, tmp, "second", depfile) $(var second) {
+            unpark(t, second, tmp, "second")
+            t |> success(!fexist(depfile),
+                "the second left the rule to the first, which still runs:\n{fread(depfile)}")
+        }
+        unpark(t, first, tmp, "first")
+    }
+    t |> success(lists(depfile, path_join(tmp, "first.das")),
+        "the first wrote the rule at its exit:\n{fread(depfile)}")
+    t |> success(lists(depfile, path_join(tmp, "second.das")),
+        "holding what the second read before it")
+    let list = fread("{depfile}.list")
+    t |> equal(count_substrings(list, "/daslib/builtin.das\n"), 1,
+        "the first appended only the reads the second had not:\n{list}")
+}
+
+[test(description = "a daslang exiting after the first one to arm has exited writes the rule itself, holding its own reads", timeout = 1200)]
+def test_an_exit_after_the_owner_writes_the_rule(t : T?) {
+    let tmp = tree(t, "das_depfile_late")
+    if (empty(tmp)) return
+    defer() {
+        drop(tmp)
+    }
+    let depfile = path_join(tmp, "out.d")
+    park(t, tmp, "first", depfile) $(var first) {
+        park(t, tmp, "second", depfile) $(var second) {
+            unpark(t, first, tmp, "first")
+            t |> success(lists(depfile, path_join(tmp, "first.das")),
+                "the first wrote the rule at its exit:\n{fread(depfile)}")
+            t |> success(!lists(depfile, path_join(tmp, "second.das")),
+                "before the second, still running, added its reads")
+            unpark(t, second, tmp, "second")
+        }
+    }
+    t |> success(lists(depfile, path_join(tmp, "second.das")),
+        "the second, exiting after the first, wrote the rule itself:\n{fread(depfile)}")
+}
+
+[test(description = "a daslang that cannot open the .owner file beside the depfile writes the rule", timeout = 1200)]
+def test_a_closed_owner_file_leaves_the_rule_written(t : T?) {
+    let tmp = tree(t, "das_depfile_no_owner")
+    if (empty(tmp)) return
+    defer() {
+        drop(tmp)
+    }
+    let root = path_join(tmp, "root.das")
+    let depfile = path_join(tmp, "out.d")
+    fwrite(root, "options gen2\n[export]\ndef main \{\n\}\n")
+    t |> success(mkdir("{depfile}.owner"), "a folder stands where the owner file goes")
+    var out : string
+    let rc = run(["-MD", "-MF", depfile, "-compile-only", root], out)
+    t |> equal(rc, 0, "the compile succeeds:\n{out}")
+    t |> success(lists(depfile, root), "the rule is written:\n{fread(depfile)}")
+}

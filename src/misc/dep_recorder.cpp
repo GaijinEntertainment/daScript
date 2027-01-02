@@ -19,6 +19,7 @@
     #define NOMINMAX
     #include <windows.h>
 #else
+    #include <errno.h>
     #include <fcntl.h>
     #include <unistd.h>
     #include <sys/file.h>
@@ -46,6 +47,48 @@ namespace das {
 #else
 
     namespace {
+        struct DepFileOwner {
+            bool owning = false;
+#if defined(_WIN32)
+            HANDLE handle = INVALID_HANDLE_VALUE;
+            void attach ( const string & path ) {
+                handle = CreateFileW(das_utf8_to_wide((path + ".owner").c_str()).c_str(), GENERIC_READ|GENERIC_WRITE,
+                    FILE_SHARE_READ|FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+            }
+            bool take () {
+                if ( owning || handle == INVALID_HANDLE_VALUE ) return true;
+                OVERLAPPED ov = {};
+                owning = LockFileEx(handle, LOCKFILE_EXCLUSIVE_LOCK|LOCKFILE_FAIL_IMMEDIATELY, 0, MAXDWORD, MAXDWORD, &ov) != FALSE;
+                return owning || GetLastError() != ERROR_LOCK_VIOLATION;
+            }
+            void release () {
+                if ( handle == INVALID_HANDLE_VALUE ) return;
+                OVERLAPPED ov = {};
+                if ( owning ) UnlockFileEx(handle, 0, MAXDWORD, MAXDWORD, &ov);
+                CloseHandle(handle);
+                handle = INVALID_HANDLE_VALUE;
+                owning = false;
+            }
+#else
+            int fd = -1;
+            void attach ( const string & path ) {
+                fd = open((path + ".owner").c_str(), O_CREAT|O_RDWR|O_CLOEXEC, 0666);
+            }
+            bool take () {
+                if ( owning || fd < 0 ) return true;
+                owning = flock(fd, LOCK_EX|LOCK_NB) == 0;
+                return owning || errno != EWOULDBLOCK;
+            }
+            void release () {
+                if ( fd < 0 ) return;
+                if ( owning ) flock(fd, LOCK_UN);
+                close(fd);
+                fd = -1;
+                owning = false;
+            }
+#endif
+        };
+
         mutex               g_lock;
         das_set<string>     g_reads;
         vector<string>      g_excludes;
@@ -53,6 +96,7 @@ namespace das {
         string              g_target;
         bool                g_flushed = false;
         atomic<int>         g_state {0};
+        DepFileOwner        g_owner;
 
         string depNormal ( const char * path ) {
             string full = normalizeFileName(path);
@@ -75,6 +119,8 @@ namespace das {
                 if ( !one.empty() ) g_excludes.push_back(depNormal(one.c_str()));
                 ch = next ? next+1 : nullptr;
             }
+            g_owner.attach(g_path);
+            g_owner.take();
             g_state.store(2, std::memory_order_release);
             atexit(das_dep_flush);
         }
@@ -144,6 +190,16 @@ namespace das {
             }
             fclose(f);
         }
+
+        bool depInputExists ( const string & path ) {
+#if defined(_WIN32)
+            return GetFileAttributesW(das_utf8_to_wide(path.c_str()).c_str()) != INVALID_FILE_ATTRIBUTES;
+#else
+            FILE * f = das_fopen_utf8(path.c_str(), "rb");
+            if ( f ) fclose(f);
+            return f != nullptr;
+#endif
+        }
     }
 
     void das_dep_arm ( const char * depFilePath, const char * target ) {
@@ -164,16 +220,29 @@ namespace das {
         if ( g_state.load(std::memory_order_relaxed)!=2 || g_flushed ) return;
         g_flushed = true;
         string listPath = g_path + ".list";
-        DepFileLock fileLock(g_path);
-        depAppendLines(listPath, g_reads);
         das_set<string> inputs;
-        depReadLines(listPath, inputs);
-        vector<string> sorted;
-        for ( const auto & one : inputs ) {
-            if ( FILE * f = das_fopen_utf8(one.c_str(), "rb") ) {
-                fclose(f);
-                sorted.push_back(one);
+        {
+            DepFileLock fileLock(g_path);
+            depReadLines(listPath, inputs);
+            das_set<string> added;
+            for ( const auto & one : g_reads ) {
+                if ( inputs.find(one) == inputs.end() ) added.insert(one);
             }
+            depAppendLines(listPath, added);
+            if ( !g_owner.take() ) return;
+            for ( const auto & one : added ) inputs.insert(one);
+        }
+        das_set<string> present;
+        for ( const auto & one : inputs ) {
+            if ( depInputExists(one) ) present.insert(one);
+        }
+        DepFileLock fileLock(g_path);
+        das_set<string> latest;
+        depReadLines(listPath, latest);
+        vector<string> sorted;
+        for ( const auto & one : latest ) {
+            const bool checked = inputs.find(one) != inputs.end();
+            if ( checked ? present.find(one) != present.end() : depInputExists(one) ) sorted.push_back(one);
         }
         sort(sorted.begin(), sorted.end());
         string rule = g_target + ":";
@@ -190,6 +259,7 @@ namespace das {
             fwrite(rule.c_str(), 1, rule.length(), f);
             fclose(f);
         }
+        g_owner.release();
     }
 
 #endif
