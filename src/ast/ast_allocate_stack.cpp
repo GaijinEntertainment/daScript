@@ -68,12 +68,16 @@ namespace das {
             if ( mkBaseT->baseType == Type::tHandle ) return;
             int total = int(expr->structs.size());
             int stride = expr->makeType->getStride();
+            bool fieldsHoldDefaults = expr->constructor != nullptr;
             for ( int index=0; index != total; ++index ) {
                 auto & fields = expr->structs[index];
                 for ( const auto & decl : *fields ) {
                     auto field = mkBaseT->structType->findField(decl->name);
                     DAS_ASSERT(field && "should have failed in type infer otherwise");
                     recurse(expr, decl->value, expr->extraOffset + index*stride + field->offset);
+                    if ( fieldsHoldDefaults && decl->value->rtti_isMakeLocal() ) {
+                        static_cast<ExprMakeLocal*>(decl->value)->doesNotNeedInit = false;
+                    }
                 }
             }
         }
