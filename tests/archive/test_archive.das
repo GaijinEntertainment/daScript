@@ -531,8 +531,8 @@ struct private LinkOnly {
     link : int?
 }
 
-[test(description = "an array of elements that write no bytes loads one element in a pass and takes a few allocations, not one for each pass")]
-def test_load_of_one_element_passes(t : T?) {
+[test(description = "an array of 2000 elements that write no bytes loads with fewer than 64 allocations")]
+def test_elements_without_bytes_load_with_few_allocations(t : T?) {
     var links : array<LinkOnly>
     links |> resize(2000)
     var inscope data <- mem_archive_save(links)
@@ -609,4 +609,75 @@ def test_raw_array_cut_short_from_unsized_stream(t : T?) {
     unsafe {
         delete stream
     }
+}
+
+enum private StreamSize {
+    known
+    unknown
+}
+
+class private CountingStream : UnsizedStream {
+    remaining_calls : int
+    stream_size : StreamSize
+    def CountingStream(data : array<uint8>; size : StreamSize) {
+        super(data)
+        stream_size = size
+    }
+    def override remaining : int {
+        remaining_calls++
+        return stream_size == StreamSize.known ? inner->remaining() : Serializer`remaining(self)
+    }
+}
+
+def private passes_of_load(t : T?; data : array<uint8>; size : StreamSize;
+                           var value : auto(TT)&) : int {
+    var stream = new CountingStream(data, size)
+    t |> success(load_from(stream, value))
+    // the length check makes one call, each pass makes one
+    let passes = stream.remaining_calls - 1
+    unsafe {
+        delete stream
+    }
+    return passes
+}
+
+[test(description = "an array of elements that write no bytes loads in a few passes, not in one pass for each element, also before more data")]
+def test_elements_without_bytes_load_in_few_passes(t : T?) {
+    var links : array<LinkOnly>
+    links |> resize(2000)
+    var inscope data <- mem_archive_save(links)
+    var loaded : array<LinkOnly>
+    let passes = passes_of_load(t, data, StreamSize.known, loaded)
+    t |> equal(length(loaded), 2000)
+    t |> success(passes < 64, "{passes} passes")
+    var pair : tuple<list : array<LinkOnly>; last : int>
+    pair.list |> resize(2000)
+    pair.last = 7
+    var inscope pair_data <- mem_archive_save(pair)
+    var loaded_pair : tuple<list : array<LinkOnly>; last : int>
+    let pair_passes = passes_of_load(t, pair_data, StreamSize.known, loaded_pair)
+    t |> equal(length(loaded_pair.list), 2000)
+    t |> equal(loaded_pair.last, 7)
+    t |> success(pair_passes < 64, "{pair_passes} passes before more data")
+}
+
+[test(description = "elements worth 32 passes of 64 KB load in no fewer passes: with bytes from a stream that knows its size, in fewer than 20 allocations, and without bytes from a stream that does not")]
+def test_load_passes_stay_within_64_kb(t : T?) {
+    let min_passes = 32
+    var pods : array<RawPod>
+    pods |> resize(min_passes * (65536 / typeinfo sizeof(type<RawPod>)))
+    var inscope pod_data <- mem_archive_save(pods)
+    var loaded_pods : array<RawPod>
+    let before = heap_allocation_count()
+    let pod_passes = passes_of_load(t, pod_data, StreamSize.known, loaded_pods)
+    let allocations = heap_allocation_count() - before
+    t |> success(pod_passes >= min_passes, "{pod_passes} passes of elements with bytes")
+    t |> success(allocations < 20ul, "{allocations} allocations")
+    var links : array<LinkOnly>
+    links |> resize(min_passes * (65536 / typeinfo sizeof(type<LinkOnly>)))
+    var inscope link_data <- mem_archive_save(links)
+    var loaded_links : array<LinkOnly>
+    let link_passes = passes_of_load(t, link_data, StreamSize.unknown, loaded_links)
+    t |> success(link_passes >= min_passes,
+        "{link_passes} passes from a stream of unknown size")
 }
