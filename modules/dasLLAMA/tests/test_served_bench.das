@@ -844,30 +844,36 @@ def private driver_eyeball_cell(t : T?; base_url, config : string) {
     t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", only = "eyeball"), plain), 0, "the eyeball alone: every reply reads right")
     var modes <- [for (r in plain.eyeball); "{r.mode} {r.ask}"]
     sort(modes)
-    t |> equal(join(modes, ", "), "@2 count, @2 sky, @4 capital, @4 count, @4 sky, @4 sum, plain count, plain sky", "one stream's two asks, a wave of two, a wave of four")
+    let each_ask = "capital, count, sky, sum"
+    let wave_of_8 = join([for (ask in split(each_ask, ", ")); "@8 {ask}, @8 {ask}"], ", ")
+    let alone = join([for (ask in split(each_ask, ", ")); "plain {ask}"], ", ")
+    t |> equal(join(modes, ", "), "@2 count, @2 sky, @4 capital, @4 count, @4 sky, @4 sum, {wave_of_8}, {alone}", "one stream's four asks, then waves of two, four and eight")
     t |> success(empty(plain.tests) && empty(plain.refused), "... and no timed cell ran")
     t |> success(plain.bench.tune == FAKE_STATS_TUNE && plain.bench.exec == FAKE_STATS_EXEC, "the run carries the server's own words for its kernels and its program: {plain.bench.tune}, {plain.bench.exec}")
     var drift : RunOut
     t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized-fakedrift", config = config, entry = "stub", only = "eyeball"), drift), 0, "a wave's reply worded apart from the one-stream reply still reads right")
     var noted <- [for (r in drift.eyeball); "{r.mode} {r.ask}"; where !empty(r.note)]
     var plain_noted <- [for (r in plain.eyeball); r.ask; where !empty(r.note)]
-    t |> equal(join(noted, ", "), "@2 sky, @4 sky", "... and says it is not the one-stream reply")
+    t |> equal(join(noted, ", "), "@2 sky, @4 sky, @8 sky, @8 sky", "... and says it is not the plain one-stream reply")
     t |> success(empty(plain_noted), "control: a server that words a reply alike in every mode notes nothing")
     delete noted
     delete plain_noted
     delete drift
     var two : RunOut
     t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", only = "eyeball", streams = 2), two), 0)
-    t |> equal(length(two.eyeball), 4, "a server of two streams gets no wave of four")
+    t |> equal(length(two.eyeball), 6, "a server of two streams gets no wave of four")
     var arm : RunOut
     t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", only = "eyeball", arm = "x"), arm), 0)
-    t |> success(length(arm.eyeball) == 2 && arm.eyeball[0].mode == ":x" && arm.eyeball[1].ask == "count", "an arm's run: the two asks at one stream, on the speculative path")
+    var arm_modes <- [for (r in arm.eyeball); r.mode]
+    t |> success(length(arm_modes) == 18 && arm_modes[0] == ":x" && arm.eyeball[1].ask == "count" && arm_modes[4] == ":x@2" && arm_modes[17] == ":x@8",
+        "an arm's run: the four asks at one stream and the waves, on the speculative path: {arm_modes}")
+    delete arm_modes
     var long_plain : RunOut
     run_bench(BenchArgs(url = base_url, model_id = "fakesized", config = config, entry = "stub", arm = "off"), long_plain)
     t |> success(empty(long_plain.eyeball), "the arms' plain rows ride a server the plain run has read: no eyeball")
     var wrong : RunOut
     t |> equal(run_bench(BenchArgs(url = base_url, model_id = "fakesized-fakewrongeyes", config = config, entry = "stub"), wrong), 1, "a server whose replies read wrong")
-    t |> equal(length(wrong.refused), 8, "every reply is a refusal of the run")
+    t |> equal(length(wrong.refused), 18, "every reply is a refusal of the run")
     t |> success(empty(wrong.tests) && find(wrong.bench.stopped, "at the eyeball") >= 0, "... which stops ahead of its first timed cell: {wrong.bench.stopped}")
     t |> success(find(wrong.eyeball[0].why, "holds none of") >= 0 && wrong.eyeball[0].reply == "one two three", "a wrong reply carries its reason and its text: {wrong.eyeball[0].why}")
     delete modes
@@ -1677,9 +1683,11 @@ def private runner_page_files_cell(t : T?; dir, config_path : string) {
     plain.tests |> insert("tg3", TestRow(tok_s = 10.0lf))
     plain.bench.reps = 7
     plain.bench.cmd = "plain"
+    plain.eyeball <- [EyeballReply(mode = "plain", ask = "sky", reply = "Scattering.")]
     var spec : RunOut
     spec.bench.cmd = "arm"
     spec.tests |> insert("tg3:x", TestRow(tok_s = 30.0lf))
+    spec.eyeball <- [EyeballReply(mode = ":x", ask = "sky", reply = "Rayleigh.")]
     var ref : RunOut
     ref.tests |> insert("tg3", TestRow(tok_s = 20.0lf))
     t |> success((fwrite(path_join(dir, "paged.bench.json"), sprint_json(plain, false)) && fwrite(path_join(dir, "paged.x.bench.json"), sprint_json(spec, false))
@@ -1688,6 +1696,7 @@ def private runner_page_files_cell(t : T?; dir, config_path : string) {
     let page = fread(path_join(dir, "paged.md"))
     t |> success(find(row_lines_of(page, "tg3"), "| 10.0 / 20.0 ") >= 0 && find(row_lines_of(page, "tg3"), "| 0.50 ") >= 0, "both sides' plain rows in one cell")
     t |> success(find(row_lines_of(page, "tg3:x"), "| 30.0 / - ") >= 0 && find(row_lines_of(page, "tg3:x"), "| 3.00x / - ") >= 0, "the arm's file joins its side")
+    t |> success(find(row_lines_of(page, "ours"), ":x sky") >= 0 && find(row_lines_of(page, "ours"), APART_FROM_PLAIN) >= 0, "an arm's file is read against the plain one: {row_lines_of(page, "ours")}")
     t |> success(find(page, "`ours / reference`") >= 0 && find(row_lines_of(page, "reps a cell"), "| 7 ") >= 0, "sides with no card are named by their place; the first file's reps stand for the side")
     t |> success(!write_report(dir, "nofile", config, picked.s) && !fexist(path_join(dir, "nofile.md")), "control: a model with no run file gets no page")
     delete plain

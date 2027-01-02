@@ -7,6 +7,7 @@ require daslib/fio
 require dastest/testing_support   // with_env_variables: the log floor a child is spawned under, put back
 require daslib/strings_boost
 require strings
+require dasllama/dasllama_env   // tune_policy_keeps_crowns
 require ../performance/box_ident.das   // probe_cpu_brand: the exe is built for this box's CPU
 require _daslang_argv public   // child_disable_flags: the modules a child leaves out
 
@@ -371,4 +372,30 @@ def child_cache_dir(das_exe : string; own_binary : bool) : string {
         }
     }
     return dir
+}
+
+//! the per-box runtime file's program (`dasllama_box_runtime_file`): it races the Metal crowns where the file is not
+//! valid for this tree's kernels, and says where the file is
+let BOX_RUNTIME_ROOT = "modules/dasLLAMA/tests/_box_runtime_root.das"
+//! that program's compile record
+let BOX_RUNTIME_CACHE = ".cache/daslang/module_cache/box_runtime.dascache"
+
+//! Whether a run's children may race the Metal crowns at their first Metal load, inside a test's wall: a build with the
+//! Metal module, children reading no tune manifest (`manifest`, the caller's or the box's), a kernel policy that keeps
+//! the crowns (not `--no-tune`'s reference, nor `fallback`). Non-private: test_run_suites.das pins each answer
+def box_race_possible(metal_build, no_tune : bool; manifest, policy : string) : bool
+    => metal_build && !no_tune && empty(manifest) && tune_policy_keeps_crowns(policy)
+
+//! the BOXRACE line the per-box runtime program's exit `rc` and output `out` make, `secs` its
+//! seconds: `warn` where it failed - a nonzero exit, or no file named - the race's line where it
+//! raced, no line where a valid file held. Non-private: test_run_suites.das pins each line
+def box_race_line(rc : int; out : string; secs : double) : tuple<warn : bool; text : string> {
+    if (rc != 0 || find(out, "BOX_FILE=[]") >= 0) {
+        return (warn = true,
+            text = "BOXRACE failed (exit {rc}): the children race themselves\n{out}\n")
+    } elif (find(out, "metal crowns raced") >= 0) {
+        return (warn = false,
+            text = "BOXRACE Metal crowns raced for the box file, no wall ({secs}s)\n")
+    }
+    return (warn = false, text = "")
 }

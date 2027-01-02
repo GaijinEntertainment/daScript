@@ -50,11 +50,20 @@ named in the code that meets it, is worked around.
 **The interface, the memory plan, the slot book and the extra cache declare no 32-bit integer.** `REVIEW.das` checks it; a new exception there is a name
 whose value is no size, count or position.
 
-**A kernel's test loads no model file.**
+**A diff that adds a test which opens the file of a trained model, whole or cut from one, is a defect.** A test that needs a
+file writes its own (`tests/_made_*.das`), for a refusal, a bake, a load or a tower's numbers, never for a reply.
+`REVIEW.das` fails a test that names the models' folder; a path found any other way is the reviewer's to catch.
 
-**A test that serves a model on one home stands in `tests/<home>/`.** A change to one home's driver runs that folder's tests alone.
+**What a model says, alone, among other chats and with drafts, is a row of its card and never a test.** The card is the
+record the server bench (`utils/serverbench`) writes of a run of the model. A new size of a model a driver already
+serves adds a card and no test.
 
-**Checks of a served model that share a file, its `LlmSettings` as written and the global switches they run under share one load,
-each a sub-test of it (`ask_model`).**
+**A test that requires one home's driver stands in `tests/<home>/`.** `REVIEW.das` checks it.
+
+**Each `tests/<home>/run_*.das` finishes within 120 s under `--rerun`.** A diff that raises `BATCH_SECONDS`
+(`tests/_batch.das`) is a defect.
+
+**A batch in `tests/metal/` passes `metal_races = true` to `run_batch`, so none of its tests pays for a race.**
+`REVIEW.das` checks it.
 
 **A diff that adds a member to `LlmModel` or `LlmFamily` names the server request that reaches it.**

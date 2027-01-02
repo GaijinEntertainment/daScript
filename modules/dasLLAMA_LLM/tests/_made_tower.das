@@ -4,13 +4,10 @@ options _dasllama_internal = true
 module _made_tower shared public
 
 require dastest/testing_boost public
-require dasllama/dasllama_chat_text   // render_parts
 require dasllama/dasllama_gguf
-require dasllama/dasllama_chat_template   // ModelText, ChatPart
 require dasllama/dasllama_vision public
 require dasllama/dasllama_weight_file
 require dasllama/dasllama_weight_image
-require dasllama_llm/dasllama_llm
 require qwen35/qwen35_tower public
 require daslib/f16_cvt
 require daslib/fio
@@ -18,6 +15,12 @@ require strings
 require math
 
 // A picture tower's file made up from hashed weights, and the rows it makes of a picture by the same math in plain floats.
+
+//! skips the test, `why` said where a run at the usual log level shows it
+def not_run(t : T?; why : string) {
+    to_log(LOG_WARNING, "not run: {why}\n")
+    t |> skip(why)
+}
 
 struct private MadeRow {
     name : string
@@ -130,36 +133,6 @@ def made_picture(width, height : int; salt : int = 0) : VisionImage {
     var p = VisionImage(width = width, height = height)
     p.rgb <- [for (i in range(width * height * 3)); uint8((i % (width * 3) * 7 / 3 + i / (width * 3) * 5 + i % 3 * 60 + salt * 31) ^ (i / 97 & 15) & 255)]
     return <- p
-}
-
-//! `parts` as a chat's template has them, one in angle brackets the marker of that name: `encode` makes none of text
-def chat_tokens(words : ModelText; parts : array<string>) : array<int64> {
-    var ids : array<int64>
-    render_parts(words, [for (p in parts); ChatPart(kind = starts_with(p, "<") ? ChatPartKind.special : ChatPartKind.text, s = p)], "", ids)
-    return <- ids
-}
-
-//! A 320x256 picture, `colour` above and `below` under it, in a chat's turn that goes on from `ahead` and asks for its colour in a word; it
-//! goes with the ask where `shown`. A `large` one is 1280x1024, 1280 rows, those from 1040 on `below` alone, and is asked for both colours
-def ask_of_picture(m : LlmModel?; id : int64; words : ModelText; colour, below : uint3; ahead : array<int64>; shown : bool = true; large : bool = false) : StreamAsk {
-    var ask = StreamAsk(id = id)
-    ask.prompt := ahead
-    ask.prompt |> push_from(chat_tokens(words, ["<|im_start|>", "user\n", "<|vision_start|>"]))
-    let px = large ? int2(1280, 1024) : int2(320, 256)
-    let above = px.x * (large ? 820 : 128) * 3
-    let asked = large ? "Which two colors are in this picture?" : "What color is this picture? Answer in one word."
-    let grid = m->picture_grid(int64(px.x), int64(px.y))
-    let n = rows_of(grid)
-    var span = MediaSpan(at = long_length(ask.prompt), n = n, grid = grid, non_causal = true)
-    if (shown) {
-        span.picture.width = px.x
-        span.picture.height = px.y
-        span.picture.rgb <- [for (i in range(px.x * px.y * 3)); uint8(i < above ? colour[i % 3] : below[i % 3])]
-    }
-    ask.spans |> emplace(span)
-    let key = hash_combine64(hash("{colour}"), hash("{below}"))
-    ask.prompt |> push_from([for (r in range64(n)); media_position_id(key, r)], chat_tokens(words, ["<|vision_end|>", asked, "<|im_end|>", "\n", "<|im_start|>", "assistant\n", "<think>", "\n\n", "</think>", "\n\n"]))
-    return <- ask
 }
 
 // ===== the same math in plain floats =====

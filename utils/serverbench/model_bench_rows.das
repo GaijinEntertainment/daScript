@@ -249,6 +249,9 @@ def based_turn(url, model_id, system, prompt : string; budget, timeout_s : int) 
 def unserved_why(turn : BenchTurn) : string
     => !empty(turn.error) ? turn.error : (turn.ttft_us < 0l ? "the stream carried no reply text" : "")
 
+//! a turn's reply as a reader is shown it and as two replies are compared: the answer, its reasoning left out, on one line
+def shown_reply(turn : BenchTurn) : string => replace(empty(turn.answer) ? turn.reply_head : turn.answer, "\n", " ")
+
 //! the reply's kept opening `head` is one character alone, `ONE_CHAR_RUN` of it or more
 def one_char_run(head : string) : bool => length(head) >= ONE_CHAR_RUN && head == repeat(slice(head, 0, 1), length(head))
 
@@ -664,7 +667,7 @@ def private check_wave(args : BenchArgs; name : string; prompts, codes : array<s
             first_why = length(prompts) == 1 ? why : "stream {turn.rep}: {why}"
         }
         if (first_wrong || empty(reply)) {
-            reply = replace(empty(turn.answer) ? turn.reply_head : turn.answer, "\n", " ")
+            reply = shown_reply(turn)
         }
     }
     delete turns
@@ -985,8 +988,8 @@ def eyeball_why(ask : EyeballAsk; turn : BenchTurn) : string {
 //! of the run too
 def private eyeball_reply(var into : RunOut; mode : string; ask : EyeballAsk; turn : BenchTurn; note : string = "") : int {
     let why = eyeball_why(ask, turn)
-    let text = replace(empty(turn.answer) ? turn.reply_head : turn.answer, "\n", " ")
-    into.eyeball |> push(EyeballReply(mode = mode, ask = ask.name, why = why, note = note, reply = text))
+    let text = shown_reply(turn)
+    into.eyeball |> push(EyeballReply(mode = mode, ask = ask.name, why = why, note = empty(why) ? note : "", reply = text))
     if (empty(why)) {
         let noted = empty(note) ? "" : " ({note})"
         print("EYEBALL {mode} {ask.name}: ok{noted} | {text}\n")
@@ -1002,24 +1005,22 @@ def run_eyeball(args : BenchArgs; reply : int; var into : RunOut) : int {
     let arm = !empty(args.arm)
     let one = arm ? ":{args.arm}" : "plain"
     var bad = 0
-    var alone : string[2]
-    for (i in range(2)) {
-        let turn = bench_turn(args.url, args.model_id, EYEBALL_ASKS[i].prompt, reply, FIRST_TIMEOUT_S)
-        alone[i] = turn.reply_head
-        bad += eyeball_reply(into, one, EYEBALL_ASKS[i], turn)
+    var alone : string[4]
+    for (ask, i in EYEBALL_ASKS, count()) {
+        let turn = bench_turn(args.url, args.model_id, ask.prompt, reply, FIRST_TIMEOUT_S)
+        alone[i] = shown_reply(turn)
+        bad += eyeball_reply(into, one, ask, turn)
     }
-    if (!arm) {
-        for (width in [2, 4]) {
-            break if (args.streams > 0 && width > args.streams)
-            var prompts <- [for (i in range(width)); EYEBALL_ASKS[i].prompt]
-            var turns <- wave_turns(args, prompts, reply, FIRST_TIMEOUT_S)
-            for (turn in turns) {
-                let apart = turn.rep < 2 && turn.reply_head != alone[turn.rep]
-                bad += eyeball_reply(into, "@{width}", EYEBALL_ASKS[turn.rep], turn, apart ? "not the one-stream reply" : "")
-            }
-            delete turns
-            delete prompts
+    for (width in [2, 4, 8]) {
+        break if (args.streams > 0 && width > args.streams)
+        var prompts <- [for (i in range(width)); EYEBALL_ASKS[i % 4].prompt]
+        var turns <- wave_turns(args, prompts, reply, FIRST_TIMEOUT_S)
+        for (turn in turns) {
+            let apart = !arm && shown_reply(turn) != alone[turn.rep % 4]     // an arm's is read against the plain start's, by the runner
+            bad += eyeball_reply(into, "{arm ? one : ""}@{width}", EYEBALL_ASKS[turn.rep % 4], turn, apart ? APART_FROM_PLAIN : "")
         }
+        delete turns
+        delete prompts
     }
     let total = length(into.eyeball)
     if (bad == 0) {

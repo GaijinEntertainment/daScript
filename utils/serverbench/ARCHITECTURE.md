@@ -170,10 +170,11 @@ an arm's gain shrinks with the prompt, and the row at the longer length shows wh
 
 A run opens on its eyeball, ahead of any timing: obvious asks whose replies a reader checks at a glance and the bench
 checks by rule, so a server that answers fast and wrong stops the run at its first lines and no test has to find it. At one
-stream it asks why the sky is blue and asks for a count from 1 to 20 - on an arm's server those two turns are the
-speculative path - and on a plain server it sends a wave of two and a wave of four, a stream an ask (the capital of
-France, 2 + 2), none wider than the server's streams. A wave's reply that differs from its ask's one-stream reply is
-read by the same rule and its line says so (`not the one-stream reply`); it is no refusal, since rows batched together may
+stream it asks its four asks - why the sky is blue, a count from 1 to 20, the capital of France, 2 + 2 - which on an arm's
+server are the speculative path, and then sends waves of two, four and eight, a stream an ask, none wider than the server's
+streams. A reply that reads right, a wave's or an arm's, is noted where it is not the plain start's one-stream reply to the same
+ask, the run's first (`not the plain one-stream reply`): the bench notes a plain wave, the runner an arm. The page counts and lists
+them under `Replies that differ`. It is no refusal, since rows batched together may
 round a near-tie the other way. The eyeball reads a reply's answer, its reasoning left out: the
 opening of the answer is a printed `EYEBALL <mode> <ask>` line and a record of the run file; the count must run on in
 order to ten, each other reply must hold one of its ask's words, a reply that spent its tokens on reasoning has no answer
@@ -284,8 +285,8 @@ beside it, an arm's row carries its rate over the plain row of its reply and its
 the drafted tokens, and a row one side did not run shows a dash. A streams row's reply rate on the
 page is the wave's reply tokens over the wave's wall, from the send to the last stream's last text
 (`done_ms`): the bench's summed rate runs each stream's clock from its own first text, so it charges
-a server for answering one stream sooner. A streams prompt row's rate is the bench's own. The flags
-and the refused cells
+a server for answering one stream sooner. A streams prompt row's rate is the bench's own. The flags,
+the refused cells and the replies that differ
 close the page. `--report` writes the pages of a folder and starts nothing.
 
 ### The load bench {#load-bench}

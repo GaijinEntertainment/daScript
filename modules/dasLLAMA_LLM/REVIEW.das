@@ -18,8 +18,10 @@ let NARROW_ALLOWED = ["seed : int = 0"]
 let HOMES = ["cpu", "cuda", "vulkan", "metal"]
 //! what loads the engine of modules/dasLLAMA whole, every home's drivers with it
 let WHOLE_ENGINE = ["dasllama/dasllama", "dasllama/dasllama_core", "dasllama/dasllama_transformer"]
-//! the one test that runs a family beside the shared engine
-let WHOLE_ENGINE_ALLOWED = "modules/dasLLAMA_LLM/tests/test_qwen35_family.das"
+//! the one test that compiles every home's driver
+let EVERY_HOME = "modules/dasLLAMA_LLM/tests/test_qwen35_family.das"
+//! how a test finds the folder models stand in
+let MODEL_FOLDER = ["models_dir_resolved", "models_dir", "DASLLAMA_MODELS_DIR"]
 
 def private check_wide(path : string) {
     let text = fread(path)
@@ -34,15 +36,22 @@ def private check_wide(path : string) {
     }
 }
 
-//! a family asks the platform's tables about its file's formats: a name here is a case the next format will not have
-def private check_names_no_format(dir : string) {
+//! every line of code of the `.das` files of `dir`, its comments left out
+def private each_line(dir : string; blk : block<(path : string; n : int; line : string) : void>) {
     dir(dir) $(f) {
         return if (!(f |> ends_with(".das")))
         let path = "{dir}/{f}"
         for (line, n in split(strip_line_comments(fread(path)), "\n"), count(1)) {
-            if (line |> find("KqFmt.") >= 0) {
-                gate_finding(path, n, "`{strip(line)}` names a weight format - a family asks the format tables of modules/dasLLAMA (REVIEW.md)")
-            }
+            invoke(blk, path, n, line)
+        }
+    }
+}
+
+//! a family asks the platform's tables about its file's formats: a name here is a case the next format will not have
+def private check_names_no_format(dir : string) {
+    each_line(dir) $(path, n, line) {
+        if (line |> find("KqFmt.") >= 0) {
+            gate_finding(path, n, "`{strip(line)}` names a weight format - a family asks the format tables of modules/dasLLAMA (REVIEW.md)")
         }
     }
 }
@@ -61,7 +70,7 @@ def private each_require(dir : string; blk : block<(path : string; n : int; name
 //! requiring the whole engine costs half a minute of compiling, and hides which of its modules a family uses
 def private check_no_whole_engine(dir : string) {
     each_require(dir) $(path, n, name) {
-        if (WHOLE_ENGINE |> has_value(name) && path != WHOLE_ENGINE_ALLOWED) {
+        if (WHOLE_ENGINE |> has_value(name)) {
             gate_finding(path, n, "requires `{name}`, the engine of modules/dasLLAMA whole - require the modules it uses (REVIEW.md)")
         }
     }
@@ -70,7 +79,7 @@ def private check_no_whole_engine(dir : string) {
 //! a home's tests compile no other home's driver, and what the homes share compiles none: a change to one home's runs that home's alone
 def private check_drivers(dir, own : string) {
     each_require(dir) $(path, n, name) {
-        return if (path == WHOLE_ENGINE_ALLOWED)
+        return if (path == EVERY_HOME)
         for (home in HOMES) {
             if (home != own && name |> ends_with("_{home}")) {
                 gate_finding(path, n, "requires `{name}`: only a test in tests/{home} requires a driver of the {home} home (REVIEW.md)")
@@ -80,6 +89,27 @@ def private check_drivers(dir, own : string) {
             if (name == "{family}/{family}") {
                 gate_finding(path, n, "requires `{name}`, every home's driver: a test in tests/<home> requires `{family}/{family}_<home>` (REVIEW.md)")
             }
+        }
+    }
+}
+
+//! a test here opens no model: what a model says is on its card, and a test that loads one is paid for at every change
+def private check_opens_no_model(dir : string) {
+    each_line(dir) $(path, n, line) {
+        for (word in MODEL_FOLDER) {
+            if (contains_word(line, word)) {
+                gate_finding(path, n, "`{strip(line)}` finds the folder of the models, and no test of dasLLAMA_LLM opens a model - a kernel is tested without one in modules/dasLLAMA/tests, a model by its card on the server bench (REVIEW.md)")
+            }
+        }
+    }
+}
+
+//! a Metal batch races the box's kernels ahead of its files, out of the time its tests have
+def private check_metal_batches_race(dir : string) {
+    dir(dir) $(f) {
+        return if (!(f |> starts_with("run_") && f |> ends_with(".das")))
+        if (find(strip_line_comments(fread("{dir}/{f}")), "metal_races = true") < 0) {
+            gate_finding("{dir}/{f}", "a batch of tests/metal passes `metal_races = true` to `run_batch`: its tests wait for no race (REVIEW.md)")
         }
     }
 }
@@ -101,7 +131,10 @@ def main : int {
     for (home in HOMES) {
         check_no_whole_engine("modules/dasLLAMA_LLM/tests/{home}")
         check_drivers("modules/dasLLAMA_LLM/tests/{home}", home)
+        check_opens_no_model("modules/dasLLAMA_LLM/tests/{home}")
     }
     check_drivers("modules/dasLLAMA_LLM/tests", "")
+    check_opens_no_model("modules/dasLLAMA_LLM/tests")
+    check_metal_batches_race("modules/dasLLAMA_LLM/tests/metal")
     return gate_verdict("dasLLAMA_LLM")
 }

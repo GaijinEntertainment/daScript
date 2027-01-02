@@ -159,24 +159,25 @@ below know no family; they stand beside the families, not in the platform, while
   a box both Metal drivers time their own step both ways, at one row and, where the format has such kernels, at two (`settle_fused`).
 - **`qwen35/qwen35.das`** - the family the server finds by name, or by the file where a start names none and serves that model alone:
   an automatic plan takes the memory there is, so a second model finds none. Each call goes to the driver of the home the settings name.
-- **`tests/<home>/`** - the tests that serve a model, a file for each family: `cpu`, `cuda`, `vulkan` or `metal`. A file compiles its home's
-  driver alone, and `run_<family>.das` beside it is the batch: that file and the family's tests of its files and its tower,
+- **`tests/<home>/`** - what one home's driver is tested for without a trained model, a file for each family: `cpu`, `cuda`,
+  `vulkan` or `metal`. Its refusals and its image are tested on files made up for the test, its tower on a made one against the
+  same math in plain floats, and what it decides from numbers as a function of those numbers. A file requires no other home's
+  driver, and `run_<family>.das` beside it is the batch: that file, the family's tests of its files, the dense model's of its
+  tower, and on the CPU the family's own test, which compiles the CPU's drivers:
   `bin/daslang modules/dasLLAMA_LLM/tests/<home>/run_<family>.das`. Each file has a process
   of its own, without the device modules it has no use for. One that passed and has not changed is not run again; `--rerun` runs it.
+  A batch has 120 s for all its files, their compile too, and is red past them. A Metal batch first runs the program of the
+  platform's suite that races what the box's tune file lacks: those seconds are said and are none of the 120.
   Metal's batch of Qwen3.5 runs its driver's file twice: as the GPU is, and as one whose races and probes all went against the
   matrix unit (`DASLLAMA_METAL_TENSOR=0`, `DASLLAMA_METAL_ROWS_MT=0`, `DASLLAMA_METAL_ATTN_ALL=0`).
-  An image a test bakes of a model stands beside that model, as the server's does, and what its load races goes into the box's
-  tune file as any load's does, so two runs of one file do not share a box.
-  A home's file takes `persistent_heap` and the large stack for all its tests, those that load no model among them.
-- **`tests/_qwen35_rig.das`**, **`_qwen35_chats.das`**, **`_qwen35_drafts.das`** - what Qwen3.5's homes are all asked: a model
-  loaded once for each settings, and each check a sub-test of that load. `Qwen35Home` is what a home's file answers for its driver.
-- **`tests/test_qwen35_family.das`** - what the family says over its homes, and a load beside the engine of `modules/dasLLAMA`:
-  the one test that compiles every driver, and so the one outside a home's folder that serves a model.
+- **A trained model has no test here.** The kernels a driver calls have their own tests in `modules/dasLLAMA/tests`, on made-up
+  data; that a model loads, answers, and answers the same alone, among other chats and with drafts is read off its card on the
+  server bench (`utils/serverbench`), which a change to a driver ends with.
+- **`tests/test_qwen35_family.das`** - what the family says over its homes: the one test that compiles every driver.
 - **`tests/_fake_llm.das`** - an `LlmModel` whose every token hashes all the tokens its stream was fed, so a lost, repeated or
   crossed token changes the reply. The scheduler's tests and the server's `test_fake_server.das` run on it.
 - **`tests/_made_dflash.das`** - writes a block drafter's file for a model of any size: one that drafts the token the last rows
-  call for most, or one of hashed weights, beside which it has the drafts the same math in plain floats gives. The drafters
-  there are fit the 27B alone.
+  call for most, or one of hashed weights. The drafters there are fit the 27B alone.
 - **`tests/_made_llama.das`**, **`_made_qwen35.das`** - write a small model's file of zero weights, and what can be wrong with one, a
   thing at a time.
 - **`tests/_made_folder.das`** - writes a small model's safetensors folder in halves, in NVFP4 with FP8 beside it or in MLX's 4 bits,

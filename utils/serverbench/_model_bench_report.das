@@ -307,6 +307,14 @@ def private wrong_replies(side : ReportSide) : int {
     return wrong
 }
 
+def private apart_replies(side : ReportSide) : int {
+    var apart = 0
+    for (reply in side.run.eyeball) {
+        apart += is_apart(reply) ? 1 : 0
+    }
+    return apart
+}
+
 def private sides_text(ours, theirs : ReportSide) : string {
     var headers <- ["", label_of(ours, "ours"), label_of(theirs, "reference")]
     var cells <- [["backend", ours.backend, theirs.backend],
@@ -319,7 +327,8 @@ def private sides_text(ours, theirs : ReportSide) : string {
         ["seconds a cell", "{ours.run.bench.cell_seconds}", "{theirs.run.bench.cell_seconds}"],
         ["rows", "{length(ours.run.tests)}", "{length(theirs.run.tests)}"],
         ["refused", "{length(ours.run.refused)}", "{length(theirs.run.refused)}"],
-        ["eyeball replies, wrong", "{length(ours.run.eyeball)}, {wrong_replies(ours)}", "{length(theirs.run.eyeball)}, {wrong_replies(theirs)}"]]
+        ["eyeball replies, wrong", "{length(ours.run.eyeball)}, {wrong_replies(ours)}", "{length(theirs.run.eyeball)}, {wrong_replies(theirs)}"],
+        ["... not the reply of one stream with no drafts", "{apart_replies(ours)}", "{apart_replies(theirs)}"]]
     let text = table_text(headers, cells)
     delete headers
     delete cells
@@ -344,6 +353,26 @@ def private refused_text(ours, theirs : ReportSide) : string {
     refused_cells(cells, label_of(theirs, "reference"), theirs.run)
     var headers <- ["server", "cell", "why"]
     let text = empty(cells) ? "" : "## Refused\n\n{table_text(headers, cells)}\n\n"
+    delete headers
+    delete cells
+    return text
+}
+
+def private apart_cells(var cells : array<array<string>>; who : string; run : RunOut) {
+    for (reply in run.eyeball) {
+        if (is_apart(reply)) {
+            cells |> emplace([who, "{reply.mode} {reply.ask}", reply.note, md_escape(reply.reply)])
+        }
+    }
+}
+
+//! the replies that read right and are not what one stream with no drafts said to the same ask, a line each
+def private apart_text(ours, theirs : ReportSide) : string {
+    var cells : array<array<string>>
+    apart_cells(cells, label_of(ours, "ours"), ours.run)
+    apart_cells(cells, label_of(theirs, "reference"), theirs.run)
+    var headers <- ["server", "asked", "", "reply"]
+    let text = empty(cells) ? "" : "## Replies that differ\n\n{table_text(headers, cells)}\n\n"
     delete headers
     delete cells
     return text
@@ -380,6 +409,7 @@ def model_report(entry : string; ours, theirs : ReportSide) : string {
             writer |> write(section_text(section, rows, ours, theirs))
         }
         writer |> write(refused_text(ours, theirs))
+        writer |> write(apart_text(ours, theirs))
     }
     delete rows
     return text

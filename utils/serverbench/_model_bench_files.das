@@ -103,5 +103,6 @@ def report_side(dir, entry, side : string; config : BenchConfig; s : Settings) :
         }
     }
     delete parts
+    note_apart(page.run)
     return <- page
 }
